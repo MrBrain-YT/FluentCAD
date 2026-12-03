@@ -1,7 +1,22 @@
 import pyvista as pv
 import numpy as np
 from UI.model.types import SkecthObj
-from utils.utils import distance_3d
+from UI.model.sketch_preview import oval_points
+from UI.model.sketch_pointer_input import SketchPointerInput
+
+
+def ellipse_axes(center, major_point, minor_point, normal):
+    major = major_point - center
+    cross = np.cross(normal, major)
+    cross_length = np.linalg.norm(cross)
+    if np.linalg.norm(major) < 1e-6 or cross_length < 1e-6:
+        raise ValueError('Ellipse axes must have non-zero lengths.')
+    minor_direction = cross / cross_length
+    minor_radius = abs(np.dot(minor_point - center, minor_direction))
+    if minor_radius < 1e-6:
+        raise ValueError('Ellipse axes must have non-zero lengths.')
+    return major, minor_radius * minor_direction
+
 
 class Ellipse(SkecthObj):
     def __init__(self, plotter, sketch_data, sketch_instance):
@@ -26,75 +41,81 @@ class Ellipse(SkecthObj):
     def create_arc(self):
         self.is_drawing = True
         self.track_sketch_click()
-        self.preview_observer = self.plotter.iren.add_observer("MouseMoveEvent", self.draw_preview)
+        self.start_preview(self.draw_preview)
 
-    def draw_preview(self, *args):
-        if not self.is_drawing or len(self.points) == 0:
+    def numeric_input(self):
+        manager = self.sketch_instance
+        if not self.is_drawing:
+            return None
+        if len(self.points) == 1:
+            return SketchPointerInput(self.points[0], manager.u_axis, manager.v_axis, ('Major radius', 'Angle'))
+        if len(self.points) == 2:
+            axis = self.points[1] - self.points[0]
+            length = np.linalg.norm(axis)
+            if length > 1e-6:
+                axis = axis / length
+                return SketchPointerInput(self.points[0], axis, np.cross(manager.active_normal, axis), ('Minor radius',))
+
+    def draw_preview(self, *args, position=None):
+        if not self.is_drawing or not self.points:
             return
-
-        raw_pos = self.plotter.pick_mouse_position()
-        if raw_pos is None: 
+        point = self.preview_point(position)
+        if point is None:
             return
-        snapped_pos, _ = self.sketch_instance.get_snapped_pos(raw_pos)
-
-        if len(self.points) == 1:  # Тянем большую полуось от центра
-            line = pv.Line(self.points[0], snapped_pos)
-            self.plotter.add_mesh(line, name="preview", color="yellow")
-
-        elif len(self.points) == 2:  # Тянем малую полуось
-            self.update_ellipse_geometry(self.points[0], self.points[1], snapped_pos)
-            self.create_arc_mesh(name="preview", color="yellow")
+        center = self.points[0]
+        if len(self.points) == 1:
+            self.show_preview([center, point])
+            return
+        normal = self.sketch_instance.active_normal
+        if len(self.points) == 2:
+            try:
+                major, minor = ellipse_axes(center, self.points[1], point, normal)
+            except ValueError:
+                self.show_preview(None)
+                return
+        else:
+            major = self.major_radius * self.major_axis_vector
+            minor = self.minor_radius * np.cross(normal, self.major_axis_vector)
+        if len(self.points) == 4 and not self.is_closed:
+            sweep = self.arc_sweep(point)
+            points = oval_points(center, major, minor, self.start_angle, sweep) if sweep is not None else None
+        else:
+            points = oval_points(center, major, minor)
+        self.show_preview(points)
 
     def on_click(self, pos):
         if not self.is_drawing: 
             return
-        snapped_pos, _ = self.sketch_instance.get_snapped_pos(pos)
+        snapped_pos = self.sketch_point(pos)
+        if len(self.points) == 1 and np.linalg.norm(snapped_pos - self.points[0]) < 1e-6:
+            return
         
         self.points.append(snapped_pos)
         if len(self.points) == 1:
             self.render_obj["points"].append(self.plotter.add_points(snapped_pos, point_size=10.0))
 
         if len(self.points) == 3:
-            major = self.points[1] - self.points[0]
-            minor = self.points[2] - self.points[0]
-            if np.linalg.norm(major) < 1e-6 or np.linalg.norm(np.cross(major, minor)) < 1e-6 * np.linalg.norm(major):
+            try:
+                self.update_ellipse_geometry(*self.points)
+            except ValueError as exc:
                 self.points.pop()
+                self.sketch_instance.status_callback(str(exc))
                 return
-            self.update_ellipse_geometry(self.points[0], self.points[1], self.points[2])
             self.sketch_instance.redraw_sketch_geometry()
             self.stop_drawing()
 
     def update_ellipse_geometry(self, center, p_major, p_minor):
-        """
-        center - центр эллипса (точка 1)
-        p_major - точка на большой оси (точка 2)
-        p_minor - точка для определения малой оси (точка 3)
-        """
+        major, minor = ellipse_axes(center, p_major, p_minor, self.sketch_instance.active_normal)
         self.center = np.array(center)
-        normal = np.array(self.sketch_instance.active_normal)
-        
-        # Большая ось определяется вектором от центра к второй точке
-        major_vec = np.array(p_major) - self.center
-        self.major_radius = np.linalg.norm(major_vec)
-        
-        if self.major_radius < 1e-6:
-            self.major_axis_vector = np.array([1.0, 0.0, 0.0])
-            self.major_radius = 1e-6
-        else:
-            self.major_axis_vector = major_vec / self.major_radius
-        
-        # Малая ось перпендикулярна большой оси в плоскости скетча
-        minor_axis_dir = np.cross(normal, self.major_axis_vector)
-        minor_axis_dir = minor_axis_dir / (np.linalg.norm(minor_axis_dir) + 1e-10)
-        
-        # Проецируем вектор к третьей точке на направление малой оси
-        vec_to_minor = np.array(p_minor) - self.center
-        self.minor_radius = abs(np.dot(vec_to_minor, minor_axis_dir))
-        
-        if self.minor_radius < 1e-6:
-            self.minor_radius = 1e-6
-        center = self.sketch_instance.get_local_pos_in_sketch(self.center)
-        # print(f"Updated ellipse geometry: center={center}, major_radius={self.major_radius}, minor_radius={self.minor_radius}, {self.major_axis_vector}")
+        self.major_radius = np.linalg.norm(major)
+        self.minor_radius = np.linalg.norm(minor)
+        self.major_axis_vector = major / self.major_radius
+
+    def arc_sweep(self, point):
+        if np.linalg.norm(point - self.center) < 1e-6:
+            return None
+        sweep = (self.get_local_angle(point) - self.start_angle) % (2 * np.pi)
+        return sweep if 1e-6 <= sweep <= 2 * np.pi - 1e-6 else None
 
     def create_arc_mesh(self, name=None, color="blue"):
         """Создает эллипс (замкнутый или дугу)"""
@@ -165,12 +186,8 @@ class Ellipse(SkecthObj):
 
     def stop_drawing(self, *args):
         self.is_drawing = False
-        if getattr(self, "preview_observer", None) is not None:
-            self.plotter.iren.remove_observer(self.preview_observer)
-            self.preview_observer = None
+        self.stop_preview()
         self.plotter.disable_picking()
-        self.plotter.remove_actor("preview")
-        self.plotter.render()
         
     def get_local_angle(self, point_3d):
         """Переводит 3D точку в локальный параметрический угол t эллипса."""

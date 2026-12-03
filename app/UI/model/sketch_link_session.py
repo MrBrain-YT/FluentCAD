@@ -9,12 +9,13 @@ from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
 class SketchLinkSession:
-    def __init__(self, manager, command, kind, source_id, replace_id=None):
+    def __init__(self, manager, command, kind, source_id, replace_id=None, preselected=()):
         self.manager = manager
         self.command = command
         self.kind = kind
         self.source_id = source_id
         self.replace_id = replace_id
+        self.preselected = tuple(dict.fromkeys(preselected))
         self.shape = manager.history_edit_graph.results[source_id]
         self.source_actor = self.source_outline = None
         self.source_curves = {}
@@ -32,15 +33,21 @@ class SketchLinkSession:
                 self.source_outline = manager.plotter.add_mesh(outlines, color='#586c7f', line_width=1,
                                                                pickable=False, reset_camera=False, render=False)
         self.preview_actors = []
-        self.preview_key = self.link = None
-        manager.plotter.render()
+        self.preview_key = None
+        self.links = []
+        manager.refresh_camera_clipping()
+        if self.preselected:
+            self.hover()
+        else:
+            manager.plotter.render()
 
     def clear_preview(self, render=True):
         for actor in self.preview_actors:
             self.manager.plotter.remove_actor(actor, render=False)
         changed = bool(self.preview_actors)
         self.preview_actors.clear()
-        self.preview_key = self.link = None
+        self.preview_key = None
+        self.links = []
         if changed and render:
             self.manager.plotter.render()
 
@@ -70,53 +77,68 @@ class SketchLinkSession:
 
     def hover(self):
         manager = self.manager
-        index = self._selection_at_cursor()
-        if index is None:
-            self.clear_preview()
-            return
-        if index == self.preview_key:
+        indices = self.preselected
+        if not indices:
+            index = self._selection_at_cursor()
+            if index is None:
+                self.clear_preview()
+                return
+            indices = (index,)
+        if indices == self.preview_key:
             return
         self.clear_preview(render=False)
-        self.preview_key = index
+        self.preview_key = indices
         try:
             graph = manager.history_edit_graph
             sketch = graph.results[manager.history_edit_id]
-            self.link, geometry = make_sketch_link(
-                self.command, self.kind, self.source_id, self.shape,
-                index, graph.body_names.get(self.source_id), sketch.plane, link_id=self.replace_id,
-            )
-            for _, edge in geometry.edges:
-                self.preview_actors.append(manager.draw_sketch_edge(edge, '#cc75ed', 5, pickable=False))
-            if geometry.points:
-                self.preview_actors.append(manager.plotter.add_points(
-                    np.asarray([tuple(point) for point in geometry.points]), color='#cc75ed', point_size=10,
-                    pickable=False, reset_camera=False, render=False,
-                ))
-            manager.status_callback('Replacement preview. Click to relink.' if self.replace_id
-                                    else f'{self.command.title()} preview. Click to create the link.')
+            results = [make_sketch_link(self.command, self.kind, self.source_id, self.shape, index,
+                                        graph.body_names.get(self.source_id), sketch.plane, link_id=self.replace_id)
+                       for index in indices]
+            self.links = [link for link, _ in results]
+            points = []
+            for _, geometry in results:
+                for _, edge in geometry.edges:
+                    self.preview_actors.append(manager.draw_sketch_edge(edge, '#cc75ed', 5, pickable=False))
+                points.extend(tuple(point) for point in geometry.points)
+            if points:
+                self.preview_actors.append(manager.plotter.add_points(np.asarray(points), color='#cc75ed', point_size=10,
+                                                                     pickable=False, reset_camera=False, render=False))
+            confirm = 'Click or press Enter' if self.preselected else 'Click'
+            manager.status_callback(f'Replacement preview. {confirm} to relink.' if self.replace_id
+                                    else f'{self.command.title()} preview. {confirm} to create the link.')
         except (ValueError, RuntimeError) as exc:
-            self.link = None
+            self.clear_preview(render=False)
+            self.preview_key = indices
             manager.status_callback(str(exc))
         manager.plotter.render()
 
     def apply(self):
         self.hover()
-        if self.link is None:
+        if not self.links:
             return False
         manager = self.manager
         graph, feature_id = manager.history_edit_graph, manager.history_edit_id
         params = next(feature.parameters for feature in graph.features if feature.id == feature_id)
         links = params.setdefault('links', [])
         selection_fields = ('kind', 'operation', 'source_id', 'body_id', 'reference', 'curve', 'curve_reference')
-        if any(item['id'] != self.replace_id and all(item.get(field) == self.link.get(field) for field in selection_fields)
-               for item in links):
-            manager.status_callback('This geometry is already linked to the sketch.')
-            return False
         if self.replace_id is None:
-            links.append(self.link)
+            additions = []
+            for link in self.links:
+                if not any(all(item.get(field) == link.get(field) for field in selection_fields)
+                           for item in (*links, *additions)):
+                    additions.append(link)
+            if not additions:
+                manager.status_callback('This geometry is already linked to the sketch.')
+                return False
+            links.extend(additions)
         else:
             index = next(i for i, item in enumerate(links) if item['id'] == self.replace_id)
-            links[index] = self.link
+            link, = self.links
+            if any(item['id'] != self.replace_id and all(item.get(field) == link.get(field) for field in selection_fields)
+                   for item in links):
+                manager.status_callback('This geometry is already linked to the sketch.')
+                return False
+            links[index] = link
         try:
             candidate = FeatureGraph.from_data(graph.to_data())
             candidate.edit(feature_id, parameters=params)
@@ -124,6 +146,7 @@ class SketchLinkSession:
             manager.status_callback(str(exc))
             return False
         self.clear_preview(render=False)
+        self.preselected = ()
         manager.history_edit_graph = candidate
         manager.history_selection = None
         manager.render_history_sketch()

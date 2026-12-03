@@ -2,13 +2,15 @@ from typing import TYPE_CHECKING
 
 import pyvista as pv
 import numpy as np
-import build123d as cad
 import random
 
 colors = ["red", "yellow", "green", "blue", "darkred"]
 
 from UI.model.types import SkecthObj
-from utils.utils import find_circle_center, distance_3d
+from UI.model.sketch_arc_snap import arc_tangent_point
+from UI.model.sketch_preview import SketchPreview, arc_points
+from UI.model.sketch_pointer_input import ArcRadiusInput
+from utils.utils import find_circle_center
 
 if TYPE_CHECKING:
     from UI.model.ActionManager import ActionManager
@@ -27,64 +29,122 @@ class Curve(SkecthObj):
         )
         self.type = "curve"
         self.center = None
+        self.start_supports = ()
+        self.arc_start_support = None
+        self.arc_tangent = False
+        self.reference_preview = SketchPreview(plotter, 'sketch_arc_reference', color='#38b6ab', line_width=4)
     
     def create_curve(self):
         self.is_drawing = True
-        self.track_sketch_click()
-        self.preview_observer = self.plotter.iren.add_observer('MouseMoveEvent', self.draw_preview_line)
-        # self.plotter.track_click_position(callback=self.stop_drawing_line, side='right')
-        # self.plotter.add_key_event("Delete", self.sketch_instance.delete_selected)
-        # self.plotter.add_key_event("esc", self.stop_drawing_line)
-        # self.plotter.track_mouse_position()
-        # self.plotter.iren.track_mouse_position(callback=self.draw_preview_line)
+        self.track_sketch_click(on_plane=True)
+        self.start_preview(self.draw_preview_line)
         
     def stop_drawing(self, *args):
         self.is_drawing = False
-        if getattr(self, 'preview_observer', None) is not None:
-            self.plotter.iren.remove_observer(self.preview_observer)
-            self.preview_observer = None
+        self.reference_preview.close()
+        self.stop_preview()
+        self.show_snap_hint()
         self.plotter.disable_picking()
-        self.plotter.remove_actor("preview_line_actor")
-        self.plotter.render()
-        
-    def draw_preview_line(self, *args):
-        if not self.is_drawing or not self.points:
+
+    def supports_at(self, position):
+        resolve = getattr(self.sketch_instance, 'get_arc_start_supports', None)
+        return resolve(position) if resolve is not None else ()
+
+    def arc_placement(self, position, snapped):
+        start, end = self.points
+        if self.start_supports:
+            m = self.sketch_instance
+            tangent = arc_tangent_point(start, end, position, m.active_normal, self.start_supports,
+                                        self.plotter.camera.parallel_scale * .025)
+            exact_radius = self.precision_values.get('Radius')
+            if tangent is not None and (exact_radius is None or
+                                        abs(np.linalg.norm(tangent[1] - start) - exact_radius) <= 1e-7):
+                return tangent
+        try:
+            center, _, normal = find_circle_center(start, snapped, end)
+        except ValueError:
+            return None
+        return snapped, center, normal, None
+
+    def numeric_input(self):
+        if not self.is_drawing or len(self.points) != 2:
+            return None
+        start, end = self.points
+        length = np.linalg.norm(end - start)
+        normal = getattr(self.sketch_instance, 'active_normal', None)
+        if length > 1e-8 and normal is not None:
+            axis = np.cross(normal, (end - start) / length)
+            return ArcRadiusInput((start + end) / 2, axis, length / 2)
+
+    def draw_preview(self, *, position=None):
+        self.draw_preview_line(position=position)
+
+    def draw_preview_line(self, *args, position=None):
+        if not self.is_drawing:
             return
-        raw_pos = self.plotter.pick_mouse_position()
-        if raw_pos is None:
+        if position is None:
+            position = self.cursor_on_sketch()
+        if position is None:
+            self.reference_preview.update(None)
+            self.show_snap_hint()
             return
-        point, _ = self.sketch_instance.get_snapped_pos(raw_pos)
-        if len(self.points) == 1:
-            if np.linalg.norm(point - self.points[0]) < 1e-9:
-                self.plotter.remove_actor("preview_line_actor")
-                return
-            mesh = pv.Line(self.points[0], point)
+
+        guide, label, points = None, None, None
+        if not self.points:
+            supports = self.supports_at(position)
+            if supports:
+                guide, label = supports[0], 'coincident'
         else:
-            try:
-                edge = cad.Edge.make_three_point_arc(tuple(self.points[0]), tuple(point), tuple(self.points[1]))
-                mesh = pv.lines_from_points(np.asarray([tuple(edge.position_at(t)) for t in np.linspace(0, 1, 65)]))
-            except (ValueError, RuntimeError):
-                self.plotter.remove_actor("preview_line_actor")
+            point = self.preview_point(position)
+            if point is None:
+                self.show_preview(None, 'preview_line_actor')
                 return
-        self.plotter.add_mesh(mesh, color="#f3b842", line_width=2,
-                              name="preview_line_actor", pickable=False, reset_camera=False)
+            point = np.asarray(point, dtype=float)
+            start = self.points[0]
+            if len(self.points) == 1:
+                points = [start, point] if np.linalg.norm(point - start) >= 1e-9 else None
+                guide = self.start_supports[0] if self.start_supports else None
+            else:
+                placement = self.arc_placement(position, point)
+                if placement is not None:
+                    through, center, normal, guide = placement
+                    points = arc_points(start, self.points[1], through, center, normal)
+                    if guide is not None:
+                        label = 'tangent_line_arc' if guide.center is None else 'tangent_arc_arc'
+        self.show_snap_hint(position, label)
+        highlight = guide.guide(self.sketch_instance.active_normal) if guide is not None else None
+        guide_changed = self.reference_preview.update(highlight, render=False)
+        arc_changed = self.show_preview(points, 'preview_line_actor', render=False)
+        if guide_changed or arc_changed:
+            self.plotter.render()
 
     def on_click(self, pos):
-        if not self.is_drawing: return
-        snapped_pos, sketch_local_pos = self.sketch_instance.get_snapped_pos(pos)
-        self.points.append(snapped_pos)
-        point = self.plotter.add_points(snapped_pos, point_size=10.0)
-        self.render_obj["points"].append(point)
-        if len(self.points) > 2:
-            try:
-                center, radius, normal = find_circle_center(
-                    self.points[0], snapped_pos, self.points[1]
-                )
-            except ValueError:
-                self.points.pop()
-                self.plotter.remove_actor(self.render_obj["points"].pop())
+        if not self.is_drawing:
+            return
+        snapped = self.sketch_point(pos)
+        if snapped is None:
+            self.sketch_instance.status_callback('Radius must be at least half the distance between the arc endpoints.')
+            return
+        snapped = np.asarray(snapped, dtype=float)
+        if not self.points:
+            self.start_supports = self.supports_at(pos)
+            if self.start_supports:
+                snapped = np.array(self.start_supports[0].point, dtype=float, copy=True)
+        elif len(self.points) == 1:
+            if np.linalg.norm(snapped - self.points[0]) < 1e-9:
                 return
-            self.center = center
+        else:
+            placement = self.arc_placement(pos, snapped)
+            if placement is None:
+                return
+            snapped, self.center, _, support = placement
+            self.arc_tangent = support is not None
+            self.arc_start_support = support or (self.start_supports[0] if self.start_supports else None)
+
+        self.show_snap_hint()
+        self.points.append(snapped)
+        self.render_obj["points"].append(self.plotter.add_points(snapped, point_size=10.0))
+        if len(self.points) == 3:
             self.sketch_instance.redraw_sketch_geometry()
             self.stop_drawing()
             

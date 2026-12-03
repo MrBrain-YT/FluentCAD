@@ -1,15 +1,17 @@
 """Conservative geometry references for feature results.
 
-These signatures reject topology changes and ambiguous matches. They are not a
-replacement for operation-generated persistent naming across arbitrary edits.
+Allow uniquely identifiable vertices, edges and planar faces to survive edits
+that change the number of neighboring subshapes.
 """
+import build123d as cad
 import numpy as np
 
 
 def _entities(shape, kind):
     if kind == 'face': return list(shape.faces())
     if kind == 'edge': return list(shape.edges())
-    raise ValueError('Reference must identify a face or edge.')
+    if kind == 'vertex': return list(shape.vertices())
+    raise ValueError('Reference must identify a face, edge or vertex.')
 
 
 def _frame(shape):
@@ -30,6 +32,55 @@ def _topology(shape):
     return {'solids': len(shape.solids()), 'faces': len(shape.faces()), 'edges': len(shape.edges())}
 
 
+def _interior_points(face, tolerance):
+    center = face.center()
+    if face.distance_to(cad.Vertex(*center)) <= tolerance:
+        yield center
+    for u, v in ((.37, .43), (.63, .43), (.37, .67), (.63, .67), (.23, .79), (.79, .23)):
+        point = face.position_at(u, v)
+        if face.distance_to(cad.Vertex(*point)) <= tolerance:
+            yield point
+
+
+def _witness(shape, item, kind, anchor=None):
+    if kind == 'face' and item.geom_type == cad.GeomType.PLANE:
+        point = cad.Vector(*anchor) if anchor is not None else None
+        if point is None or item.distance_to(cad.Vertex(*point)) > 1.e-6:
+            point = next(_interior_points(item, 1.e-7), None)
+        return [{'point': _normalised(shape, point).tolist()}] if point is not None else []
+    if kind == 'edge':
+        point = item.position_at(.5)
+        _, span = _frame(shape)
+        tangent = np.asarray(tuple(item.tangent_at(.5))) / span
+        return [{'point': _normalised(shape, point).tolist(), 'tangent': tangent.tolist()}]
+    return []
+
+
+def _survivors(reference, shape, entities):
+    minimum, span = _frame(shape)
+    tolerance = max(float(np.linalg.norm(span)) * 1.e-7, 1.e-7)
+    matches = set()
+    for witness in reference.get('witnesses', []):
+        point = cad.Vector(*(minimum + _vector(witness['point'], 'witness point') * span))
+        normal = reference.get('normal')
+        tangent = witness.get('tangent')
+        axis = cad.Vector(*(_vector(tangent, 'witness tangent') * span)).normalized() if tangent is not None else None
+        for index, item in enumerate(entities):
+            if item.geom_type.name != reference.get('geometry') or item.distance_to(cad.Vertex(*point)) > tolerance:
+                continue
+            if normal is not None and (item.normal_at() - cad.Vector(*normal)).length > 1.e-4:
+                continue
+            if axis is not None:
+                try:
+                    same_tangent = abs(item.tangent_at(item.param_at_point(point)).dot(axis)) >= 1. - 1.e-6
+                except ValueError:
+                    same_tangent = False
+                if not same_tangent:
+                    continue
+            matches.add(index)
+    return matches
+
+
 def _descriptor(shape, item, kind):
     result = {'geometry': item.geom_type.name, 'center': _normalised(shape, item.center()).tolist()}
     if kind == 'edge':
@@ -41,7 +92,7 @@ def _descriptor(shape, item, kind):
     return result
 
 
-def make_reference(feature_id, shape, kind, index, body_names=None):
+def make_reference(feature_id, shape, kind, index, body_names=None, *, body_frame=False, anchor=None):
     if not isinstance(feature_id, str) or not feature_id:
         raise ValueError('A source feature ID is required.')
     candidates = _entities(shape, kind)
@@ -58,12 +109,21 @@ def make_reference(feature_id, shape, kind, index, body_names=None):
                 local = _entities(body, kind)
                 matches = [i for i, item in enumerate(local) if item.is_same(candidates[index])]
                 if len(matches) == 1:
+                    # Strip the body's rigid placement while keeping its topology.
+                    local_shape = body.located(cad.Location()) if body_frame else body
+                    local_anchor = None if body_frame else anchor
                     reference = {'version': 3, 'feature_id': feature_id, 'kind': kind, 'body_id': name,
-                                 'local': make_reference(feature_id, body, kind, matches[0])}
+                                 'local': make_reference(feature_id, local_shape, kind, matches[0], anchor=local_anchor),
+                                 'track_survivors': True}
+                    if body_frame:
+                        reference['body_frame'] = True
                     if resolve_reference(reference, shape, feature_id, body_names=body_names) == index:
                         return reference
     reference = {'version': 2, 'feature_id': feature_id, 'kind': kind,
                  'topology': _topology(shape), **_descriptor(shape, candidates[index], kind)}
+    witness = _witness(shape, candidates[index], kind, anchor)
+    if witness:
+        reference['witnesses'] = witness
     if resolve_reference(reference, shape, feature_id) != index:
         raise ValueError('Geometry cannot be referenced unambiguously.')
     return reference
@@ -79,7 +139,7 @@ def _vector(value, label):
     return result
 
 
-def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=None):
+def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=None, *, allow_topology=False):
     if not isinstance(reference, dict) or reference.get('feature_id') != feature_id:
         raise ValueError('Geometry reference points to a different feature.')
     kind = reference.get('kind')
@@ -97,17 +157,32 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
         local = reference.get('local')
         if not isinstance(local, dict) or local.get('kind') != kind or local.get('version') != 2:
             raise ValueError('Invalid body-local geometry reference.')
-        item = _entities(body, kind)[resolve_reference(local, body, feature_id, tolerance)]
+        local_shape = body.located(cad.Location()) if reference.get('body_frame') is True else body
+        try:
+            index = resolve_reference(local, local_shape, feature_id, tolerance,
+                                      allow_topology=reference.get('track_survivors') is True)
+        except ValueError as exc:
+            raise ValueError(f'{kind.title()} of body {name}: {exc}') from exc
+        item = _entities(body, kind)[index]
         indices = [i for i, candidate in enumerate(entities) if candidate.is_same(item)]
         if len(indices) != 1:
             raise ValueError('Referenced geometry is missing or shared ambiguously.')
         return indices[0]
     if version not in (1, 2):
         raise ValueError('Unsupported geometry reference version.')
-    if version == 2 and reference.get('topology') != _topology(shape):
+    changed = version == 2 and reference.get('topology') != _topology(shape)
+    if changed and not allow_topology:
         raise ValueError('Source topology changed; reselect the referenced geometry.')
+    if changed and reference.get('witnesses'):
+        survivors = _survivors(reference, shape, entities)
+        if len(survivors) == 1:
+            return survivors.pop()
+        if survivors:
+            raise ValueError('The reference point touches multiple results of the split. Reselect the geometry.')
     center = _vector(reference.get('center'), 'center')
     geometry = reference.get('geometry')
+    if changed and kind == 'face' and geometry != 'PLANE':
+        raise ValueError('Source topology changed; reselect the referenced curved face.')
     matches = []
     for index, item in enumerate(entities):
         if item.geom_type.name != geometry:
@@ -123,11 +198,18 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
             if any(np.linalg.norm(np.asarray(a) - np.asarray(b)) > tolerance for a, b in zip(expected, actual)):
                 continue
         if version == 2 and kind == 'face' and geometry == 'PLANE':
-            if reference.get('boundary_edges') != descriptor['boundary_edges']:
+            if not changed and reference.get('boundary_edges') != descriptor['boundary_edges']:
                 continue
-            if np.linalg.norm(_vector(reference.get('normal'), 'normal') - _vector(descriptor['normal'], 'normal')) > 1e-4:
+            normal = _vector(reference.get('normal'), 'normal')
+            if np.linalg.norm(normal - _vector(descriptor['normal'], 'normal')) > 1e-4:
+                continue
+            if changed and abs(np.dot(_vector(descriptor['center'], 'center') - center, normal)) > 1e-4:
                 continue
         matches.append(index)
+    if not changed and allow_topology and len(matches) != 1 and reference.get('witnesses'):
+        survivors = _survivors(reference, shape, entities)
+        if len(survivors) == 1:
+            return survivors.pop()
     if not matches:
         raise ValueError('Referenced geometry could not be matched after rebuild.')
     if len(matches) != 1:

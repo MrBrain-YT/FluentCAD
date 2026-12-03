@@ -3,7 +3,9 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pyvista as pv
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -11,15 +13,67 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from PySide6 import QtCore, QtWidgets
 from UI.main.sketch_dimension_dialog import edit_sketch_dimension
 from UI.model.ActionManager import ActionManager
+from UI.model.constraints import arc_center_radius
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.sketch_dimensions import dimension_annotation, dimension_from_selection, update_sketch_dimension
 
 
 class SketchDimensionsTest(unittest.TestCase):
-    def test_viewport_creates_edits_and_cancels_dimension_on_extruded_profile(self):
+    def test_exact_input_roundtrips_as_dimensions_and_rebuilds_profiles(self):
         plane = Feature.create('Plane', 'datum_plane', {})
         sketch = Feature.create('Sketch', 'planar_sketch', {
-            'points': {'c': [0, 0]}, 'entities': [{'type': 'circle', 'center': 'c', 'radius': 2}],
+            'points': {'existing': [-12, 0]},
+            'entities': [{'type': 'circle', 'center': 'existing', 'radius': 1}],
+            'constraints': [{'kind': 'radius', 'entities': [['existing', '@circle:0']], 'value': 1}],
+        }, plane.id)
+        manager = ActionManager(None)
+        manager.history_edit_id = sketch.id
+        manager.history_edit_graph = FeatureGraph([plane, sketch])
+        manager.activated_sketch_id = 1
+        manager.active_center = np.zeros(3)
+        manager.u_axis = np.array([1., 0., 0.])
+        manager.v_axis = np.array([0., 1., 0.])
+        manager.sketchs_data[1] = {'sketch_func': [
+            SimpleNamespace(type='line', kind='rectangle', placed_precision={1: {'Width': '2+3', 'Height': 4.}},
+                            points=[(5, 6, 0), (0, 6, 0), (0, 2, 0), (5, 2, 0), (5, 6, 0)]),
+            SimpleNamespace(type='circle', placed_precision={1: {'Radius': 2.}},
+                            points=[(20, 0, 0), (22, 0, 0)], center=(20, 0, 0), radius=2.),
+            SimpleNamespace(type='line', placed_precision={1: {'Length': 3., 'Angle': 90.}},
+                            points=[(8, 8, 0), (8, 11, 0)], is_construction=True),
+        ]}
+        merged = manager.merged_history_graph()
+        result = merged.results[sketch.id]
+        keys = {round(face.center().X): key for face, key in zip(result.profiles, result.profile_keys)}
+        rectangle = Feature.create('Rectangle extrusion', 'extrude', {'distance': 2, 'profile_key': keys[2]}, sketch.id)
+        circle = Feature.create('Circle extrusion', 'extrude', {'distance': 3, 'profile_key': keys[20]}, sketch.id)
+        graph = FeatureGraph.from_data(FeatureGraph([*merged.features, rectangle, circle]).to_data())
+        dimensions = graph.features[1].parameters['constraints']
+        self.assertIn('2+3', [item.get('value') for item in dimensions])
+        new_radius = next(item for item in dimensions if item['kind'] == 'radius' and item['value'] == 2.)
+        self.assertEqual(new_radius['entities'][0][1], '@circle:2')
+        self.assertAlmostEqual(graph.results[rectangle.id].volume, 40)
+        self.assertAlmostEqual(graph.results[circle.id].volume, 12 * math.pi)
+        values = {'horizontal_distance': '8', 'vertical_distance': '6', 'line_angle': '-30', 'distance': '5'}
+        for index, dimension in enumerate(dimensions):
+            kind = dimension['kind']
+            if kind in values:
+                graph = update_sketch_dimension(graph, sketch.id, dimension, values[kind], index)
+            elif dimension == new_radius:
+                graph = update_sketch_dimension(graph, sketch.id, dimension, '3', index)
+        self.assertAlmostEqual(graph.results[rectangle.id].volume, 96)
+        self.assertAlmostEqual(graph.results[circle.id].volume, 27 * math.pi)
+        solved = graph.results[sketch.id].constraint_status
+        self.assertAlmostEqual(solved.radii['@circle:0'], 1)
+        angle = next(item for item in dimensions if item['kind'] == 'line_angle')
+        a, b = [solved.points[name] for name in angle['entities'][0]]
+        np.testing.assert_allclose(b - a, [5 * math.cos(math.pi / 6), -2.5])
+        self.assertEqual(dimension_annotation({**angle, 'value': -30}, solved, {})[-1], '-30°')
+
+    def test_viewport_creates_edits_and_cancels_dimension_on_extruded_profile(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        center = (0, 5)
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'c': list(center)}, 'entities': [{'type': 'circle', 'center': 'c', 'radius': 2}],
         }, plane.id)
         initial = FeatureGraph([plane, sketch], {'width': 3})
         key, = initial.results[sketch.id].profile_keys
@@ -54,20 +108,24 @@ class SketchDimensionsTest(unittest.TestCase):
             calls.append(dimension['value'])
             text, radius = [('2 * width', 3), ('8', 4), ('10', 5)][len(calls) - 1]
             candidate = preview(text)
-            self.assertAlmostEqual(candidate.results[sketch.id].constraint_status.radii['@circle:0'], radius)
+            state = candidate.results[sketch.id].constraint_status
+            self.assertEqual(tuple(state.points['c']), center)
+            self.assertAlmostEqual(state.radii['@circle:0'], radius)
             self.assertAlmostEqual(candidate.results[extrude.id].volume, 2 * math.pi * radius**2)
+            self.assertAlmostEqual(candidate.results[extrude.id].center().Y, center[1])
             self.assertAlmostEqual(candidate.results[scale.id].volume, 16 * math.pi * radius**2)
             self.assertEqual(candidate.results[sketch.id].profile_keys, (key,))
             self.assertAlmostEqual(initial.results[extrude.id].volume, 8 * math.pi)
             return candidate if len(calls) < 3 else None
 
-        manager.start_sketch_dimension('auto', edit)
-        point((0, 2, 0))
-        self.assertTrue(manager.sketch_modifier.preview)
+        point((0, center[1] + 2, 0))
         manager._on_click()
+        manager.start_sketch_dimension('auto', edit)
         self.assertEqual(manager.sketch_modifier.pending['kind'], 'diameter')
-        point((4, 3, 0))
+        first_preview = manager.sketch_modifier.preview[0]
+        point((4, center[1] + 3, 0))
         self.assertEqual(len(manager.sketch_modifier.preview), 2)
+        self.assertIsNot(manager.sketch_modifier.preview[0], first_preview)
         self.assertEqual(calls, [])
         manager._on_click()
         self.assertAlmostEqual(manager.history_edit_graph.results[extrude.id].volume, 18 * math.pi)
@@ -83,7 +141,43 @@ class SketchDimensionsTest(unittest.TestCase):
         self.assertAlmostEqual(manager.parametric_graph.results[scale.id].volume, 256 * math.pi)
         restored = FeatureGraph.from_data(manager.parametric_graph.to_data())
         self.assertAlmostEqual(restored.results[extrude.id].volume, 32 * math.pi)
+        self.assertEqual(tuple(restored.results[sketch.id].constraint_status.points['c']), center)
         self.assertIn('placement', restored.features[1].parameters['constraints'][0])
+
+    def test_preselected_point_pair_and_segments_enter_placement_directly(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [0, 0], 'b': [4, 0], 'c': [4, 3]},
+            'entities': [{'type': 'line', 'points': ['a', 'b', 'c']}],
+        }, plane.id)
+        plotter = pv.Plotter(off_screen=True, window_size=(500, 400))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        manager.history_edit_graph = FeatureGraph([plane, sketch])
+        manager.history_edit_id = sketch.id
+        manager.sketch_editing = True
+        manager.activated_sketch_id = 1
+        manager.sketchs_data[1] = {'sketch_func': []}
+        manager.render_history_sketch()
+
+        cases = [('distance', [('point', 'a'), ('point', 'c')], [], ['a', 'c'], 5),
+                 ('angle', [('entity', 0)], [(0, 0), (0, 1)], [['a', 'b'], ['b', 'c']], 90)]
+        for mode, selection, segments, entities, value in cases:
+            with self.subTest(mode=mode):
+                manager.set_history_selection(selection, segments=segments)
+                manager.start_sketch_dimension(mode, lambda *_: self.fail('Unexpected value dialog'))
+                session = manager.sketch_modifier
+                self.assertEqual(session.pending['entities'], entities)
+                self.assertAlmostEqual(session.pending['value'], value)
+                self.assertEqual(len(session.preview), 2)
+                manager.stop_sketch_modifier()
+
+        manager.set_history_selection([('point', 'b')])
+        manager.start_sketch_dimension('distance', lambda *_: self.fail('Unexpected value dialog'))
+        session = manager.sketch_modifier
+        self.assertIsNone(session.pending)
+        self.assertEqual(session.first, ('point', ('b',)))
+        self.assertEqual(len(session.preview), 1)
 
     def test_line_point_and_arc_dimension_types(self):
         plane = Feature.create('Plane', 'datum_plane', {})
@@ -115,6 +209,139 @@ class SketchDimensionsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'positive'):
             update_sketch_dimension(graph, sketch.id, dimension_from_selection('auto', lines[:1], state), '0')
         self.assertNotIn('constraints', graph.features[1].parameters)
+
+    def test_length_angle_and_arc_radius_preserve_the_geometry_pose(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        arc_center = np.array([41., 25.])
+        arc_dirs = np.array([[1., 0.], [0., 1.], [math.sqrt(.5), math.sqrt(.5)]])
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [12, 24], 'b': [16, 27], 'p': [22, 21], 'q': [27, 21], 'r': [27, 25],
+                       **dict(zip(('s', 'e', 'm'), (arc_center + 4 * arc_dirs).tolist()))},
+            'entities': [{'type': 'line', 'points': ['a', 'b']},
+                         {'type': 'line', 'points': ['p', 'q', 'r']},
+                         {'type': 'arc', 'points': ['s', 'e', 'm']}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch], {'arc_size': 8})
+        state = graph.results[sketch.id].constraint_status
+
+        def check_pose(candidate, length, angle, radius):
+            points = candidate.results[sketch.id].constraint_status.points
+            np.testing.assert_allclose((points['a'] + points['b']) / 2, [14, 25.5], atol=1e-8)
+            np.testing.assert_allclose(points['b'] - points['a'], length * np.array([.8, .6]), atol=1e-8)
+            np.testing.assert_allclose(points['p'], [22, 21], atol=1e-8)
+            np.testing.assert_allclose(points['q'], [27, 21], atol=1e-8)
+            np.testing.assert_allclose(points['r'] - points['q'],
+                                       4 * np.array([math.cos(math.radians(angle)), math.sin(math.radians(angle))]),
+                                       atol=1e-8)
+            arc_points = np.asarray([points[name] for name in ('s', 'e', 'm')])
+            center, measured_radius = arc_center_radius(*arc_points)
+            np.testing.assert_allclose(center, arc_center, atol=1e-8)
+            self.assertAlmostEqual(measured_radius, radius)
+            np.testing.assert_allclose((arc_points - center) / radius, arc_dirs, atol=1e-8)
+
+        selections = [('distance', [('line', ('a', 'b'))]),
+                      ('angle', [('line', ('p', 'q')), ('line', ('q', 'r'))]),
+                      ('radius', [('arc', ('s', 'e', 'm'))])]
+        dimensions = [dimension_from_selection(mode, selection, state) for mode, selection in selections]
+        current = graph
+        for dimension, value in zip(dimensions, ('10', '35', '7')):
+            current = update_sketch_dimension(current, sketch.id, dimension, value)
+        check_pose(current, 10, 35, 7)
+
+        for index, (dimension, value) in enumerate(zip(dimensions, ('8', '120', 'arc_size'))):
+            current = update_sketch_dimension(current, sketch.id, dimension, value, index=index)
+        check_pose(current, 8, 120, 8)
+        restored = FeatureGraph.from_data(current.to_data())
+        restored.set_parameters({'arc_size': 6})
+        check_pose(restored, 8, 120, 6)
+
+    def test_arc_radius_preserves_fixed_endpoints_when_the_center_must_move(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Arc', 'planar_sketch', {
+            'points': {'a': [14, 20], 'b': [10, 24], 'm': [12.828427, 22.828427]},
+            'entities': [{'type': 'arc', 'points': ['a', 'b', 'm']}],
+            'constraints': [{'kind': 'fixed', 'entities': ['a'], 'value': [14, 20]},
+                            {'kind': 'fixed', 'entities': ['b'], 'value': [10, 24]}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        dimension = {'kind': 'arc_radius', 'entities': [['a', 'b', 'm']]}
+        resized = update_sketch_dimension(graph, sketch.id, dimension, '7')
+        points = resized.results[sketch.id].constraint_status.points
+        np.testing.assert_allclose(points['a'], [14, 20], atol=1e-8)
+        np.testing.assert_allclose(points['b'], [10, 24], atol=1e-8)
+        _, radius = arc_center_radius(*(points[name] for name in ('a', 'b', 'm')))
+        self.assertAlmostEqual(radius, 7)
+
+    def test_axis_dimensions_keep_perpendicular_coordinates_with_curve_constraints(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        original = np.array([[13., 24.], [19., 28.]])
+        for mode, axis in (('horizontal_distance', 0), ('vertical_distance', 1)):
+            with self.subTest(mode=mode):
+                sketch = Feature.create('Sketch', 'planar_sketch', {
+                    'points': {'a': original[0].tolist(), 'b': original[1].tolist(),
+                               'c': [10, 20], 'd': [16, 24]},
+                    'entities': [{'type': 'line', 'points': ['a', 'b']},
+                                 {'type': 'circle', 'center': 'c', 'radius': 5},
+                                 {'type': 'circle', 'center': 'd', 'radius': 5}],
+                    'constraints': [
+                        {'kind': 'point_on_circle', 'entities': ['a', ['c', '@circle:1']]},
+                        {'kind': 'point_on_circle', 'entities': ['b', ['d', '@circle:2']]},
+                    ],
+                }, plane.id)
+                graph = FeatureGraph([plane, sketch], {'span': 10})
+                state = graph.results[sketch.id].constraint_status
+                dimension = dimension_from_selection(mode, [('point', ('a',)), ('point', ('b',))], state)
+                created = update_sketch_dimension(graph, sketch.id, dimension, 'span')
+                updated = update_sketch_dimension(created, sketch.id, dimension, '-2', index=2)
+                for candidate, value in ((created, 10), (FeatureGraph.from_data(updated.to_data()), -2)):
+                    solved = candidate.results[sketch.id].constraint_status
+                    coords = np.asarray([solved.points['a'], solved.points['b']])
+                    np.testing.assert_array_equal(coords[:, 1 - axis], original[:, 1 - axis])
+                    self.assertAlmostEqual(coords[1, axis] - coords[0, axis], value)
+                    self.assertEqual(solved.degrees_of_freedom, 7)
+                    self.assertEqual(solved.status, 'underconstrained')
+                    for point, center, index in (('a', 'c', 1), ('b', 'd', 2)):
+                        self.assertAlmostEqual(np.linalg.norm(solved.points[point] - solved.points[center]),
+                                               solved.radii[f'@circle:{index}'])
+                other_mode = 'vertical_distance' if axis == 0 else 'horizontal_distance'
+                both = update_sketch_dimension(created, sketch.id, {**dimension, 'kind': other_mode}, '12')
+                edited = update_sketch_dimension(both, sketch.id, dimension, '-2', index=2)
+                for name in ('a', 'b'):
+                    self.assertEqual(edited.results[sketch.id].constraint_status.points[name][1 - axis],
+                                     both.results[sketch.id].constraint_status.points[name][1 - axis])
+
+    def test_axis_dimension_can_move_perpendicular_when_a_fixed_length_requires_it(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [10, 20], 'b': [13, 24]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']}],
+            'constraints': [{'kind': 'fixed', 'entities': ['a'], 'value': [10, 20]},
+                            {'kind': 'distance', 'entities': ['a', 'b'], 'value': 5}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        dimension = {'kind': 'horizontal_distance', 'entities': ['a', 'b']}
+        resized = update_sketch_dimension(graph, sketch.id, dimension, '4')
+        points = resized.results[sketch.id].constraint_status.points
+        np.testing.assert_allclose(points['a'], [10, 20], atol=1e-8)
+        np.testing.assert_allclose(points['b'], [14, 23], atol=1e-8)
+
+    def test_length_edit_preserves_a_coincident_joint_and_neighboring_segment(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [10, 20], 'b': [15, 20], 'c': [10, 20], 'd': [10, 27]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']},
+                         {'type': 'line', 'points': ['c', 'd']}],
+            'constraints': [{'kind': 'coincident', 'entities': ['a', 'c']},
+                            {'kind': 'distance', 'entities': ['a', 'b'], 'value': 5}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        dimension = sketch.parameters['constraints'][1]
+        resized = update_sketch_dimension(graph, sketch.id, dimension, '8', index=1)
+        self.assertEqual(resized.features[1].parameters['constraints'][0], sketch.parameters['constraints'][0])
+        points = resized.results[sketch.id].constraint_status.points
+        expected = {'a': [10, 20], 'b': [18, 20], 'c': [10, 20], 'd': [10, 27]}
+        for name, coordinate in expected.items():
+            np.testing.assert_array_equal(points[name], coordinate)
 
     def test_dialog_shows_validation_and_commits_latest_preview(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

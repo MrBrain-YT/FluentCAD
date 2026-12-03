@@ -98,6 +98,7 @@ def transform_sketch_selection(graph, feature_id, selection, translation, angle,
         except KeyError:
             continue  # External references remain attached to the original geometry.
         cloned = {**deepcopy(entry), 'entities': refs}
+        cloned.pop('parameter_name', None)
         if entry['kind'] == 'fixed':
             cloned['value'] = targets[refs[0]]
         if 'placement' in cloned:

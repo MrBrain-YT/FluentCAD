@@ -1,0 +1,161 @@
+"""Rebuild construction geometry from scene selections."""
+import build123d as cad
+
+from UI.model.geometry_references import make_reference, resolve_reference
+from UI.model.operation_geometry import extrusion_target, revolution_axis
+from UI.model.sketch_projection_curves import projectable_sketch_curves
+
+
+def _spatial_points(sketch):
+    return {name: position for entity, tool in zip(sketch.entities, sketch.tools)
+            for name, position in zip(entity['points'], tool.points)}
+
+
+def point_from_selection(ref, results, names):
+    source_id = ref.get('feature_id')
+    source = results.get(source_id)
+    if ref['kind'] == 'coordinates':
+        return cad.Vector(ref['point'])
+    if ref['kind'] == 'datum_point' and isinstance(source, cad.Vector):
+        return source
+    if ref['kind'] == 'sketch_point':
+        state = getattr(source, 'constraint_status', None)
+        if state is not None and ref['name'] in state.points:
+            return source.plane.from_local_coords((*state.points[ref['name']], 0))
+        raise ValueError('A construction point no longer exists in its sketch.')
+    if ref['kind'] == 'spatial_point' and hasattr(source, 'spatial_points'):
+        position = _spatial_points(source).get(ref['name'])
+        if position is not None:
+            return cad.Vector(tuple(position))
+        raise ValueError('A referenced 3D sketch point is missing.')
+    if ref['kind'] == 'vertex' and source is not None:
+        index = resolve_reference(ref, source, source_id, body_names=names.get(source_id))
+        return list(source.vertices())[index].center()
+    raise ValueError('Select a sketch point or a solid vertex.')
+
+
+def plane_from_selection(ref, results, names):
+    source_id = ref.get('reference', {}).get('feature_id')
+    source = results.get(source_id)
+    geom = extrusion_target(ref, source, source_id, names.get(source_id), results)
+    if isinstance(geom, cad.Face):
+        return cad.Plane(origin=geom.center(), z_dir=geom.normal_at())
+    if isinstance(geom, cad.Plane):
+        return geom
+    raise ValueError('Select a planar face or construction plane.')
+
+
+def axis_from_selection(ref, results, names):
+    source_id = ref.get('reference', {}).get('feature_id')
+    if ref['kind'] == 'datum_axis' and isinstance(results.get(ref.get('feature_id')), cad.Axis):
+        return results[ref['feature_id']]
+    origin, direction = revolution_axis(ref, None, results.get(source_id), source_id, names.get(source_id), results)
+    return cad.Axis(origin, direction)
+
+
+def build_construction(kind, args, results, names, number):
+    refs = args.get('references', ())
+    method = args.get('method')
+    if kind == 'datum_point':
+        return point_from_selection(refs[0], results, names)
+    if method == 'axis_from_geometry':
+        return axis_from_selection(refs[0], results, names)
+    if method in ('two_points', 'three_points'):
+        start, second, *others = (point_from_selection(ref, results, names) for ref in refs)
+        line = second - start
+        if line.length <= 1e-8:
+            raise ValueError('Select distinct construction points.')
+        if method == 'two_points':
+            return cad.Axis(start, line)
+        normal = line.cross(others[0] - start)
+        if normal.length <= 1e-8:
+            raise ValueError('Choose three points that are not on the same line.')
+        return cad.Plane(start + normal.normalized() * number(args.get('offset', 0)), x_dir=line, z_dir=normal)
+    if method == 'midplane':
+        first, second = (plane_from_selection(ref, results, names) for ref in refs)
+        if abs(first.z_dir.dot(second.z_dir)) < 1 - 1e-8:
+            raise ValueError('Select two parallel faces or planes.')
+        distance = (second.origin - first.origin).dot(first.z_dir)
+        if abs(distance) <= 1e-8:
+            raise ValueError('The selected planes already coincide.')
+        return cad.Plane(first.origin + first.z_dir * (distance / 2), x_dir=first.x_dir, z_dir=first.z_dir)
+    if method == 'offset':
+        plane = plane_from_selection(refs[0], results, names)
+        return cad.Plane(plane.origin + plane.z_dir * number(args.get('offset', 0)),
+                         x_dir=plane.x_dir, z_dir=plane.z_dir)
+    if method == 'angle':
+        axis = axis_from_selection(refs[0], results, names)
+        if len(refs) == 2:
+            reference = plane_from_selection(refs[1], results, names)
+            if (abs(reference.z_dir.dot(axis.direction)) > 1e-8 or
+                    abs((axis.position - reference.origin).dot(reference.z_dir)) > 1e-6):
+                raise ValueError('The reference plane must contain the selected axis.')
+            normal = reference.z_dir
+        else:
+            world = cad.Vector(0, 0, 1) if abs(axis.direction.Z) < .99 else cad.Vector(1, 0, 0)
+            normal = world - axis.direction * axis.direction.dot(world)
+        angle = number(args.get('angle', 0))
+        end = cad.Vertex(axis.position + normal.normalized()).rotate(axis, angle).center()
+        return cad.Plane(axis.position, x_dir=axis.direction, z_dir=end - axis.position)
+    raise ValueError('Unsupported construction method.')
+
+
+def selected_construction_references(manager):
+    graph = manager.parametric_graph
+    source_id = graph.latest_solid_id
+    vertices = list(manager.current_part.vertices()) if manager.current_part is not None else []
+    points = []
+    for coordinates in manager.selected_vertices:
+        position = cad.Vector(coordinates)
+        matches = [index for index, vertex in enumerate(vertices) if (position - vertex.center()).length <= 1e-7]
+        if len(matches) == 1:
+            points.append(make_reference(source_id, manager.current_part, 'vertex', matches[0], graph.body_names.get(source_id)))
+    planes, axes = [], []
+    for i in sorted(manager.selected_edge_indices):
+        axes.append(manager.operation_geometry_selection('edge', i))
+    _, sketch_curves = manager.selected_sketch_operation_inputs()
+    for sketch_id, name in sketch_curves:
+        edges = [edge for key, edge in projectable_sketch_curves(graph.results.get(sketch_id)) if key == name]
+        if len(edges) == 1 and edges[0].geom_type == cad.GeomType.LINE:
+            axes.append({'kind': 'sketch_curve', 'feature_id': sketch_id, 'curve': name})
+    for i in sorted(manager.selected_face_ids):
+        face = list(manager.current_part.faces())[i]
+        if face.geom_type == cad.GeomType.PLANE:
+            planes.append(manager.operation_geometry_selection('face', i))
+        elif face.geom_type == cad.GeomType.CYLINDER:
+            axes.append(manager.operation_geometry_selection('face', i))
+    for (kind, identity), name in manager.project_plane_names().items():
+        if manager.plotter.actors.get(name) not in manager.selected_scene_actors:
+            continue
+        if kind == 'datum':
+            geometry = graph.results.get(identity)
+            if isinstance(geometry, cad.Axis):
+                axes.append({'kind': 'datum_axis', 'feature_id': identity})
+            elif isinstance(geometry, cad.Vector):
+                points.append({'kind': 'datum_point', 'feature_id': identity})
+            elif isinstance(geometry, cad.Plane):
+                planes.append({'kind': 'plane', 'feature_id': identity})
+        elif kind == 'origin':
+            normal = {'XY': [0, 0, 1], 'XZ': [0, 1, 0], 'YZ': [1, 0, 0]}[identity]
+            planes.append({'kind': 'plane', 'origin': [0, 0, 0], 'normal': normal})
+    for feature_id, actors in manager.sketch_spatial_by_feature.items():
+        sketch = graph.results.get(feature_id)
+        state = getattr(sketch, 'constraint_status', None)
+        selected = [actor.mapper.dataset.points[0] for actor in actors
+                    if actor in manager.selected_scene_actors and actor in manager.sketch_point_actors]
+        if state is None:
+            if selected and hasattr(sketch, 'spatial_points'):
+                positions = _spatial_points(sketch)
+                for coordinate in selected:
+                    names = [name for name, position in positions.items()
+                             if (cad.Vector(tuple(position)) - cad.Vector(tuple(coordinate))).length <= 1e-7]
+                    if names:
+                        points.append({'kind': 'spatial_point', 'feature_id': feature_id, 'name': names[0]})
+            continue
+        for coordinate in selected:
+            local = sketch.plane.to_local_coords(tuple(coordinate))
+            names = [name for name, point in state.points.items()
+                     if (local - cad.Vector(*point)).length <= 1e-7]
+            if names:
+                points.append({'kind': 'sketch_point', 'feature_id': feature_id, 'name': names[0]})
+    return points, planes, axes

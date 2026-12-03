@@ -1,0 +1,195 @@
+"""Use the normal profile operation panel against an earlier timeline state."""
+from dataclasses import replace
+
+import build123d as cad
+
+from UI.main.extrude_dialog import ExtrudeDialog, RevolveDialog
+from UI.main.timeline_preview import TimelinePreview
+from UI.model.ActionManager import ActionManager
+from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.feature_graph import sketch_profile_index
+from UI.model.expressions import evaluate_expression
+from UI.model.operation_geometry import affected_bodies, resolve_operation_geometry
+from UI.model.sketch_projection_curves import projectable_sketch_curves
+from UI.model.transforms import body_index_for_face
+
+
+def _choose(combo, value):
+    index = combo.findData(value)
+    if index < 0 and isinstance(value, dict) and value.get('kind') == 'plane':
+        combo.addItem('Saved plane', value)
+        index = combo.count() - 1
+    if index < 0:
+        raise ValueError(f'The saved option {value} is unavailable.')
+    combo.setCurrentIndex(index)
+
+
+class ProfileOperationHistory(ActionManager):
+    def __init__(self, manager, feature):
+        super().__init__(manager.plotter)
+        self.feature = feature
+        self.original_graph = manager.parametric_graph
+        self.parametric_graph = self.original_graph.before(feature.id)
+        self.base_id = feature.parameters.get('base_id')
+        self.current_part = self.parametric_graph.results.get(self.base_id)
+        self.document_units = manager.document_units
+        self.construction_planes = manager.construction_planes
+        self.status_callback = manager.status_callback
+        self.operation_history_preview = TimelinePreview(manager)
+        self.actors = []
+        try:
+            self.operation_history_preview.show_solid(self.base_id, pickable=True)
+            self.indices = self._load_profiles()
+            self._refresh_profile_selection()
+        except Exception:
+            self.close()
+            raise
+
+    def profile_operation_base(self):
+        return self.base_id
+
+    def _get_face_under_mouse(self, actor=None):
+        if (actor := actor or self.operation_history_preview.actor) is None:
+            return -1, None
+        return super()._get_face_under_mouse(actor)
+
+    def _add_profile(self, **profile):
+        name = f'history_operation_profile_{len(self.profiles)}'
+        actor = self.plotter.add_mesh(b123d_to_pro_mesh(profile['face']), name=name,
+                                     color='#3498db', opacity=.45, reset_camera=False, render=False)
+        self.actors.append(actor)
+        self.profiles.append({'name': name, **profile})
+
+    def _load_profiles(self):
+        args = self.feature.parameters
+        source_id = self.feature.input_id
+        sketch = self.parametric_graph.results.get(source_id)
+        if refs := args.get('profile_faces'):
+            names = self.parametric_graph.body_names.get(self.base_id)
+            chosen = [resolve_operation_geometry({'kind': 'face', 'reference': ref},
+                                                  self.current_part, self.base_id, names)[0] for ref in refs]
+            for index, face in enumerate(self.current_part.faces()):
+                if face.geom_type.name == 'PLANE':
+                    self._add_profile(face=face, face_index=index, temporary=True)
+            self.selected_profile_indices = [i for i, profile in enumerate(self.profiles) if profile['face_index'] in chosen]
+        else:
+            for feature_id, result in self.parametric_graph.results.items():
+                if isinstance(result, cad.Face):
+                    self._add_profile(face=result, sketch_id=feature_id, profile_index=0, direct_face=True)
+                for index, face in enumerate(getattr(result, 'profiles', ())):
+                    self._add_profile(face=face, sketch_id=feature_id, profile_index=index)
+                for index, (_, edge) in enumerate(projectable_sketch_curves(result)):
+                    actor = self.draw_sketch_edge(edge, '#258399', 2)
+                    self.actors.append(actor)
+                    self.sketch_curve_sources[actor] = feature_id, index
+            if not args.get('curves'):
+                records = args.get('profiles', [args])
+                if isinstance(sketch, cad.Face):
+                    chosen = [0]
+                elif not hasattr(sketch, 'profiles'):
+                    raise ValueError('The operation no longer has a sketch profile. Reselect the profile first.')
+                else:
+                    chosen = [sketch_profile_index(sketch, record) for record in records]
+                self.selected_profile_indices = [i for index in chosen for i, profile in enumerate(self.profiles)
+                                                 if profile.get('sketch_id') == source_id and profile['profile_index'] == index]
+        return tuple(self.selected_profile_indices)
+
+    def _set_scope(self, dialog, refs):
+        if dialog.affected is None or not refs:
+            return
+        body_ids = affected_bodies(refs, self.current_part, self.base_id,
+                                  self.parametric_graph.body_names.get(self.base_id))
+        for action in dialog.affected.menu().actions():
+            action.setChecked(body_index_for_face(self.current_part, action.data()) in body_ids)
+
+    def dialog(self, parent):
+        args = self.feature.parameters
+        variables = self.parametric_graph.values_for()
+        if self.feature.kind == 'revolve':
+            axis = args.get('axis_selection')
+            self.coordinate_axis = None
+            if axis is None and 'sketch_axis' not in args:
+                self.coordinate_axis = {
+                    'kind': 'coordinates',
+                    'origin': [evaluate_expression(str(x), variables) for x in args.get('axis_origin', (0, 0, 0))],
+                    'direction': [evaluate_expression(str(x), variables) for x in args.get('axis_direction', (0, 1, 0))],
+                }
+                axis = self.coordinate_axis
+            dialog = RevolveDialog(self, self.indices, parent, axis=(axis, 'Saved axis') if axis else None)
+            if not axis:
+                _choose(dialog.axis, args.get('sketch_axis', 'horizontal'))
+            dialog.project_axis.setChecked(args.get('project_axis', False))
+            dialog.angle.load_parameter(args.get('angle', 360.), variables)
+            if target := args.get('target'):
+                _choose(dialog.direction, 'to_' + target['kind'])
+                if target['kind'] == 'plane':
+                    _choose(dialog.limit_plane, target)
+                else:
+                    dialog.limit_selection = target
+                    dialog.pick_limit.setText('Saved limit · Change')
+                dialog.flip_limit.setChecked(args.get('reverse', False))
+            elif args.get('second_angle') is not None:
+                _choose(dialog.direction, 'two')
+                dialog.second_angle.load_parameter(args['second_angle'], variables)
+        else:
+            dialog = ExtrudeDialog(self, self.indices, parent, curves=args.get('curves', ()))
+            for name in dialog.parameter_fields:
+                if args.get(name) is not None:
+                    getattr(dialog, name).load_parameter(args[name], variables)
+            _choose(dialog.extent, args.get('extent', 'distance'))
+            if args.get('second_extent') or args.get('second_distance') is not None:
+                _choose(dialog.direction, 'two')
+                _choose(dialog.second_extent, args.get('second_extent', 'distance'))
+            elif args.get('symmetric'):
+                _choose(dialog.direction, 'symmetric')
+            if target := args.get('target'):
+                _choose(dialog.target, target['kind'])
+                if target['kind'] == 'plane':
+                    _choose(dialog.target_plane, target)
+                else:
+                    dialog.target_selection, dialog.target_label = target, 'Saved target'
+                    dialog._update_target_button()
+            if start := args.get('start'):
+                _choose(dialog.start, start['kind'])
+                if start['kind'] == 'plane':
+                    _choose(dialog.start_plane, start)
+                else:
+                    dialog.start_selection = start
+                    dialog.pick_start.setText('Saved face · Change')
+            if target := args.get('second_target'):
+                _choose(dialog.second_target, target['kind'])
+                if target['kind'] == 'plane':
+                    _choose(dialog.second_plane, target)
+                else:
+                    dialog.second_selection = target
+                    dialog.pick_second.setText('Saved target · Change')
+            dialog.reverse.setChecked(args.get('reverse', False))
+            dialog.thin.setChecked(bool(args.get('thickness')))
+            _choose(dialog.wall, args.get('wall', 'symmetric'))
+        _choose(dialog.operation, args.get('operation', 'new_body'))
+        self._set_scope(dialog, args.get('affected'))
+        dialog.setWindowTitle(f'Edit {dialog.windowTitle()}')
+        dialog.history_operation = self
+        dialog.finished.connect(self.close)
+        if not dialog.flush_preview():
+            dialog.update_preview()
+        return dialog
+
+    def rebuild_with(self, dialog):
+        if self.feature.kind == 'extrude':
+            edited = self.extrusion_feature(*dialog.extrusion_arguments(), **dialog.feature_options())
+        else:
+            edited = self.revolution_feature(dialog.profile_selection(), dialog.current_axis(), dialog.angle.value(),
+                                             dialog.operation.currentData(), **dialog.feature_options())
+            if self.coordinate_axis is not None and dialog.current_axis() == self.coordinate_axis:
+                edited.parameters.pop('axis_selection')
+                for field in ('axis_origin', 'axis_direction'):
+                    if field in self.feature.parameters:
+                        edited.parameters[field] = self.feature.parameters[field]
+        return self.original_graph.replacing(replace(self.feature, parameters=edited.parameters, input_id=edited.input_id))
+
+    def close(self, *_):
+        for actor in self.actors:
+            self.plotter.remove_actor(actor, render=False)
+        self.actors.clear()
+        self.operation_history_preview.close()

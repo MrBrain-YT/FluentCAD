@@ -64,6 +64,37 @@ class HomeButton(QtWidgets.QToolButton):
         painter.drawRect(11, 15, 4, 8)
 
 
+class RollButton(QtWidgets.QToolButton):
+    def __init__(self, parent, direction):
+        super().__init__(parent)
+        self.setFixedSize(24, 22)
+        title = 'Rotate view counterclockwise 90°' if direction > 0 else 'Rotate view clockwise 90°'
+        self.setAccessibleName(title)
+        self.setToolTip(title)
+        path = QtGui.QPainterPath(QtCore.QPointF(2, 10))
+        path.lineTo(9, 3)
+        path.lineTo(9, 7)
+        path.lineTo(13, 7)
+        path.cubicTo(18, 7, 21, 10, 21, 15)
+        path.lineTo(21, 18)
+        path.lineTo(17, 18)
+        path.lineTo(17, 15)
+        path.cubicTo(17, 13, 16, 12, 13, 12)
+        path.lineTo(9, 12)
+        path.lineTo(9, 16)
+        path.closeSubpath()
+        self.arrow = path if direction > 0 else QtGui.QTransform(-1, 0, 0, 1, 23, 0).map(path)
+        self.outline = self.arrow.toFillPolygon().toPolygon()
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        active = self.underMouse() or self.hasFocus() or self.isDown()
+        painter.setBrush(self.palette().color(QtGui.QPalette.Link if active else QtGui.QPalette.WindowText))
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.drawPath(self.arrow)
+
+
 class CubeScene:
     """A separate VTK scene with a bevelled solid and cell-based picking."""
     def __init__(self):
@@ -222,6 +253,7 @@ class NavigationCube(QtWidgets.QFrame):
     viewRequested = QtCore.Signal(tuple)
     dragRequested = QtCore.Signal(tuple, tuple)
     gestureStarted = QtCore.Signal()
+    rollRequested = QtCore.Signal(int)
 
     def __init__(self, parent, camera, go_home):
         super().__init__(parent)
@@ -233,6 +265,9 @@ class NavigationCube(QtWidgets.QFrame):
         self.setFixedSize(142, 148)
         self.setMouseTracking(True)
         self.home = HomeButton(self, go_home)
+        self.roll_buttons = [RollButton(self, direction) for direction in (1, -1)]
+        for button, direction in zip(self.roll_buttons, (1, -1)):
+            button.clicked.connect(lambda _checked=False, direction=direction: self.rollRequested.emit(direction))
         self.hovered = self.pressed = None
         self.press_point = self.previous_point = None
         self.dragging = False
@@ -243,6 +278,12 @@ class NavigationCube(QtWidgets.QFrame):
         self.destroyed.connect(self.scene.window.Finalize)
         self._watch_camera()
         parent.installEventFilter(self)
+        self.reposition()
+
+    def set_cube_size(self, size):
+        self.setFixedSize(size, size + 6)
+        self.canvas = QtCore.QRect(6, 24, size - 12, size - 20)
+        self.mask_state = None
         self.reposition()
 
     def _watch_camera(self):
@@ -265,6 +306,8 @@ class NavigationCube(QtWidgets.QFrame):
     def reposition(self):
         self.home.adjustSize()
         self.home.move(self.width() - self.home.width() - 5, 5)
+        for i, button in enumerate(self.roll_buttons):
+            button.move(9 + i * 28, 7)
         self.move(max(0, self.parentWidget().width() - self.width() - 12), 12)
         self.raise_()
         self.update()
@@ -295,6 +338,8 @@ class NavigationCube(QtWidgets.QFrame):
             silhouette = QtGui.QRegion(QtGui.QBitmap.fromImage(alpha)).translated(self.canvas.topLeft())
             home = QtGui.QRegion(self.home.outline).translated(state[1].topLeft())
             mask = silhouette.united(home)
+            for button in self.roll_buttons:
+                mask = mask.united(QtGui.QRegion(button.outline).translated(button.pos()))
             if self.mask() != mask:
                 self.setMask(mask)
             self.mask_state = state

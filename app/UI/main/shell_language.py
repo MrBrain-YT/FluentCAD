@@ -1,0 +1,99 @@
+"""Translate shared controls, menus and toolbar captions."""
+from PySide6 import QtCore, QtGui, QtWidgets
+from shiboken6 import isValid
+
+
+_RU = {
+    'File': 'Файл', 'Design': 'Модель', 'Solid': 'Тела', 'Sketch': 'Эскиз', 'Create': 'Создание',
+    'Modify': 'Изменение', 'Construct': 'Построения', 'Inspect': 'Проверка', 'Select': 'Выделение',
+    'View': 'Вид', 'Timeline': 'История', 'More': 'Ещё', 'All commands': 'Все команды',
+    'Project browser': 'Дерево проекта', 'Find in project': 'Поиск в проекте', 'New Project': 'Новый проект',
+    'Open Project…': 'Открыть проект…', 'Save model': 'Сохранить', 'Save model as…': 'Сохранить как…',
+    'Open model': 'Открыть', 'Recover model': 'Восстановить проект', 'Recover…': 'Восстановить…',
+    'Preferences…': 'Настройки…', 'FluentCAD Preferences': 'Настройки FluentCAD',
+    'Find a command': 'Поиск команды', 'Search commands': 'Поиск команд', 'Play': 'Воспроизвести',
+    'Pause': 'Пауза', 'Preview history': 'Просмотр истории', 'Return to model': 'Вернуться к модели',
+    'Sketch Palette': 'Палитра эскиза', 'Look at sketch plane': 'Взгляд на плоскость эскиза',
+    'Finish sketch': 'Завершить эскиз', 'Finish Sketch': 'Завершить эскиз', 'Create Sketch': 'Создать эскиз',
+    'Create sketch': 'Создать эскиз', 'Create Sketch on Face': 'Создать эскиз на грани',
+    'Edit Sketch': 'Редактировать эскиз', 'New curve': 'Новая кривая', 'Line': 'Линия',
+    'Circle': 'Окружность', 'Rectangle': 'Прямоугольник', 'Arc': 'Дуга',
+    'Extrude': 'Выдавливание', 'Revolve': 'Вращение', 'Sweep': 'Вдоль траектории', 'Loft': 'Лофт',
+    'Fillet': 'Скругление', 'Chamfer': 'Фаска', 'Hole': 'Отверстие', 'Thread': 'Резьба', 'Shell': 'Оболочка',
+    'Draft': 'Уклон', 'Combine': 'Объединить', 'Press Pull': 'Смещение грани',
+    'Trim': 'Обрезать', 'Extend': 'Удлинить', 'Offset': 'Смещение', 'Mirror': 'Отразить',
+    'Move / Copy': 'Переместить / копировать', 'Scale': 'Масштаб', 'Dimension': 'Размер',
+    'Sketch Dimension': 'Размер эскиза', 'Split Face': 'Разделить грань', 'Split Body': 'Разделить тело',
+    'Zoom to fit': 'Вписать модель', 'Undo': 'Отменить действие', 'Redo': 'Повторить действие',
+    'Rename body': 'Переименовать тело', 'Delete body…': 'Удалить тело…', 'Select body': 'Выбрать тело',
+    'Select Other': 'Выбрать другой объект', 'Clear selection': 'Снять выделение',
+    'Selection Filters': 'Фильтры выделения', 'Restore visibility': 'Восстановить видимость',
+    'Show all bodies and sketches': 'Показать тела и эскизы', 'Hide selected objects': 'Скрыть выбранное',
+    'Isolate selected bodies': 'Изолировать выбранные тела', 'New body': 'Новое тело',
+    'Select in scene': 'Выбрать в сцене', 'Cancel selection': 'Отменить выбор', 'Confirm operation': 'Применить операцию',
+    'Cancel operation': 'Отменить операцию', 'Edit Feature': 'Редактировать операцию',
+    'Reselect Geometry…': 'Перевыбрать геометрию…', 'Show result in scene': 'Показать результат в сцене',
+    'Profiles': 'Профили', 'Axis': 'Ось', 'Distance': 'Расстояние', 'Operation': 'Операция',
+    'Taper angle': 'Угол уклона', 'Extent': 'Граница', 'Direction': 'Направление',
+    'Sketch grid': 'Сетка эскиза', 'Snap to grid': 'Привязка к сетке', 'Show profiles': 'Показать профили',
+    'Show points': 'Показать точки', 'Show dimensions': 'Показать размеры', 'Show constraints': 'Показать ограничения',
+    'Construction geometry': 'Вспомогательная геометрия', 'Select through the model': 'Выбирать сквозь модель',
+    'Change Parameters': 'Параметры модели', 'Add parameter': 'Добавить параметр', 'Remove selected': 'Удалить выбранное',
+    'OK': 'ОК', 'Cancel': 'Отмена', 'Apply': 'Применить', 'Save': 'Сохранить', 'Discard': 'Отбросить',
+}
+
+
+class ShellLanguage(QtCore.QObject):
+    def __init__(self, owner):
+        super().__init__(owner.window)
+        self.owner = owner
+        self.locale = 'English'
+        self.tooltips = True
+        QtWidgets.QApplication.instance().installEventFilter(self)
+
+    def configure(self, locale, tooltips):
+        self.locale = locale
+        self.tooltips = tooltips
+        self.translate_tree(self.owner.window)
+        tabs = self.owner.tool_tabs
+        for key, title in (('solid', 'Solid'), ('sketch', 'Sketch')):
+            tabs.setTabText(tabs.indexOf(self.owner.tool_tabs_widgets[key]), self.text(title))
+
+    def text(self, original):
+        return _RU.get(original, original) if self.locale == 'Russian' else original
+
+    def translate_tree(self, widget):
+        for control in [widget, *widget.findChildren(QtCore.QObject)]:
+            self.translate(control)
+
+    def translate(self, control):
+        if isinstance(control, (QtWidgets.QAbstractButton, QtWidgets.QLabel, QtGui.QAction)):
+            self.apply_text(control, 'text', 'setText')
+        elif isinstance(control, QtWidgets.QDialog):
+            self.apply_text(control, 'windowTitle', 'setWindowTitle')
+        elif isinstance(control, QtWidgets.QLineEdit):
+            self.apply_text(control, 'placeholderText', 'setPlaceholderText')
+
+    def apply_text(self, control, getter, setter):
+        actual = getattr(control, getter)()
+        saved = control.property('shellOriginal')
+        original = saved if saved is not None and actual == control.property('shellDisplay') else actual
+        translated = self.text(original)
+        if translated != actual:
+            control.setProperty('shellOriginal', original)
+            control.setProperty('shellDisplay', translated)
+            getattr(control, setter)(translated)
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind not in (QtCore.QEvent.ToolTip, QtCore.QEvent.Show) or not isinstance(watched, QtWidgets.QWidget):
+            return False
+        if not isValid(self.owner.window) or not isValid(watched):
+            return False
+        if watched.window() is not self.owner.window and not self.owner.window.isAncestorOf(watched):
+            return False
+        if kind == QtCore.QEvent.ToolTip and not self.tooltips:
+            return True
+        if kind == QtCore.QEvent.Show and isinstance(watched, (QtWidgets.QMenu, QtWidgets.QDialog)):
+            self.translate_tree(watched)
+        return False

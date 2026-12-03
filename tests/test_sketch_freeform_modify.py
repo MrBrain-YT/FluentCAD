@@ -53,9 +53,19 @@ class FreeformSketchModifyTest(unittest.TestCase):
                 }, plane.id)
                 original = FeatureGraph([plane, sketch], {'major': 8, 'minor': 4})
                 manager, hover = self.scene(original, sketch)
-                manager.start_sketch_modifier(command, lambda: 1)
                 _, edge = indexed_sketch_edges(original.results[sketch.id].tools[0], (0, 0, 1))[0]
-                hover(tuple(edge.position_at(pick)))
+                hover(tuple(edge.position_at(.45)))
+                manager._on_click()
+                self.assertEqual(manager.history_selected_segments, [(0, 0)])
+                manager.start_sketch_modifier(command, lambda: 1)
+                modifier = manager.sketch_modifier
+                self.assertEqual(len(modifier.targets), 1)
+                hover(tuple(edge.position_at(pick) * 1.18))
+                first_preview = modifier.actor
+                self.assertIsNotNone(first_preview)
+                hover(tuple(edge.position_at(1. - pick) * 1.18))
+                self.assertIsNot(modifier.actor, first_preview)
+                hover(tuple(edge.position_at(pick) * 1.18))
                 self.assertIsNotNone(manager.sketch_modifier.actor)
                 self.assertIs(manager.parametric_graph, original)
                 manager._on_click()
@@ -75,6 +85,35 @@ class FreeformSketchModifyTest(unittest.TestCase):
                 reopened.set_parameters({'major': 10, 'minor': 5})
                 self.assertEqual(reopened.results[sketch.id].profile_keys, (key,))
                 self.assertAlmostEqual(reopened.results[extrusion.id].volume, 25 * math.pi, places=4)
+
+    def test_trim_keeps_untouched_preselected_segments_when_a_polyline_splits(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Polyline', 'planar_sketch', {
+            'points': {'a': [0, 0], 'b': [4, 0], 'c': [4, 4], 'd': [0, 4]},
+            'entities': [{'type': 'line', 'points': list('abcd')}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        manager, hover = self.scene(graph, sketch)
+        hover((2, 0, 0))
+        manager._on_click()
+        interactor = manager.plotter.iren.interactor
+        interactor.SetControlKey(1)
+        hover((2, 4, 0))
+        manager._on_click()
+        interactor.SetControlKey(0)
+        self.assertEqual(manager.history_selected_segments, [(0, 0), (0, 2)])
+
+        manager.start_sketch_modifier('trim', lambda: 1)
+        modifier = manager.sketch_modifier
+        hover((2, .8, 0))
+        self.assertEqual(manager.history_segment_actors[modifier.source][:2], (0, 0))
+        self.assertTrue(modifier.apply())
+        self.assertEqual(manager.history_selected_segments, [(0, 1)])
+        hover((4, 1, 0))  # The unselected vertical segment lies directly under the cursor.
+        self.assertEqual(manager.history_segment_actors[modifier.source][:2], (0, 1))
+        self.assertTrue(modifier.apply())
+        self.assertFalse(manager.history_selected_segments)
+        self.assertEqual(manager.history_edit_graph.results[sketch.id].entities[0]['points'], ['b', 'c'])
 
     def test_spline_extend_from_scene_rebuilds_on_control_point_change(self):
         plane = Feature.create('Plane', 'datum_plane', {})

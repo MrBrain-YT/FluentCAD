@@ -1,6 +1,8 @@
 """Select sketch geometry, preview a solve and apply it on click."""
+from collections import Counter
 import math
 
+import build123d as cad
 import numpy as np
 import pyvista as pv
 
@@ -29,17 +31,86 @@ class SketchConstraintSession:
         self.preview_key = None
         self.candidate = None
         self.message = ''
+        self.contact_actors = {}
+
+    def _matching_patterns(self, targets):
+        kinds = Counter(target.kind for target in targets)
+        return [pattern for pattern in self.patterns if not kinds - Counter(pattern)]
+
+    def _ordered_targets(self, targets):
+        pattern = next((pattern for pattern in self._matching_patterns(targets) if len(pattern) == len(targets)), None)
+        if pattern is None:
+            return None
+        order = tuple(dict.fromkeys(pattern))
+        return sorted(targets, key=lambda target: order.index(target.kind))
+
+    def preselect(self, points, actors):
+        manager = self.manager
+        state = manager.history_edit_graph.results[manager.history_edit_id].constraint_status
+        if state is None or not (points or actors):
+            manager.status_callback(self.prompt())
+            return
+        kinds = {kind for pattern in self.patterns for kind in pattern}
+        curves = {}
+        for actor in actors:
+            index, segment, edge, _ = manager.history_segment_actors[actor]
+            reference = segment_reference(self.entities, index, segment, splines='spline' in kinds)
+            if reference is not None and reference[0] in kinds:
+                curves.setdefault(reference, (actor, index, edge))
+        handles = {name for _, refs in curves for name in refs}
+        selected = [(ConstraintTarget('point', (name,)), None) for name in points
+                    if 'point' in kinds and name in state.points and name not in handles]
+        for (kind, refs), (actor, index, edge) in curves.items():
+            endpoint = None
+            if self.mode in ('tangent', 'curvature'):
+                if kind in ('arc', 'spline', 'circle'):
+                    self.contact_actors[actor] = kind, refs, index
+                if kind in ('arc', 'spline'):
+                    ends = self._endpoints(kind, index)
+                    hints = [name for name in ends if name in points]
+                    if len(hints) == 1:
+                        endpoint = hints[0]
+                    else:
+                        others = [other for other_actor, _, other in curves.values() if other_actor != actor]
+                        endpoint = min(ends, key=lambda name: self._endpoint_distance(state, name, others))
+            selected.append((ConstraintTarget(kind, refs, endpoint), edge))
+        if not self._matching_patterns([target for target, _ in selected]):
+            self.contact_actors.clear()
+            manager.status_callback(self.prompt())
+            return
+        self.selected = selected
+        self._preview(None, state)
+
+    def _endpoint_distance(self, state, name, edges):
+        vertex = cad.Vertex(*self.manager.get_global_pos_in_sketch(state.points[name]))
+        return min((vertex.distance_to(edge) for edge in edges), default=0.)
+
+    def _endpoints(self, kind, index):
+        names = self.entities[index]['points']
+        return names[0], names[1] if kind == 'arc' else names[-1]
+
+    @staticmethod
+    def _circle_angle(state, refs, position):
+        dx, dy = position - state.points[refs[0]]
+        return round(math.degrees(math.atan2(dy, dx)))
 
     def _allowed(self):
-        prefix = tuple(target.kind for target, _ in self.selected)
-        return tuple(dict.fromkeys(pattern[len(prefix)] for pattern in self.patterns
-                                   if len(pattern) > len(prefix) and pattern[:len(prefix)] == prefix))
+        targets = [target for target, _ in self.selected]
+        kinds = Counter(target.kind for target in targets)
+        return tuple(dict.fromkeys(kind for pattern in self._matching_patterns(targets)
+                                   for kind in Counter(pattern) - kinds))
+
+    def has_complete_selection(self):
+        return self._ordered_targets([target for target, _ in self.selected]) is not None
 
     def prompt(self):
         names = {'point': 'point', 'line': 'line segment', 'arc': 'circular arc',
                  'circle': 'circle', 'spline': 'open spline'}
-        options = ' or '.join(names[kind] for kind in self._allowed())
-        if self.mode == 'symmetric' and len(self.selected) == 2:
+        allowed = self._allowed()
+        if not allowed:
+            return f'{self.title}: click or press Enter to apply the preview.'
+        options = ' or '.join(names[kind] for kind in allowed)
+        if self.mode == 'symmetric' and allowed == ('line',):
             options = 'line segment for the symmetry axis'
         hint = ' Choose arcs and splines near the desired endpoint.' if self.mode in ('tangent', 'curvature') else ''
         return f'{self.title}: select a {options}.{hint}'
@@ -80,17 +151,33 @@ class SketchConstraintSession:
         if self.mode in ('tangent', 'curvature'):
             position = manager.get_local_pos_in_sketch(picker.GetPickPosition())
             if kind in ('arc', 'spline'):
-                names = self.entities[index]['points']
-                ends = (names[0], names[1] if kind == 'arc' else names[-1])
-                endpoint = min(ends, key=lambda name: np.linalg.norm(state.points[name] - position))
+                endpoint = min(self._endpoints(kind, index), key=lambda name: np.linalg.norm(state.points[name] - position))
             elif kind == 'circle' and (not self.selected or self.selected[0][0].kind == 'spline'):
                 try:
                     position = manager.get_local_pos_in_sketch(manager._screen_to_sketch_plane())
                 except ValueError:
                     pass
-                dx, dy = position - state.points[refs[0]]
-                angle = round(math.degrees(math.atan2(dy, dx)))
+                angle = self._circle_angle(state, refs, position)
         return ConstraintTarget(kind, refs, endpoint, angle), edge
+
+    def _refine_contact(self, state):
+        if not self.contact_actors:
+            return
+        picker = self.manager._pick_actor(self.contact_actors, tolerance=.006)
+        if picker is None:
+            return
+        kind, refs, index = self.contact_actors[picker.GetActor()]
+        position = self.manager.get_local_pos_in_sketch(picker.GetPickPosition())
+        for slot, (target, edge) in enumerate(self.selected):
+            if (target.kind, target.refs) != (kind, refs):
+                continue
+            if kind in ('arc', 'spline'):
+                endpoint = min(self._endpoints(kind, index), key=lambda name: np.linalg.norm(state.points[name] - position))
+                self.selected[slot] = ConstraintTarget(kind, refs, endpoint), edge
+            elif kind == 'circle' and (not self.has_complete_selection()
+                                       or any(item.kind == 'spline' for item, _ in self.selected)):
+                self.selected[slot] = ConstraintTarget(kind, refs, angle=self._circle_angle(state, refs, position)), edge
+            break
 
     def _highlight(self, target, edge, state):
         manager = self.manager
@@ -135,9 +222,14 @@ class SketchConstraintSession:
         self.message = self.prompt()
         for target, edge in self.selected + ([picked] if picked is not None else []):
             self._highlight(target, edge, state)
-        if picked is not None:
+        targets = self._ordered_targets([target for target, _ in self.selected] + ([picked[0]] if picked is not None else []))
+        if targets is not None:
             try:
-                targets = [target for target, _ in self.selected] + [picked[0]]
+                if self.mode in ('tangent', 'curvature') and [target.kind for target in targets] == ['spline', 'circle']:
+                    spline, circle = targets
+                    if circle.angle is None:
+                        angle = self._circle_angle(state, circle.refs, state.points[spline.endpoint])
+                        targets[1] = ConstraintTarget('circle', circle.refs, angle=angle)
                 entry = constraint_from_targets(self.mode, targets, state.points)
                 if entry is not None:
                     self._solve(entry, state)
@@ -166,30 +258,42 @@ class SketchConstraintSession:
             candidate = add_sketch_constraint(graph, feature_id, entry)
         self._draw_solution(candidate.results[feature_id], state)
         self.candidate = candidate
-        self.message = f'{label} preview. Click to apply.'
+        action = 'Click or press Enter' if self.has_complete_selection() else 'Click'
+        self.message = f'{label} preview. {action} to apply.'
 
     def hover(self):
         manager = self.manager
         state = manager.history_edit_graph.results[manager.history_edit_id].constraint_status
         if state is not None:
-            self._preview(self._pick(state), state)
+            self._refine_contact(state)
+            self._preview(None if self.has_complete_selection() else self._pick(state), state)
 
     def apply(self):
         manager = self.manager
         state = manager.history_edit_graph.results[manager.history_edit_id].constraint_status
+        if self.has_complete_selection():
+            self._preview(None, state)
+            return self._commit()
         picked = self._pick(state) if state is not None else None
         if picked is None:
             return False
         self._preview(picked, state)
         if self.candidate is None:
-            kinds = tuple(target.kind for target, _ in self.selected) + (picked[0].kind,)
-            if kinds not in self.patterns:
+            targets = [target for target, _ in self.selected] + [picked[0]]
+            if self._ordered_targets(targets) is None:
                 self.selected.append(picked)
                 self._preview(None, state)
             return False
+        return self._commit()
+
+    def _commit(self):
         candidate = self.candidate
+        if candidate is None:
+            return False
+        manager = self.manager
         self.clear_preview()
         self.selected.clear()
+        self.contact_actors.clear()
         manager.history_edit_graph = candidate
         manager.history_selection = None
         manager.render_history_sketch()

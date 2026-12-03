@@ -1,8 +1,9 @@
-from pyvistaqt import QtInteractor
-import pyvista as pv
 import numpy as np
 
+from UI.model.sketch_line_snap import LinePlacement
+from UI.model.sketch_preview import SketchPreview
 from UI.model.types import SkecthObj
+from UI.model.sketch_pointer_input import SketchPointerInput
 
 class Line(SkecthObj):
     
@@ -17,44 +18,68 @@ class Line(SkecthObj):
             }
         )
         self.type = "line"
+        self.point_snaps = {}
+        self.reference_preview = SketchPreview(plotter, 'sketch_line_reference', color='#38b6ab', line_width=4)
     
     def create_line(self):
         self.is_drawing = True
-        self.track_sketch_click()
-        self.preview_observer = self.plotter.iren.add_observer('MouseMoveEvent', self.draw_preview_line)
-        # self.plotter.track_click_position(callback=self.stop_drawing_line, side='right')
-        # self.plotter.add_key_event("Delete", self.sketch_instance.delete_selected)
-        # self.plotter.add_key_event("esc", self.stop_drawing_line)
-        # self.plotter.track_mouse_position()
-        # self.plotter.iren.track_mouse_position(callback=self.draw_preview_line)
+        self.track_sketch_click(on_plane=True)
+        self.start_preview(self.draw_preview)
         
     def stop_drawing(self, *args):
         self.is_drawing = False
-        if getattr(self, 'preview_observer', None) is not None:
-            self.plotter.iren.remove_observer(self.preview_observer)
-            self.preview_observer = None
+        self.reference_preview.close(render=False)
+        self.stop_preview()
+        self.show_snap_hint()
         self.plotter.disable_picking()
-        self.plotter.remove_actor("preview_line_actor")
-        self.plotter.render()
         
-    def draw_preview_line(self, *args):
-        if not self.is_drawing or not self.points:
+    def numeric_input(self):
+        if self.is_drawing and self.points:
+            manager = self.sketch_instance
+            return SketchPointerInput(self.points[-1], manager.u_axis, manager.v_axis, ('Length', 'Angle'))
+
+    def placement(self, position, frame):
+        resolve = getattr(self.sketch_instance, 'get_line_placement', None)
+        if resolve is None:
+            return LinePlacement(self.sketch_point(position))
+        return resolve(position, frame, self.precision_values)
+
+    def draw_preview(self, *args, position=None):
+        if not self.is_drawing:
             return
-        raw_pos = self.plotter.pick_mouse_position()
-        if raw_pos is None:
+        if position is None:
+            position = self.cursor_on_sketch()
+        if position is None:
+            self.show_snap_hint()
+            self.reference_preview.update(None)
             return
-        snapped_pos, _ = self.sketch_instance.get_snapped_pos(raw_pos)
-        if np.linalg.norm(self.points[-1] - snapped_pos) < 1e-9:
-            self.plotter.remove_actor("preview_line_actor")
-            return
-        self.plotter.add_mesh(pv.Line(self.points[-1], snapped_pos), color="#f3b842",
-                              line_width=2, name="preview_line_actor",
-                              pickable=False, reset_camera=False)
+        frame = self.numeric_input()
+        placement = self.placement(position, frame)
+        self.show_snap_hint(position, placement.kind if not self.precision_invalid else None)
+        guide = placement.guide if not self.precision_invalid else None
+        reference_changed = self.reference_preview.update(guide, render=False)
+        if frame is not None:
+            callback = getattr(self.sketch_instance, 'sketch_pointer_callback', None)
+            if callback is not None:
+                callback(self, frame, position, placement.point)
+            points = [frame.origin, placement.point] if np.linalg.norm(frame.origin - placement.point) >= 1e-9 else None
+            preview_changed = self.show_preview(points, 'preview_line_actor', render=False)
+            if reference_changed or preview_changed:
+                self.plotter.render()
 
     def on_click(self, pos):
         if not self.is_drawing: return
 
-        snapped_pos, sketch_local_pos = self.sketch_instance.get_snapped_pos(pos)
+        placement = self.placement(pos, self.numeric_input())
+        snapped_pos = np.array(placement.point, copy=True)
+        if self.points and np.linalg.norm(self.points[-1] - snapped_pos) < 1e-9:
+            self.sketch_instance.status_callback('Click a different point to create a segment.')
+            return
+        if placement.kind is not None:
+            self.point_snaps[len(self.points)] = placement
+        self.show_snap_hint()
+        self.reference_preview.update(None, render=False)
+        self.show_preview(None, render=False)
         self.render_obj["points"].append(self.plotter.add_points(snapped_pos, point_size=10.0))
         self.points.append(snapped_pos)
         if len(self.points) > 1:

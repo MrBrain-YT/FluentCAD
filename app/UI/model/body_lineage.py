@@ -3,7 +3,7 @@ import numpy as np
 import build123d as cad
 import hashlib
 import json
-from UI.model.body_visibility import describe_body, resolve_body_reference
+from UI.model.body_visibility import describe_body, resolve_body_reference, resolve_solid_body_reference
 from UI.model.expressions import evaluate_expression
 
 
@@ -17,6 +17,12 @@ def body_names_for_feature(feature, result, results, names, parameters):
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
+    if feature.kind == 'split_face' and len(output) == len(input_names):
+        # Split Face replaces faces in place and preserves the order of the input solids.
+        return input_names
+    if (feature.kind in ('move', 'scale', 'mirror') and len(inputs) == len(output) == len(input_names) == 1
+            and not feature.parameters.get('copy', feature.kind == 'mirror')):
+        return input_names
     assigned = [None] * len(output)
     used = set()
     for i, body in enumerate(inputs):
@@ -73,6 +79,25 @@ def body_names_for_feature(feature, result, results, names, parameters):
                     assigned[index] = candidate_name
         except (ValueError, KeyError, ZeroDivisionError):
             pass
+    elif feature.kind == 'combine' and inputs:
+        target = resolve_solid_body_reference(args['target'], inputs, input_names)
+        remaining = [index for index, name in enumerate(assigned) if name is None]
+        if target not in used and len(remaining) == 1 and target < len(input_names):
+            assigned[remaining[0]] = input_names[target]
+    elif feature.kind == 'split_body' and inputs:
+        from UI.model.split_body import splitting_plane
+
+        value = args.get('offset', 0)
+        offset = evaluate_expression(value, parameters) if isinstance(value, str) else value
+        plane = splitting_plane(args['plane'], offset, parent, parent_id, input_names, results)
+        sides = {'positive': [], 'negative': []}
+        for index, name in enumerate(assigned):
+            if name is None and not any(body.is_same(output[index]) for body in inputs):
+                position = plane.to_local_coords(output[index].center()).Z
+                sides['positive' if position > 0 else 'negative'].append(index)
+        for side, indices in sides.items():
+            if len(indices) == 1:
+                assigned[indices[0]] = f'body:{feature.id}:{side}'
     elif feature.kind in ('move', 'scale', 'mirror') and inputs and len(input_names) == len(inputs):
         from UI.model.transforms import move_copy, scale_model, mirror_model
         def number(value):

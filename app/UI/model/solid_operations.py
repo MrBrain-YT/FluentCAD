@@ -1,11 +1,14 @@
 """Solid operations independent of the viewport."""
+import math
+
 import build123d as cad
 import numpy as np
 
 
 def build_extrusion(face, normal, distance, operation='new_body', current_part=None,
                     offset=0.0, taper=0.0, symmetric=False, second_distance=None, extent="distance",
-                    target=None, reverse=False):
+                    target=None, reverse=False, *, start=None, second_taper=None, thickness=None,
+                    wall='symmetric', affected=None, second_extent=None, second_target=None):
     profiles = tuple(face) if isinstance(face, (tuple, list)) else (face,)
     if not profiles:
         raise ValueError('Select at least one closed profile.')
@@ -20,13 +23,57 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
     if not -89.0 < taper < 89.0:
         raise ValueError('Taper must be between -89 and 89 degrees.')
     normal /= length
+    if thickness is not None:
+        profiles = thin_extrusion_profiles(profiles, normal, thickness, wall)
     origin = profiles[0].center()
     for profile in profiles:
         if (profile.geom_type != cad.GeomType.PLANE
                 or abs(cad.Vector(normal).dot(profile.normal_at())) < 1 - 1e-8
                 or abs(cad.Vector(normal).dot(profile.center() - origin)) > 1e-6):
             raise ValueError('Select profiles in the same plane.')
-    if extent == 'to_object':
+    oblique_start = None
+    if start is not None and (extent != 'all' or second_extent is not None):
+        plane = start if isinstance(start, cad.Plane) else cad.Plane(start) if isinstance(start, cad.Face) else None
+        if plane is None:
+            raise ValueError('Select a planar start face or plane.')
+        alignment = cad.Vector(normal).dot(plane.z_dir)
+        if abs(alignment) < 1e-8:
+            raise ValueError('The extrusion direction is parallel to the start object.')
+        if abs(alignment) >= 1 - 1e-8:
+            offset += (plane.origin - origin).dot(cad.Vector(normal))
+        else:
+            oblique_start = cad.Plane(plane.origin + cad.Vector(normal) * offset, x_dir=plane.x_dir, z_dir=plane.z_dir)
+    if second_taper is not None and not -89 < second_taper < 89:
+        raise ValueError('Opposite taper must be between −89 and 89 degrees.')
+    if oblique_start is not None:
+        direction = -normal if reverse else normal
+        if symmetric or second_extent is not None or second_distance is not None:
+            if extent == 'distance' and distance <= 0 or second_distance is not None and second_distance <= 0:
+                raise ValueError('Two-sided distances must both be positive.')
+        tools = []
+        for profile in profiles:
+            first = _extrude_from_plane(profile, direction, oblique_start, distance, extent, target, operation, current_part, taper)
+            if symmetric or second_extent is not None or second_distance is not None:
+                opposite = _extrude_from_plane(profile, -direction, oblique_start, distance if symmetric else second_distance,
+                                               second_extent or 'distance', second_target, operation, current_part,
+                                               taper if second_taper is None else second_taper)
+                first = _solid_result(first.fuse(opposite))
+            tools.append(first)
+    elif second_extent is not None:
+        if symmetric or second_extent not in ('distance', 'all', 'to_object'):
+            raise ValueError('Choose an extent separately for each side.')
+        if (extent == 'distance' and distance <= 0 or second_extent == 'distance'
+                and (second_distance is None or second_distance <= 0)):
+            raise ValueError('Two-sided distances must both be positive.')
+        direction = -normal if reverse else normal
+        tools = []
+        for profile in profiles:
+            shifted = profile.translate(tuple(normal * offset))
+            first = _independent_side(shifted, direction, distance, extent, target, taper, operation, current_part)
+            second = _independent_side(shifted, -direction, second_distance, second_extent, second_target,
+                                       taper if second_taper is None else second_taper, operation, current_part)
+            tools.append(_solid_result(first.fuse(second)))
+    elif extent == 'to_object':
         if symmetric or second_distance is not None or taper:
             raise ValueError('To Object requires a one-sided extrusion with no taper.')
         if target is None:
@@ -36,16 +83,122 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
                  for profile in profiles]
     else:
         tools = [_extrusion_tool(profile, normal, distance, operation, current_part,
-                                 offset, taper, symmetric, second_distance, extent) for profile in profiles]
+                                 offset, taper, symmetric, second_distance, extent, second_taper) for profile in profiles]
     if any(not tool.is_valid or not tool.solids() or tool.volume <= 1e-9 for tool in tools):
         raise ValueError('The extrusion does not produce a valid solid.')
     tool = tools[0]
     if len(tools) > 1:
         tool = _solid_result(tool.fuse(*tools[1:]))
-    return combine_solid(tool, operation, current_part)
+    return combine_solid(tool, operation, current_part, affected)
 
 
-def _extrusion_tool(face, normal, distance, operation, current_part, offset, taper, symmetric, second_distance, extent):
+def _independent_side(profile, direction, distance, extent, target, taper, operation, shape):
+    if extent == 'to_object':
+        if target is None:
+            raise ValueError('Choose the target object for each To Object side.')
+        return _extrude_to_object(profile, direction, target)
+    if extent == 'all':
+        if shape is None or operation not in ('cut', 'intersect'):
+            raise ValueError('Through All requires existing bodies and Cut or Intersect.')
+        box = shape.bounding_box()
+        origin = np.asarray(tuple(profile.center()))
+        projections = [np.dot(np.asarray([x, y, z]) - origin, direction)
+                       for x in (box.min.X, box.max.X) for y in (box.min.Y, box.max.Y)
+                       for z in (box.min.Z, box.max.Z)]
+        distance = max(max(projections), 0.) + max(box.diagonal * 1e-5, 1e-5)
+        taper = 0.
+    return cad.extrude(profile, amount=distance, dir=tuple(direction), taper=taper)
+
+
+def _extrude_from_plane(profile, direction, start, distance, extent, target, operation, shape, taper=0.):
+    direction = cad.Vector(direction)
+    if extent == 'distance':
+        if distance is None or abs(distance) < 1e-9:
+            raise ValueError('Set a non-zero extrusion distance.')
+        if distance < 0:
+            direction, distance = -direction, -distance
+    alignment = start.z_dir.dot(direction)
+    keep = cad.Keep.TOP if alignment > 0 else cad.Keep.BOTTOM
+    box = profile.bounding_box()
+    projections = [(start.origin - cad.Vector(x, y, z)).dot(start.z_dir) / alignment
+                   for x in (box.min.X, box.max.X) for y in (box.min.Y, box.max.Y) for z in (box.min.Z, box.max.Z)]
+    margin = max(box.diagonal * 1e-5, 1e-5)
+    before = min(projections) - margin
+    after = max(projections) + margin
+    if taper:
+        if extent != 'distance':
+            raise ValueError('Taper from an angled start requires a Distance extent.')
+        reference = (start.origin - profile.center()).dot(start.z_dir) / alignment
+        taper_slope = math.tan(math.radians(taper))
+        plane_slope = math.sqrt(max(0., 1 - alignment * alignment)) / abs(alignment)
+        ratio = abs(taper_slope) * plane_slope
+        if ratio >= 1. - 1e-7:
+            raise ValueError('The taper meets the tilted start or end plane. Reduce the taper or tilt.')
+        before = reference + (before - reference) / (1. - ratio)
+        after = reference + (after - reference + distance) / (1. - ratio) - distance
+        local_plane = cad.Plane(profile)
+        local = local_plane.to_local_coords(profile)
+        compensation = (reference - before) * taper_slope
+        offset_faces = cad.offset(local, amount=compensation, kind=cad.Kind.INTERSECTION).faces()
+        if len(offset_faces) != 1 or len(offset_faces[0].inner_wires()) != len(profile.inner_wires()):
+            raise ValueError('The taper collapses or splits a contour near the angled start.')
+        profile = local_plane.from_local_coords(offset_faces[0])
+    initial = profile.translate(direction * before)
+    if extent == 'distance':
+        end = cad.Plane(start.origin + direction * distance, x_dir=start.x_dir, z_dir=start.z_dir)
+        prism = cad.extrude(initial, amount=after - before + distance, dir=direction, taper=taper)
+        prism = _solid_result(prism.split(end, keep=cad.Keep.BOTTOM if keep == cad.Keep.TOP else cad.Keep.TOP))
+    else:
+        prism = _independent_side(initial, tuple(direction), distance, extent, target, 0., operation, shape)
+    result = _solid_result(prism.split(start, keep=keep))
+    if result is None or not result.solids():
+        raise ValueError('The start plane must be before the extrusion end.')
+    return result
+
+
+def thin_extrusion_profiles(profiles, normal, thickness, wall):
+    if not np.isfinite(thickness) or thickness <= 1e-6 or wall not in ('inside', 'outside', 'symmetric'):
+        raise ValueError('Set a positive wall thickness and choose its position.')
+    bands = []
+    for profile in profiles:
+        is_face = isinstance(profile, cad.Face)
+        if is_face and (profile.geom_type != cad.GeomType.PLANE or abs(profile.normal_at().dot(cad.Vector(normal))) < 1 - 1e-8):
+            raise ValueError('Thin Extrude requires planar profiles.')
+        wires = profile.wires() if is_face else [profile if isinstance(profile, cad.Wire) else cad.Wire([profile])]
+        for wire in wires:
+            planar = cad.Plane(wire.position_at(0), z_dir=normal)
+            local = planar.to_local_coords(wire)
+            bounds = local.bounding_box()
+            if max(abs(bounds.min.Z), abs(bounds.max.Z)) > 1e-6:
+                raise ValueError('Thin Extrude needs planar sketch chains.')
+            if local.is_closed:
+                outer = local if wall == 'inside' else local.offset_2d(
+                    thickness if wall == 'outside' else thickness / 2, kind=cad.Kind.INTERSECTION)
+                inner = local if wall == 'outside' else local.offset_2d(
+                    -thickness if wall == 'inside' else -thickness / 2, kind=cad.Kind.INTERSECTION)
+                outer, inner = sorted((outer, inner), key=lambda item: cad.Face(item).area, reverse=True)
+                band = cad.Face(outer, [inner])
+            elif wall == 'symmetric':
+                left, right = (local.offset_2d(thickness / 2, side=side, closed=False)
+                               for side in (cad.Side.LEFT, cad.Side.RIGHT))
+                start, end = left.position_at(0), left.position_at(1)
+                opposite = [right.position_at(0), right.position_at(1)]
+                if (start - opposite[0]).length > (start - opposite[1]).length:
+                    opposite.reverse()
+                connectors = [cad.Edge.make_line(p, q) for p, q in zip((start, end), opposite)]
+                band = cad.Face(cad.Wire.combine([*left.edges(), *right.edges(), *connectors])[0])
+            else:
+                side = {'inside': cad.Side.LEFT, 'outside': cad.Side.RIGHT, 'symmetric': cad.Side.BOTH}[wall]
+                offset = local.offset_2d(thickness / 2 if side == cad.Side.BOTH else thickness, side=side)
+                band = cad.Face(offset)
+            if not band.is_valid or band.area <= 1e-9:
+                raise ValueError('The wall offsets cross or collapse. Reduce the thickness.')
+            bands.append(planar.from_local_coords(band))
+    return bands
+
+
+def _extrusion_tool(face, normal, distance, operation, current_part, offset, taper, symmetric, second_distance, extent,
+                    second_taper=None):
     if extent == 'all':
         if current_part is None or operation not in ('cut', 'intersect'):
             raise ValueError('Through all requires an existing body and Cut or Intersect.')
@@ -65,7 +218,8 @@ def _extrusion_tool(face, normal, distance, operation, current_part, offset, tap
         if symmetric or distance <= 0 or second_distance <= 0:
             raise ValueError('Two-sided distances must both be positive.')
         first = cad.extrude(shifted_face, amount=distance, dir=tuple(normal), taper=taper)
-        second = cad.extrude(shifted_face, amount=-second_distance, dir=tuple(normal), taper=taper)
+        second = cad.extrude(shifted_face, amount=-second_distance, dir=tuple(normal),
+                             taper=taper if second_taper is None else second_taper)
         return _solid_result(first.fuse(second))
     return cad.extrude(shifted_face, amount=distance, dir=tuple(normal), both=symmetric, taper=taper)
 
@@ -138,7 +292,14 @@ def _intersection_area(face, target):
     return sum(item.area for item in common.faces()) if common is not None else 0
 
 
-def combine_solid(tool, operation, current_part):
+def combine_solid(tool, operation, current_part, affected=None):
+    if affected is not None and operation != 'new_body' and current_part is not None:
+        solids = list(current_part.solids())
+        if not affected or any(type(index) is not int or not 0 <= index < len(solids) for index in affected):
+            raise ValueError('Select one or more valid affected bodies.')
+        wanted = set(affected)
+        update = combine_solid(tool, operation, cad.Part([solid for index, solid in enumerate(solids) if index in wanted]))
+        return cad.Part([*(solid for index, solid in enumerate(solids) if index not in wanted), *update.solids()])
     if operation == 'new_body':
         result = cad.Part([*current_part.solids(), *tool.solids()]) if current_part is not None else tool
     elif current_part is None:
@@ -160,19 +321,188 @@ def combine_solid(tool, operation, current_part):
     return result
 
 
-def build_revolution(face, origin, direction, angle, operation='new_body', current_part=None):
+def build_revolution(face, origin, direction, angle, operation='new_body', current_part=None, *,
+                     second_angle=None, target=None, reverse=False, affected=None, project_axis=False):
+    profiles = tuple(face) if isinstance(face, (list, tuple)) else (face,)
+    if not profiles or any(profile.geom_type != cad.GeomType.PLANE for profile in profiles):
+        raise ValueError('Select one or more planar profiles.')
+    normal = profiles[0].normal_at()
+    center = profiles[0].center()
+    if any(abs(normal.dot(profile.normal_at())) < 1 - 1e-8 or abs((profile.center() - center).dot(normal)) > 1e-6
+           for profile in profiles[1:]):
+        raise ValueError('Select profiles in the same plane.')
     direction = np.asarray(direction, dtype=float)
     origin = np.asarray(origin, dtype=float)
     if (origin.shape != (3,) or direction.shape != (3,) or not np.isfinite(origin).all()
             or not np.isfinite(direction).all() or np.linalg.norm(direction) < 1e-12):
         raise ValueError('Choose a valid axis.')
+    if project_axis:
+        normal = np.asarray(tuple(normal))
+        origin = origin - normal * np.dot(origin - np.asarray(tuple(center)), normal)
+        direction = direction - normal * np.dot(direction, normal)
+        if np.linalg.norm(direction) <= 1e-12:
+            raise ValueError('The selected axis projects to a point on the profile plane.')
+    axis = cad.Axis(tuple(origin), tuple(direction / np.linalg.norm(direction)))
+    tools = []
+    for profile in profiles:
+        if target is not None and second_angle is None:
+            tool = _revolve_to_object(profile, axis, target, reverse)
+        else:
+            limit_angle = revolution_target_angle(profile, axis, target, reverse) if target is not None else angle
+            tool = _revolve_by_angle(profile, axis, limit_angle, second_angle)
+        if not tool.is_valid or not tool.solids() or tool.volume <= 1e-9:
+            raise ValueError('The selected profile and axis do not produce a valid solid.')
+        tools.append(tool)
+    tool = tools[0] if len(tools) == 1 else _solid_result(tools[0].fuse(*tools[1:]))
+    return combine_solid(tool, operation, current_part, affected)
+
+
+def _revolve_by_angle(face, axis, angle, second_angle):
+    if second_angle is not None:
+        if angle <= 0 or second_angle <= 0 or angle + second_angle > 360:
+            raise ValueError('Both angles must be positive and their sum must be at most 360°.')
+        face = face.rotate(axis, -second_angle)
+        angle += second_angle
     if not 0 < abs(angle) <= 360:
         raise ValueError('The angle must be greater than zero and at most 360 degrees.')
-    axis = cad.Axis(tuple(origin), tuple(direction / np.linalg.norm(direction)))
-    tool = cad.revolve(face, axis=axis, revolution_arc=angle)
-    if not tool.is_valid or not tool.solids() or tool.volume <= 1e-9:
-        raise ValueError('The selected profile and axis do not produce a valid solid.')
-    return combine_solid(tool, operation, current_part)
+    return cad.revolve(face, axis=axis, revolution_arc=angle)
+
+
+def _revolve_to_object(profile, axis, target, reverse):
+    if isinstance(target, cad.Vertex):
+        return _revolve_to_vertex(profile, axis, target, reverse)
+    if isinstance(target, tuple):
+        body, face = target
+        return _revolve_to_body(profile, axis, body, reverse, support_face=face)
+    if isinstance(target, (cad.Solid, cad.Part, cad.Compound)):
+        return _revolve_to_body(profile, axis, target, reverse)
+    support = target if isinstance(target, cad.Plane) else cad.Plane(target) if isinstance(target, cad.Face) else None
+    if support is None:
+        raise ValueError('Select a target body, face, plane or vertex for Revolve To Object.')
+    normal = support.z_dir
+    start = profile.normal_at()
+    if (abs(start.dot(axis.direction)) > 1e-8
+            or abs((profile.center() - axis.position).dot(start)) > 1e-6):
+        raise ValueError('The profile plane must contain the rotation axis. Try Project Axis.')
+    if abs(normal.dot(axis.direction)) <= 1e-8 and abs((support.origin - axis.position).dot(normal)) <= 1e-6:
+        angle = revolution_target_angle(profile, axis, target, reverse)
+        return cad.revolve(profile, axis=axis, revolution_arc=angle)
+
+    tolerance = 1e-6
+    initial = support.to_local_coords(profile).bounding_box()
+    if initial.max.Z <= tolerance and initial.min.Z < -tolerance:
+        keep = cad.Keep.BOTTOM
+        outward = normal
+    elif initial.min.Z >= -tolerance and initial.max.Z > tolerance:
+        keep = cad.Keep.TOP
+        outward = -normal
+    else:
+        raise ValueError('The target plane must start to one side of the entire profile.')
+
+    radial = _revolution_profile_radial(profile, axis)
+
+    # All profile points have the same radial direction. Their signed distances
+    # from the limit plane reach a maximum at the same rotation angle.
+    sign = -1 if reverse else 1
+    sine = outward.dot(axis.direction.cross(radial)) * sign
+    cosine = outward.dot(radial)
+    angle = float(np.degrees(np.arctan2(sine, cosine)) % 360)
+    if np.hypot(sine, cosine) <= 1e-8 or angle < 1e-7 or 360 - angle < 1e-7:
+        raise ValueError('The revolution does not reach the target in this direction.')
+    signed_angle = angle * sign
+    far = support.to_local_coords(profile.rotate(axis, signed_angle)).bounding_box()
+    reached = far.min.Z >= -tolerance if keep == cad.Keep.BOTTOM else far.max.Z <= tolerance
+    if not reached:
+        raise ValueError('The target plane must stop the entire revolved profile.')
+
+    wedge = cad.revolve(profile, axis=axis, revolution_arc=signed_angle)
+    tool = _solid_result(wedge.split(support, keep=keep))
+    if tool is None or len(tool.solids()) != 1:
+        raise ValueError('The target must leave one connected revolution.')
+    caps = []
+    for face in tool.faces():
+        bounds = support.to_local_coords(face).bounding_box()
+        if max(abs(bounds.min.Z), abs(bounds.max.Z)) <= tolerance:
+            caps.append(face)
+    if not caps:
+        raise ValueError('The target only touches the revolution. Select a plane that cuts it.')
+    if isinstance(target, cad.Face):
+        _check_target_coverage(caps, target, 'The target face must cover the entire revolved end.')
+    return tool
+
+
+def _revolution_profile_radial(profile, axis):
+    offset = profile.center() - axis.position
+    radial = offset - axis.direction * offset.dot(axis.direction)
+    if radial.length <= 1e-6:
+        raise ValueError('The profile must lie on one side of the rotation axis.')
+    radial = radial.normalized()
+    radial_frame = cad.Plane(axis.position, x_dir=axis.direction, z_dir=radial)
+    if radial_frame.to_local_coords(profile).bounding_box().min.Z < -1e-6:
+        raise ValueError('The profile must lie on one side of the rotation axis.')
+    return radial
+
+
+def _revolve_to_vertex(profile, axis, target, reverse):
+    radial = _revolution_profile_radial(profile, axis)
+    offset = target.center() - axis.position
+    ray = offset - axis.direction * offset.dot(axis.direction)
+    if ray.length <= 1e-6:
+        raise ValueError('Select a vertex away from the rotation axis.')
+    sign = -1 if reverse else 1
+    sine = axis.direction.dot(radial.cross(ray)) * sign
+    cosine = radial.dot(ray)
+    angle = float(np.degrees(np.arctan2(sine, cosine)) % 360)
+    if angle < 1e-7 or 360 - angle < 1e-7:
+        raise ValueError('The vertex already lies in the start direction.')
+    return cad.revolve(profile, axis=axis, revolution_arc=sign * angle)
+
+
+def _revolve_to_body(profile, axis, target, reverse, support_face=None):
+    _revolution_profile_radial(profile, axis)
+    tolerance = max(1e-7, profile.area * 1e-6)
+    if _intersection_area(profile, target) > tolerance:
+        raise ValueError('The target body must start clear of the revolved profile.')
+    # Keep a small gap at the start of the full sweep so cutting the target
+    # separates the portions before and after the first obstruction.
+    angle = -359.99 if reverse else 359.99
+    wedge = cad.revolve(profile, axis=axis, revolution_arc=angle)
+    result = _solid_result(wedge.cut(target))
+    candidates = [solid for solid in result.solids()
+                  if _intersection_area(profile, solid) >= profile.area - tolerance] if result is not None else []
+    if len(candidates) != 1:
+        raise ValueError('The target must leave one connected revolution at the profile.')
+    (tool,) = candidates
+    trailing = profile.rotate(axis, angle)
+    if _intersection_area(trailing, tool) > tolerance:
+        raise ValueError('The target body must fully stop the profile in the sweep direction.')
+    if support_face is not None:
+        contacts = [face for face in tool.faces() if _intersection_area(face, target) > tolerance]
+        _check_target_coverage(contacts, support_face, 'The selected target face must cover the entire revolved end.')
+    return tool
+
+
+def revolution_target_angle(profile, axis, target, reverse):
+    support = target if isinstance(target, cad.Plane) else cad.Plane(target) if isinstance(target, cad.Face) else None
+    if support is None:
+        raise ValueError('Revolve To Object requires a planar face or plane.')
+    start = profile.normal_at()
+    normal = support.z_dir
+    if (abs(start.dot(axis.direction)) > 1e-8 or abs(normal.dot(axis.direction)) > 1e-8
+            or abs((profile.center() - axis.position).dot(start)) > 1e-6
+            or abs((support.origin - axis.position).dot(normal)) > 1e-6):
+        raise ValueError('The profile and target planes must both contain the rotation axis.')
+    turn = np.degrees(np.arctan2(axis.direction.dot(start.cross(normal)), start.dot(normal)))
+    sign = -1 if reverse else 1
+    for angle in sorted((turn * sign % 360, (turn + 180) * sign % 360)):
+        if angle < 1e-7 or angle > 360 - 1e-7:
+            continue
+        if isinstance(target, cad.Plane):
+            return angle * sign
+        end = profile.rotate(axis, angle * sign)
+        if _intersection_area(end, target) >= end.area * (1 - 1e-6):
+            return angle * sign
+    raise ValueError('The selected target does not cover the revolved profile in this direction.')
 
 
 def build_primitive(kind, dimensions, position=(0, 0, 0), operation='new_body', current_part=None):

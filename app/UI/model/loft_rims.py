@@ -33,6 +33,18 @@ def section_rims(sketch, profile):
     return [(key if keys[key] == 1 else None, face) for key, face in rims]
 
 
+def hole_keys_for_curve(curve, rims):
+    points = [cad.Vertex(*tuple(curve.position_at(t))) for t in (0., .19, .39, .59, .81, 1.)]
+    matches = []
+    for key, face in rims:
+        if key == 'outer':
+            continue
+        edges = face.outer_wire().edges()
+        if all(any(point.distance_to(edge) <= 1e-6 for edge in edges) for point in points):
+            matches.append(key)
+    return matches
+
+
 def resolve_hole_matches(refs, section_count, rims_at):
     if not isinstance(refs, list):
         raise ValueError('Invalid Loft hole matches.')

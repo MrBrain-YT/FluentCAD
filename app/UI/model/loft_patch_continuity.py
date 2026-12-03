@@ -5,7 +5,7 @@ from OCP.gp import gp_Pnt, gp_Vec
 
 
 TOLERANCE = 1e-6
-PATCH_SUPPORTS = (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.EXTRUSION)
+PATCH_SUPPORTS = (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.EXTRUSION)
 
 
 def support_meets_section(profile, support):
@@ -41,11 +41,13 @@ def _end_rows(surface, side, mode, face):
     step = 1 if side == 'start' else -1
     adaptor = BRepAdaptor_Surface(face.wrapped)
     planar = face.geom_type == cad.GeomType.PLANE
+    conical = face.geom_type == cad.GeomType.CONE
+    apex = cad.Vector(adaptor.Cone().Apex().Coord()) if conical else None
     if planar:
         direction = face.normal_at()
     elif face.geom_type == cad.GeomType.CYLINDER:
         direction = cad.Vector(adaptor.Cylinder().Axis().Direction().Coord())
-    else:
+    elif not conical:
         direction = cad.Vector(adaptor.Direction().Coord())
     for depth in range(1, 3 if mode == 'curvature' else 2):
         adjacent = row + depth * step
@@ -54,8 +56,11 @@ def _end_rows(surface, side, mode, face):
         for i in (1, count):
             base = cad.Vector(surface.Pole(i, row).Coord())
             delta = cad.Vector(surface.Pole(i, adjacent).Coord()) - base
-            axial = delta.dot(direction)
-            gap = abs(axial) if planar else (delta - direction * axial).length
+            guide = base - apex if conical else direction
+            if guide.length < TOLERANCE:
+                raise ValueError('A conical Loft support cannot meet the section at its apex.')
+            axial = delta.dot(guide) / guide.length**2
+            gap = abs(axial) if planar else (delta - guide * axial).length
             if gap > TOLERANCE:
                 name = 'first' if side == 'start' else 'last'
                 raise ValueError(f'A guide is incompatible with {mode} continuity at the {name} support.')
@@ -66,6 +71,8 @@ def _end_rows(surface, side, mode, face):
                 raise ValueError('The guides have incompatible rational weights at the support.')
             if depth == 1 and (shifts[0] * shifts[1] <= 0 or min(map(abs, shifts)) <= TOLERANCE):
                 raise ValueError('The guides must leave the support in the same extrusion direction.')
+            if conical and abs(shifts[0] - shifts[1]) > TOLERANCE:
+                raise ValueError('The end rails must scale the conical section equally at the support.')
         for i in range(2, count):
             if planar:
                 pos = cad.Vector(surface.Pole(i, adjacent).Coord())
@@ -75,7 +82,8 @@ def _end_rows(surface, side, mode, face):
             else:
                 t = (i - 1) / (count - 1)
                 base = cad.Vector(surface.Pole(i, row).Coord())
-                pos = base + direction * ((1 - t) * shifts[0] + t * shifts[1])
+                guide = base - apex if conical else direction
+                pos = base + guide * ((1 - t) * shifts[0] + t * shifts[1])
                 surface.SetPole(i, adjacent, pos.to_pnt(), surface.Weight(i, row) * weights[0])
     u0, u1, v0, v1 = surface.Bounds()
     for t in (0., .17, .37, .63, .83, 1.):

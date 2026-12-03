@@ -3,13 +3,20 @@ import numpy as np
 import pyvista as pv
 
 from UI.model.sketch_dimensions import (
-    LINEAR, dimension_annotation, dimension_from_selection, update_sketch_dimension,
+    LINEAR, dimension_annotation, dimension_from_selection, measure_dimension, update_sketch_dimension,
 )
 from UI.model.sketch_constraints import segment_reference
 
 
 COLOR = '#7649a8'
 PREVIEW = '#ae6217'
+CURVE_KINDS = {'auto': ('line', 'arc', 'circle'), 'angle': ('line',),
+               'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc')}
+LINEAR_TARGETS = (('line',), ('point', 'point'))
+RADIAL_TARGETS = (('circle',), ('arc',))
+COMPLETE_TARGETS = {'auto': (*LINEAR_TARGETS, *RADIAL_TARGETS), 'angle': (('line', 'line'),),
+                    'radius': RADIAL_TARGETS, 'diameter': RADIAL_TARGETS}
+PLACE_PROMPT = 'Move the pointer to place the dimension, then click to enter its value.'
 
 
 def draw_dimension(manager, annotation, color=COLOR):
@@ -65,6 +72,37 @@ class SketchDimensionSession:
     def close(self):
         self.clear_preview()
 
+    def _curve(self, entities, segment):
+        index, offset, edge, _ = segment
+        reference = segment_reference(entities, index, offset)
+        if reference is not None and reference[0] in CURVE_KINDS.get(self.mode, ('line',)):
+            return reference, edge
+        return None, None
+
+    def preselect(self, points, actors):
+        state, params = self._sketch()
+        manager = self.manager
+        if state is None or not (points or actors):
+            manager.status_callback(self.prompt())
+            return
+        entities = params.get('entities', [])
+        targets = dict(self._curve(entities, manager.history_segment_actors[actor]) for actor in actors)
+        targets.pop(None, None)
+        if self.mode == 'auto' or self.mode in LINEAR:
+            handles = {name for _, refs in targets for name in refs}
+            targets.update((('point', (name,)), None) for name in points if name in state.points and name not in handles)
+        kinds = tuple(kind for kind, _ in targets)
+        if kinds in COMPLETE_TARGETS.get(self.mode, LINEAR_TARGETS):
+            self.pending = dimension_from_selection(self.mode, list(targets), state)
+        elif kinds == ('point',) or self.mode == 'angle' and kinds == ('line',):
+            self.first, self.first_edge = next(iter(targets.items()))
+            self._highlight(self.first, self.first_edge, state)
+        if self.pending is not None:
+            self._draw_pending(state)
+        else:
+            manager.status_callback(self.prompt())
+            manager.plotter.render()
+
     def _selection(self, entities):
         manager = self.manager
         if self.mode == 'auto' or self.mode in LINEAR:
@@ -77,22 +115,15 @@ class SketchDimensionSession:
         segment = manager.history_segment_actors.get(picker.GetActor()) if picker is not None else None
         if segment is None:
             return None, None
-        index, offset, edge, _ = segment
-        reference = segment_reference(entities, index, offset)
-        if reference is None:
-            return None, None
-        allowed = {'angle': ('line',), 'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc')}
-        if reference[0] not in allowed.get(self.mode, ('line', 'arc', 'circle') if self.mode == 'auto' else ('line',)):
-            return None, None
-        return reference, edge
+        return self._curve(entities, segment)
 
-    def _label_at_cursor(self):
+    def label_at_cursor(self, labels=None):
         manager = self.manager
         x, y = manager.plotter.iren.get_event_position()
         renderer = manager.plotter.renderer
         nearest = None
         best = float('inf')
-        for index, (world, label) in manager.history_dimension_labels.items():
+        for index, (world, label) in (manager.history_dimension_labels if labels is None else labels).items():
             renderer.SetWorldPoint(*world, 1.)
             renderer.WorldToDisplay()
             px, py, pz = renderer.GetDisplayPoint()
@@ -120,6 +151,15 @@ class SketchDimensionSession:
             self.preview.append(manager.plotter.add_points(world, color=PREVIEW, point_size=15,
                 pickable=False, reset_camera=False, render=False))
 
+    def _draw_pending(self, state, placement=None):
+        self.clear_preview()
+        dimension = self.pending if placement is None else {**self.pending, 'placement': list(map(float, placement))}
+        actors, _ = draw_dimension(self.manager, dimension_annotation(
+            dimension, state, {}, getattr(self.manager, 'document_units', 'mm')), PREVIEW)
+        self.preview.extend(actors)
+        self.manager.status_callback(PLACE_PROMPT)
+        self.manager.plotter.render()
+
     def hover(self):
         if self.editing:
             return
@@ -127,14 +167,9 @@ class SketchDimensionSession:
         state, params = self._sketch()
         try:
             if self.pending is not None:
-                placement = self._placement()
-                self.clear_preview()
-                dimension = {**self.pending, 'placement': list(map(float, placement))}
-                actors, _ = draw_dimension(manager, dimension_annotation(dimension, state, {}), PREVIEW)
-                self.preview.extend(actors)
-                manager.plotter.render()
+                self._draw_pending(state, self._placement())
                 return
-            label = self._label_at_cursor() if self.first is None else None
+            label = self.label_at_cursor() if self.first is None else None
             reference, edge = self._selection(params.get('entities', [])) if label is None else (None, None)
             key = label, reference
             if key == self.preview_key:
@@ -159,7 +194,7 @@ class SketchDimensionSession:
             if self.pending is not None:
                 dimension = {**self.pending, 'placement': list(map(float, self._placement()))}
                 return self._edit(dimension)
-            index = self._label_at_cursor()
+            index = self.label_at_cursor()
             if index is not None and self.first is None:
                 return self._edit(params['constraints'][index], index)
             reference, edge = self._selection(params.get('entities', []))
@@ -176,11 +211,14 @@ class SketchDimensionSession:
                     manager.status_callback('Select distinct geometry for this dimension.')
                 return False
             self.pending = dimension
-            manager.status_callback('Move the pointer to place the dimension, then click to enter its value.')
             self.hover()
         except (ValueError, RuntimeError) as exc:
             manager.status_callback(str(exc))
         return False
+
+    def edit_existing(self, index):
+        _, parameters = self._sketch()
+        return self._edit(parameters['constraints'][index], index)
 
     def _edit(self, dimension, index=None):
         manager = self.manager
@@ -188,15 +226,22 @@ class SketchDimensionSession:
         self.first = self.first_edge = self.pending = None
         self.editing = True
         graph, feature_id = manager.history_edit_graph, manager.history_edit_id
+        state = graph.results[feature_id].constraint_status
+        if index is None and state.degrees_of_freedom == 0:
+            dimension = {**dimension, 'driven': True}
+        if dimension.get('driven', False):
+            dimension = {**dimension, 'value': measure_dimension(dimension, state)}
         last = None
 
-        def preview(text):
+        def preview(text, *, driven=None, parameter_name=None):
             nonlocal last
-            if last is not None and last[0] == text:
+            key = text, driven, parameter_name
+            if last is not None and last[0] == key:
                 return last[1]
-            candidate = update_sketch_dimension(graph, feature_id, dimension, text, index)
+            candidate = update_sketch_dimension(graph, feature_id, dimension, text, index, driven=driven,
+                                                parameter_name=parameter_name)
             manager.render_history_sketch(candidate)
-            last = text, candidate
+            last = key, candidate
             return candidate
 
         try:

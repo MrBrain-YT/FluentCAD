@@ -2,6 +2,7 @@
 import build123d as cad
 
 from UI.model.geometry_references import resolve_reference
+from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.transforms import body_index_for_face
 
 
@@ -10,10 +11,11 @@ def resolve_operation_geometry(selection, shape, feature_id, body_names):
         raise ValueError('The selected body is unavailable.')
     reference = selection.get('reference')
     kind = selection['kind']
-    entity_kind = 'edge' if kind == 'edge' else 'face'
+    entity_kind = kind if kind in ('edge', 'vertex') else 'face'
     if feature_id is not None and (not isinstance(reference, dict) or reference.get('kind') != entity_kind):
         raise ValueError('The selected geometry needs a valid reference.')
-    entities = list(shape.edges() if entity_kind == 'edge' else shape.faces())
+    accessor = {'edge': 'edges', 'vertex': 'vertices', 'face': 'faces'}[entity_kind]
+    entities = list(getattr(shape, accessor)())
     index = (resolve_reference(reference, shape, feature_id, body_names=body_names)
              if reference is not None else selection.get('index'))
     if type(index) is not int or not 0 <= index < len(entities):
@@ -44,7 +46,37 @@ def extrusion_target(selection, shape, feature_id=None, body_names=None, results
     return body if kind == 'body' else (body, face)
 
 
-def revolution_axis(selection, sketch=None, shape=None, feature_id=None, body_names=None):
+def revolution_limit(selection, shape, feature_id=None, body_names=None, results=None):
+    if selection.get('kind') == 'vertex':
+        return resolve_operation_geometry(selection, shape, feature_id, body_names)[1]
+    return extrusion_target(selection, shape, feature_id, body_names, results)
+
+
+def affected_bodies(refs, shape, feature_id=None, body_names=None):
+    if refs is None:
+        return None
+    owners = [body_index_for_face(shape, resolve_operation_geometry(ref, shape, feature_id, body_names)[0])
+              for ref in refs]
+    if any(owner is None for owner in owners):
+        raise ValueError('One of the affected bodies is missing or ambiguous.')
+    return owners
+
+
+def thin_sketch_chains(refs, sketch_id, results):
+    from UI.model.sketch_sweep import sweep_curves
+
+    sketch = results.get(sketch_id)
+    if not refs or any(not isinstance(ref, (list, tuple)) or len(ref) != 2 or ref[0] != sketch_id for ref in refs):
+        raise ValueError('Select one or more curves from one planar sketch.')
+    candidates = dict(sweep_curves({sketch_id: sketch}))
+    try:
+        edges = [candidates[tuple(ref)] for ref in refs]
+    except KeyError as exc:
+        raise ValueError('A selected thin extrusion curve is missing or ambiguous.') from exc
+    return cad.Wire.combine(edges), tuple(sketch.plane.z_dir)
+
+
+def revolution_axis(selection, sketch=None, shape=None, feature_id=None, body_names=None, results=None):
     if not selection:
         raise ValueError('Select a straight sketch line, straight edge or cylindrical face.')
     kind = selection['kind']
@@ -55,6 +87,13 @@ def revolution_axis(selection, sketch=None, shape=None, feature_id=None, body_na
         if len(segments) != 1:
             raise ValueError('The sketch line selected as the axis is missing or ambiguous.')
         start, end = segments[0]
+        return tuple(start), tuple(end - start)
+    if kind == 'sketch_curve':
+        source = (results or {}).get(selection['feature_id'])
+        curves = [edge for name, edge in projectable_sketch_curves(source) if name == selection['curve']]
+        if len(curves) != 1 or curves[0].geom_type != cad.GeomType.LINE:
+            raise ValueError('The sketch line selected as the axis is missing, ambiguous or no longer straight.')
+        start, end = curves[0].position_at(0), curves[0].position_at(1)
         return tuple(start), tuple(end - start)
     if kind not in ('edge', 'face'):
         raise ValueError('Select a straight edge or cylindrical face.')

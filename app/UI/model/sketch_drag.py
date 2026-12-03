@@ -174,6 +174,7 @@ def edit_nurbs_parameters(graph, feature_id, index, degree, weights, knots_or_sp
         raise ValueError('Choose a NURBS.')
     entity = entities[index]
     entity.update(degree=degree, weights=deepcopy(weights))
+    entity.pop('conic', None)
     entity['knots' if entity['type'] == 'nurbs' else 'spans'] = deepcopy(knots_or_spans)
     result = FeatureGraph.from_data(graph.to_data())
     result.edit(feature_id, parameters=params)

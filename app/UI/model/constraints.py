@@ -10,6 +10,15 @@ from scipy.interpolate import CubicSpline
 from UI.model.expressions import evaluate_expression
 
 
+AXIAL_DIMENSIONS = {'horizontal_distance': 0, 'vertical_distance': 1}
+DRIVING_DIMENSIONS = {*AXIAL_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
+                      'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length'}
+
+
+def is_joint_constraint(kind):
+    return kind in ('coincident', 'arc_center_point') or kind.startswith('tangent_')
+
+
 @dataclass(frozen=True)
 class Constraint:
     kind: str
@@ -26,6 +35,8 @@ class SolveResult:
     status: str
     residual: float
     redundant: bool
+    movable_points: frozenset = frozenset()
+    conflicts: tuple = ()
 
 
 def arc_center_radius(start, end, middle):
@@ -40,6 +51,208 @@ def arc_center_radius(start, end, middle):
     center = a + np.array([(rhs_u * v[1] - rhs_v * u[1]) / determinant,
                            (u[0] * rhs_v - v[0] * rhs_u) / determinant])
     return center, float(np.linalg.norm(center - a))
+
+
+def arc_sweep_degrees(points):
+    center, _ = arc_center_radius(*points)
+    start, end, through = (math.degrees(math.atan2(y, x)) for x, y in (point - center for point in points))
+    sweep = (end - start) % 360
+    return sweep if (through - start) % 360 <= sweep else sweep - 360
+
+
+def slot_dimensions(points):
+    start, end, width_point = map(np.asarray, points)
+    length = float(np.linalg.norm(end - start))
+    if length <= 1e-10:
+        raise ValueError('The slot needs two distinct centers.')
+    direction = (end - start) / length
+    normal = np.array([-direction[1], direction[0]])
+    radius = abs(float(np.dot(normal, width_point - start)))
+    return start, end, direction, normal, radius, length
+
+
+def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor=None, held_points=()):
+    """Suggest a size change that keeps the geometry's position and orientation."""
+    values = initial.copy()
+    fixed = {constraint.entities[0] for constraint in constraints if constraint.kind == 'fixed'} | set(held_points)
+    oriented = {frozenset(constraint.entities[0]) for constraint in constraints
+                if constraint.kind in ('horizontal', 'vertical')}
+
+    def point(name):
+        index = point_indices[name]
+        return values[index:index + 2]
+
+    for constraint in constraints:
+        kind, entities = constraint.kind, constraint.entities
+        if kind == 'distance' or kind in AXIAL_DIMENSIONS:
+            first, second = entities
+            a, b = point(first), point(second)
+            if first in fixed and second in fixed:
+                continue
+            axis = AXIAL_DIMENSIONS.get(kind)
+            delta, value = b - a, target(constraint)
+            if axis is None:
+                length = np.linalg.norm(delta)
+                if length <= 1e-12 or value <= 0:
+                    continue
+                change = delta * (value / length - 1)
+            else:
+                change = np.zeros(2)
+                change[axis] = value - delta[axis]
+            if first in fixed or (axis is not None and axial_anchor == 0 and second not in fixed):
+                b += change
+            elif second in fixed or (axis is not None and axial_anchor == 1):
+                a -= change
+            else:
+                a -= change / 2
+                b += change / 2
+        elif kind == 'line_angle':
+            first, second = entities[0]
+            if first in fixed and second in fixed:
+                continue
+            a, b = point(first), point(second)
+            length = np.linalg.norm(b - a)
+            angle = math.radians(math.remainder(target(constraint), 360))
+            delta = length * np.array([math.cos(angle), math.sin(angle)])
+            if second in fixed:
+                a[:] = b - delta
+            else:
+                b[:] = a + delta
+        elif kind == 'angle':
+            first, second = entities
+            shared = set(first) & set(second)
+            if len(shared) > 1:
+                continue
+            a, b = (point(line[1]) - point(line[0]) for line in (first, second))
+            current = math.atan2(a[0] * b[1] - a[1] * b[0], np.dot(a, b))
+            turn = math.radians(target(constraint)) - current
+            for moving, rotation in ((second, turn), (first, -turn)):
+                anchors = shared | (fixed & set(moving))
+                if len(anchors) > 1 or frozenset(moving) in oriented:
+                    continue
+                pivot = point(next(iter(anchors))).copy() if anchors else (point(moving[0]) + point(moving[1])) / 2
+                cos, sin = math.cos(rotation), math.sin(rotation)
+                matrix = np.array([[cos, -sin], [sin, cos]])
+                for name in moving:
+                    if name not in anchors:
+                        location = point(name)
+                        location[:] = pivot + matrix @ (location - pivot)
+                break
+        elif kind in ('arc_radius', 'arc_diameter'):
+            names = entities[0]
+            radius = target(constraint) / (2 if kind == 'arc_diameter' else 1)
+            if radius <= 0 or fixed.intersection(names):
+                continue
+            points = [point(name) for name in names]
+            center, current = arc_center_radius(*points)
+            for location in points:
+                location[:] = center + (location - center) * (radius / current)
+    return values
+
+
+def _solve_with_orthogonal_coordinates(residual, start, bounds, constraints, point_indices, target, tolerance):
+    measured, perpendicular = set(), set()
+    for constraint in constraints:
+        axis = AXIAL_DIMENSIONS.get(constraint.kind)
+        if axis is not None:
+            measured.update(point_indices[name] + axis for name in constraint.entities)
+            perpendicular.update(point_indices[name] + 1 - axis for name in constraint.entities)
+    held = sorted(perpendicular)
+    if not held or np.max(np.abs(residual(start))) <= tolerance:
+        return None
+    shared = sorted(perpendicular & measured)
+    if shared:
+        # When both dimensions exist, keep the position implied by the other
+        # dimension instead of restoring its coordinates to the raw sketch.
+        try:
+            posed = _dimension_seed(start, point_indices, constraints, target)
+            candidate = start.copy()
+            candidate[shared] = posed[shared]
+            if np.max(np.abs(residual(candidate))) <= tolerance:
+                return candidate
+        except ValueError:
+            held = sorted(perpendicular - measured)
+            if not held:
+                return None
+        else:
+            start = candidate
+    for anchor in (0, 1):
+        try:
+            candidate = _dimension_seed(start, point_indices, constraints, target, axial_anchor=anchor)
+            candidate[held] = start[held]
+            if np.max(np.abs(residual(candidate))) <= tolerance:
+                return candidate
+        except ValueError:
+            continue  # Moving a point can invalidate other geometry.
+    free = np.ones(len(start), dtype=bool)
+    free[held] = False
+    return _solve_free_coordinates(residual, start, bounds, free, tolerance)
+
+
+def _solve_free_coordinates(residual, start, bounds, free, tolerance):
+    if not free.any():
+        return None
+
+    def with_held_coordinates(values):
+        candidate = start.copy()
+        candidate[free] = values
+        return candidate
+
+    try:
+        if np.max(np.abs(residual(start))) <= tolerance:
+            return start
+        solution = least_squares(lambda values: residual(with_held_coordinates(values)), start[free],
+                                 bounds=tuple(bound[free] for bound in bounds), method='dogbox',
+                                 xtol=1e-12, ftol=1e-12, gtol=1e-12, max_nfev=2000)
+        candidate = with_held_coordinates(solution.x)
+        if np.max(np.abs(residual(candidate))) <= tolerance:
+            return candidate
+    except ValueError:
+        pass  # Holding these coordinates can make other geometry invalid.
+    return None
+
+
+def _solve_dimensioned_geometry(residual, initial, start, bounds, constraints, pmap, rmap, target, tolerance):
+    if not any(is_joint_constraint(c.kind) for c in constraints):
+        return None
+    movable = np.zeros(len(initial), dtype=bool)
+    for constraint in constraints:
+        kind = constraint.kind
+        if kind not in DRIVING_DIMENSIONS or np.max(np.abs(residual(initial, (constraint,)))) <= tolerance:
+            continue
+        axis = AXIAL_DIMENSIONS.get(kind)
+        for entity in constraint.entities:
+            names = (entity,) if isinstance(entity, str) else entity
+            for name in names:
+                if name in pmap:
+                    index = pmap[name]
+                    if axis is None:
+                        movable[index:index + 2] = True
+                    else:
+                        movable[index + axis] = True
+                elif name in rmap:
+                    movable[rmap[name]] = True
+    if not movable.any() or movable.all():
+        return None
+    candidate = initial.copy()
+    candidate[movable] = start[movable]
+    joints = set()
+    for constraint in constraints:
+        if constraint.kind == 'coincident':
+            first, second = constraint.entities
+            for name, neighbour in ((first, second), (second, first)):
+                point, other = pmap[name], pmap[neighbour]
+                if movable[point:point + 2].any() and not movable[other:other + 2].any():
+                    joints.add(name)
+    if joints:
+        try:
+            seeded = _dimension_seed(initial, pmap, constraints, target, held_points=joints)
+            seeded[~movable] = initial[~movable]
+            if np.max(np.abs(residual(seeded))) <= tolerance:
+                return seeded
+        except ValueError:
+            pass  # The joint can require motion when the dimension changes.
+    return _solve_free_coordinates(residual, candidate, bounds, movable, tolerance)
 
 
 def ellipse_contact(center, major, minor, rotation, parameter):
@@ -157,7 +370,13 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
     parameters = parameters or {}
     active = [c for c in constraints if not c.driven]
 
-    def residual(x):
+    def target(c):
+        value = evaluate_expression(c.value, parameters) if isinstance(c.value, str) else float(c.value)
+        if not math.isfinite(value):
+            raise ValueError('Constraint value must be finite.')
+        return value
+
+    def residual(x, selected=active):
         result = []
         def p(name):
             if name not in pmap: raise ValueError(f'Unknown point: {name}')
@@ -173,6 +392,9 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
             if norm < 1e-12: raise ValueError('A constrained line has zero length.')
             return v / norm
         def circle(entity):
+            if len(entity) == 3:
+                # A trimmed circle can retain a circular relation on its arc's support.
+                return arc(entity)
             center, radius = entity
             if radius not in rmap: raise ValueError(f'Unknown radius: {radius}')
             return p(center), x[rmap[radius]]
@@ -244,11 +466,29 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
             if entity and entity[0] == '@polyline_slot':
                 return composite_slot_contact([p(name) for name in entity[2:]], entity[1], component, parameter)
             return slot_contact([p(name) for name in entity], component, parameter)
-        def target(c):
-            value = evaluate_expression(c.value, parameters) if isinstance(c.value, str) else float(c.value)
-            if not math.isfinite(value): raise ValueError('Constraint value must be finite.')
-            return value
         def cross(a, b): return a[0] * b[1] - a[1] * b[0]
+        def arc_side_penalty(point, entity):
+            start, end, through = (p(name) for name in entity)
+            chord = (end - start) / np.linalg.norm(end - start)
+            side = math.copysign(1., cross(chord, through - start))
+            return max(0., -side * cross(chord, point - start))
+
+        def restrict_round_contact(point, entity):
+            if len(entity) == 3:
+                result.append(arc_side_penalty(point, entity))
+
+        def arc_contact(entity, name):
+            point, (center, radius) = p(name), arc(entity)
+            if name not in entity[:2]:
+                result.append(np.linalg.norm(point - center) - radius)
+                restrict_round_contact(point, entity)
+            return point, center, radius
+
+        def tangent_at_line_endpoint(segment, contact, center, radius):
+            if contact not in segment:
+                raise ValueError('Tangency contact must be a line endpoint.')
+            radial = p(contact) - center
+            return np.linalg.norm(radial) - radius, np.dot(direction(segment), radial / radius)
         def curve_contact(ref, parameter):
             if not 0 <= parameter <= 1: raise ValueError('Curve parameter must be between 0 and 1.')
             kind = ref[0]
@@ -277,7 +517,7 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 if np.linalg.norm(left[1]-right[1]) > 1e-5 or np.linalg.norm(left[2]-right[2]) > 1e-5 * max(1., np.linalg.norm(left[2]), np.linalg.norm(right[2])):
                     raise ValueError('Curve does not have continuous curvature at the selected parameter.')
             return result
-        for c in active:
+        for c in selected:
             e, kind = c.entities, c.kind
             if kind == 'coincident': result.extend(p(e[0]) - p(e[1]))
             elif kind == 'curvature_curves':
@@ -305,12 +545,8 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 center, radius = circle(e[1]); result.append(np.linalg.norm(p(e[0]) - center) - radius)
             elif kind == 'point_on_arc':
                 center, radius = arc(e[1])
-                start, end, through = (p(name) for name in e[1])
-                chord = (end - start) / np.linalg.norm(end - start)
-                delta = p(e[0]) - start
-                side = math.copysign(1., cross(chord, through - start))
-                result.extend((np.linalg.norm(p(e[0]) - center) - radius,
-                               max(0., -side * cross(chord, delta))))
+                point = p(e[0])
+                result.extend((np.linalg.norm(point - center) - radius, arc_side_penalty(point, e[1])))
             elif kind == 'point_on_slot':
                 position, _, _ = contact_slot(e[1], e[2], target(c))
                 result.extend(p(e[0]) - position)
@@ -349,8 +585,13 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 a, b = p(e[0]), p(e[1]); origin, _ = line(e[2]); u = direction(e[2]); mid = (a + b) / 2
                 result.extend((cross(u, mid - origin), np.dot(b - a, u)))
             elif kind == 'distance': result.append(np.linalg.norm(p(e[0]) - p(e[1])) - target(c))
-            elif kind == 'horizontal_distance': result.append(p(e[1])[0] - p(e[0])[0] - target(c))
-            elif kind == 'vertical_distance': result.append(p(e[1])[1] - p(e[0])[1] - target(c))
+            elif kind in ('slot_width', 'slot_length'):
+                *_, radius, length = slot_dimensions([p(name) for name in e])
+                actual = 2 * radius + (length if kind == 'slot_length' else 0)
+                result.append(actual - target(c))
+            elif kind in AXIAL_DIMENSIONS:
+                axis = AXIAL_DIMENSIONS[kind]
+                result.append(p(e[1])[axis] - p(e[0])[axis] - target(c))
             elif kind in ('radius', 'diameter'):
                 radius_name = e[0][1]
                 if radius_name not in rmap: raise ValueError(f'Unknown radius: {radius_name}')
@@ -359,11 +600,23 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
             elif kind == 'angle':
                 a, b = direction(e[0]), direction(e[1]); angle = math.radians(target(c))
                 result.extend((np.dot(a, b) - math.cos(angle), cross(a, b) - math.sin(angle)))
+            elif kind == 'line_angle':
+                u = direction(e[0])
+                angle = math.radians(math.remainder(target(c), 360))
+                result.extend(u - np.array([math.cos(angle), math.sin(angle)]))
             elif kind == 'tangent_line_circle':
-                origin, _ = line(e[0]); u = direction(e[0]); center, radius = circle(e[1])
-                result.append(abs(cross(u, center - origin)) - radius)
+                center, radius = circle(e[1])
+                if len(e) == 3:
+                    result.extend(tangent_at_line_endpoint(e[0], e[2], center, radius))
+                else:
+                    origin, _ = line(e[0])
+                    result.append(abs(cross(direction(e[0]), center - origin)) - radius)
             elif kind in ('arc_radius', 'arc_diameter'):
                 _, radius = arc(e[0]); result.append(radius * (2 if kind == 'arc_diameter' else 1) - target(c))
+            elif kind == 'arc_sweep':
+                result.append(math.radians(arc_sweep_degrees([p(name) for name in e[0]]) - target(c)))
+            elif kind == 'arc_center_point':
+                center, _ = arc(e[0]); result.extend(center - p(e[1]))
             elif kind in ('equal_radius_arc_arc', 'concentric_arc_arc'):
                 center1, radius1 = arc(e[0]); center2, radius2 = arc(e[1])
                 if kind == 'equal_radius_arc_arc': result.append(radius1 - radius2)
@@ -373,10 +626,19 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 if kind == 'equal_radius_arc_circle': result.append(radius1 - radius2)
                 else: result.extend(center1 - center2)
             elif kind == 'tangent_line_arc':
-                origin, end = line(e[0]); u = direction(e[0]); point, center, radius = arc_end(e[1], e[2])
-                along = np.dot(point - origin, u)
-                result.extend((cross(u, point - origin), np.dot(u, (point - center) / radius),
-                               max(-along, 0.), max(along - np.linalg.norm(end - origin), 0.)))
+                if len(e) == 2:
+                    origin, _ = line(e[0]); u = direction(e[0]); center, radius = arc(e[1])
+                    contact = origin + np.dot(center - origin, u) * u
+                    result.append(np.linalg.norm(contact - center) - radius)
+                    restrict_round_contact(contact, e[1])
+                elif e[2] in e[0] and e[2] not in e[1][:2]:
+                    result.extend(tangent_at_line_endpoint(e[0], e[2], *arc(e[1])))
+                    result.append(arc_side_penalty(p(e[2]), e[1]))
+                else:
+                    origin, end = line(e[0]); u = direction(e[0]); point, center, radius = arc_end(e[1], e[2])
+                    along = np.dot(point - origin, u)
+                    result.extend((cross(u, point - origin), np.dot(u, (point - center) / radius),
+                                   max(-along, 0.), max(along - np.linalg.norm(end - origin), 0.)))
             elif kind in ('tangent_arc_arc', 'curvature_arc_arc'):
                 point, center, radius = arc_end(e[0], e[1])
                 other, center2, radius2 = arc_end(e[2], e[3])
@@ -388,12 +650,13 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
             elif kind in ('tangent_arc_circle', 'curvature_arc_circle'):
                 point, center, radius = arc_end(e[0], e[1]); center2, radius2 = circle(e[2])
                 result.append(np.linalg.norm(point - center2) - radius2)
+                restrict_round_contact(point, e[2])
                 if kind == 'tangent_arc_circle':
                     result.append(cross((point - center) / radius, (point - center2) / radius2))
                 else:
                     result.extend((center - point) / radius**2 - (center2 - point) / radius2**2)
             elif kind in ('tangent_arc_ellipse', 'curvature_arc_ellipse'):
-                point, center, radius = arc_end(e[0], e[1])
+                point, center, radius = arc_contact(e[0], e[1])
                 contact, tangent, curvature = ellipse_contact(p(e[2]), *c.value)
                 result.extend(point - contact)
                 if kind == 'tangent_arc_ellipse':
@@ -401,10 +664,10 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 else:
                     result.extend((center - point) / radius**2 - curvature)
             elif kind in ('tangent_arc_slot', 'curvature_arc_slot'):
-                point, center, radius = arc_end(e[0], e[1])
+                point, center, radius = arc_contact(e[0], e[1])
                 other, tangent, curvature = contact_slot(e[2], e[3], target(c), kind.startswith('curvature_'))
-                radial = (point - center) / radius
                 result.extend(point - other)
+                radial = (point - center) / radius
                 result.append(np.dot(radial, tangent))
                 if kind == 'curvature_arc_slot':
                     result.extend(-radial / radius - curvature)
@@ -426,7 +689,18 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                     other, tangent2, curvature2 = contact_slot(e[2], e[3], target(c), kind.startswith('curvature_'))
                 elif kind.endswith('_circle'):
                     circle_center, radius2 = circle(e[2])
-                    other, tangent2, curvature2 = ellipse_contact(circle_center, radius2, radius2, 0, target(c))
+                    if c.value is None:
+                        radial = point - circle_center
+                        distance = np.linalg.norm(radial)
+                        if distance <= 1e-12:
+                            raise ValueError('Tangency contact must lie away from the circle center.')
+                        radial /= distance
+                        other = circle_center + radial * radius2
+                        tangent2 = np.array([-radial[1], radial[0]])
+                        curvature2 = -radial / radius2
+                    else:
+                        other, tangent2, curvature2 = ellipse_contact(circle_center, radius2, radius2, 0, target(c))
+                    restrict_round_contact(other, e[2])
                 elif kind.endswith('_periodic_nurbs'):
                     from UI.model.nurbs import periodic_nurbs_contact
                     reference = e[2]
@@ -453,30 +727,74 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                     result.extend(curvature - curvature2)
             elif kind in ('tangent_circles_external', 'tangent_circles_internal'):
                 a, ra = circle(e[0]); b, rb = circle(e[1]);
-                result.append(np.linalg.norm(a - b) - (ra + rb if kind.endswith('external') else abs(ra - rb)))
+                delta = b - a
+                distance = np.linalg.norm(delta)
+                external = kind.endswith('external')
+                result.append(distance - (ra + rb if external else abs(ra - rb)))
+                if any(len(ref) == 3 for ref in e):
+                    if distance <= 1e-12:
+                        raise ValueError('Concentric curves have no unique tangency contact.')
+                    contact = a + delta / distance * ra * (1 if external or ra >= rb else -1)
+                    for ref in e:
+                        restrict_round_contact(contact, ref)
             else: raise ValueError(f'Unsupported constraint: {kind}')
         return np.asarray(result, dtype=float)
 
     # Validate constraints before optimization and avoid mutating supplied data.
     initial_residual = residual(x0)
     if not len(initial_residual):
-        return SolveResult(dict(zip(point_names, [p.copy() for p in coords])), dict(radii), len(x0), 'underconstrained', 0., False)
+        return SolveResult(dict(zip(point_names, [p.copy() for p in coords])), dict(radii), len(x0),
+                           'underconstrained', 0., False, frozenset(point_names))
+    start = x0
+    if np.max(np.abs(initial_residual)) > tolerance and any(
+            c.kind in AXIAL_DIMENSIONS or c.kind in ('distance', 'angle', 'line_angle', 'arc_radius', 'arc_diameter')
+            for c in active):
+        try:
+            proposed = _dimension_seed(x0, pmap, active, target)
+            proposed_error = np.abs(residual(proposed))
+        except ValueError:
+            pass  # A proposed resize can invalidate adjacent geometry.
+        else:
+            initial_error = np.abs(initial_residual)
+            if np.all(proposed_error <= initial_error + tolerance) and np.any(proposed_error < initial_error - tolerance):
+                start = proposed
     lower = np.full(len(x0), -np.inf)
     lower[2 * len(point_names):] = 1e-9
-    solution = least_squares(residual, x0, bounds=(lower, np.full(len(x0), np.inf)),
-                             xtol=1e-12, ftol=1e-12, gtol=1e-12, max_nfev=2000)
-    if not solution.success or np.max(np.abs(residual(solution.x))) > tolerance:
-        # TRF can stop without moving on underdetermined bounded problems.
-        alternative = least_squares(residual, x0, bounds=(lower, np.full(len(x0), np.inf)),
-                                    method='dogbox', xtol=1e-12, ftol=1e-12,
-                                    gtol=1e-12, max_nfev=2000)
-        if np.linalg.norm(residual(alternative.x)) < np.linalg.norm(residual(solution.x)):
+    bounds = (lower, np.full(len(x0), np.inf))
+    preferred_solution = None
+    if np.max(np.abs(initial_residual)) > tolerance:
+        preferred_solution = _solve_dimensioned_geometry(residual, x0, start, bounds, active, pmap, rmap, target, tolerance)
+    if preferred_solution is None:
+        preferred_solution = _solve_with_orthogonal_coordinates(residual, start, bounds, active, pmap, target, tolerance)
+    # Dogbox leaves free coordinates alone when a dimension only changes a
+    # radius or one component of a point. TRF can step along those directions.
+    # Evaluate the full Jacobian for an accepted partial solve to count the
+    # sketch's actual degrees of freedom, without temporary axis preferences.
+    solution = least_squares(residual, preferred_solution if preferred_solution is not None else start, bounds=bounds,
+                             method='dogbox', xtol=1e-12, ftol=1e-12, gtol=1e-12,
+                             max_nfev=1 if preferred_solution is not None else 2000)
+    if preferred_solution is None and (not solution.success or np.max(np.abs(residual(solution.x))) > tolerance):
+        alternative = least_squares(residual, x0, bounds=bounds,
+                                    xtol=1e-12, ftol=1e-12, gtol=1e-12, max_nfev=2000)
+        alternative_error = np.max(np.abs(residual(alternative.x)))
+        if (alternative.success and alternative_error <= tolerance
+                or np.linalg.norm(residual(alternative.x)) < np.linalg.norm(residual(solution.x))):
             solution = alternative
     error = float(np.max(np.abs(residual(solution.x))))
-    rank = int(np.linalg.matrix_rank(solution.jac, tol=1e-7))
+    _, singular, directions = np.linalg.svd(solution.jac, full_matrices=False)
+    independent = singular > 1e-7
+    rank = int(np.count_nonzero(independent))
     dof = max(0, len(x0) - rank)
-    status = 'conflict' if not solution.success or error > tolerance else ('underconstrained' if dof else 'fully_constrained')
+    solved = (preferred_solution is not None or solution.success) and error <= tolerance
+    status = ('underconstrained' if dof else 'fully_constrained') if solved else 'conflict'
     values = x0 if status == 'conflict' else solution.x
     solved_points = {name: values[i:i + 2].copy() for name, i in pmap.items()}
     solved_radii = {name: float(values[i]) for name, i in rmap.items()}
-    return SolveResult(solved_points, solved_radii, dof, status, error, len(initial_residual) > rank)
+    fixed_weights = np.sum(directions[independent] ** 2, axis=0)
+    movable = frozenset(name for name, index in pmap.items() if np.min(fixed_weights[index:index + 2]) < 1 - 1e-6)
+    conflicts = ()
+    if not solved:
+        errors = [(float(np.max(np.abs(residual(solution.x, (constraint,))), initial=0.)), index)
+                  for index, constraint in enumerate(active)]
+        conflicts = tuple(active[index] for magnitude, index in sorted(errors, reverse=True)[:3] if magnitude > tolerance)
+    return SolveResult(solved_points, solved_radii, dof, status, error, len(initial_residual) > rank, movable, conflicts)

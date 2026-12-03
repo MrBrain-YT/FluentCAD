@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import math
 import numpy as np
 from UI.model.profiles import build_profiles
-from UI.model.constraints import Constraint, solve_constraints
+from UI.model.constraints import Constraint, DRIVING_DIMENSIONS, solve_constraints
 from UI.model.sketch_projection_curves import named_sketch_curves
 
 
@@ -36,6 +36,38 @@ class ParametricSketch:
     @cached_property
     def projectable_curves(self):
         return named_sketch_curves(self.entities, self.tools, np.asarray(tuple(self.plane.z_dir)))
+
+    @cached_property
+    def line_snaps(self):
+        from UI.model.sketch_line_snap import collect_line_snaps
+
+        segments = ((start, end, reference['points']) for reference, (start, end) in self.axis_segments)
+        return collect_line_snaps(segments, history=True)
+
+    @cached_property
+    def line_tangent_curves(self):
+        from UI.model.sketch_tangent_snap import TangentCurve
+
+        curves = []
+        for index, (entity, tool) in enumerate(zip(self.entities, self.tools)):
+            if entity['type'] == 'circle':
+                names = (entity['center'], circle_radius_name(index))
+            elif entity['type'] == 'arc':
+                names = entity['points']
+            else:
+                continue
+            if all(isinstance(name, str) for name in names):
+                curve = TangentCurve.from_tool(tool, names, history=True)
+                if curve is not None:
+                    curves.append(curve)
+        return tuple(curves)
+
+    @cached_property
+    def arc_start_supports(self):
+        from UI.model.sketch_arc_snap import arc_start_supports
+
+        normal = np.asarray(tuple(self.plane.z_dir))
+        return tuple(arc_start_supports(self.line_snaps[1], self.line_tangent_curves, normal))
 
 
 def circle_radius_name(index):
@@ -159,8 +191,9 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
         for entry in constraints or []:
             if not isinstance(entry, dict) or not isinstance(entry.get('kind'), str) or not isinstance(entry.get('entities'), list):
                 raise ValueError('Invalid sketch constraint.')
-            if entry.get('driven', False):
-                raise ValueError('Driven dimensions are not yet supported in parametric sketches.')
+            driven = entry.get('driven', False)
+            if not isinstance(driven, bool) or driven and entry['kind'] not in DRIVING_DIMENSIONS:
+                raise ValueError('Only sketch dimensions can be reference measurements.')
             value = entry.get('value')
             constraint_entities = entry['entities']
             if entry['kind'] in ('tangent_arc_ellipse', 'curvature_arc_ellipse',
@@ -181,10 +214,33 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 value = tuple(number(item) for item in value)
             elif value is not None:
                 value = number(value)
-            parsed.append(Constraint(entry['kind'], tuples(expand_nurbs(constraint_entities)), value))
+            parsed.append(Constraint(entry['kind'], tuples(expand_nurbs(constraint_entities)), value, driven))
         solved = solve_constraints(named_points, radii, parsed)
         if solved.status == 'conflict':
-            raise ValueError(f'Sketch constraints conflict (residual {solved.residual:.3g}).')
+            def describe(constraint):
+                names = []
+                def collect(ref):
+                    if isinstance(ref, str) and ref in named_points:
+                        names.append(ref)
+                    elif isinstance(ref, (list, tuple)):
+                        for item in ref:
+                            collect(item)
+                collect(constraint.entities)
+                label = constraint.kind.replace('_', ' ').capitalize()
+                if constraint.kind in DRIVING_DIMENSIONS:
+                    label += f' {constraint.value:g}'
+                return label + (' · ' + '–'.join(dict.fromkeys(names)) if names else '')
+
+            details = '\n'.join(describe(constraint) for constraint in solved.conflicts)
+            raise ValueError(f'Sketch constraints conflict (residual {solved.residual:.3g}).'
+                             + (f'\n{details}' if details else ''))
+        for entry in constraints or []:
+            if entry.get('driven', False):
+                from UI.model.sketch_dimensions import measure_dimension
+                try:
+                    measure_dimension(entry, solved)
+                except (KeyError, IndexError, TypeError, ValueError) as exc:
+                    raise ValueError('A reference dimension needs valid sketch geometry.') from exc
         named_points = solved.points
         # Capsule components hidden by the union are not valid boundary targets.
         from UI.model.constraints import composite_slot_contact
@@ -291,6 +347,35 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 raise ValueError('Elliptical arc sweep must be between 0 and 360 degrees.')
             tool = SimpleNamespace(type='ellipse', points=[] if closed else [center]*5, center=center, major_radius=a,
                                    minor_radius=b, major_axis_vector=axis, is_closed=closed, start_angle=start, end_angle=end)
+        elif kind == 'text':
+            import build123d as cad
+            from UI.model.profiles import indexed_sketch_edges
+
+            content, font = entity.get('text'), entity.get('font', 'Arial')
+            size = number(entity.get('size', 5))
+            if not isinstance(content, str) or not content.strip() or len(content) > 256 or size <= 1e-6:
+                raise ValueError('Enter sketch text of at most 256 characters and a positive height.')
+            if not isinstance(font, str) or not font or len(font) > 128:
+                raise ValueError('Choose a system font.')
+            path = None
+            position = number(entity.get('path_position', 0))
+            if not 0 <= position <= 1:
+                raise ValueError('The position on the text path must be between 0 and 1.')
+            if 'curve' in entity:
+                path_index, segment = entity['curve'], entity.get('segment', 0)
+                if type(path_index) is not int or not 0 <= path_index < len(tools):
+                    raise ValueError('The sketch text path must be an earlier curve in the same sketch.')
+                edge = dict(indexed_sketch_edges(tools[path_index], tuple(plane.z_dir))).get(segment)
+                if edge is None:
+                    raise ValueError('The sketch text path segment is missing.')
+                path = plane.to_local_coords(edge)
+            center = point(entity['center'])
+            text = cad.Text(content, size, font=font, rotation=number(entity.get('rotation', 0)),
+                            path=path, position_on_path=position)
+            shape = plane.from_local_coords(text)
+            if path is None:
+                shape = shape.translate(cad.Vector(center) - plane.origin)
+            tool = SimpleNamespace(type='text', points=[], shape=shape)
         elif kind == 'slot':
             values = entity.get('points')
             if not isinstance(values, list) or len(values) != 3:
@@ -348,6 +433,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 raise ValueError('Edited curve ranges require an ellipse or a spline.')
             tool.curve_spans = validate_curve_spans(entity['curve_spans'])
         tool.is_construction = construction
+        tool.is_centerline = kind == 'line' and not construction and bool(entity.get('centerline', False))
         tools.append(tool)
     links = tuple((name, edge) for result in linked_geometry for name, edge in result.edges)
     linked_points = tuple(point for result in linked_geometry for point in result.points)

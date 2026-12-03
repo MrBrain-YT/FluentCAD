@@ -20,6 +20,7 @@ class SketchOffsetSession:
         self.corner_mode = corner_mode or (lambda: 'auto')
         self.prompt = 'Offset: click a chain or select its segments, then press Enter to apply.'
         self.selected = []
+        self.preselected_names = []
         self.seed = None
         self.preview_key = None
         self.preview = []
@@ -54,6 +55,25 @@ class SketchOffsetSession:
     def _picked(self):
         picker = self.manager._pick_actor(self.actors, tolerance=.006)
         return self.actors.get(picker.GetActor()) if picker is not None else None
+
+    def preselect(self, actors):
+        self.preselected_names = list(dict.fromkeys(self.actors[actor] for actor in actors if actor in self.actors))
+        self._use_preselection()
+
+    def _use_preselection(self):
+        names = self.preselected_names
+        self.selected = []
+        self.seed = names[0] if names else None
+        try:
+            if len(names) == 1 and self.chain_selection():
+                self.selected = self._references(self.seed)
+            elif names:
+                self.selected = order_offset_chain({name: self.edges[name] for name in names}, self.seed)
+        except ValueError as exc:
+            self.seed = None
+            self._show([], str(exc))
+            return
+        self.refresh_preview()
 
     def _references(self, name):
         if self.chain_selection():
@@ -122,6 +142,9 @@ class SketchOffsetSession:
         self._show(self.selected, self.prompt)
 
     def reset_selection(self):
+        if self.preselected_names:
+            self._use_preselection()
+            return
         self.selected = []
         self.seed = None
         self.hover()
@@ -135,6 +158,7 @@ class SketchOffsetSession:
         except ValueError as exc:
             self._show(self.selected, str(exc))
             return False
+        self.preselected_names.clear()
         if self.seed not in {ref for ref, _ in self.selected}:
             self.seed = self.selected[0][0] if self.selected else None
         self.refresh_preview()
@@ -159,6 +183,7 @@ class SketchOffsetSession:
             return False
         self.clear_preview()
         self.selected = []
+        self.preselected_names.clear()
         self.seed = None
         manager.history_edit_graph = candidate
         manager.history_selection = None

@@ -1,0 +1,196 @@
+"""Parameter form and live preview for timeline features with stored settings."""
+from copy import deepcopy
+from dataclasses import replace
+
+from PySide6 import QtCore, QtWidgets
+import build123d as cad
+
+from UI.main.timeline_preview import TimelinePreview
+from UI.model.document_units import LENGTH_UNITS, length_expression
+from UI.model.expressions import evaluate_expression
+from UI.model.feature_graph import FeatureGraph
+from UI.model.ModelConverter import b123d_to_pro_mesh
+
+
+_CHOICES = {
+    'operation': ('new_body', 'join', 'cut', 'intersect'),
+    'plane': ('XY', 'XZ', 'YZ'), 'axis': ('X', 'Y', 'Z'),
+    'hole_kind': ('simple', 'counterbore', 'countersink'),
+    'tolerance': ('6H', '6G', '6g', '6h'),
+}
+_VECTOR_LABELS = {
+    'position': ('X', 'Y', 'Z'), 'translation': ('X', 'Y', 'Z'),
+    'rotation': ('X', 'Y', 'Z'), 'pivot': ('X', 'Y', 'Z'), 'center': ('X', 'Y', 'Z'),
+    'origin': ('X', 'Y', 'Z'), 'normal': ('X', 'Y', 'Z'),
+}
+_DIMENSIONS = {'box': ('Width', 'Depth', 'Height'), 'cylinder': ('Radius', 'Height'), 'sphere': ('Radius',),
+               'cone': ('Bottom radius', 'Top radius', 'Height'), 'torus': ('Major radius', 'Tube radius')}
+_LENGTH_KEYS = {'distance', 'offset', 'thickness', 'outside', 'radius', 'end_radius', 'diameter', 'depth',
+                'head_depth', 'head_diameter', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'dimensions',
+                'position', 'translation', 'pivot', 'center', 'origin', 'diameter_offset'}
+
+
+def _label(name):
+    return name.replace('_', ' ').capitalize()
+
+
+class FeatureEditor(QtWidgets.QDialog):
+    def __init__(self, owner, feature):
+        super().__init__(owner.window)
+        self.owner = owner
+        self.manager = owner.action_manager
+        self.feature = feature
+        self.graph = self.manager.parametric_graph
+        self.prefix = self.graph.before(feature.id)
+        self.edited = None
+        self.result_shape = None
+        self.preview = None
+        self.fields = {}
+        self.setWindowTitle(f'Edit {feature.name}')
+        self.setAccessibleName(f'Timeline editor for {feature.name}')
+        layout = QtWidgets.QVBoxLayout(self)
+        form = QtWidgets.QFormLayout()
+        layout.addLayout(form)
+        for key, value in feature.parameters.items():
+            if key in ('type', 'base_id'):
+                continue
+            if key in _VECTOR_LABELS and isinstance(value, (tuple, list)):
+                for index, field in enumerate(value):
+                    axes = _VECTOR_LABELS[key]
+                    self.add_field(form, (key, index), f'{_label(key)} {axes[index] if index < len(axes) else index + 1}', field)
+            elif key == 'dimensions' and isinstance(value, (tuple, list)):
+                titles = _DIMENSIONS.get(feature.parameters.get('type'), ())
+                for index, field in enumerate(value):
+                    self.add_field(form, (key, index), titles[index] if index < len(titles) else f'Dimension {index + 1}', field)
+            elif isinstance(value, (bool, float, int, str)):
+                self.add_field(form, (key,), _label(key), value)
+            elif value:
+                hint = QtWidgets.QLabel('Saved scene selection')
+                hint.setProperty('role', 'muted')
+                form.addRow(_label(key), hint)
+        if not self.fields:
+            label = QtWidgets.QLabel('This operation uses selections saved on the timeline.')
+            label.setWordWrap(True)
+            layout.addWidget(label)
+        from UI.main.reference_repair_dialog import reference_slots
+        if any(reference_slots(feature.parameters)):
+            reselect = QtWidgets.QPushButton('Reselect Geometry…')
+            reselect.clicked.connect(self.reselect)
+            layout.addWidget(reselect)
+        self.message = QtWidgets.QLabel()
+        self.message.setProperty('role', 'error')
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        self.timer = QtCore.QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(100)
+        self.timer.timeout.connect(self.refresh)
+        self.history = TimelinePreview(self.manager, graph=self.prefix)
+        self.history.show_solid(feature.input_id if feature.input_id in self.prefix.results
+                                and hasattr(self.prefix.results[feature.input_id], 'solids') else self.prefix.latest_solid_id)
+        self.finished.connect(self.cleanup)
+        self.refresh()
+
+    def add_field(self, form, path, title, value):
+        options = _CHOICES.get(path[0])
+        if isinstance(value, bool):
+            field = QtWidgets.QCheckBox()
+            field.setChecked(value)
+            field.toggled.connect(self.schedule)
+        elif options is not None and value in options:
+            field = QtWidgets.QComboBox()
+            for option in options:
+                field.addItem(_label(option), option)
+            field.setCurrentIndex(field.findData(value))
+            field.currentIndexChanged.connect(self.schedule)
+        else:
+            display = str(value)
+            unit = self.manager.document_units if path[0] in _LENGTH_KEYS else 'mm'
+            if unit != 'mm' and isinstance(value, (int, float)):
+                display = f'{value / LENGTH_UNITS[unit]:.12g}'
+            if path[0] in _LENGTH_KEYS:
+                title += f' ({unit})'
+            field = QtWidgets.QLineEdit(display)
+            field.setProperty('originalText', display)
+            field.setProperty('lengthUnit', unit)
+            field.setAccessibleName(title)
+            field.textChanged.connect(self.schedule)
+        self.fields[path] = field, value
+        form.addRow(title, field)
+
+    def parameters(self):
+        variables = self.prefix.values_for()
+        parameters = deepcopy(self.feature.parameters)
+        for path, (field, original) in self.fields.items():
+            if isinstance(field, QtWidgets.QCheckBox):
+                value = field.isChecked()
+            elif isinstance(field, QtWidgets.QComboBox):
+                value = field.currentData()
+            else:
+                value = field.text().strip()
+                if value == field.property('originalText'):
+                    value = original
+                elif isinstance(original, (int, float)):
+                    value = length_expression(value, field.property('lengthUnit'))
+                    evaluate_expression(value, variables)
+                elif not value:
+                    raise ValueError(f'Enter a value for {_label(path[0])}.')
+                elif path[0] in _LENGTH_KEYS:
+                    value = length_expression(value, field.property('lengthUnit'))
+            if len(path) == 1:
+                parameters[path[0]] = value
+            else:
+                parameters[path[0]] = list(parameters[path[0]])
+                parameters[path[0]][path[1]] = value
+        return parameters
+
+    def schedule(self):
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
+        self.timer.start()
+
+    def refresh(self):
+        self.edited = self.result_shape = None
+        try:
+            edited = replace(self.feature, parameters=self.parameters())
+            preview = FeatureGraph([*self.prefix.features, edited], self.graph.parameters, previous=self.prefix)
+            if edited.id not in preview.results:
+                raise ValueError(preview.blocked.get(edited.id, 'This feature has no result.'))
+            shape = preview.results[edited.id]
+            geometry = shape
+            if isinstance(shape, cad.Plane):
+                geometry = cad.Face.make_rect(8., 8., shape)
+            if isinstance(geometry, cad.Shape) and geometry.wrapped is not None:
+                if self.preview is not None:
+                    self.manager.plotter.remove_actor(self.preview, render=False)
+                self.preview = self.manager.plotter.add_mesh(b123d_to_pro_mesh(geometry), color='#51b4de',
+                                                             opacity=.72, pickable=False, reset_camera=False, render=False)
+                if self.history.actor is not None:
+                    self.history.actor.SetVisibility(False)
+            self.edited = edited
+            self.result_shape = shape if shape is not None else edited
+            self.message.clear()
+        except (ValueError, RuntimeError) as exc:
+            self.message.setText(str(exc))
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.edited is not None)
+        self.manager.plotter.render()
+
+    def accept(self):
+        if self.timer.isActive():
+            self.timer.stop()
+            self.refresh()
+        if self.edited is not None:
+            super().accept()
+
+    def reselect(self):
+        self.reject()
+        QtCore.QTimer.singleShot(0, lambda: self.owner.open_reference_repair(self.feature))
+
+    def cleanup(self):
+        self.timer.stop()
+        if self.preview is not None:
+            self.manager.plotter.remove_actor(self.preview, render=False)
+        self.history.close()

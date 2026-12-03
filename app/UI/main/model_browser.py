@@ -1,48 +1,472 @@
-"""Model tree and visibility controls."""
-from PySide6 import QtCore, QtWidgets
+"""Project tree and visibility controls."""
+from PySide6 import QtCore, QtGui, QtWidgets
+from UI.main.icons import tool_icon
 from UI.model.body_visibility import describe_body, resolve_body_reference
+from UI.model.snapshot import validate_display_name
 
 
-class ModelBrowser(QtWidgets.QTreeWidget):
-    def __init__(self, parent, *, overlay=True):
+class ModelBrowserPanel(QtWidgets.QFrame):
+    width_changed = QtCore.Signal(int)
+
+    def __init__(self, parent):
         super().__init__(parent)
-        self.setObjectName('modelBrowser')
-        self.setHeaderLabel('Model browser')
-        self.setAccessibleName('Model browser')
-        self.setUniformRowHeights(True)
-        self.setIndentation(17)
-        self.setFrameShape(QtWidgets.QFrame.NoFrame)
-        self.manager = None
-        self.hidden_bodies = set()
-        self.hidden_body_refs = []
-        self.hidden_body_ids = []
-        self._body_actor = None
-        self._body_mesh = None
-        self.itemChanged.connect(self._visibility_changed)
-        if overlay:
-            parent.installEventFilter(self)
-            self.reposition()
+        self.setObjectName('modelBrowserPanel')
+        self.user_width = 272
+        self.drag_origin = None
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(0)
+        self.title = QtWidgets.QToolButton(self)
+        self.title.setObjectName('modelBrowserTitle')
+        self.title.setText('Project browser')
+        self.title.setCheckable(True)
+        self.title.setChecked(True)
+        self.title.setArrowType(QtCore.Qt.DownArrow)
+        self.title.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        self.title.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.title.setAccessibleName('Expand or collapse project browser')
+        layout.addWidget(self.title)
+        self.search = QtWidgets.QLineEdit()
+        self.search.setPlaceholderText('Find in project')
+        self.search.setAccessibleName('Filter project tree')
+        self.search.setClearButtonEnabled(True)
+        layout.addWidget(self.search)
+        self.tree = ModelBrowser(self)
+        layout.addWidget(self.tree)
+        self.search.textChanged.connect(self.tree.filter_objects)
+        self.title.toggled.connect(self._toggle_tree)
+        self.tree.itemExpanded.connect(self.reposition)
+        self.tree.itemCollapsed.connect(self.reposition)
+        self.tree.tree_changed.connect(self.reposition)
+        parent.installEventFilter(self)
+        self.resize_grip = QtWidgets.QFrame(self)
+        self.resize_grip.setObjectName('browserResizeGrip')
+        self.resize_grip.setCursor(QtCore.Qt.SizeHorCursor)
+        self.resize_grip.setToolTip('Drag to resize the project browser')
+        self.resize_grip.installEventFilter(self)
+        self.reposition()
+
+    def _toggle_tree(self, expanded):
+        self.title.setArrowType(QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow)
+        self.tree.setVisible(expanded)
+        self.search.setVisible(expanded)
+        self.reposition()
 
     def eventFilter(self, watched, event):
+        if watched is getattr(self, 'resize_grip', None):
+            if event.type() == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
+                self.drag_origin = event.globalPosition().x(), self.user_width
+                return True
+            if event.type() == QtCore.QEvent.MouseMove and self.drag_origin is not None:
+                x, width = self.drag_origin
+                self.user_width = max(190, min(580, round(width + event.globalPosition().x() - x)))
+                self.reposition()
+                return True
+            if event.type() in (QtCore.QEvent.MouseButtonRelease, QtCore.QEvent.UngrabMouse) and self.drag_origin is not None:
+                self.drag_origin = None
+                self.width_changed.emit(self.user_width)
+                return True
         if watched is self.parentWidget() and event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
             self.reposition()
         return super().eventFilter(watched, event)
 
-    def reposition(self):
+    def reposition(self, *_args):
         parent = self.parentWidget()
-        self.setGeometry(8, 8, min(220, max(1, parent.width() // 3)), max(1, parent.height() - 16))
+        margin = 10
+        available_width = max(1, parent.width() - 2 * margin)
+        width = min(self.user_width if self.title.isChecked() else 152, max(1, min(available_width, parent.width() * 2 // 5)))
+        height = self.title.sizeHint().height() + 2
+        if self.title.isChecked():
+            self.tree.doItemsLayout()
+            height += self.search.sizeHint().height() + self.tree.visible_rows_height()
+        max_height = max(1, parent.height() - 2 * margin)
+        self.setGeometry(margin, margin, width, min(height, max_height))
+        if hasattr(self, 'resize_grip'):
+            self.resize_grip.setGeometry(max(0, width - 5), 6, 5, max(1, self.height() - 12))
+            self.resize_grip.setVisible(self.title.isChecked())
+            self.resize_grip.raise_()
         self.raise_()
 
+
+class VisibilityDelegate(QtWidgets.QStyledItemDelegate):
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        state = index.data(QtCore.Qt.CheckStateRole)
+        if state is None:
+            return
+        item = QtWidgets.QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        indicator = item.widget.style().subElementRect(QtWidgets.QStyle.SE_ItemViewItemCheckIndicator, item, item.widget)
+        center = indicator.center()
+        shown = state != QtCore.Qt.Unchecked.value
+        mixed = state == QtCore.Qt.PartiallyChecked.value
+        role = QtGui.QPalette.HighlightedText if item.state & QtWidgets.QStyle.State_Selected else (
+            QtGui.QPalette.Link if shown else QtGui.QPalette.PlaceholderText)
+        color = item.palette.color(role)
+        painter.save()
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        painter.translate(center)
+        pen = QtGui.QPen(color)
+        pen.setWidthF(1.2)
+        pen.setCapStyle(QtCore.Qt.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(QtCore.Qt.NoBrush)
+        outline = QtGui.QPainterPath(QtCore.QPointF(-7, 0))
+        outline.quadTo(0, -8, 7, 0)
+        outline.quadTo(0, 8, -7, 0)
+        painter.drawPath(outline)
+        if mixed:
+            painter.drawLine(QtCore.QPointF(-2, 0), QtCore.QPointF(2, 0))
+        elif shown:
+            painter.setBrush(color)
+            painter.drawEllipse(QtCore.QPointF(0, 0), 1.6, 1.6)
+        else:
+            painter.drawLine(QtCore.QPointF(-5, 5), QtCore.QPointF(5, -5))
+        painter.restore()
+
+
+class ModelBrowser(QtWidgets.QTreeWidget):
+    scene_selection_changed = QtCore.Signal()
+    tree_changed = QtCore.Signal()
+    command_requested = QtCore.Signal(str)
+    object_command_requested = QtCore.Signal(str, object)
+    GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'view_menu'), ('Origin', 'plane'),
+              ('Bodies', 'box'), ('Sketches', 'folder'), ('Construction planes', 'folder'), ('Selection Sets', 'folder'))
+    OBJECT_ROLE = QtCore.Qt.UserRole + 2
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName('modelBrowser')
+        self.setAccessibleName('Project model tree')
+        self.setHeaderHidden(True)
+        self.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.setUniformRowHeights(True)
+        self.setIndentation(16)
+        self.setIconSize(QtCore.QSize(17, 17))
+        self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.setTextElideMode(QtCore.Qt.ElideMiddle)
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.setItemDelegate(VisibilityDelegate(self))
+        self.document = QtWidgets.QTreeWidgetItem(self)
+        self.document.setIcon(0, tool_icon('document'))
+        self.set_document_name('Untitled model', 'Untitled model')
+        font = self.document.font(0)
+        font.setBold(True)
+        self.document.setFont(0, font)
+        self.groups = {name: self._add_item(self.document, name, icon) for name, icon in self.GROUPS}
+        for name, command, icon in (('Toggle projection', 'projection', 'projection'),
+                                    ('Named parameters…', 'parameters', 'view_options')):
+            self._add_command('Document Settings', name, command, icon)
+        for name in ('Isometric', 'Top', 'Bottom', 'Front', 'Back', 'Right', 'Left'):
+            self._add_command('Named Views', name, name.lower(), 'view_menu')
+        self.groups['Selection Sets'].setHidden(True)
+        self.document.setExpanded(True)
+        self.manager = None
+        self.object_rows = {}
+        self.query = ''
+        self.hidden_bodies = set()
+        self.hidden_body_refs = []
+        self.hidden_body_ids = []
+        self.body_labels = []
+        self.origin_labels = {}
+        self._body_actor = None
+        self._body_mesh = None
+        self.itemChanged.connect(self._visibility_changed)
+        self.itemSelectionChanged.connect(self._select_in_scene)
+        self.itemDoubleClicked.connect(self._run_command)
+        self.customContextMenuRequested.connect(self._show_object_menu)
+
+    def _object_menu(self, item):
+        key = item.data(0, self.OBJECT_ROLE) if item is not None else None
+        if key is None or self.manager is None:
+            return None
+        key = tuple(key)
+        manager = self.manager
+        editable = not (manager.interaction_locked or manager.sketch_editing or manager.selecting_sketch_plane
+                        or manager.pending_sketch or manager.profile_selection_callback is not None)
+        menu = QtWidgets.QMenu(self)
+        rename = menu.addAction('Rename…')
+        rename.setEnabled(editable)
+        rename.triggered.connect(lambda: self.object_command_requested.emit('rename', key))
+        if item.data(0, QtCore.Qt.CheckStateRole) is not None:
+            shown = item.checkState(0) == QtCore.Qt.Checked
+            visibility = menu.addAction('Hide' if shown else 'Show')
+            visibility.setEnabled(editable)
+            visibility.triggered.connect(lambda: self._set_object_checked(key, not shown))
+        if key[0] == 'body':
+            for label, command in (('Isolate', 'isolate'), ('Zoom to body', 'focus')):
+                action = menu.addAction(label)
+                action.setEnabled(editable)
+                action.triggered.connect(lambda _checked=False, command=command: self.object_command_requested.emit(command, key))
+        if manager.parametric_graph is not None and key[0] in ('body', 'sketch'):
+            timeline = menu.addAction('Find in Timeline')
+            timeline.setEnabled(editable)
+            timeline.triggered.connect(lambda: self.object_command_requested.emit('timeline', key))
+        if key[0] in ('sketch', 'legacy_sketch'):
+            menu.addSeparator()
+            edit = menu.addAction('Edit Sketch')
+            graph = manager.parametric_graph
+            feature = next((feature for feature in graph.features if feature.id == key[1]), None) if graph else None
+            edit.setEnabled(editable and feature is not None and feature.id in graph.results
+                            and feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch'))
+            edit.triggered.connect(lambda: self.object_command_requested.emit('edit_sketch', key))
+        if key[0] != 'origin':
+            menu.addSeparator()
+            delete = menu.addAction('Delete…')
+            delete.setEnabled(editable)
+            delete.triggered.connect(lambda: self.object_command_requested.emit('delete', key))
+        return menu
+
+    def _show_object_menu(self, position):
+        menu = self._object_menu(self.itemAt(position))
+        if menu is not None:
+            try:
+                menu.exec(self.viewport().mapToGlobal(position))
+            finally:
+                menu.deleteLater()
+
+    def _set_object_checked(self, key, visible):
+        item = self.object_rows.get(key)
+        if item is not None:
+            item.setCheckState(0, QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked)
+
+    def set_object_visibility(self, values):
+        groups = {}
+        with QtCore.QSignalBlocker(self):
+            for key, visible in values.items():
+                item = self.object_rows.get(key)
+                state = QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked
+                if item is None or item.data(0, QtCore.Qt.CheckStateRole) is None or item.checkState(0) == state:
+                    continue
+                item.setCheckState(0, state)
+                self._set_geometry_visibility(item, visible)
+                parent = item.parent()
+                groups[id(parent)] = parent
+            for group in groups.values():
+                if group is not None:
+                    self._sync_group_visibility(group)
+        self.manager.plotter.render()
+        self.sync_scene_selection()
+
+    def rename_display_object(self, key, name):
+        kind, identity = key
+        item = self.object_rows.get(key)
+        if item is None:
+            raise ValueError('The project object is no longer available.')
+        name = validate_display_name(name)
+        if kind == 'body':
+            bodies = list(self.manager.current_part.solids())
+            ids = self._current_body_ids()
+            body_id = ids[identity]
+            if body_id is not None and ids.count(body_id) == 1:
+                entry = {'id': body_id, 'name': name}
+            else:
+                reference = describe_body(bodies[identity])
+                resolve_body_reference(reference, bodies)
+                entry = {'reference': reference, 'name': name}
+            previous = self._resolved_body_labels(bodies, ids).get(identity)
+            self.body_labels = [label for label in self.body_labels if label is not previous]
+            self.body_labels.append(entry)
+        elif kind == 'origin':
+            self.origin_labels[identity] = name
+        elif kind == 'construction':
+            next(plane for plane in self.manager.construction_planes if plane['name'] == identity)['label'] = name
+        elif kind == 'legacy_sketch':
+            self.manager.sketchs_data[identity]['label'] = name
+        with QtCore.QSignalBlocker(self):
+            item.setText(0, name)
+            item.setToolTip(0, f'{name} ({identity})' if kind == 'origin' else name)
+
+    def _resolved_body_labels(self, bodies, ids):
+        resolved = {}
+        for entry in self.body_labels:
+            if 'id' in entry:
+                if ids.count(entry['id']) == 1:
+                    resolved[ids.index(entry['id'])] = entry
+            else:
+                try:
+                    resolved[resolve_body_reference(entry['reference'], bodies)] = entry
+                except ValueError:
+                    continue
+        return resolved
+
+    def set_document_name(self, name, tooltip):
+        self.document.setText(0, name)
+        self.document.setToolTip(0, tooltip)
+
+    @staticmethod
+    def _add_item(parent, name, icon):
+        item = QtWidgets.QTreeWidgetItem(parent, [name])
+        item.setIcon(0, tool_icon(icon))
+        item.setToolTip(0, name)
+        return item
+
+    def _add_command(self, group, name, command, icon):
+        item = self._add_item(self.groups[group], name, icon)
+        item.setData(0, QtCore.Qt.UserRole + 1, command)
+
+    def set_named_views(self, names):
+        group = self.groups['Named Views']
+        for index in reversed(range(group.childCount())):
+            child = group.child(index)
+            command = child.data(0, QtCore.Qt.UserRole + 1)
+            if isinstance(command, str) and command.startswith('view:'):
+                group.takeChild(index)
+        for name in names:
+            self._add_command('Named Views', name, f'view:{name}', 'view_menu')
+        self.tree_changed.emit()
+
+    def set_selection_sets(self, sets):
+        group = self.groups['Selection Sets']
+        group.takeChildren()
+        for name in sets:
+            self._add_command('Selection Sets', name, f'selection_set:{name}', 'folder')
+        group.setHidden(not sets)
+        if sets:
+            group.setExpanded(True)
+        self.tree_changed.emit()
+
+    def expanded_groups(self):
+        return [name for name, item in self.groups.items() if item.isExpanded()]
+
+    def restore_expansion(self, groups):
+        for name, item in self.groups.items():
+            item.setExpanded(name in groups)
+        self.tree_changed.emit()
+
+    def _run_command(self, item, _column):
+        command = item.data(0, QtCore.Qt.UserRole + 1)
+        if command:
+            self.command_requested.emit(command)
+
+    def event(self, event):
+        kind = event.type()
+        if kind in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress) and event.key() in (
+                QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+            item = self.currentItem()
+            command = item.data(0, QtCore.Qt.UserRole + 1) if item is not None else None
+            if command:
+                if kind == QtCore.QEvent.KeyPress:
+                    self.command_requested.emit(command)
+                event.accept()
+                return True
+        return super().event(event)
+
+    def visible_rows_height(self):
+        height = 8
+        item = self.document
+        while item is not None:
+            height += self.visualItemRect(item).height()
+            item = self.itemBelow(item)
+        return height
+
     def refresh(self, manager):
+        if manager is not self.manager:
+            manager.project_selection.changed = self.sync_scene_selection
         self.manager = manager
-        self.blockSignals(True)
-        expanded = {self.topLevelItem(i).text(0): self.topLevelItem(i).isExpanded()
-                    for i in range(self.topLevelItemCount())}
-        self.clear()
-        groups = {name: QtWidgets.QTreeWidgetItem(self, [name]) for name in ('Origin', 'Bodies', 'Sketches', 'Construction planes')}
+        with QtCore.QSignalBlocker(self):
+            self._refresh_geometry(manager)
+        self.filter_objects(self.query)
+        self.sync_scene_selection()
+        self.tree_changed.emit()
+
+    def _register_object(self, item, key):
+        item.setData(0, self.OBJECT_ROLE, key)
+        self.object_rows[key] = item
+
+    def filter_objects(self, text):
+        self.query = text
+        words = text.casefold().split()
+        for label, group in self.groups.items():
+            any_visible = not words or all(word in label.casefold() for word in words)
+            for index in range(group.childCount()):
+                item = group.child(index)
+                matches = not words or all(word in (label + ' ' + item.text(0)).casefold() for word in words)
+                item.setHidden(not matches)
+                any_visible |= matches
+            empty_geometry = label in ('Bodies', 'Sketches', 'Construction planes', 'Selection Sets') and not group.childCount()
+            group.setHidden(not any_visible or empty_geometry)
+            if words and any_visible:
+                group.setExpanded(True)
+        self.tree_changed.emit()
+
+    def _select_in_scene(self):
+        items = self.selectedItems()
+        keys = [tuple(key) for item in items if (key := item.data(0, self.OBJECT_ROLE)) is not None]
+        if (keys or not items) and self.manager is not None:
+            self.manager.project_selection.select(keys)
+            self.sync_scene_selection()
+
+    def sync_scene_selection(self):
+        keys = self.manager.project_selection.keys()
+        self.scene_selection_changed.emit()
+        rows = [item for key, item in self.object_rows.items() if key in keys]
+        if set(rows) == set(self.selectedItems()) and all(
+                self.document.isExpanded() and item.parent().isExpanded() for item in rows):
+            return
+        expanded = False
+        with QtCore.QSignalBlocker(self):
+            self.clearSelection()
+            for item in rows:
+                for parent in (self.document, item.parent()):
+                    if not parent.isExpanded():
+                        parent.setExpanded(True)
+                        expanded = True
+                item.setSelected(True)
+            current = self.currentItem()
+            first = current if current in rows else next(iter(rows), None)
+            self.setCurrentItem(first, 0, QtCore.QItemSelectionModel.NoUpdate)
+        if expanded:
+            self.tree_changed.emit()
+        if first is not None:
+            self.scrollToItem(first)
+
+    def selectionCommand(self, index, event=None):
+        if (event is not None and event.type() in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease)
+                and self._is_visibility_hit(index, event.position().toPoint())):
+            return QtCore.QItemSelectionModel.NoUpdate
+        return super().selectionCommand(index, event)
+
+    def _is_visibility_hit(self, index, pos):
+        if index.data(QtCore.Qt.CheckStateRole) is None:
+            return False
+        option = QtWidgets.QStyleOptionViewItem()
+        self.initViewItemOption(option)
+        option.widget = self
+        option.rect = self.visualRect(index)
+        self.itemDelegate().initStyleOption(option, index)
+        rect = self.style().subElementRect(QtWidgets.QStyle.SE_ItemViewItemCheckIndicator, option, self)
+        return rect.contains(pos)
+
+    def mousePressEvent(self, event):
+        pos = event.position().toPoint()
+        index = self.indexAt(pos)
+        select_object = (event.button() == QtCore.Qt.LeftButton and event.modifiers() == QtCore.Qt.NoModifier
+                         and index.data(self.OBJECT_ROLE) is not None and len(self.selectedItems()) == 1
+                         and self.selectionModel().isSelected(index) and not self._is_visibility_hit(index, pos))
+        super().mousePressEvent(event)
+        if select_object:
+            self._select_in_scene()
+
+    def _refresh_geometry(self, manager):
+        groups = self.groups
+        self.object_rows.clear()
+        for name in ('Origin', 'Bodies', 'Sketches', 'Construction planes'):
+            item = groups[name]
+            previously_empty = not item.childCount()
+            item.takeChildren()
+            if previously_empty and name in ('Bodies', 'Sketches'):
+                item.setExpanded(True)
         for name in ('XY', 'XZ', 'YZ'):
-            item = QtWidgets.QTreeWidgetItem(groups['Origin'], [name])
-            self._actor_checkbox(item, f'helper_{name}')
+            label = self.origin_labels.get(name, name)
+            item = self._add_item(groups['Origin'], label, 'plane')
+            if label != name:
+                item.setToolTip(0, f'{label} ({name})')
+            self._register_object(item, ('origin', name))
+            actor = manager.plotter.actors.get(f'helper_{name}')
+            item.setData(0, QtCore.Qt.UserRole, ('origin', name))
+            item.setCheckState(0, QtCore.Qt.Checked if actor is not None and actor.GetVisibility() else QtCore.Qt.Unchecked)
         if manager.current_part is not None:
             actor = manager.plotter.actors.get('main_part')
             if actor is not self._body_actor:
@@ -51,8 +475,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 self._resolve_hidden_bodies()
                 if self.hidden_bodies:
                     self._apply_body_visibility()
-            for index, _ in enumerate(manager.current_part.solids()):
-                item = QtWidgets.QTreeWidgetItem(groups['Bodies'], [f'Body {index + 1}'])
+            bodies = list(manager.current_part.solids())
+            labels = self._resolved_body_labels(bodies, self._current_body_ids()) if self.body_labels else {}
+            for index, _ in enumerate(bodies):
+                item = self._add_item(groups['Bodies'], labels.get(index, {}).get('name', f'Body {index + 1}'), 'box')
+                self._register_object(item, ('body', index))
                 item.setData(0, QtCore.Qt.UserRole, ('body', index))
                 item.setCheckState(0, QtCore.Qt.Unchecked if index in self.hidden_bodies else QtCore.Qt.Checked)
         else:
@@ -62,50 +489,79 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if graph is not None:
             for feature in graph.features:
                 if 'sketch' in feature.kind:
-                    item = QtWidgets.QTreeWidgetItem(groups['Sketches'], [feature.name])
-                    if feature.kind == 'planar_sketch' and feature.id in graph.results:
+                    item = self._add_item(groups['Sketches'], feature.name, 'sketch')
+                    self._register_object(item, ('sketch', feature.id))
+                    if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch') and feature.id in graph.results:
                         actors = self._sketch_actors(manager, feature.id)
                         item.setData(0, QtCore.Qt.UserRole, ('sketch', feature.id))
                         item.setCheckState(0, QtCore.Qt.Checked if any(actor is not None and actor.GetVisibility() for actor in actors) else QtCore.Qt.Unchecked)
-                elif feature.kind == 'datum_plane':
-                    QtWidgets.QTreeWidgetItem(groups['Construction planes'], [feature.name])
+                elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
+                    icon = {'datum_plane': 'plane', 'datum_axis': 'line', 'datum_point': 'point'}[feature.kind]
+                    item = self._add_item(groups['Construction planes'], feature.name, icon)
+                    self._register_object(item, ('datum', feature.id))
+                    if feature.id in graph.results:
+                        item.setData(0, QtCore.Qt.UserRole, ('datum', feature.id))
+                        item.setCheckState(0, QtCore.Qt.Checked if feature.id in manager.visible_datum_planes else QtCore.Qt.Unchecked)
         else:
-            for index, _ in enumerate(manager.sketchs_data, 1):
-                QtWidgets.QTreeWidgetItem(groups['Sketches'], [f'Sketch {index}'])
-        for plane in manager.construction_planes:
-            item = QtWidgets.QTreeWidgetItem(groups['Construction planes'], [plane.get('name', 'Plane')])
+            for index, (identity, sketch) in enumerate(manager.sketchs_data.items(), 1):
+                if ('legacy_sketch', identity) in manager.removed_project_objects:
+                    continue
+                item = self._add_item(groups['Sketches'], sketch.get('label', f'Sketch {index}'), 'sketch')
+                self._register_object(item, ('legacy_sketch', identity))
+                item.setData(0, QtCore.Qt.UserRole, ('legacy_sketch', identity))
+                item.setCheckState(0, QtCore.Qt.Checked if any(actor.GetVisibility() for actor in self._sketch_actors(manager, identity, legacy=True)) else QtCore.Qt.Unchecked)
+        for index, plane in enumerate(manager.construction_planes, 1):
+            if ('construction', plane['name']) in manager.removed_project_objects:
+                continue
+            item = self._add_item(groups['Construction planes'], plane.get('label', f'Offset plane {index}'), 'plane')
+            self._register_object(item, ('construction', plane['name']))
             self._actor_checkbox(item, plane.get('name'))
-        for name, item in groups.items():
-            item.setExpanded(expanded.get(name, name in ('Bodies', 'Sketches')))
-        self.blockSignals(False)
+        for name in ('Bodies', 'Sketches', 'Construction planes'):
+            groups[name].setHidden(not groups[name].childCount())
+        for group in groups.values():
+            self._sync_group_visibility(group)
 
     def _actor_checkbox(self, item, name):
         self._actors_checkbox(item, [name] if name else [])
 
     @staticmethod
-    def _sketch_actors(manager, feature_id):
+    def _sketch_actors(manager, feature_id, *, legacy=False):
+        profile_key = 'legacy_sketch_id' if legacy else 'sketch_id'
         actors = [manager.plotter.actors.get(profile['name'])
-                  for profile in manager.profiles if profile.get('sketch_id') == feature_id]
-        if feature_id == getattr(manager, 'spatial_sketch_id', None):
-            actors.extend(getattr(manager, 'sketch_spatial_actors', ()))
+                  for profile in manager.profiles if profile.get(profile_key) == feature_id]
+        actors.extend(getattr(manager, 'sketch_spatial_by_feature', {}).get(feature_id, ()))
         return [actor for actor in actors if actor is not None]
 
     def export_visibility(self):
         manager = self.manager
         planes = [i for i, plane in enumerate(manager.construction_planes)
                   if (actor := manager.plotter.actors.get(plane['name'])) is not None and actor.GetVisibility()]
-        sketch = next((p.get('sketch_id') for p in manager.profiles
-                       if p.get('sketch_id') and (actor := manager.plotter.actors.get(p['name'])) is not None and actor.GetVisibility()), None)
-        spatial_id = getattr(manager, 'spatial_sketch_id', None)
-        if sketch is None and spatial_id and any(actor.GetVisibility() for actor in self._sketch_actors(manager, spatial_id)):
-            sketch = spatial_id
-        return {'hidden_bodies': [], 'hidden_body_refs': list(self.hidden_body_refs), 'hidden_body_ids': list(self.hidden_body_ids),
-                'visible_planes': planes, 'visible_sketch': sketch}
+        sketch_ids = dict.fromkeys([*(p['sketch_id'] for p in manager.profiles if p.get('sketch_id')),
+                                    *getattr(manager, 'sketch_spatial_by_feature', {})])
+        visible = [feature_id for feature_id in sketch_ids
+                   if isinstance(feature_id, str) and any(actor.GetVisibility() for actor in self._sketch_actors(manager, feature_id))]
+        settings = {'hidden_bodies': [], 'hidden_body_refs': list(self.hidden_body_refs), 'hidden_body_ids': list(self.hidden_body_ids),
+                    'visible_planes': planes, 'visible_sketch': visible[0] if visible else None}
+        if len(visible) > 1:
+            settings['visible_sketches'] = visible
+        if self.body_labels:
+            settings['body_labels'] = list(self.body_labels)
+        if self.origin_labels:
+            settings['origin_labels'] = dict(self.origin_labels)
+        if manager.visible_datum_planes:
+            settings['visible_datum_planes'] = sorted(manager.visible_datum_planes)
+        axes = [axis for axis in ('XY', 'XZ', 'YZ')
+                if (actor := manager.plotter.actors.get(f'helper_{axis}')) is not None and actor.GetVisibility()]
+        if axes:
+            settings['visible_origin_planes'] = axes
+        return settings
 
     def reset_visibility(self):
         self.hidden_bodies.clear()
         self.hidden_body_refs.clear()
         self.hidden_body_ids.clear()
+        self.body_labels.clear()
+        self.origin_labels.clear()
 
     def _current_body_ids(self):
         graph = self.manager.parametric_graph
@@ -159,6 +615,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         bodies = list(manager.current_part.solids()) if manager.current_part is not None else []
         self.hidden_body_refs = list(settings.get('hidden_body_refs', []))
         self.hidden_body_ids = list(settings.get('hidden_body_ids', []))
+        self.body_labels = list(settings.get('body_labels', []))
+        self.origin_labels = dict(settings.get('origin_labels', {}))
         if not self.hidden_body_refs and not self.hidden_body_ids:
             self.hidden_body_refs = [describe_body(bodies[i]) for i in settings['hidden_bodies'] if i < len(bodies)]
         self._resolve_hidden_bodies()
@@ -167,12 +625,32 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             actor = manager.plotter.actors.get(plane['name'])
             if actor is not None:
                 actor.SetVisibility(i in settings['visible_planes'])
-        feature_id = settings['visible_sketch']
-        if feature_id and manager.parametric_graph is not None and feature_id in manager.parametric_graph.results:
+        ids = settings.get('visible_sketches', [settings['visible_sketch']])
+        for key in self.object_rows:
+            if key[0] == 'sketch' and key[1] not in ids:
+                for actor in self._sketch_actors(manager, key[1]):
+                    actor.SetVisibility(False)
+        for feature_id in ids:
+            if not feature_id or manager.parametric_graph is None or feature_id not in manager.parametric_graph.results:
+                continue
             try:
-                manager.show_parametric_profiles(feature_id)
+                manager.show_browser_sketch(feature_id)
             except ValueError as exc:
                 manager.status_callback(str(exc))
+        axes = settings.get('visible_origin_planes', ())
+        if axes and not manager.start_helper_planes:
+            manager.show_origin_planes(visible=False, render=False)
+        for axis in ('XY', 'XZ', 'YZ'):
+            actor = manager.plotter.actors.get(f'helper_{axis}')
+            if actor is not None:
+                actor.SetVisibility(axis in axes)
+        datum_ids = set(settings.get('visible_datum_planes', ()))
+        for feature_id in manager.visible_datum_planes - datum_ids:
+            manager.set_datum_plane_visible(feature_id, False)
+        for feature_id in datum_ids:
+            manager.set_datum_plane_visible(feature_id, True)
+        if axes or datum_ids:
+            manager.refresh_camera_clipping()
         self.refresh(manager)
         manager.plotter.render()
 
@@ -184,27 +662,69 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             item.setCheckState(0, QtCore.Qt.Checked if any(actor.GetVisibility() for actor in actors) else QtCore.Qt.Unchecked)
 
     def _visibility_changed(self, item, column):
-        data = item.data(0, QtCore.Qt.UserRole)
-        if not data or self.manager is None:
+        if self.manager is None or item.data(0, QtCore.Qt.CheckStateRole) is None:
             return
         visible = item.checkState(0) == QtCore.Qt.Checked
-        if data[0] == 'actors':
+        target_state = QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked
+        with QtCore.QSignalBlocker(self):
+            if item.parent() is self.document:
+                for child in self._visibility_children(item):
+                    if child.checkState(0) != target_state:
+                        child.setCheckState(0, target_state)
+                        self._set_geometry_visibility(child, visible)
+                self._sync_group_visibility(item)
+            else:
+                self._set_geometry_visibility(item, visible)
+                self._sync_group_visibility(item.parent())
+        self.manager.plotter.render()
+        self.sync_scene_selection()
+
+    @staticmethod
+    def _visibility_children(group):
+        return [group.child(i) for i in range(group.childCount()) if group.child(i).data(0, QtCore.Qt.UserRole)]
+
+    def _sync_group_visibility(self, group):
+        states = {item.checkState(0) for item in self._visibility_children(group)}
+        if len(states) > 1:
+            group.setCheckState(0, QtCore.Qt.PartiallyChecked)
+        elif states:
+            group.setCheckState(0, states.pop())
+        else:
+            group.setData(0, QtCore.Qt.CheckStateRole, None)
+
+    def _set_geometry_visibility(self, item, visible):
+        data = item.data(0, QtCore.Qt.UserRole)
+        if not visible and data[0] in ('actors', 'origin', 'datum', 'sketch', 'legacy_sketch'):
+            self.manager.clear_scene_hover(render=False)
+        if data[0] == 'origin':
+            name = f'helper_{data[1]}'
+            actor = self.manager.plotter.actors.get(name)
+            if actor is None and visible:
+                self.manager.show_origin_planes(visible=False, render=False)
+                actor = self.manager.plotter.actors.get(name)
+            if actor is not None:
+                actor.SetVisibility(visible)
+                self.manager.refresh_camera_clipping()
+        elif data[0] == 'datum':
+            self.manager.set_datum_plane_visible(data[1], visible)
+            self.manager.refresh_camera_clipping()
+        elif data[0] == 'actors':
             for name in data[1]:
                 actor = self.manager.plotter.actors.get(name)
                 if actor is not None: actor.SetVisibility(visible)
-        elif data[0] == 'sketch':
-            if self.manager.sketch_editing:
-                self.refresh(self.manager)
-                return
-            if visible:
-                try:
-                    self.manager.show_parametric_profiles(data[1])
-                except ValueError as exc:
-                    self.manager.status_callback(str(exc))
-            else:
-                for actor in self._sketch_actors(self.manager, data[1]):
-                    actor.SetVisibility(False)
-            self.refresh(self.manager)
+        elif data[0] in ('sketch', 'legacy_sketch'):
+            legacy = data[0] == 'legacy_sketch'
+            if not self.manager.sketch_editing:
+                if visible:
+                    try:
+                        self.manager.show_browser_sketch(data[1], legacy=legacy)
+                    except ValueError as exc:
+                        self.manager.status_callback(str(exc))
+                else:
+                    for actor in self._sketch_actors(self.manager, data[1], legacy=legacy):
+                        actor.SetVisibility(False)
+            shown = any(actor.GetVisibility() for actor in self._sketch_actors(self.manager, data[1], legacy=legacy))
+            item.setCheckState(0, QtCore.Qt.Checked if shown else QtCore.Qt.Unchecked)
         elif data[0] == 'body':
             bodies = list(self.manager.current_part.solids())
             names = self._current_body_ids()
@@ -218,21 +738,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             else:
                 if name is not None and names.count(name) == 1:
                     self.hidden_body_ids.append(name)
-                    self.hidden_bodies.add(data[1])
-                    self._apply_body_visibility()
-                    self.manager.plotter.render()
-                    return
-                reference = describe_body(bodies[data[1]])
-                try:
-                    resolve_body_reference(reference, bodies)
-                except ValueError as exc:
-                    self.manager.status_callback(str(exc))
-                    self.refresh(self.manager)
-                    return
+                else:
+                    reference = describe_body(bodies[data[1]])
+                    try:
+                        resolve_body_reference(reference, bodies)
+                    except ValueError as exc:
+                        self.manager.status_callback(str(exc))
+                        item.setCheckState(0, QtCore.Qt.Checked)
+                        return
+                    self.hidden_body_refs.append(reference)
                 self.hidden_bodies.add(data[1])
-                self.hidden_body_refs.append(reference)
             self._apply_body_visibility()
-        self.manager.plotter.render()
 
     @staticmethod
     def _reference_matches_index(reference, bodies, index):
@@ -257,6 +773,4 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             mesh = self._body_mesh if not self.hidden_bodies else self._body_mesh.extract_cells(np.flatnonzero(mask)).extract_surface(algorithm='dataset_surface')
             self._body_actor.mapper.SetInputData(mesh)
             self._body_actor.SetVisibility(True)
-        self.manager.selected_face_id = -1
-        self.manager.selected_face_ids.clear()
-        self.manager._clear_highlight(render=False)
+        self.manager.clear_body_selection(render=False)

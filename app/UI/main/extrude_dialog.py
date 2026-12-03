@@ -1,20 +1,56 @@
 """Extrusion options and a reversible viewport preview."""
 from PySide6 import QtCore, QtWidgets
+import build123d as cad
 import numpy as np
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.extrude_handle import ExtrudeHandle, MoveAxisHandles, ParameterHandles, CompositeHandles, create_operation_handles
+from UI.main.scene_pick_field import allow_clear
+
+
+def body_scope_menu(manager, changed):
+    part = getattr(manager, 'current_part', None)
+    if part is None or not callable(getattr(part, 'solids', None)) or len(part.solids()) < 2:
+        return None
+    solids, faces = list(part.solids()), list(part.faces())
+    button = QtWidgets.QToolButton()
+    button.setText('All bodies (choose…)')
+    button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+    menu = QtWidgets.QMenu(button)
+    button.setMenu(menu)
+    for index, solid in enumerate(solids):
+        body_face = next(i for i, face in enumerate(faces) if face.is_same(solid.faces()[0]))
+        action = menu.addAction(f'Body {index + 1}')
+        action.setData(body_face)
+        action.setCheckable(True)
+        action.toggled.connect(changed)
+    return button
+
+
+def chosen_body_faces(manager, button):
+    if button is None:
+        return None
+    indices = [action.data() for action in button.menu().actions() if action.isChecked()]
+    button.setText(f'{len(indices)} selected' if indices else 'All bodies (choose…)')
+    return [manager.operation_geometry_selection('face', index) for index in indices] if indices else None
 
 
 class ExtrudeDialog(QtWidgets.QDialog):
-    def __init__(self, manager, index, parent=None):
+    parameter_fields = ('distance', 'offset', 'taper', 'second_distance', 'second_taper', 'thickness')
+
+    def __init__(self, manager, index, parent=None, *, target=None, curves=()):
         super().__init__(parent)
         self.manager = manager
         self.indices = tuple(index) if isinstance(index, (list, tuple)) else (index,)
-        self.index = self.indices[0]
+        self.index = self.indices[0] if self.indices else None
+        self.curves = list(curves)
         self.target_selection = None
         self.target_label = None
         self.picking_geometry = False
+        self.picking_start = False
+        self.start_selection = None
+        self.picking_second = False
+        self.second_selection = None
         self.result_shape = None
         self.setWindowTitle('Extrude')
         self.setMinimumWidth(290)
@@ -25,10 +61,27 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.offset = self.number(0., -1000000., 1000000.)
         self.taper = self.number(0., -88.9, 88.9)
         self.taper.setSuffix('°')
+        self.second_taper = self.number(0., -88.9, 88.9)
+        self.second_taper.setSuffix('°')
+        self.thin = QtWidgets.QCheckBox('Thin Extrude')
+        self.thin.setChecked(bool(self.curves))
+        self.thickness = self.number(1., .001, 1000000.)
+        self.wall = QtWidgets.QComboBox()
+        for label, key in [('Symmetric', 'symmetric'), ('Inside / left', 'inside'), ('Outside / right', 'outside')]:
+            self.wall.addItem(label, key)
+        self.start = QtWidgets.QComboBox()
+        for label, key in [('Profile / offset', 'profile'), ('From face', 'face'), ('From plane', 'plane')]:
+            self.start.addItem(label, key)
+        self.pick_start = QtWidgets.QPushButton('Select in scene')
+        self.start_plane = QtWidgets.QComboBox()
         self.extent = QtWidgets.QComboBox()
         self.extent.addItem('Distance', 'distance')
         self.extent.addItem('Through all (Cut / Intersect)', 'all')
         self.extent.addItem('To Object', 'to_object')
+        self.second_extent = QtWidgets.QComboBox()
+        self.second_extent.addItem('Distance', 'distance')
+        self.second_extent.addItem('Through All (Cut / Intersect)', 'all')
+        self.second_extent.addItem('To Object', 'to_object')
         self.target = QtWidgets.QComboBox()
         self.target.addItem('Face', 'face')
         self.target.addItem('Body', 'body')
@@ -36,8 +89,14 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.pick_target = QtWidgets.QPushButton('Select in scene')
         self.pick_target.setAutoDefault(False)
         self.target_plane = QtWidgets.QComboBox()
+        self.second_target = QtWidgets.QComboBox()
+        for label, key in [('Face', 'face'), ('Body', 'body'), ('Plane', 'plane')]:
+            self.second_target.addItem(label, key)
+        self.pick_second = QtWidgets.QPushButton('Select in scene')
+        self.second_plane = QtWidgets.QComboBox()
         self.reverse = QtWidgets.QCheckBox('Flip direction')
         self.profile_count = QtWidgets.QLabel()
+        allow_clear(self.profile_count, self.clear_profile_fields)
         self.profile_count.setToolTip('Click an area in the scene to add or remove it.')
         self.direction = QtWidgets.QComboBox()
         self.direction.addItem('One side', 'one')
@@ -50,18 +109,41 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.operation.addItem('Intersect', 'intersect')
         if getattr(manager, 'current_part', None) is not None:
             self.operation.setCurrentIndex(1)
+        if target is not None:
+            self.target_selection, face_index = target
+            self.target_label = f'Face {face_index + 1}'
+            self.extent.setCurrentIndex(self.extent.findData('to_object'))
+            self._update_target_button()
+        self.affected = body_scope_menu(manager, self.request_preview)
+        self.add_preview_control(form)
+        for button, selection_name in ((self.pick_target, 'target_selection'), (self.pick_start, 'start_selection'),
+                                       (self.pick_second, 'second_selection')):
+            allow_clear(button, lambda button=button, key=selection_name: self.clear_pick_field(button, key))
         form.addRow('Profiles', self.profile_count)
+        form.addRow(self.thin)
+        form.addRow('Wall thickness', self.thickness)
+        form.addRow('Wall position', self.wall)
         form.addRow('Extent', self.extent)
         form.addRow('Target type', self.target)
         form.addRow('Target', self.pick_target)
         form.addRow('Target plane', self.target_plane)
         form.addRow(self.reverse)
         form.addRow('Distance', self.distance)
+        form.addRow('Opposite extent', self.second_extent)
         form.addRow('Opposite distance', self.second_distance)
+        form.addRow('Opposite target type', self.second_target)
+        form.addRow('Opposite target', self.pick_second)
+        form.addRow('Opposite target plane', self.second_plane)
+        form.addRow('Start', self.start)
+        form.addRow('Start face', self.pick_start)
+        form.addRow('Start plane', self.start_plane)
         form.addRow('Start offset', self.offset)
         form.addRow('Taper angle', self.taper)
+        form.addRow('Opposite taper', self.second_taper)
         form.addRow('Direction', self.direction)
         form.addRow('Operation', self.operation)
+        if self.affected is not None:
+            form.addRow('Affected bodies', self.affected)
         layout.addLayout(form)
         self.form = form
         self.message = QtWidgets.QLabel()
@@ -72,13 +154,23 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
-        for control in (self.distance, self.second_distance, self.offset, self.taper):
+        for control in (self.distance, self.second_distance, self.offset, self.taper, self.second_taper, self.thickness):
             control.valueChanged.connect(self.request_preview)
+        self.configure_expressions()
         self.extent.currentIndexChanged.connect(self._target_mode_changed)
         self.target.currentIndexChanged.connect(self._target_mode_changed)
         self.target_plane.currentIndexChanged.connect(self.request_preview)
         self.reverse.toggled.connect(self.request_preview)
         self.pick_target.clicked.connect(self._toggle_target_picker)
+        self.pick_start.clicked.connect(self._toggle_start_picker)
+        self.start.currentIndexChanged.connect(self._start_mode_changed)
+        self.start_plane.currentIndexChanged.connect(self.request_preview)
+        self.second_extent.currentIndexChanged.connect(self._opposite_mode_changed)
+        self.second_target.currentIndexChanged.connect(self._opposite_mode_changed)
+        self.second_plane.currentIndexChanged.connect(self.request_preview)
+        self.pick_second.clicked.connect(self._toggle_second_picker)
+        self.thin.toggled.connect(self.request_preview)
+        self.wall.currentIndexChanged.connect(self.request_preview)
         self.direction.currentIndexChanged.connect(self.request_preview)
         self.operation.currentIndexChanged.connect(self.request_preview)
         self.handle = None
@@ -86,7 +178,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self._update_profile_count()
         self.update_preview()
         try:
-            self.handle = ExtrudeHandle(self)
+            if self.index is not None:
+                self.handle = ExtrudeHandle(self)
         except (AttributeError, RuntimeError, ValueError):
             self.handle = None
 
@@ -98,6 +191,43 @@ class ExtrudeDialog(QtWidgets.QDialog):
         control.setValue(value)
         control.setKeyboardTracking(False)
         return control
+
+    def set_document_units(self, unit):
+        names = ('distance', 'second_distance', 'offset', 'thickness')
+        for name in names:
+            if isinstance(field := getattr(self, name, None), ExpressionSpinBox):
+                field.set_length_unit(unit)
+        for name, field in getattr(self, 'controls', {}).items():
+            lengths = {'diameter', 'depth', 'head_diameter', 'head_depth', 'outside', 'offset_u', 'offset_v',
+                       'offset', 'value', 'end_radius', 'dx', 'dy', 'dz', 'dX', 'dY', 'dZ',
+                       'pX', 'pY', 'pZ', 'width', 'height', 'length', 'radius', 'radius2', 'cx', 'cy', 'cz'}
+            if name in lengths and isinstance(field, ExpressionSpinBox):
+                field.set_length_unit(unit)
+
+    def configure_expressions(self):
+        graph = getattr(self.manager, 'parametric_graph', None)
+        if graph is not None:
+            variables = graph.values_for()
+            for name in self.parameter_fields:
+                getattr(self, name).variables = variables
+
+    def saved_expressions(self, names):
+        return {name: expression for name in names
+                if (expression := getattr(self, name).stored_expression()) is not None}
+
+    def feature_options(self):
+        options = self.extrusion_options()
+        names = []
+        if self.extent.currentData() == 'distance':
+            names.extend(('distance', 'taper'))
+        if self.offset.isEnabled():
+            names.append('offset')
+        if self.second_distance.isEnabled():
+            names.extend(('second_distance', 'second_taper'))
+        if self.thin.isChecked():
+            names.append('thickness')
+        options['expressions'] = self.saved_expressions(names)
+        return options
 
     def request_preview(self, *args):
         """Coalesce rapid field and drag events without committing an old result."""
@@ -138,20 +268,67 @@ class ExtrudeDialog(QtWidgets.QDialog):
         is_distance = self.extent.currentData() == 'distance'
         to_object = self.extent.currentData() == 'to_object'
         use_plane = self.target.currentData() == 'plane'
+        two = self.direction.currentData() == 'two'
+        second_distance = two and self.second_extent.currentData() == 'distance'
+        second_limit = two and self.second_extent.currentData() == 'to_object'
+        second_plane = self.second_target.currentData() == 'plane'
         self.form.setRowVisible(self.target, to_object)
         self.form.setRowVisible(self.pick_target, to_object and not use_plane)
         self.form.setRowVisible(self.target_plane, to_object and use_plane)
-        self.form.setRowVisible(self.reverse, to_object)
+        self.form.setRowVisible(self.reverse, to_object or second_limit)
+        self.form.setRowVisible(self.second_extent, two)
+        self.form.setRowVisible(self.second_target, second_limit)
+        self.form.setRowVisible(self.pick_second, second_limit and not second_plane)
+        self.form.setRowVisible(self.second_plane, second_limit and second_plane)
+        self.form.setRowVisible(self.thickness, self.thin.isChecked())
+        self.form.setRowVisible(self.wall, self.thin.isChecked())
+        self.form.setRowVisible(self.pick_start, self.start.currentData() == 'face')
+        self.form.setRowVisible(self.start_plane, self.start.currentData() == 'plane')
+        self.form.setRowVisible(self.second_taper, second_distance)
+        if self.affected is not None:
+            self.form.setRowVisible(self.affected, self.operation.currentData() != 'new_body')
         self.distance.setEnabled(is_distance)
-        self.offset.setEnabled(is_distance or to_object)
+        self.offset.setEnabled(is_distance or to_object or two)
         self.taper.setEnabled(is_distance)
-        self.direction.setEnabled(is_distance)
-        self.second_distance.setEnabled(is_distance and self.direction.currentData() == 'two')
+        self.second_distance.setEnabled(second_distance)
         self._update_common_preview()
         self._finish_preview()
 
+    def _start_mode_changed(self):
+        self.picking_start = self.picking_second = self.picking_geometry = False
+        if self.start.currentData() == 'plane' and not self.start_plane.count():
+            self.start_plane.addItem('Select a plane', None)
+            for label, selection in self.manager.extrusion_planes():
+                self.start_plane.addItem(label, selection)
+        self.request_preview()
+
+    def _toggle_start_picker(self):
+        self.picking_second = False
+        self.picking_start = not self.picking_start
+        self.picking_geometry = self.picking_start
+        self.pick_start.setText('Cancel selection' if self.picking_start else 'Select in scene')
+        self.update_preview()
+
+    def _opposite_mode_changed(self):
+        self.picking_second = self.picking_geometry = False
+        if self.second_selection and self.second_selection['kind'] != self.second_target.currentData():
+            self.second_selection = None
+            self.pick_second.setText('Select in scene')
+        if self.second_target.currentData() == 'plane' and not self.second_plane.count():
+            self.second_plane.addItem('Select a plane', None)
+            for label, selection in self.manager.extrusion_planes():
+                self.second_plane.addItem(label, selection)
+        self.request_preview()
+
+    def _toggle_second_picker(self):
+        self.picking_start = False
+        self.picking_second = not self.picking_second
+        self.picking_geometry = self.picking_second
+        self.pick_second.setText('Cancel selection' if self.picking_second else 'Select in scene')
+        self.update_preview()
+
     def _target_mode_changed(self, *args):
-        self.picking_geometry = False
+        self.picking_geometry = self.picking_start = self.picking_second = False
         if not self.target_selection or self.target_selection['kind'] != self.target.currentData():
             self.target_selection = None
             self.target_label = None
@@ -163,6 +340,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.request_preview()
 
     def _toggle_target_picker(self):
+        self.picking_start = self.picking_second = False
         self.picking_geometry = not self.picking_geometry
         self._update_target_button()
         self.update_preview()
@@ -172,52 +350,158 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.pick_target.setText('Cancel selection' if self.picking_geometry else label)
 
     def _update_profile_count(self):
-        self.profile_count.setText(f'{len(self.indices)} selected')
+        self.profile_count.setText(f'{len(self.curves)} curves selected' if self.curves else f'{len(self.indices)} selected')
 
     def scene_click(self):
         if self.picking_geometry:
-            kind = self.target.currentData()
+            kind = ('face' if self.picking_start else self.second_target.currentData() if self.picking_second
+                    else self.target.currentData())
             try:
-                self.target_selection, index = self.manager.pick_extrusion_target(kind)
+                selection, index = self.manager.pick_extrusion_target(kind)
             except ValueError as exc:
                 self.message.setText(str(exc))
                 return
             self.picking_geometry = False
+            if self.picking_start:
+                self.picking_start = False
+                self.start_selection = selection
+                self.pick_start.setText(f'Face {index + 1} · Change')
+                self.request_preview()
+                return
+            if self.picking_second:
+                self.picking_second = False
+                self.second_selection = selection
+                self.pick_second.setText(f'{kind.title()} at face {index + 1} · Change')
+                self.request_preview()
+                return
+            self.target_selection = selection
             self.target_label = f'Face {index + 1}' if kind == 'face' else f'Body at face {index + 1}'
             self._update_target_button()
             self.request_preview()
             return
+        if self.thin.isChecked() and (graph := getattr(self.manager, 'parametric_graph', None)) is not None:
+            from UI.model.sketch_projection_curves import projectable_sketch_curves
+            sources = self.manager.sketch_curve_sources
+            picker = self.manager._pick_actor(sources, tolerance=.006)
+            if picker is not None and (source := sources.get(picker.GetActor())) is not None:
+                sketch_id, index = source
+                curves = projectable_sketch_curves(graph.results.get(sketch_id))
+                if 0 <= index < len(curves):
+                    ref = (sketch_id, curves[index][0])
+                    if ref in self.curves:
+                        self.curves.remove(ref)
+                    else:
+                        self.curves.append(ref)
+                    self._update_profile_count()
+                    self.request_preview()
+                    return
         if self.manager._select_profile(toggle=True):
+            self.curves.clear()
             self.indices = self.manager.extrusion_profile_indices()
             if self.indices:
                 self.index = self.indices[0]
                 if self.handle is not None:
                     self.handle.anchor = np.array(tuple(self.manager.profiles[self.index]['face'].center()))
+                    self.handle.normal = self.manager.extrusion_profile_normal(self.index)
             self._update_profile_count()
             self.request_preview()
 
-    def _update_common_preview(self):
+    def preview_body(self):
+        history = getattr(self.manager, 'operation_history_preview', None)
+        return history.actor if history is not None else self.manager.plotter.actors.get('main_part')
+
+    def add_preview_control(self, form):
+        self.show_changes = QtWidgets.QCheckBox('Highlight added and removed material')
+        self.show_changes.toggled.connect(self.request_preview)
+        form.addRow(self.show_changes)
+        self._opacities = {}
+
+    def clear_pick_field(self, button, key):
+        setattr(self, key, None)
+        if key == 'target_selection':
+            self.target_label = None
+        if key == 'axis_selection':
+            self.axis_label = None
+        self.cancel_geometry_pick()
+        button.setText('Select in scene')
+        self.request_preview()
+
+    def clear_profile_fields(self):
+        self.indices = ()
+        self.index = None
+        if hasattr(self, 'curves'):
+            self.curves.clear()
+            self._update_profile_count()
+        self.manager.selected_profile_indices.clear()
+        self.manager._refresh_profile_selection()
+        self.request_preview()
+
+    def _clear_material_preview(self):
+        for key in ('operation_added', 'operation_removed'):
+            self.manager.plotter.remove_actor(key, render=False)
+        for actor, opacity in getattr(self, '_opacities', {}).items():
+            actor.GetProperty().SetOpacity(opacity)
+        if hasattr(self, '_opacities'):
+            self._opacities.clear()
+
+    def _material_preview(self, result, body):
+        from UI.model.solid_operations import _solid_result
+        source = self.manager.current_part
+        if not isinstance(source, cad.Shape) or not isinstance(result, cad.Shape):
+            return False
+        try:
+            added, removed = (_solid_result(result.cut(source)), _solid_result(source.cut(result)))
+            previews = [(name, b123d_to_pro_mesh(shape, .02, .15), color)
+                        for name, shape, color in (('operation_added', added, '#43cbb7'),
+                                                  ('operation_removed', removed, '#ef7d78'))
+                        if shape is not None and shape.solids()]
+        except (ValueError, RuntimeError):
+            return False
+        if not previews or body is None:
+            return False
         self.manager.plotter.remove_actor('extrude_preview', render=False)
+        self._opacities[body] = body.GetProperty().GetOpacity()
+        body.GetProperty().SetOpacity(.20)
+        body.SetVisibility(True)
+        for name, mesh, color in previews:
+            self.manager.plotter.add_mesh(mesh, name=name, color=color, opacity=.82, pickable=False,
+                                          reset_camera=False, render=False)
+        return True
+
+    def _update_common_preview(self):
         self.result_shape = None
-        body = self.manager.plotter.actors.get('main_part')
-        if body is not None:
-            body.SetVisibility(True)
+        body = self.preview_body()
+        if body is not None and not hasattr(self, '_body_original_visibility'):
+            self._body_original_visibility = bool(body.GetVisibility())
         if getattr(self, 'picking_geometry', False):
+            if hasattr(self, 'show_changes'):
+                self._clear_material_preview()
+            self.manager.plotter.remove_actor('extrude_preview', render=False)
+            if body is not None:
+                body.SetVisibility(True)
             self.message.setText(self.pick_instruction())
             self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
             return
         try:
             shape = self.build_shape()
             mesh = b123d_to_pro_mesh(shape, 0.01, 0.1)
-            self.manager.plotter.add_mesh(mesh, name='extrude_preview', color='#5aade0',
-                                          opacity=0.55, pickable=False, reset_camera=False, render=False)
-            if body is not None:
-                body.SetVisibility(False)
+            changes = False
+            if (control := getattr(self, 'show_changes', None)) is not None:
+                self._clear_material_preview()
+                changes = control.isChecked() and self._material_preview(shape, body)
+            if not changes:
+                self.manager.plotter.add_mesh(mesh, name='extrude_preview', color='#5aade0',
+                                              opacity=0.84, culling='back', smooth_shading=True,
+                                              pickable=False, reset_camera=False, render=False)
+                if body is not None:
+                    body.SetVisibility(False)
             self.result_shape = shape
             if hasattr(self.manager, 'refresh_camera_clipping'): self.manager.refresh_camera_clipping()
             self.message.clear()
         except Exception as exc:
             self.message.setText(str(exc))
+            if body is not None and 'extrude_preview' not in self.manager.plotter.actors and not getattr(self, '_opacities', {}):
+                body.SetVisibility(True)
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.result_shape is not None)
 
     def _finish_preview(self):
@@ -225,21 +509,67 @@ class ExtrudeDialog(QtWidgets.QDialog):
             self.handle.sync(render=False)
         self.manager.plotter.render()
 
+    def cancel_geometry_pick(self):
+        if not getattr(self, 'picking_geometry', False):
+            return False
+        self.picking_geometry = False
+        for flag in ('picking_start', 'picking_second', 'picking_limit', 'picking_depth',
+                     'picking_centers', 'neutral_pick', 'parting_pick'):
+            if hasattr(self, flag):
+                setattr(self, flag, False)
+        if hasattr(self, '_show_sketch_lines') and isinstance(self, RevolveDialog):
+            self._show_sketch_lines()
+        self.update_preview()
+        return True
+
     def pick_instruction(self):
+        if self.picking_start:
+            return 'Click a planar start face in the scene.'
+        if self.picking_second:
+            return f'Click a face of the opposite target {self.second_target.currentData()}.'
         return f'Click a face of the target {self.target.currentData()} in the scene.'
 
     def extrusion_arguments(self):
         extent = self.extent.currentData()
         distance_mode = extent == 'distance'
+        two = self.direction.currentData() == 'two'
         target = self.target_plane.currentData() if self.target.currentData() == 'plane' else self.target_selection
         return (self.indices, self.distance.value() if distance_mode else 0, self.operation.currentData(),
-                self.offset.value() if extent != 'all' else 0, self.taper.value() if distance_mode else 0,
+                self.offset.value() if extent != 'all' or two else 0, self.taper.value() if distance_mode else 0,
                 distance_mode and self.direction.currentData() == 'symmetric',
-                self.second_distance.value() if distance_mode and self.direction.currentData() == 'two' else None,
-                extent, target if extent == 'to_object' else None, self.reverse.isChecked())
+                self.second_distance.value() if two and self.second_extent.currentData() == 'distance' else None,
+                extent, target if extent == 'to_object' else None,
+                self.reverse.isChecked() and (extent == 'to_object' or two and self.second_extent.currentData() == 'to_object'))
 
     def build_shape(self):
-        return self.manager.build_extrusion(*self.extrusion_arguments())
+        return self.manager.build_extrusion(*self.extrusion_arguments(), **self.extrusion_options())
+
+    def extrusion_options(self):
+        options = {}
+        if self.thin.isChecked():
+            options.update(thickness=self.thickness.value(), wall=self.wall.currentData())
+            if self.curves:
+                options['curves'] = [list(ref) for ref in self.curves]
+        mode = self.start.currentData()
+        two = self.direction.currentData() == 'two'
+        if mode != 'profile' and (self.extent.currentData() != 'all' or two):
+            start = self.start_selection if mode == 'face' else self.start_plane.currentData()
+            if start is None:
+                raise ValueError('Select the start object.')
+            options['start'] = start
+        if two:
+            opposite = self.second_extent.currentData()
+            options.update(second_extent=opposite, second_taper=self.second_taper.value() if opposite == 'distance' else 0.)
+            if opposite == 'to_object':
+                target = self.second_plane.currentData() if self.second_target.currentData() == 'plane' else self.second_selection
+                if target is None:
+                    raise ValueError('Select the opposite target object.')
+                options['second_target'] = target
+        elif self.direction.currentData() == 'symmetric' and self.extent.currentData() != 'distance':
+            raise ValueError('Use Distance for a symmetric extrusion.')
+        if self.operation.currentData() != 'new_body' and (affected := chosen_body_faces(self.manager, self.affected)):
+            options['affected'] = affected
+        return options
 
     def clear_preview(self, *args):
         timer = getattr(self, '_preview_timer', None)
@@ -250,42 +580,80 @@ class ExtrudeDialog(QtWidgets.QDialog):
             handle.close()
             self.handle = None
         self.manager.plotter.remove_actor('extrude_preview', render=False)
-        body = self.manager.plotter.actors.get('main_part')
+        if hasattr(self, 'show_changes'):
+            self._clear_material_preview()
+        body = self.preview_body()
         if body is not None:
-            body.SetVisibility(True)
+            body.SetVisibility(getattr(self, '_body_original_visibility', True))
         self.manager.plotter.render()
 
 
 class RevolveDialog(ExtrudeDialog):
-    def __init__(self, manager, index, parent=None):
+    SCENE_LIMITS = {'to_face': 'face', 'to_body': 'body', 'to_vertex': 'vertex'}
+    parameter_fields = ('angle', 'second_angle')
+
+    def __init__(self, manager, index, parent=None, *, axis=None):
         QtWidgets.QDialog.__init__(self, parent)
         self.manager = manager
-        self.index = index
+        self.indices = tuple(index) if isinstance(index, (list, tuple)) else (index,)
+        self.index = self.indices[0]
         self.result_shape = None
         self.handle = None
         self.picking_geometry = False
+        self.picking_limit = False
+        self.limit_selection = None
         self.axis_selection = None
         self.axis_label = None
         self.setWindowTitle('Revolve')
         self.setMinimumWidth(290)
         layout = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
+        self.profile_count = QtWidgets.QLabel()
+        allow_clear(self.profile_count, self.clear_profile_fields)
+        form.addRow('Profiles', self.profile_count)
         self.angle = self.number(360., -360., 360.)
         self.angle.setSuffix('°')
+        self.second_angle = self.number(45., .001, 359.999)
+        self.second_angle.setSuffix('°')
+        self.direction = QtWidgets.QComboBox()
+        for label, key in [('One side', 'one'), ('Symmetric (angle per side)', 'symmetric'), ('Two sides', 'two'),
+                           ('To face', 'to_face'), ('To body', 'to_body'), ('To plane', 'to_plane'),
+                           ('To vertex', 'to_vertex')]:
+            self.direction.addItem(label, key)
+        self.pick_limit = QtWidgets.QPushButton('Select in scene')
+        self.limit_plane = QtWidgets.QComboBox()
+        self.flip_limit = QtWidgets.QCheckBox('Flip direction')
         self.axis = QtWidgets.QComboBox()
         self.axis.addItem('Sketch horizontal axis', 'horizontal')
         self.axis.addItem('Sketch vertical axis', 'vertical')
         self.axis.addItem('Straight sketch line', 'sketch_line')
         self.axis.addItem('Straight edge or cylindrical face', 'model_geometry')
+        if axis is not None:
+            self.axis_selection, self.axis_label = axis
+            kind = self.axis_selection['kind']
+            self.axis.setCurrentIndex(self.axis.findData('sketch_line' if kind == 'sketch_curve' else 'model_geometry'))
         self.pick_axis = QtWidgets.QPushButton('Select in scene')
         self.pick_axis.setAutoDefault(False)
+        self.project_axis = QtWidgets.QCheckBox('Project axis onto profile plane')
         self.operation = QtWidgets.QComboBox()
         for label, key in [('New body', 'new_body'), ('Join', 'join'), ('Cut', 'cut'), ('Intersect', 'intersect')]:
             self.operation.addItem(label, key)
+        self.affected = body_scope_menu(manager, self.request_preview)
+        self.add_preview_control(form)
+        allow_clear(self.pick_axis, lambda: self.clear_pick_field(self.pick_axis, 'axis_selection'))
+        allow_clear(self.pick_limit, lambda: self.clear_pick_field(self.pick_limit, 'limit_selection'))
         form.addRow('Axis', self.axis)
         form.addRow('Geometry', self.pick_axis)
+        form.addRow(self.project_axis)
+        form.addRow('Direction', self.direction)
         form.addRow('Angle', self.angle)
+        form.addRow('Opposite angle', self.second_angle)
+        form.addRow('Limit object', self.pick_limit)
+        form.addRow('Limit plane', self.limit_plane)
+        form.addRow(self.flip_limit)
         form.addRow('Operation', self.operation)
+        if self.affected is not None:
+            form.addRow('Affected bodies', self.affected)
         layout.addLayout(form)
         self.form = form
         self.message = QtWidgets.QLabel()
@@ -297,8 +665,15 @@ class RevolveDialog(ExtrudeDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
         self.angle.valueChanged.connect(self.request_preview)
+        self.second_angle.valueChanged.connect(self.request_preview)
+        self.configure_expressions()
+        self.flip_limit.toggled.connect(self.request_preview)
+        self.limit_plane.currentIndexChanged.connect(self.request_preview)
+        self.direction.currentIndexChanged.connect(self._limit_mode_changed)
+        self.pick_limit.clicked.connect(self._toggle_limit_picker)
         self.axis.currentIndexChanged.connect(self._axis_mode_changed)
         self.pick_axis.clicked.connect(self._toggle_axis_picker)
+        self.project_axis.toggled.connect(self.request_preview)
         self.operation.currentIndexChanged.connect(self.request_preview)
         self.finished.connect(self.clear_preview)
         self.update_preview()
@@ -308,8 +683,58 @@ class RevolveDialog(ExtrudeDialog):
             self.handle = None
 
     def build_shape(self):
-        return self.manager.build_revolution(self.index, self.current_axis(),
-                                             self.angle.value(), self.operation.currentData())
+        return self.manager.build_revolution(self.profile_selection(), self.current_axis(),
+                                             self.angle.value(), self.operation.currentData(), **self.revolution_options())
+
+    def profile_selection(self):
+        return self.indices[0] if len(self.indices) == 1 else self.indices
+
+    def feature_options(self):
+        options = self.revolution_options()
+        direction = self.direction.currentData()
+        names = ('angle', 'second_angle') if direction == 'two' else ('angle',) if direction in ('one', 'symmetric') else ()
+        expressions = self.saved_expressions(names)
+        if direction == 'symmetric' and 'angle' in expressions:
+            expressions['second_angle'] = expressions['angle']
+        options['expressions'] = expressions
+        return options
+
+    def revolution_options(self):
+        direction = self.direction.currentData()
+        options = {}
+        if self.project_axis.isChecked():
+            options['project_axis'] = True
+        if direction == 'symmetric':
+            options['second_angle'] = self.angle.value()
+        elif direction == 'two':
+            options['second_angle'] = self.second_angle.value()
+        elif direction == 'to_plane' or direction in self.SCENE_LIMITS:
+            limit = self.limit_plane.currentData() if direction == 'to_plane' else self.limit_selection
+            if limit is None:
+                raise ValueError('Select the revolution limit.')
+            options.update(target=limit, reverse=self.flip_limit.isChecked())
+        if self.operation.currentData() != 'new_body' and (affected := chosen_body_faces(self.manager, self.affected)):
+            options['affected'] = affected
+        return options
+
+    def _limit_mode_changed(self):
+        self.picking_limit = self.picking_geometry = False
+        self._show_sketch_lines()
+        direction = self.direction.currentData()
+        if direction in self.SCENE_LIMITS and self.limit_selection and self.limit_selection['kind'] != self.SCENE_LIMITS[direction]:
+            self.limit_selection = None
+            self.pick_limit.setText('Select in scene')
+        if direction == 'to_plane' and not self.limit_plane.count():
+            self.limit_plane.addItem('Select a plane', None)
+            for label, selection in self.manager.extrusion_planes():
+                self.limit_plane.addItem(label, selection)
+        self.request_preview()
+
+    def _toggle_limit_picker(self):
+        self.picking_limit = not self.picking_limit
+        self.picking_geometry = self.picking_limit
+        self._show_sketch_lines()
+        self.update_preview()
 
     def current_axis(self):
         mode = self.axis.currentData()
@@ -318,29 +743,55 @@ class RevolveDialog(ExtrudeDialog):
     def _axis_mode_changed(self, *args):
         self.axis_selection = self.axis_label = None
         self.picking_geometry = False
+        self.picking_limit = False
         self._show_sketch_lines()
         self.request_preview()
 
     def _show_sketch_lines(self):
         self.manager.plotter.remove_actor('revolve_axis_candidates', render=False)
-        if self.picking_geometry and self.axis.currentData() == 'sketch_line':
+        if self.index is not None and self.picking_geometry and not self.picking_limit and self.axis.currentData() == 'sketch_line':
             segments = self.manager.sketch_axis_segments(self.index)
             if segments:
                 points = np.array([point for _, segment in segments for point in segment])
                 self.manager.plotter.add_lines(points, name='revolve_axis_candidates', color='#f39c12', width=3)
 
     def _toggle_axis_picker(self):
+        self.picking_limit = False
         self.picking_geometry = not self.picking_geometry
         self._show_sketch_lines()
         self.update_preview()
 
     def pick_instruction(self):
+        if self.picking_limit:
+            kind = self.SCENE_LIMITS[self.direction.currentData()]
+            if kind == 'body':
+                return 'Click a face of the body that stops the revolution.'
+            return f'Click a limit {kind} in the scene.'
         if self.axis.currentData() == 'sketch_line':
             return 'Click a highlighted straight line in the sketch.'
         return 'Click a straight model edge or a cylindrical face.'
 
     def scene_click(self):
         if not self.picking_geometry:
+            if self.manager._select_profile(toggle=True):
+                self.indices = self.manager.extrusion_profile_indices()
+                self.index = self.indices[0] if self.indices else None
+                self.request_preview()
+            return
+        if self.picking_limit:
+            kind = self.SCENE_LIMITS[self.direction.currentData()]
+            try:
+                if kind == 'vertex':
+                    self.limit_selection, index = self.manager.pick_revolution_vertex()
+                else:
+                    self.limit_selection, index = self.manager.pick_extrusion_target(kind)
+            except ValueError as exc:
+                self.message.setText(str(exc))
+                return
+            self.picking_limit = self.picking_geometry = False
+            label = f'Body at face {index + 1}' if kind == 'body' else f'{kind.title()} {index + 1}'
+            self.pick_limit.setText(f'{label} · Change')
+            self.request_preview()
             return
         try:
             self.axis_selection, self.axis_label = self.manager.pick_revolution_axis(
@@ -357,11 +808,22 @@ class RevolveDialog(ExtrudeDialog):
         super().clear_preview(*args)
 
     def update_preview(self, *args):
+        self.profile_count.setText(f'{len(self.indices)} selected · Click profiles in the scene')
         custom = self.axis.currentData() in ('sketch_line', 'model_geometry')
+        direction = self.direction.currentData()
+        limited = direction == 'to_plane' or direction in self.SCENE_LIMITS
         self.form.setRowVisible(self.pick_axis, custom)
+        self.form.setRowVisible(self.angle, not limited)
+        self.form.setRowVisible(self.second_angle, direction == 'two')
+        self.form.setRowVisible(self.pick_limit, direction in self.SCENE_LIMITS)
+        self.form.setRowVisible(self.limit_plane, direction == 'to_plane')
+        self.form.setRowVisible(self.flip_limit, limited)
+        if self.affected is not None:
+            self.form.setRowVisible(self.affected, self.operation.currentData() != 'new_body')
         label = f'{self.axis_label} · Change' if self.axis_label else 'Select in scene'
-        self.pick_axis.setText('Cancel selection' if self.picking_geometry else label)
-        self.angle.setEnabled(not self.picking_geometry and self.current_axis() is not None)
+        self.pick_axis.setText('Cancel selection' if self.picking_geometry and not self.picking_limit else label)
+        self.pick_axis.setEnabled(bool(self.indices))
+        self.angle.setEnabled(not limited and not self.picking_geometry and self.current_axis() is not None)
         self._update_common_preview()
         self._finish_preview()
 
@@ -554,7 +1016,7 @@ class TransformDialog(ExtrudeDialog):
 
 
 class SolidFeatureDialog(ExtrudeDialog):
-    """Basic solid feature preview with an explicit selection scope."""
+    """Preview solid modifications on the selected geometry."""
     def __init__(self, manager, kind, parent=None):
         from UI.model import surface_operations
         QtWidgets.QDialog.__init__(self, parent)
@@ -562,29 +1024,39 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.result_shape = None
         self.handle = None
         self.face_index = manager.selected_face_id
+        self.face_indices = set(getattr(manager, 'selected_face_ids', ()))
+        if self.face_index >= 0:
+            self.face_indices.add(self.face_index)
         self.selected_body = manager.selected_body_index()
         self.edge_indices = sorted(manager.selected_edge_indices)
         self.setWindowTitle({'fillet': 'Fillet all edges', 'chamfer': 'Chamfer all edges',
                              'fillet_selected': 'Fillet selected edges', 'chamfer_selected': 'Chamfer selected edges',
-                             'shell': 'Shell selected face', 'offset': 'Offset solid',
-                             'hole': 'Hole at face center'}[kind])
+                             'shell': 'Shell', 'offset': 'Offset solid', 'hole': 'Hole'}[kind])
         self.setMinimumWidth(300)
         layout = QtWidgets.QVBoxLayout(self)
         if kind in ('fillet', 'chamfer'):
             note = 'This operation applies to every edge of the model.'
         elif kind in ('fillet_selected', 'chamfer_selected'):
             note = f'Applies to {len(self.edge_indices)} selected edge(s).'
-        elif kind in ('shell', 'offset'):
+        elif kind == 'offset':
             note = 'Select a face to target one body in a multi-body model.'
         else:
-            note = 'The hole is positioned from the selected face center.'
-        label = QtWidgets.QLabel(note)
-        label.setWordWrap(True)
-        layout.addWidget(label)
+            note = ''
+        if note:
+            label = QtWidgets.QLabel(note)
+            label.setWordWrap(True)
+            layout.addWidget(label)
         form = QtWidgets.QFormLayout()
+        self.form = form
         self.controls = {}
         self.scope = None
-        if kind in ('shell', 'offset', 'hole'):
+        self.picking_geometry = kind in ('shell', 'hole') and self.face_index < 0
+        self.picking_centers = False
+        self.picking_depth = False
+        self.depth_target = None
+        self.center_sketch = None
+        self.center_names = []
+        if kind == 'offset':
             self.scope = QtWidgets.QComboBox()
             self.scope.addItem('All bodies', 'all')
             if self.selected_body is not None:
@@ -597,23 +1069,74 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.controls[key] = field
             field.valueChanged.connect(self.request_preview)
             form.addRow(title, field)
+        def choice(key, title, items):
+            field = QtWidgets.QComboBox()
+            for label, value in items:
+                field.addItem(label, value)
+            field.currentIndexChanged.connect(self.request_preview)
+            self.controls[key] = field
+            form.addRow(title, field)
+        if kind in ('shell', 'hole'):
+            self.face_button = QtWidgets.QPushButton()
+            self.face_button.clicked.connect(self.toggle_face_pick)
+            form.addRow('Opening faces' if kind == 'shell' else 'Placement face', self.face_button)
         if kind in ('fillet', 'fillet_selected'):
             number('value', 'Radius', 1., 0.)
+            if kind == 'fillet_selected':
+                variable = QtWidgets.QCheckBox('Variable radius')
+                self.controls['variable'] = variable
+                variable.toggled.connect(self.request_preview)
+                form.addRow(variable)
+                number('end_radius', 'End radius', .5, 0.)
         elif kind in ('chamfer', 'chamfer_selected'):
             number('value', 'Distance', 1., 0.)
         elif kind == 'shell':
-            number('value', 'Thickness (negative inward)', -1.)
+            choice('direction', 'Direction', [('Inside', 'inside'), ('Outside', 'outside'), ('Both', 'both')])
+            number('value', 'Thickness', 1., 0.)
+            number('outside', 'Outside thickness', 1., 0.)
         elif kind == 'offset':
             number('value', 'Offset', 1.)
         else:
+            choice('hole_kind', 'Hole type', [('Simple', 'simple'), ('Counterbore', 'counterbore'),
+                                             ('Countersink', 'countersink')])
+            self.centers_button = QtWidgets.QPushButton()
+            self.centers_button.clicked.connect(self.toggle_center_pick)
+            form.addRow('Centers', self.centers_button)
+            if manager.parametric_graph is None:
+                form.setRowVisible(self.centers_button, False)
             number('diameter', 'Diameter', 2., 0.)
             number('depth', 'Depth', 5., 0.)
+            to_face = QtWidgets.QCheckBox('Depth to face')
+            self.controls['to_face'] = to_face
+            to_face.toggled.connect(self.change_hole_depth)
+            form.addRow(to_face)
+            self.depth_button = QtWidgets.QPushButton('Select end face')
+            self.depth_button.clicked.connect(self.toggle_depth_pick)
+            form.addRow(self.depth_button)
+            number('head_diameter', 'Head diameter', 4., 0.)
+            number('head_depth', 'Counterbore depth', 1., 0.)
+            number('head_angle', 'Countersink angle', 90., 0., 180.)
             number('offset_u', 'Position U', 0.)
             number('offset_v', 'Position V', 0.)
             through = QtWidgets.QCheckBox('Through all')
             through.toggled.connect(self.request_preview)
+            through.clicked.connect(lambda checked: to_face.setChecked(False) if checked else None)
             self.controls['through'] = through
             form.addRow(through)
+            flip = QtWidgets.QCheckBox('Flip direction')
+            flip.toggled.connect(self.request_preview)
+            self.controls['flip'] = flip
+            form.addRow(flip)
+            from UI.model.metric_threads import METRIC_THREADS
+            choice('designation', 'Thread', [('Unthreaded', None), *((preset.label, name)
+                                                                  for name, preset in METRIC_THREADS.items())])
+            choice('tolerance', 'Thread class', [('6H', '6H'), ('6G', '6G')])
+            for key, label, default in [('modeled', 'Modeled thread', False), ('left', 'Left hand thread', False)]:
+                field = QtWidgets.QCheckBox(label)
+                field.setChecked(default)
+                field.toggled.connect(self.request_preview)
+                self.controls[key] = field
+                form.addRow(field)
         layout.addLayout(form)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
@@ -634,6 +1157,135 @@ class SolidFeatureDialog(ExtrudeDialog):
         except (AttributeError, RuntimeError, ValueError):
             self.handle = None
 
+    def toggle_face_pick(self):
+        self.picking_centers = False
+        self.picking_depth = False
+        self.picking_geometry = not self.picking_geometry
+        self.update_preview()
+
+    def toggle_center_pick(self):
+        self.picking_centers = not self.picking_centers
+        self.picking_depth = False
+        self.picking_geometry = False
+        self.update_preview()
+
+    def pick_instruction(self):
+        if self.picking_depth:
+            return 'Click the planar face that stops the hole.'
+        if self.kind == 'shell':
+            return 'Click opening faces from one body. Click Done to preview.'
+        return 'Click the planar placement face in the scene.'
+
+    def scene_click(self):
+        if self.picking_depth:
+            index, _ = self.manager._get_face_under_mouse()
+            shape = self.manager.current_part
+            if index >= 0 and list(shape.faces())[index].geom_type == cad.GeomType.PLANE and index != self.face_index:
+                self.depth_target = self.manager.operation_geometry_selection('face', index)
+                self.picking_depth = self.picking_geometry = False
+                self.update_preview()
+            return
+        if self.picking_centers:
+            self.pick_sketch_center()
+        elif self.picking_geometry:
+            index, _ = self.manager._get_face_under_mouse()
+            if index < 0:
+                return
+            from UI.model.transforms import body_index_for_face
+            body = body_index_for_face(self.manager.current_part, index)
+            if self.kind == 'hole' or self.selected_body != body:
+                self.face_indices.clear()
+            if index in self.face_indices:
+                self.face_indices.remove(index)
+            else:
+                self.face_indices.add(index)
+            self.face_index = index if index in self.face_indices else min(self.face_indices, default=-1)
+            self.selected_body = body
+            if self.kind == 'hole':
+                self.picking_geometry = False
+                self.center_sketch = None
+                self.center_names.clear()
+            self.update_preview()
+
+    def pick_sketch_center(self):
+        manager = self.manager
+        if self.face_index < 0:
+            self.message.setText('Select a placement face first.')
+            return
+        face = list(manager.current_part.faces())[self.face_index]
+        if face.geom_type != cad.GeomType.PLANE:
+            self.message.setText('Select a planar placement face.')
+            return
+        normal = face.normal_at()
+        renderer = manager.plotter.renderer
+        x, y = manager.plotter.iren.get_event_position()
+        candidates = []
+        for sketch_id, actors in manager.sketch_spatial_by_feature.items():
+            if not any(actor.GetVisibility() for actor in actors):
+                continue
+            sketch = manager.parametric_graph.results.get(sketch_id)
+            state = getattr(sketch, 'constraint_status', None)
+            if state is None:
+                continue
+            for name, point in state.points.items():
+                world = sketch.plane.from_local_coords((*point, 0))
+                if abs((world - face.center()).dot(normal)) > 1e-6 or not face.is_inside(world):
+                    continue
+                renderer.SetWorldPoint(*world, 1.)
+                renderer.WorldToDisplay()
+                sx, sy, depth = renderer.GetDisplayPoint()
+                distance = (x - sx)**2 + (y - sy)**2
+                if 0 <= depth <= 1 and distance <= 14**2:
+                    candidates.append((distance, sketch_id, name))
+        if not candidates:
+            self.message.setText('Click a visible named sketch point on the selected face.')
+            return
+        _, sketch_id, name = min(candidates)
+        if sketch_id != self.center_sketch:
+            self.center_names.clear()
+            self.center_sketch = sketch_id
+        if name in self.center_names:
+            self.center_names.remove(name)
+        else:
+            self.center_names.append(name)
+        self.update_preview()
+
+    def shell_values(self):
+        direction = self.controls['direction'].currentData()
+        thickness = self.controls['value'].value()
+        return (thickness if direction == 'outside' else -thickness,
+                self.controls['outside'].value() if direction == 'both' else 0.)
+
+    def change_hole_depth(self, to_face):
+        if to_face:
+            self.controls['through'].setChecked(False)
+        elif self.picking_depth:
+            self.picking_depth = self.picking_geometry = False
+        self.request_preview()
+
+    def toggle_depth_pick(self):
+        self.picking_centers = False
+        self.picking_depth = not self.picking_depth
+        self.picking_geometry = self.picking_depth
+        self.update_preview()
+
+    def hole_parameters(self):
+        c = self.controls
+        params = dict(diameter=c['diameter'].value(), depth=c['depth'].value(),
+                    offset_u=c['offset_u'].value(), offset_v=c['offset_v'].value(),
+                    through_all=c['through'].isChecked(), flip=c['flip'].isChecked(),
+                    hole_kind=c['hole_kind'].currentData(), head_diameter=c['head_diameter'].value(),
+                    head_depth=c['head_depth'].value(), head_angle=c['head_angle'].value(),
+                    centers={'sketch_id': self.center_sketch, 'points': list(self.center_names)} if self.center_names else None)
+        if c['to_face'].isChecked():
+            if self.depth_target is None:
+                raise ValueError('Select the hole end face in the scene.')
+            params['depth_target'] = self.depth_target
+        if designation := c['designation'].currentData():
+            params.update(designation=designation, tolerance=c['tolerance'].currentData(),
+                          modeled=c['modeled'].isChecked(), left=c['left'].isChecked())
+        return params
+
     def build_shape(self):
         c, op, shape = self.controls, self.operations, self.manager.current_part
         if self.kind == 'fillet':
@@ -641,35 +1293,71 @@ class SolidFeatureDialog(ExtrudeDialog):
         if self.kind == 'chamfer':
             return op.chamfer_all(shape, c['value'].value())
         if self.kind == 'fillet_selected':
-            return op.fillet_edges(shape, self.edge_indices, c['value'].value())
+            end = c['end_radius'].value() if c['variable'].isChecked() else None
+            return op.fillet_edges(shape, self.edge_indices, c['value'].value(), end)
         if self.kind == 'chamfer_selected':
             return op.chamfer_edges(shape, self.edge_indices, c['value'].value())
-        def apply_feature(target, face_index):
+        def apply_feature(target, face_indices):
             if self.kind == 'shell':
-                return op.shell_face(target, face_index, c['value'].value())
+                if not face_indices:
+                    raise ValueError('Select one or more opening faces.')
+                return op.shell_faces(target, face_indices, *self.shell_values())
             if self.kind == 'offset':
                 return op.offset_solid(target, c['value'].value())
-            return op.hole_at_face_center(target, face_index, c['diameter'].value(),
-                c['depth'].value(), c['offset_u'].value(), c['offset_v'].value(), c['through'].isChecked())
-        if self.scope is not None and self.scope.currentData() == 'selected':
+            if not face_indices:
+                raise ValueError('Select a placement face.')
+            args = self.hole_parameters()
+            centers = args.pop('centers')
+            args['locations'] = op.hole_locations(self.manager.parametric_graph.results, centers) if centers else None
+            args['kind'] = args.pop('hole_kind')
+            if depth_target := args.pop('depth_target', None):
+                from UI.model.operation_geometry import extrusion_target
+                graph = self.manager.parametric_graph
+                source_id = graph.latest_solid_id if graph else None
+                args['target'] = extrusion_target(depth_target, shape, source_id,
+                                                  graph.body_names.get(source_id) if graph else None)
+            return op.hole_at_face_center(target, face_indices[0], **args)
+        indices = sorted(self.face_indices) if self.kind == 'shell' else ([self.face_index] if self.face_index >= 0 else [])
+        target_one = self.kind in ('hole', 'shell') or self.scope is not None and self.scope.currentData() == 'selected'
+        if target_one and self.selected_body is not None:
             from UI.model.transforms import apply_to_body
-            selected_face = None
-            if self.kind in ('shell', 'hole'):
-                faces = list(shape.faces())
-                if not 0 <= self.face_index < len(faces):
-                    raise ValueError('Select a face first.')
-                selected_face = faces[self.face_index]
+            faces = list(shape.faces())
             def apply_selected(target):
-                local_index = -1
-                if selected_face is not None:
-                    local_index = next((i for i, face in enumerate(target.faces())
-                                        if face.is_same(selected_face)), -1)
-                return apply_feature(target, local_index)
+                local_faces = list(target.faces())
+                return apply_feature(target, [next((i for i, face in enumerate(local_faces)
+                                                       if face.is_same(faces[index])), -1) for index in indices])
             return apply_to_body(shape, self.selected_body, apply_selected)
-        return apply_feature(shape, self.face_index)
+        return apply_feature(shape, indices)
 
     def update_preview(self, *args):
         if self.kind == 'hole':
-            self.controls['depth'].setEnabled(not self.controls['through'].isChecked())
+            to_face = self.controls['to_face'].isChecked()
+            threaded = self.controls['designation'].currentData() is not None
+            depth_enabled = not self.controls['through'].isChecked() and not to_face
+            self.controls['depth'].setEnabled(depth_enabled)
+            self.form.setRowVisible(self.controls['depth'], depth_enabled)
+            self.form.setRowVisible(self.depth_button, to_face)
+            self.depth_button.setText('Cancel selection' if self.picking_depth else
+                                      'End face · Change' if self.depth_target else 'Select end face')
+            self.controls['diameter'].setEnabled(not threaded)
+            self.form.setRowVisible(self.controls['diameter'], not threaded)
+            for key in ('tolerance', 'modeled', 'left'):
+                self.form.setRowVisible(self.controls[key], threaded)
+            mode = self.controls['hole_kind'].currentData()
+            self.form.setRowVisible(self.controls['head_diameter'], mode != 'simple')
+            self.form.setRowVisible(self.controls['head_depth'], mode == 'counterbore')
+            self.form.setRowVisible(self.controls['head_angle'], mode == 'countersink')
+            self.centers_button.setEnabled(self.face_index >= 0)
+            label = f'{len(self.center_names)} sketch points' if self.center_names else 'Pick sketch points'
+            self.centers_button.setText(f'Done · {label}' if self.picking_centers else label)
+        elif self.kind == 'shell':
+            self.form.setRowVisible(self.controls['outside'], self.controls['direction'].currentData() == 'both')
+        elif self.kind == 'fillet_selected':
+            self.form.setRowVisible(self.controls['end_radius'], self.controls['variable'].isChecked())
+        if self.kind in ('hole', 'shell'):
+            label = f'{len(self.face_indices)} selected' if self.face_indices else 'Select in scene'
+            self.face_button.setText(f'Done · {label}' if self.picking_geometry else label)
         self._update_common_preview()
+        if self.picking_centers and (self.result_shape is not None or not self.center_names):
+            self.message.setText('Click visible sketch points on the placement face. Click Done to finish.')
         self._finish_preview()

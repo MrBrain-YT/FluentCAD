@@ -1,7 +1,14 @@
 """Interactive spline construction on the active sketch plane."""
 import numpy as np
-import pyvista as pv
+from scipy.interpolate import BSpline
+from UI.model.constraints import fit_spline
+from UI.model.nurbs import nurbs_data, periodic_nurbs_data
 from UI.model.types import SkecthObj
+
+
+PARAMETERS = np.linspace(0., 1., 97)
+T = PARAMETERS[:, None]
+BEZIER_BASIS = np.hstack(((1 - T)**3, 3 * T * (1 - T)**2, 3 * T**2 * (1 - T), T**3))
 
 
 class Spline(SkecthObj):
@@ -16,18 +23,37 @@ class Spline(SkecthObj):
     def start(self):
         self.is_drawing = True
         self.track_sketch_click()
-        iren = getattr(self.plotter, 'iren', None)
-        self.preview_observer = iren.add_observer('MouseMoveEvent', self.draw_preview) if iren is not None else None
+        self.start_preview(self.draw_preview)
         self.sketch_instance.status_callback('Click spline points. Enter finishes; Esc cancels the tool.')
 
-    def draw_preview(self, *args):
-        if not self.is_drawing or not self.points: return
-        raw = self.plotter.pick_mouse_position()
-        if raw is None: return
-        point, _ = self.sketch_instance.get_snapped_pos(raw)
-        points = np.asarray([*self.points, point])
-        self.plotter.add_mesh(pv.lines_from_points(points), color='#e39832', line_width=1,
-                              name='spline_preview', pickable=False, reset_camera=False)
+    def draw_preview(self, *args, position=None):
+        if not self.is_drawing or not self.points:
+            return
+        point = self.preview_point(position)
+        if point is None:
+            return
+        points = self.points if np.linalg.norm(point - self.points[-1]) < 1e-6 else [*self.points, point]
+        try:
+            preview = self.sample_preview(np.asarray(points)) if len(points) > 1 else None
+        except ValueError:
+            preview = None
+        self.show_preview(preview, 'spline_preview')
+
+    def sample_preview(self, points):
+        count = len(points)
+        if self.type == 'spline':
+            return BEZIER_BASIS @ points if count == 4 else points
+        if count < 3:
+            return points
+        if self.type == 'fit_spline':
+            return fit_spline(points)(PARAMETERS * (count - 1))
+        degree = min(3, count - 1)
+        if self.type == 'nurbs':
+            points, degree, knots, _ = nurbs_data(points, degree)
+        else:
+            points, degree, knots, _ = periodic_nurbs_data(points, degree, np.ones(count))
+        start, end = knots[degree], knots[-degree - 1]
+        return BSpline(knots, points, degree)(start + PARAMETERS * (end - start))
 
     def sync_parameters(self):
         count = len(self.points)
@@ -76,10 +102,5 @@ class Spline(SkecthObj):
 
     def stop_drawing(self, *args):
         self.is_drawing = False
-        observer = getattr(self, 'preview_observer', None)
-        if observer is not None:
-            self.plotter.iren.remove_observer(observer)
-            self.preview_observer = None
+        self.stop_preview()
         self.plotter.disable_picking()
-        if hasattr(self.plotter, 'remove_actor'):
-            self.plotter.remove_actor('spline_preview')

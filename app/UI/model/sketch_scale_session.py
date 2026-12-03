@@ -14,6 +14,10 @@ class SketchScaleSession(SketchMoveSession):
         self.picking_center = False
         super().__init__(manager, lambda: (self.center, factor()))
 
+    @property
+    def selecting_sources(self):
+        return not self.picking_center
+
     def choose_center(self):
         if not self.selected:
             self.manager.status_callback(self.prompt)

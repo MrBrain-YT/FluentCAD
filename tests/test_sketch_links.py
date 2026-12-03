@@ -7,10 +7,13 @@ import unittest
 from unittest.mock import Mock
 
 import build123d as cad
+import numpy as np
+import pyvista as pv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from UI.model.ActionManager import ActionManager
+from UI.main.content import LayoutManager
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
 from UI.model.profiles import build_profiles
 from UI.model.sketch_links import make_sketch_link
@@ -20,6 +23,96 @@ from UI.model.snapshot import load_snapshot, save_snapshot
 
 
 class SketchLinkTest(unittest.TestCase):
+    def viewport(self, graph):
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 440))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        manager.install_parametric_graph(graph, allow_empty=True)
+        return manager, plotter
+
+    def test_scene_preselection_projects_a_face_and_intersects_a_body(self):
+        for command, kind in (('project', 'face'), ('intersect', 'body')):
+            with self.subTest(command=command):
+                source, plane, graph = self.model()
+                sketch = Feature.create('Destination', 'planar_sketch', {'entities': []}, plane.id)
+                if command == 'intersect':
+                    graph = FeatureGraph([*graph.features, sketch], graph.parameters)
+                manager, plotter = self.viewport(graph)
+                plotter.view_xy()
+                plotter.enable_parallel_projection()
+                plotter.camera.parallel_scale = 8
+                plotter.show(auto_close=False)
+                renderer = plotter.renderer
+                renderer.SetWorldPoint(0., 0., 4., 1.)
+                renderer.WorldToDisplay()
+                x, y, _ = renderer.GetDisplayPoint()
+                interactor = plotter.iren.interactor
+                interactor.SetEventPosition(round(x), round(y))
+                interactor.SetRepeatCount(int(kind == 'body'))
+                manager._on_click()
+                self.assertEqual(len(manager.selected_face_ids), 6 if kind == 'body' else 1)
+
+                if command == 'project':
+                    manager.activate_sketch_mode()
+                    manager._start_sketch(np.array([0., 0., 1.]), np.zeros(3))
+                else:
+                    manager.start_history_sketch(sketch.id)
+                self.assertEqual(manager.preselected_sketch_link_source(kind), source.id)
+                manager.start_sketch_link(command, kind)
+                session = manager.sketch_modifier
+                feature_id = manager.history_edit_id
+                self.assertEqual(len(session.preselected), 1)
+                self.assertEqual(len(session.preview_actors), 4)
+                self.assertFalse(manager.history_edit_graph.results[feature_id].profiles)
+                interactor.SetEventPosition(1, 1)
+                self.assertTrue(session.apply())
+                manager.finish_history_sketch()
+                committed = manager.parametric_graph
+                profile, = committed.results[feature_id].profile_keys
+                extrusion = Feature.create('Extrude', 'extrude', {'distance': 2, 'profile_key': profile}, feature_id)
+                rebuilt = FeatureGraph([*committed.features, extrusion], committed.parameters)
+                self.assertAlmostEqual(rebuilt.results[extrusion.id].volume, 48)
+                rebuilt.set_parameters({**rebuilt.parameters, 'width': 7})
+                self.assertEqual(rebuilt.results[feature_id].profile_keys, (profile,))
+                self.assertAlmostEqual(rebuilt.results[extrusion.id].volume, 84)
+
+    def test_scene_preselection_includes_all_curves_from_the_chosen_sketch(self):
+        plane = Feature.create('Plane', 'datum_plane', {'origin': [0, 0, 'height']})
+        source = Feature.create('Source', 'planar_sketch', {
+            'points': {'a': [0, 0], 'b': ['width', 0], 'c': ['width', 3], 'd': [0, 3]},
+            'entities': [{'type': 'line', 'points': list('abcda')}],
+        }, plane.id)
+        other = Feature.create('Other', 'rectangle_sketch', {'width': 1, 'height': 1}, plane.id)
+        sketch = Feature.create('Destination', 'planar_sketch', {'entities': []}, plane.id)
+        graph = FeatureGraph([plane, source, other, sketch], {'width': 4, 'height': 2})
+        manager, plotter = self.viewport(graph)
+        manager.show_parametric_profiles(source.id)
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        plotter.show(auto_close=False)
+        width, height = plotter.ren_win.GetSize()
+        manager.select_scene_rectangle((0, 0), (width, height), crossing=False)
+        self.assertEqual(len(manager.selected_scene_actors), 8)
+        manager.start_history_sketch(sketch.id)
+        self.assertEqual(manager.preselected_sketch_link_source('sketch_curve'), source.id)
+        manager.start_sketch_link('include', 'sketch_curve')
+        session = manager.sketch_modifier
+        self.assertEqual(len(session.preselected), 4)
+        self.assertEqual(len(session.preview_actors), 4)
+        self.assertTrue(session.apply())
+        manager.finish_history_sketch()
+        committed = manager.parametric_graph
+        profile, = committed.results[sketch.id].profile_keys
+        extrusion = Feature.create('Extrude', 'extrude', {'distance': 2, 'profile_key': profile}, sketch.id)
+        rebuilt = FeatureGraph([*committed.features, extrusion], committed.parameters)
+        rebuilt.set_parameters({'width': 7, 'height': 5})
+        result = rebuilt.results[sketch.id]
+        self.assertEqual(result.profile_keys, (profile,))
+        self.assertEqual(len(result.spatial_edges), 4)
+        for _, edge in result.spatial_edges:
+            self.assertAlmostEqual(edge.position_at(.5).Z, 5)
+        self.assertAlmostEqual(rebuilt.results[extrusion.id].volume, 42)
+
     def test_include_solid_edge_tracks_height_and_world_translation_after_reopening(self):
         solid = Feature.create('Box', 'primitive', {
             'type': 'box', 'dimensions': [4, 6, 'height'], 'position': [0, 0, 'lift'],
@@ -68,12 +161,19 @@ class SketchLinkTest(unittest.TestCase):
         graph.set_parameters({'level': 17, 'radius': 4, 'destination': -2})
         self.assertIn(link['id'], graph.link_issues[sketch.id])
         self.assertAlmostEqual(graph.results[sketch.id].spatial_edges[0][1].arc_center.Z, 12)
-        manager = ActionManager(None)
-        manager.sketch_editing = True
-        manager.history_edit_id = sketch.id
-        manager.history_edit_graph = graph
-        manager.render_history_sketch = Mock()
-        manager.break_sketch_link(link['id'])
+        manager, plotter = self.viewport(graph)
+        manager.start_history_sketch(sketch.id)
+        plotter.view_xy()
+        plotter.show(auto_close=False)
+        edge = manager.history_edit_graph.results[sketch.id].spatial_edges[0][1]
+        renderer = plotter.renderer
+        renderer.SetWorldPoint(*tuple(edge.position_at(.25)), 1.)
+        renderer.WorldToDisplay()
+        x, y, _ = renderer.GetDisplayPoint()
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+        manager._on_click()
+        self.assertEqual(manager.selected_sketch_links(), [link['id']])
+        manager.break_sketch_links(manager.selected_sketch_links())
         graph = manager.history_edit_graph
         graph.edit(source.id, suppressed=False)
         detached = graph.results[sketch.id]
@@ -301,6 +401,57 @@ class SketchLinkTest(unittest.TestCase):
         repaired.set_parameters({'width': 6, 'level': 0})
         self.assertAlmostEqual(repaired.results[extrusion.id].volume, 108)
 
+    def test_relink_menu_previews_the_selected_replacement_and_rebuilds_dependents(self):
+        source, plane, graph = self.model()
+        face_index = max(enumerate(graph.results[source.id].faces()), key=lambda pair: pair[1].center().Z)[0]
+        link, _ = self.selection(graph, source, plane, 'project', 'face', face_index)
+        sketch, extrusion, graph = self.sketch_and_extrude(source, plane, graph, link)
+        replacement = Feature.create('Replacement', 'primitive', {
+            'type': 'box', 'dimensions': ['width', 6, 8], 'position': [12, 0, -8],
+        })
+        graph = FeatureGraph([source, replacement, *graph.features[1:]], graph.parameters)
+        graph.edit(extrusion.id, parameters={**extrusion.parameters, 'base_id': replacement.id})
+        key, = graph.results[sketch.id].profile_keys
+        graph.edit(source.id, parameters={'type': 'cylinder', 'dimensions': [3, 8]})
+        self.assertIn(link['id'], graph.link_issues[sketch.id])
+        manager, plotter = self.viewport(graph)
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        plotter.show(auto_close=False)
+        renderer = plotter.renderer
+        renderer.SetWorldPoint(12., 0., -4., 1.)
+        renderer.WorldToDisplay()
+        x, y, _ = renderer.GetDisplayPoint()
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+        manager._on_click()
+        self.assertEqual(len(manager.selected_face_ids), 1)
+        manager.start_history_sketch(sketch.id)
+        self.assertEqual(manager.preselected_sketch_link_source('face', single=True), replacement.id)
+
+        chooser = Mock(side_effect=lambda _window, _title, _prompt, options, initial, _editable: (options[initial], True))
+        owner = SimpleNamespace(action_manager=manager, window=None, disable_active_tool=Mock(),
+                                panel_inputs=SimpleNamespace(getItem=chooser),
+                                choose_sketch_link_source=Mock(side_effect=AssertionError('Unexpected source chooser')))
+        LayoutManager.manage_sketch_link(owner, relink=True)
+        chooser.assert_called_once()
+        session = manager.sketch_modifier
+        self.assertEqual(session.source_id, replacement.id)
+        self.assertEqual(len(session.preview_actors), 4)
+        self.assertIn(link['id'], manager.history_edit_graph.link_issues[sketch.id])
+        manager._pick_actor = Mock(side_effect=AssertionError('Unexpected scene pick'))
+        self.assertTrue(session.apply())
+        self.assertIsNone(manager.sketch_modifier)
+        manager.finish_history_sketch()
+        repaired = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertNotIn(sketch.id, repaired.link_issues)
+        relinked, = repaired.features[3].parameters['links']
+        self.assertEqual((relinked['id'], relinked['source_id']), (link['id'], replacement.id))
+        repaired.set_parameters({'width': 6, 'level': 0})
+        self.assertEqual(repaired.results[sketch.id].profile_keys, (key,))
+        extruded = max(repaired.results[extrusion.id].solids(), key=lambda body: body.center().Z)
+        self.assertAlmostEqual(extruded.center().X, 12)
+        self.assertAlmostEqual(extruded.volume, 108)
+
     def test_break_link_preserves_circle_profile_and_stops_following_source(self):
         source = Feature.create('Cylinder', 'primitive', {'type': 'cylinder', 'dimensions': ['width', 8]})
         plane = Feature.create('Plane', 'datum_plane', {'origin': [0, 0, 'level']})
@@ -328,6 +479,67 @@ class SketchLinkTest(unittest.TestCase):
         self.assertAlmostEqual(rebuilt.detached_edges[0][1].radius, 3)
         self.assertAlmostEqual(rebuilt.detached_edges[0][1].center().Z, 9)
         self.assertAlmostEqual(result.results[extrusion.id].volume, 27 * math.pi)
+
+    def test_break_link_menu_detaches_selected_curve_and_point_without_a_dialog(self):
+        source = Feature.create('Cylinder', 'primitive', {'type': 'cylinder', 'dimensions': ['radius', 8]})
+        point_source = Feature.create('Box', 'primitive', {
+            'type': 'box', 'dimensions': [2, 2, 8], 'position': ['point_x', 0, 0],
+        })
+        plane = Feature.create('Plane', 'datum_plane', {})
+        graph = FeatureGraph([source, point_source, plane], {'radius': 2, 'point_x': 7})
+        circle, _ = self.selection(graph, source, plane, 'intersect', 'body', 0)
+        box = graph.results[point_source.id]
+        index = next(i for i, edge in enumerate(box.edges()) if abs(edge.tangent_at(0).Z) > .99)
+        point, preview = self.selection(graph, point_source, plane, 'project', 'edge', index)
+        world = tuple(preview.points[0])
+        sketch = Feature.create('Sketch', 'planar_sketch', {'entities': [], 'links': [circle, point]}, plane.id)
+        graph = FeatureGraph([*graph.features, sketch], graph.parameters)
+        key, = graph.results[sketch.id].profile_keys
+        extrusion = Feature.create('Extrude', 'extrude', {'distance': 3, 'profile_key': key}, sketch.id)
+        graph = FeatureGraph([*graph.features, extrusion], graph.parameters)
+        manager, plotter = self.viewport(graph)
+        manager.start_history_sketch(sketch.id)
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        plotter.camera.parallel_scale = 10
+        plotter.show(auto_close=False)
+
+        def pixel(position):
+            renderer = plotter.renderer
+            renderer.SetWorldPoint(*position, 1.)
+            renderer.WorldToDisplay()
+            return tuple(round(value) for value in renderer.GetDisplayPoint()[:2])
+
+        interactor = plotter.iren.interactor
+        interactor.SetEventPosition(*pixel((0, -2, 0)))
+        manager._on_click()
+        self.assertEqual(manager.selected_sketch_links(), [circle['id']])
+        interactor.SetEventPosition(*pixel(world))
+        interactor.SetControlKey(1)
+        manager._on_click()
+        self.assertEqual(manager.selected_sketch_links(), [circle['id'], point['id']])
+        manager._on_click()
+        interactor.SetControlKey(0)
+        self.assertEqual(manager.selected_sketch_links(), [circle['id']])
+        x, y = pixel(world)
+        manager.select_scene_rectangle((x - 5, y - 5), (x + 5, y + 5), crossing=False, extend=True)
+        self.assertEqual(manager.selected_sketch_links(), [circle['id'], point['id']])
+
+        chooser = Mock(side_effect=AssertionError('Unexpected link chooser'))
+        owner = SimpleNamespace(action_manager=manager, window=None, disable_active_tool=Mock(),
+                                panel_inputs=SimpleNamespace(getItem=chooser))
+        LayoutManager.manage_sketch_link(owner, relink=False)
+        chooser.assert_not_called()
+        manager.finish_history_sketch()
+        rebuilt = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        rebuilt.set_parameters({'radius': 4, 'point_x': 12})
+        result = rebuilt.results[sketch.id]
+        self.assertFalse(result.linked_edges or result.linked_points)
+        self.assertEqual(tuple(result.detached_points[0]), world)
+        self.assertEqual(result.detached_edges[0][0], graph.results[sketch.id].linked_edges[0][0])
+        self.assertAlmostEqual(result.detached_edges[0][1].radius, 2)
+        self.assertEqual(result.profile_keys, (key,))
+        self.assertAlmostEqual(rebuilt.results[extrusion.id].volume, 12 * math.pi)
 
     def test_scene_previews_geometry_before_click_and_keeps_source_earlier(self):
         source, plane, graph = self.model()

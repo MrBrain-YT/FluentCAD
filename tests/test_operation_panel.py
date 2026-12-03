@@ -14,10 +14,11 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.panel_inputs import PanelInputs
 from UI.main.operation_panel import OperationPanel
-from UI.main.model_browser import ModelBrowser
+from UI.main.model_browser import ModelBrowser, ModelBrowserPanel
 from UI.main.navigation_cube import NavigationCube, REGIONS
 from UI.main.camera_transition import CameraTransition
 from UI.main.mouse_navigation import MouseNavigation
+from UI.main.scene_selection import SceneSelectionGesture
 from UI.main.extrude_dialog import ExtrudeDialog, RevolveDialog
 from UI.main.scene_value_editor import SceneValueEditor
 from UI.main.arrow_hit_filter import ArrowHitFilter, segment_distance
@@ -32,6 +33,1072 @@ class OperationPanelTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         cls.app.setQuitOnLastWindowClosed(False)
+
+    def test_browser_overlay_collapses_and_origin_eye_toggles_planes(self):
+        import pyvista as pv
+        from UI.main.theme import apply_theme
+
+        viewport = QtWidgets.QWidget()
+        viewport.resize(940, 620)
+        self.addCleanup(viewport.close)
+        panel = ModelBrowserPanel(viewport)
+        browser = panel.tree
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        browser.refresh(manager)
+        browser.set_document_name('Bracket', 'Bracket.fcad')
+        self.addCleanup(self.app.setPalette, self.app.palette())
+        apply_theme(viewport, dark=True)
+        viewport.show()
+        self.app.processEvents()
+
+        self.assertEqual(browser.topLevelItem(0).text(0), 'Bracket')
+        origin = browser.groups['Origin']
+        self.assertEqual(origin.checkState(0), QtCore.Qt.Unchecked)
+        index = browser.indexFromItem(origin)
+        option = QtWidgets.QStyleOptionViewItem()
+        browser.initViewItemOption(option)
+        option.widget = browser
+        option.rect = browser.visualRect(index)
+        browser.itemDelegate().initStyleOption(option, index)
+        eye = browser.style().subElementRect(QtWidgets.QStyle.SE_ItemViewItemCheckIndicator, option, browser)
+        QtTest.QTest.mouseClick(browser.viewport(), QtCore.Qt.LeftButton, pos=eye.center())
+        self.assertEqual(origin.checkState(0), QtCore.Qt.Checked)
+        self.assertEqual(len(manager.start_helper_planes), 3)
+        self.assertTrue(all(plotter.actors[name].GetVisibility() for name in manager.start_helper_planes))
+        origin.child(0).setCheckState(0, QtCore.Qt.Unchecked)
+        self.assertEqual(origin.checkState(0), QtCore.Qt.PartiallyChecked)
+        self.assertFalse(plotter.actors['helper_XY'].GetVisibility())
+
+        opened_height = panel.height()
+        panel.title.click()
+        self.assertTrue(browser.isHidden())
+        self.assertLess(panel.height(), opened_height)
+        panel.title.click()
+        self.assertEqual(panel.height(), opened_height)
+        views = browser.groups['Named Views']
+        views.setExpanded(True)
+        browser.setCurrentItem(views.child(1))
+        run_command = Mock()
+        browser.command_requested.connect(run_command)
+        QtTest.QTest.keyClick(browser, QtCore.Qt.Key_Return)
+        run_command.assert_called_once_with('top')
+
+    def test_browser_and_scene_share_object_selection_without_changing_visibility(self):
+        import pyvista as pv
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        box = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': [2, 3, 4]})
+        plane = Feature.create('Plane', 'datum_plane', {'origin': [0, 0, 6]})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'entities': [{'type': 'circle', 'center': [0, 0], 'radius': 1}],
+        }, plane.id)
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        browser = ModelBrowser()
+        self.addCleanup(browser.close)
+        manager = ActionManager(plotter)
+        manager.install_parametric_graph(FeatureGraph([box, plane, sketch]))
+        manager.show_parametric_profiles(sketch.id)
+        browser.refresh(manager)
+        body_row = browser.object_rows['body', 0]
+        sketch_row = browser.object_rows['sketch', sketch.id]
+        plane_row = browser.object_rows['datum', plane.id]
+
+        browser.setCurrentItem(body_row)
+        self.assertEqual(manager.selected_body_index(), 0)
+        self.assertEqual(len(manager.selected_face_ids), 6)
+        self.assertIsNotNone(manager.highlight_actor)
+
+        sketch_row.setCheckState(0, QtCore.Qt.Unchecked)
+        browser.setCurrentItem(sketch_row)
+        self.assertEqual(manager.project_selection.keys(), {('sketch', sketch.id)})
+        self.assertFalse(manager.project_selection.outlines['sketch', sketch.id].GetPickable())
+        self.assertEqual(sketch_row.checkState(0), QtCore.Qt.Unchecked)
+        self.assertFalse(plotter.actors[manager.profiles[0]['name']].GetVisibility())
+        browser.setCurrentItem(plane_row)
+        self.assertEqual(manager.project_selection.keys(), {('datum', plane.id)})
+        self.assertNotIn(manager.datum_actor_name(plane.id), plotter.actors)
+        plane_row.setCheckState(0, QtCore.Qt.Checked)
+        sketch_row.setCheckState(0, QtCore.Qt.Checked)
+
+        for kind, target, row in (
+                ('edge', 0, body_row),
+                ('profile', 0, sketch_row),
+                ('actor', next(iter(manager.sketch_spatial_by_feature[sketch.id])), sketch_row),
+                ('actor', plotter.actors[manager.datum_actor_name(plane.id)], plane_row)):
+            manager.clear_scene_selection()
+            row.parent().setExpanded(False)
+            with patch.object(manager, '_pick_scene_target', return_value=(kind, target)):
+                manager._on_click()
+            self.assertTrue(row.parent().isExpanded())
+            self.assertEqual(browser.selectedItems(), [row])
+        self.assertTrue(manager.cancel_pending_selection())
+        self.assertEqual(browser.selectedItems(), [])
+
+    def test_browser_context_actions_edit_sketch_and_roundtrip_object_names(self):
+        import pyvista as pv
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.snapshot import load_snapshot, save_snapshot
+
+        box = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': ['width', 3, 4]})
+        plane = Feature.create('Plane', 'datum_plane', {'origin': [0, 0, 6]})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'entities': [{'type': 'circle', 'center': [0, 0], 'radius': 1}],
+        }, plane.id)
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QWidget()
+        self.addCleanup(owner.window.close)
+        owner.model_browser = browser = ModelBrowser(owner.window)
+        owner.action_manager = manager = ActionManager(plotter)
+        owner.tool_tabs = QtWidgets.QTabWidget(owner.window)
+        owner.action_manager_ui = SimpleNamespace(activate_scetch_mode=Mock())
+        owner.panel_inputs = SimpleNamespace(getText=Mock(side_effect=[
+            ('Housing', True), ('Section', True), ('Main profile', True), ('Fixture plane', True)]))
+        manager.timeline_callback = lambda: browser.refresh(manager)
+        browser.object_command_requested.connect(owner.run_browser_object_command)
+        manager.install_parametric_graph(FeatureGraph([box, plane, sketch], {'width': 2}))
+        offset = manager.create_offset_plane('XY', 8)
+
+        def action(key, title):
+            menu = browser._object_menu(browser.object_rows[key])
+            self.addCleanup(menu.deleteLater)
+            result = next(item for item in menu.actions() if item.text() == title)
+            self.assertTrue(result.isEnabled())
+            return result
+
+        for key in (('body', 0), ('datum', plane.id), ('sketch', sketch.id), ('construction', offset['name'])):
+            action(key, 'Rename…').trigger()
+        action(('body', 0), 'Hide').trigger()
+        self.assertFalse(plotter.actors['main_part'].GetVisibility())
+        action(('body', 0), 'Show').trigger()
+        action(('datum', plane.id), 'Show').trigger()
+        action(('sketch', sketch.id), 'Show').trigger()
+        action(('sketch', sketch.id), 'Edit Sketch').trigger()
+        self.assertEqual(manager.history_edit_id, sketch.id)
+        owner.action_manager_ui.activate_scetch_mode.assert_called_once_with(owner.tool_tabs, 'sketch')
+        self.assertTrue(manager.cancel_history_sketch())
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'test.fcad'
+            save_snapshot(path, manager.current_part, [], [], manager.construction_planes,
+                          feature_graph=manager.parametric_graph, visibility=browser.export_visibility())
+            _, _, _, planes, graph, visibility = load_snapshot(
+                path, include_planes=True, include_feature_graph=True, include_visibility=True)
+        graph.set_parameters({'width': 5})
+        manager.install_parametric_graph(graph, reset_history=True)
+        manager.clear_construction_planes()
+        plane_settings = planes[0]
+        restored = manager.create_offset_plane(plane_settings['base'], plane_settings['offset'], label=plane_settings['label'])
+        browser.restore_visibility(manager, visibility)
+        for key, name in ((('body', 0), 'Housing'), (('datum', plane.id), 'Section'),
+                          (('sketch', sketch.id), 'Main profile'), (('construction', restored['name']), 'Fixture plane')):
+            self.assertEqual(browser.object_rows[key].text(0), name)
+        self.assertEqual(browser.object_rows['datum', plane.id].checkState(0), QtCore.Qt.Checked)
+
+    def test_browser_delete_lists_transitive_dependencies_and_undo_restores_links(self):
+        import pyvista as pv
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        plane = Feature.create('Sketch plane', 'datum_plane', {})
+        target = Feature.create('Limit plane', 'datum_plane', {'origin': [0, 0, 6]})
+        sketch = Feature.create('Profile', 'planar_sketch', {
+            'entities': [{'type': 'circle', 'center': [0, 0], 'radius': 1}],
+        }, plane.id)
+        extrude = Feature.create('Extrude to limit', 'extrude', {'extent': 'to_object', 'along_sketch_normal': True,
+            'target': {'kind': 'plane', 'feature_id': target.id}}, sketch.id)
+        move = Feature.create('Move extrusion', 'move', {'translation': [2, 0, 0]}, extrude.id)
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QWidget()
+        self.addCleanup(owner.window.close)
+        owner.model_browser = browser = ModelBrowser(owner.window)
+        owner.action_manager = manager = ActionManager(plotter)
+        owner.confirm_browser_deletion = Mock(side_effect=[False, True, True])
+        manager.timeline_callback = lambda: browser.refresh(manager)
+        browser.object_command_requested.connect(owner.run_browser_object_command)
+        original = FeatureGraph([plane, target, sketch, extrude, move])
+        manager.install_parametric_graph(original)
+
+        def delete(key):
+            menu = browser._object_menu(browser.object_rows[key])
+            self.addCleanup(menu.deleteLater)
+            next(action for action in menu.actions() if action.text() == 'Delete…').trigger()
+
+        delete(('datum', target.id))
+        self.assertEqual(manager.parametric_graph.to_data(), original.to_data())
+        owner.confirm_browser_deletion.assert_called_with('Limit plane', ['Extrude to limit', 'Move extrusion'],
+                                                           'These dependent steps will also be deleted.')
+        delete(('datum', target.id))
+        self.assertEqual([feature.id for feature in manager.parametric_graph.features], [plane.id, sketch.id])
+        self.assertIsNone(manager.current_part)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), original.to_data())
+        self.assertAlmostEqual(manager.current_part.volume, original.latest_solid.volume)
+        self.assertTrue(manager.redo_solid())
+        self.assertIsNone(manager.current_part)
+        self.assertTrue(manager.undo_solid())
+        delete(('sketch', sketch.id))
+        self.assertEqual([feature.id for feature in manager.parametric_graph.features], [plane.id, target.id])
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), original.to_data())
+        manager.parametric_graph.edit(target.id, parameters={'origin': [0, 0, 8]})
+        self.assertAlmostEqual(manager.parametric_graph.results[move.id].volume / original.latest_solid.volume, 8 / 6)
+
+    def test_browser_deletes_one_body_and_restores_an_empty_project_from_history(self):
+        import pyvista as pv
+        from UI.main.timeline_preview import TimelinePreview
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.snapshot import load_snapshot, save_snapshot
+
+        box = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': [2, 2, 2]})
+        copy = Feature.create('Copy', 'move', {'translation': [5, 0, 0], 'copy': True}, box.id)
+        pattern = FeatureGraph([box, copy])
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.action_manager = manager = ActionManager(plotter)
+        owner.confirm_browser_deletion = Mock(return_value=True)
+        manager.install_parametric_graph(pattern)
+        index = next(i for i, body in enumerate(manager.current_part.solids()) if body.center().X > 2.)
+        owner.delete_browser_object(('body', index), 'Copy', True)
+        owner.confirm_browser_deletion.assert_called_once_with('Copy', ['Copy'],
+            'These steps create or use the body. They will stay in the timeline.')
+        self.assertEqual(len(manager.current_part.solids()), 1)
+        self.assertAlmostEqual(manager.current_part.center().X, 0.)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), pattern.to_data())
+        self.assertTrue(manager.redo_solid())
+        owner.delete_browser_object(('body', 0), 'Box', True)
+        self.assertIsNone(manager.current_part)
+        self.assertIsNone(manager.parametric_graph.latest_solid)
+        preview = TimelinePreview(manager)
+        preview.show(len(manager.parametric_graph.features) - 1)
+        self.assertIsNotNone(preview.actor)
+        preview.show(len(manager.parametric_graph.features))
+        self.assertIsNone(preview.actor)
+        preview.close()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'empty.fcad'
+            save_snapshot(path, None, [], [], feature_graph=manager.parametric_graph,
+                          graph_history={'undo': manager.graph_undo, 'redo': manager.graph_redo})
+            _, _, _, graph, history = load_snapshot(path, include_feature_graph=True, include_graph_history=True)
+        manager.install_parametric_graph(graph, reset_history=True)
+        manager.graph_undo, manager.graph_redo = history['undo'], history['redo']
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 1)
+
+    def test_browser_offset_plane_deletion_is_reversible_after_reopening(self):
+        import pyvista as pv
+        from UI.model.feature_graph import FeatureGraph
+        from UI.model.snapshot import load_snapshot, save_snapshot
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        browser = ModelBrowser()
+        self.addCleanup(browser.close)
+        manager.timeline_callback = lambda: browser.refresh(manager)
+        manager.install_parametric_graph(FeatureGraph())
+        plane = manager.create_offset_plane('XY', 7, label='Fixture')
+        key = 'construction', plane['name']
+        manager.delete_auxiliary_project_object(key, visible=True)
+        self.assertNotIn(key, browser.object_rows)
+        self.assertFalse(plotter.actors[key[1]].GetVisibility())
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'planes.fcad'
+            save_snapshot(path, None, [], [], manager.construction_planes, feature_graph=manager.parametric_graph,
+                          graph_history={'undo': manager.graph_undo, 'redo': manager.graph_redo})
+            _, _, _, planes, graph, history = load_snapshot(
+                path, include_planes=True, include_feature_graph=True, include_graph_history=True)
+        manager.clear_construction_planes()
+        manager.install_parametric_graph(graph, reset_history=True)
+        manager.graph_undo, manager.graph_redo = history['undo'], history['redo']
+        saved = planes[0]
+        manager.create_offset_plane(saved['base'], saved['offset'], label=saved['label'], identity=saved['id'])
+        self.assertNotIn(key, browser.object_rows)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(browser.object_rows[key].text(0), 'Fixture')
+        self.assertTrue(plotter.actors[key[1]].GetVisibility())
+        self.assertTrue(manager.redo_solid())
+        self.assertNotIn(key, browser.object_rows)
+
+    def test_sketch_constraint_menu_passes_the_constraint_kind(self):
+        from UI.model.scene_constraint_rules import SCENE_CONSTRAINTS
+
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.command_actions = {}
+        owner.tool_tabs_widgets = {}
+        owner.action_manager = ActionManager(None)
+        owner.disable_active_tool = Mock()
+        owner.action_manager.start_sketch_constraint = Mock()
+        ribbon = owner.create_scetch_tab()
+        self.addCleanup(ribbon.close)
+        actions = {action.text(): action for action in ribbon.findChildren(QtGui.QAction)}
+        for kind, title in SCENE_CONSTRAINTS.items():
+            with self.subTest(kind=kind):
+                actions[title].trigger()
+                owner.action_manager.start_sketch_constraint.assert_called_with(kind)
+
+    def test_sketch_guide_tracks_drawing_steps_and_escape_stops_the_tool_first(self):
+        from UI.main.sketch_guide import SketchGuide
+
+        viewport = QtWidgets.QWidget()
+        viewport.resize(880, 580)
+        self.addCleanup(viewport.close)
+        finish, cancel = Mock(), Mock()
+        guide = SketchGuide(viewport, finish, cancel)
+        manager = SimpleNamespace(active_tool=None, sketch_modifier=None, sketch_editing=True,
+                                  selecting_sketch_plane=False, history_selection_items=[])
+        viewport.show()
+        guide.refresh(manager)
+        self.assertIn('Drag a box', guide.hint.text())
+        tool = SimpleNamespace(type='line', points=[], is_drawing=True, numeric_input=lambda: None)
+        manager.active_tool = tool
+        guide.set_command(tool, 'line', 'Line')
+        guide.refresh(manager)
+        self.assertEqual(guide.title.text(), 'Line')
+        self.assertEqual(guide.hint.text(), 'Click the start point.')
+        self.assertTrue(guide.finish.isHidden())
+        tool.points.extend([(0, 0, 0), (1, 0, 0)])
+        guide.refresh(manager)
+        self.assertIn('continue the line', guide.hint.text())
+        self.assertFalse(guide.finish.isHidden())
+        guide.finish.click()
+        finish.assert_called_once_with()
+
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.timeline_preview = None
+        owner.stop_sketch_modifier = Mock(return_value=False)
+        owner.disable_active_tool = Mock()
+        owner.action_manager = manager
+        manager.cancel_pending_selection = Mock(return_value=True)
+        manager.status_callback = Mock()
+        owner.cancel_selection()
+        owner.disable_active_tool.assert_called_once_with(cancel_drawing=True)
+        manager.cancel_pending_selection.assert_not_called()
+
+    def test_straight_shape_preview_uses_the_snapped_cursor_and_clears_on_stop(self):
+        import numpy as np
+        import pyvista as pv
+        from UI.model.tools.StraightShape import StraightShape
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        manager = SimpleNamespace(active_center=np.zeros(3), u_axis=np.array([1, 0, 0]), v_axis=np.array([0, 1, 0]),
+                                  _screen_to_sketch_plane=lambda: (2.8, 1.8, 0),
+                                  get_snapped_pos=lambda point: (np.round(point), None))
+        shape = StraightShape(plotter, {}, manager, 'rectangle')
+        shape.is_drawing = True
+        shape.clicks.append(np.zeros(3))
+        shape.draw_preview()
+        preview = plotter.actors['straight_shape_preview']
+        np.testing.assert_allclose(preview.GetBounds(), (0, 3, 0, 2, 0, 0))
+        self.assertFalse(preview.GetPickable())
+        with patch.object(plotter, 'render', wraps=plotter.render) as render:
+            shape.draw_preview(position=(3.1, 2.2, 0))
+            render.assert_not_called()
+            shape.draw_preview(position=(5.1, 3.9, 0))
+            render.assert_called_once()
+        self.assertIs(plotter.actors['straight_shape_preview'], preview)
+        np.testing.assert_allclose(preview.GetBounds(), (0, 5, 0, 4, 0, 0))
+        shape.draw_preview(position=(0, 0, 0))
+        self.assertFalse(preview.GetVisibility())
+        shape.draw_preview(position=(5.1, 3.9, 0))
+        self.assertTrue(preview.GetVisibility())
+        shape.stop_drawing()
+        self.assertNotIn('straight_shape_preview', plotter.actors)
+
+    def test_curved_sketch_previews_match_placed_geometry_on_a_rotated_plane(self):
+        import build123d as cad
+        import numpy as np
+        import pyvista as pv
+        from UI.model.profiles import native_sketch_edges
+        from UI.model.tools.ArcTools import CenterArc, EllipseArc
+        from UI.model.tools.Curve import Curve
+        from UI.model.tools.Ellipse import Ellipse
+        from UI.model.tools.PointCircle import PointCircle
+        from UI.model.tools.SketchPoint import SketchPoint
+        from UI.model.tools.Slot import Slot
+        from UI.model.tools.Spline import Spline
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        origin = np.array([3., 7., -4.])
+        u, v = np.array([1., 0., 0.]), np.array([0., 0., 1.])
+        normal = np.cross(u, v)
+        manager = SimpleNamespace(u_axis=u, v_axis=v, active_normal=normal,
+                                  get_snapped_pos=lambda p: (p, None), redraw_sketch_geometry=Mock(),
+                                  status_callback=Mock())
+        args = plotter, {}, manager
+        circles = [
+            (PointCircle(*args, 'diameter'), [(0, 0), (4, 0)]),
+            (PointCircle(*args, 'three_point'), [(0, 0), (4, 0), (2, 3)]),
+        ]
+        arcs = [
+            (CenterArc(*args), [(0, 0), (4, 0), (0, -3)]),
+            (Curve(*args), [(0, 0), (4, 0), (2, 3)]),
+            (Ellipse(*args), [(0, 0), (5, 0), (1, 2)]),
+            (EllipseArc(*args), [(0, 0), (5, 0), (1, 2), (0, -3), (0, 4)]),
+        ]
+        slots = [(Slot(*args, mode), [(0, 0), (6, 0), (3, 1)])
+                 for mode in ('center_to_center', 'overall', 'center_point')]
+        splines = [(Spline(*args, kind), [(0, 0), (2, 2), (4, -1), (6, 1)])
+                   for kind in ('spline', 'fit_spline', 'nurbs', 'periodic_nurbs')]
+        for tool, clicks in circles + arcs + slots + splines:
+            with self.subTest(tool=type(tool).__name__, mode=getattr(tool, 'mode', tool.type)):
+                draw = tool.draw_preview_line if isinstance(tool, Curve) else tool.draw_preview
+                tool.is_drawing = True
+                points = [origin + x * u + y * v for x, y in clicks]
+                tool.on_click(points[0])
+                draw(position=points[1])
+                actor = tool._preview.actor
+                for point in points[1:-1]:
+                    tool.on_click(point)
+                draw(position=points[-1])
+                self.assertIs(tool._preview.actor, actor)
+                self.assertFalse(actor.GetPickable())
+                samples = np.asarray(actor.mapper.dataset.points).copy()
+                self.assertGreater(len(samples), 10)
+                tool.on_click(points[-1])
+                tool.stop_drawing()
+                self.assertNotIn(actor, plotter.actors.values())
+                edges = native_sketch_edges([tool], normal)
+                self.assertTrue(edges)
+                for position in samples[::7]:
+                    vertex = cad.Vertex(*position)
+                    self.assertLess(min(edge.distance_to(vertex) for edge in edges), 1e-6)
+
+        point_tool = SketchPoint(*args)
+        point_tool.is_drawing = True
+        point_tool.draw_preview(position=origin)
+        actor = point_tool._preview.actor
+        point_tool.draw_preview(position=origin + u)
+        np.testing.assert_allclose(actor.mapper.dataset.points, [origin + u])
+        point_tool.on_click(origin + u)
+        self.assertNotIn(actor, plotter.actors.values())
+
+    def test_line_cursor_hints_commit_constraints_and_rebuild_an_extrusion(self):
+        import numpy as np
+        import pyvista as pv
+        from UI.main.sketch_precision_editor import SketchSnapHint
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.sketch_drag import move_sketch_point
+
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+        self.addCleanup(plotter.close)
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        plotter.camera.focal_point = (2, 4, 0)
+        plotter.camera.position = (2, 4, 15)
+        plotter.camera.parallel_scale = 10
+        plotter.show(auto_close=False)
+        view = QtWidgets.QWidget()
+        self.addCleanup(view.close)
+        view.resize(600, 450)
+        view.renderer, view.ren_win = plotter.renderer, plotter.ren_win
+        hint = SketchSnapHint(view)
+        view.show()
+        manager = ActionManager(plotter)
+        manager.snap_to_grid = False
+        manager.activated_sketch_id = 1
+        manager.sketchs_data[1] = {'sketch_func': []}
+        manager.sketch_snap_hint_callback = hint.show_snap
+        plane = Feature.create('Plane', 'datum_plane', {})
+        a, b = 'L1.P1', 'L1.P2'
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {a: [0, 0], b: [0, 8]},
+            'entities': [{'type': 'line', 'points': [a, b]}],
+            'constraints': [{'kind': 'fixed', 'entities': [a], 'value': [0, 0]}],
+        }, plane.id)
+        manager.history_edit_id = sketch.id
+        manager.history_edit_graph = FeatureGraph([plane, sketch])
+        manager.activate_line_mode()
+        line = manager.active_tool
+
+        def place(cursor, position, label):
+            line.draw_preview(position=np.asarray(cursor, dtype=float))
+            self.assertTrue(hint.isVisible())
+            self.assertEqual(hint.text(), label)
+            self.assertTrue(hint.testAttribute(QtCore.Qt.WA_TransparentForMouseEvents))
+            self.assertTrue(line.place_sketch_point(np.asarray(cursor, dtype=float)))
+            np.testing.assert_allclose(line.points[-1], position)
+            self.assertTrue(hint.isHidden())
+
+        place((.08, 4.05, 0), (0, 4, 0), 'Midpoint')
+        line.precision_values['Length'] = 5
+        place((5.1, 4.09, 0), (5, 4, 0), 'Horizontal')
+        place((5.08, 8, 0), (5, 8, 0), 'Vertical')
+        place((.1, 8.02, 0), (0, 8, 0), 'Endpoint')
+        line.stop_drawing()
+
+        merged = manager.merged_history_graph()
+        params = merged.features[1].parameters
+        start, right, top, end = params['entities'][1]['points']
+        self.assertIn({'kind': 'coincident', 'entities': [end, b]}, params['constraints'])
+        self.assertIn({'kind': 'midpoint', 'entities': [start, [a, b]]}, params['constraints'])
+        self.assertIn({'kind': 'horizontal', 'entities': [[start, right]]}, params['constraints'])
+        self.assertIn({'kind': 'vertical', 'entities': [[right, top]]}, params['constraints'])
+        self.assertEqual(len(params['constraints']), 6)
+        key, = merged.results[sketch.id].profile_keys
+        extrude = Feature.create('Extrude', 'extrude', {'distance': 2, 'profile_key': key}, sketch.id)
+        graph = FeatureGraph.from_data(FeatureGraph([*merged.features, extrude]).to_data())
+        self.assertAlmostEqual(graph.results[extrude.id].volume, 40)
+        graph = move_sketch_point(graph, sketch.id, b, (0, 10))
+        solved = graph.results[sketch.id].constraint_status.points
+        np.testing.assert_allclose(solved[start], (solved[a] + solved[b]) / 2, atol=1e-7)
+        np.testing.assert_allclose(solved[end], solved[b], atol=1e-7)
+        self.assertAlmostEqual(solved[start][1], solved[right][1])
+        self.assertAlmostEqual(solved[right][0], solved[top][0])
+        self.assertAlmostEqual(graph.results[extrude.id].bounding_box().max.Y, 10)
+
+    def test_relative_line_hints_keep_their_references_after_a_source_edit(self):
+        import numpy as np
+        import pyvista as pv
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.sketch_drag import move_sketch_point
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        plotter.camera.parallel_scale = 12.
+        manager = ActionManager(plotter)
+        manager.snap_to_grid = False
+        manager.activated_sketch_id = 1
+        manager.sketchs_data[1] = {'sketch_func': []}
+        manager.sketch_snap_hint_callback = Mock()
+        plane = Feature.create('Plane', 'datum_plane', {})
+        a, b = 'L1.P1', 'L1.P2'
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {a: [0, 0], b: [6, 3]},
+            'entities': [{'type': 'line', 'points': [a, b]}],
+            'constraints': [{'kind': 'fixed', 'entities': [a], 'value': [0, 0]}],
+        }, plane.id)
+        manager.history_edit_id = sketch.id
+        manager.history_edit_graph = FeatureGraph([plane, sketch])
+        manager.activate_line_mode()
+        line = manager.active_tool
+        self.assertTrue(line.place_sketch_point((0, 5, 0)))
+
+        line.precision_values['Length'] = 4
+        line.draw_preview(position=(4, 7.08, 0))
+        guide = plotter.actors['sketch_line_reference']
+        self.assertFalse(guide.GetPickable())
+        self.assertEqual(manager.sketch_snap_hint_callback.call_args.args[1], 'parallel')
+        np.testing.assert_allclose(guide.mapper.dataset.points, ((0, 0, 0), (6, 3, 0)))
+        preview = plotter.actors['preview_line_actor'].mapper.dataset.points.copy()
+        self.assertTrue(line.place_sketch_point((4, 7.08, 0)))
+        np.testing.assert_allclose(line.points, preview)
+
+        cursor = line.points[-1] + np.array([-1.48, 3.05, 0])
+        line.draw_preview(position=cursor)
+        self.assertIs(plotter.actors['sketch_line_reference'], guide)
+        np.testing.assert_allclose(guide.mapper.dataset.points, line.points)
+        self.assertEqual(manager.sketch_snap_hint_callback.call_args.args[1], 'perpendicular')
+        self.assertTrue(line.place_sketch_point(cursor))
+        self.assertFalse(guide.GetVisibility())
+        line.stop_drawing()
+        self.assertNotIn('sketch_line_reference', plotter.actors)
+
+        graph = FeatureGraph.from_data(manager.merged_history_graph().to_data())
+        params = graph.features[1].parameters
+        start, joint, end = params['entities'][1]['points']
+        self.assertIn({'kind': 'parallel', 'entities': [[start, joint], [a, b]]}, params['constraints'])
+        self.assertIn({'kind': 'perpendicular', 'entities': [[joint, end], [start, joint]]}, params['constraints'])
+        graph = move_sketch_point(graph, sketch.id, b, (3, 6))
+        points = graph.results[sketch.id].constraint_status.points
+        side = points[joint] - points[start]
+        support = points[b] - points[a]
+        self.assertAlmostEqual(np.linalg.det([side, support]), 0.)
+        self.assertAlmostEqual(np.dot(side, points[end] - points[joint]), 0.)
+        self.assertAlmostEqual(np.linalg.norm(side), 4.)
+        self.assertAlmostEqual(abs(side[1] / side[0]), 2.)
+
+    def test_tangent_line_hint_attaches_to_a_draft_circle_and_follows_its_radius(self):
+        import numpy as np
+        import pyvista as pv
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.sketch_drag import add_sketch_constraint, set_circle_radius
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        plotter.camera.parallel_scale = 12.
+        manager = ActionManager(plotter)
+        manager.snap_to_grid = False
+        manager.activated_sketch_id = 1
+        manager.sketch_snap_hint_callback = Mock()
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'other': [20, 0]},
+            'entities': [{'type': 'circle', 'center': 'other', 'radius': 1}],
+        }, plane.id)
+        manager.history_edit_id = sketch.id
+        manager.history_edit_graph = FeatureGraph([plane, sketch])
+        manager.sketchs_data[1] = {'sketch_func': [
+            SimpleNamespace(type='point', points=[(-12, 10, 0)]),
+            SimpleNamespace(type='circle', points=[(0, 0, 0), (3, 0, 0)], center=np.zeros(3), radius=3.),
+        ]}
+        manager.activate_line_mode()
+        line = manager.active_tool
+        self.assertTrue(line.place_sketch_point((6, 0, 0)))
+
+        point = np.array([1.5, 1.5 * np.sqrt(3), 0])
+        cursor = point + (.05, -.04, 0)
+        line.draw_preview(position=cursor)
+        guide = plotter.actors['sketch_line_reference']
+        self.assertFalse(guide.GetPickable())
+        self.assertTrue(guide.GetVisibility())
+        self.assertEqual(manager.sketch_snap_hint_callback.call_args.args[1], 'tangent_line_circle')
+        np.testing.assert_allclose(np.linalg.norm(guide.mapper.dataset.points, axis=1), 3.)
+        np.testing.assert_allclose(plotter.actors['preview_line_actor'].mapper.dataset.points[-1], point)
+        self.assertFalse(line.point_snaps)
+
+        line.precision_values['Length'] = 1.
+        line.draw_preview(position=cursor)
+        self.assertFalse(guide.GetVisibility())
+        self.assertNotEqual(manager.sketch_snap_hint_callback.call_args.args[1], 'tangent_line_circle')
+        line.precision_values.clear()
+        line.draw_preview(position=cursor)
+        self.assertTrue(guide.GetVisibility())
+        self.assertTrue(line.place_sketch_point(cursor))
+        np.testing.assert_allclose(line.points[-1], point)
+        self.assertFalse(guide.GetVisibility())
+        line.stop_drawing()
+
+        graph = FeatureGraph.from_data(manager.merged_history_graph().to_data())
+        params = graph.features[1].parameters
+        center = params['entities'][1]['center']
+        start, end = params['entities'][2]['points']
+        self.assertIn({'kind': 'tangent_line_circle', 'entities': [[start, end], [center, '@circle:1'], end]},
+                      params['constraints'])
+        for name, position in ((center, [0, 0]), (start, [6, 0])):
+            graph = add_sketch_constraint(graph, sketch.id, {'kind': 'fixed', 'entities': [name], 'value': position})
+        graph = set_circle_radius(graph, sketch.id, 1, 4.)
+        state = graph.results[sketch.id].constraint_status
+        radial = state.points[end] - state.points[center]
+        self.assertAlmostEqual(np.linalg.norm(radial), state.radii['@circle:1'])
+        self.assertAlmostEqual(np.dot(radial, state.points[end] - state.points[start]), 0.)
+        self.assertGreater(np.linalg.norm(state.points[end] - point[:2]), .5)
+
+    def test_tangent_line_hint_uses_the_bounded_arc_and_follows_an_arc_edit(self):
+        import numpy as np
+        import pyvista as pv
+        from UI.model.constraints import arc_center_radius
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.sketch_drag import move_sketch_point
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        plotter.camera.parallel_scale = 12.
+        manager = ActionManager(plotter)
+        manager.snap_to_grid = False
+        manager.activated_sketch_id = 1
+        manager.sketchs_data[1] = {'sketch_func': []}
+        manager.sketch_snap_hint_callback = Mock()
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [-4, 0], 'b': [4, 0], 'm': [0, 4]},
+            'entities': [{'type': 'arc', 'points': ['a', 'b', 'm']}],
+            'constraints': [
+                {'kind': 'fixed', 'entities': ['a'], 'value': [-4, 0]},
+                {'kind': 'fixed', 'entities': ['b'], 'value': [4, 0]},
+            ],
+        }, plane.id)
+        manager.history_edit_id = sketch.id
+        manager.history_edit_graph = FeatureGraph([plane, sketch])
+        manager.activate_line_mode()
+        line = manager.active_tool
+        self.assertTrue(line.place_sketch_point((7, 0, 0)))
+
+        point = np.array([16 / 7, 4 * np.sqrt(1 - (4 / 7)**2), 0])
+        line.draw_preview(position=point * (1, -1, 1))
+        self.assertNotEqual(manager.sketch_snap_hint_callback.call_args.args[1], 'tangent_line_arc')
+        self.assertNotIn('sketch_line_reference', plotter.actors)
+        cursor = point + (.04, .03, 0)
+        line.draw_preview(position=cursor)
+        self.assertEqual(manager.sketch_snap_hint_callback.call_args.args[1], 'tangent_line_arc')
+        guide = plotter.actors['sketch_line_reference']
+        samples = guide.mapper.dataset.points
+        self.assertTrue(np.all(samples[:, 1] >= -1e-7))
+        np.testing.assert_allclose(np.linalg.norm(samples, axis=1), 4.)
+        self.assertTrue(line.place_sketch_point(cursor))
+        np.testing.assert_allclose(line.points[-1], point)
+        line.stop_drawing()
+        self.assertNotIn('sketch_line_reference', plotter.actors)
+
+        graph = FeatureGraph.from_data(manager.merged_history_graph().to_data())
+        params = graph.features[1].parameters
+        start, end = params['entities'][1]['points']
+        self.assertIn({'kind': 'tangent_line_arc', 'entities': [[start, end], ['a', 'b', 'm'], end]},
+                      params['constraints'])
+        graph = move_sketch_point(graph, sketch.id, 'm', (0., 5.))
+        solved = graph.results[sketch.id].constraint_status.points
+        center, radius = arc_center_radius(*(solved[name] for name in ('a', 'b', 'm')))
+        radial = solved[end] - center
+        self.assertAlmostEqual(np.linalg.norm(radial), radius)
+        self.assertAlmostEqual(np.dot(radial, solved[end] - solved[start]), 0.)
+        self.assertGreater(solved[end][1], 0.)
+        self.assertGreater(np.linalg.norm(solved[end] - point[:2]), .25)
+
+    def test_arc_tangent_from_a_line_endpoint_keeps_its_joint_after_editing_the_line(self):
+        import numpy as np
+        import pyvista as pv
+        from UI.model.constraints import arc_center_radius
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.sketch_drag import move_sketch_point
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        plotter.camera.parallel_scale = 12.
+        manager = ActionManager(plotter)
+        manager.sketch_editing = True
+        manager.snap_to_grid = False
+        manager.activated_sketch_id = 1
+        manager.sketchs_data[1] = {'sketch_func': []}
+        manager.sketch_snap_hint_callback = Mock()
+        plane = Feature.create('Plane', 'datum_plane', {})
+        joint, other = 'A1.P1', 'A1.P2'
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {joint: [0, 0], other: [-5, 0]},
+            'entities': [{'type': 'line', 'points': [other, joint]}],
+            'constraints': [{'kind': 'fixed', 'entities': [other], 'value': [-5, 0]}],
+        }, plane.id)
+        manager.history_edit_id = sketch.id
+        manager.history_edit_graph = FeatureGraph([plane, sketch])
+        manager.activate_curve_mode()
+        arc = manager.active_tool
+        start_cursor = (.06, .04, 0)
+        arc.draw_preview_line(position=start_cursor)
+        self.assertEqual(manager.sketch_snap_hint_callback.call_args.args[1], 'coincident')
+        guide = plotter.actors['sketch_arc_reference']
+        self.assertFalse(guide.GetPickable())
+        np.testing.assert_allclose(guide.mapper.dataset.points, ((-5, 0, 0), (0, 0, 0)))
+        self.assertTrue(arc.place_sketch_point(start_cursor))
+        np.testing.assert_allclose(arc.points[0], (0, 0, 0))
+        self.assertTrue(arc.place_sketch_point((4, 4, 0)))
+
+        arc.draw_preview_line(position=(1.5, 2.5, 0))
+        self.assertIsNone(manager.sketch_snap_hint_callback.call_args.args[1])
+        self.assertFalse(guide.GetVisibility())
+        cursor = (2.86, 1.21, 0)
+        arc.draw_preview_line(position=cursor)
+        self.assertEqual(manager.sketch_snap_hint_callback.call_args.args[1], 'tangent_line_arc')
+        self.assertIs(plotter.actors['sketch_arc_reference'], guide)
+        samples = plotter.actors['preview_line_actor'].mapper.dataset.points.copy()
+        np.testing.assert_allclose(np.linalg.norm(samples - (0, 4, 0), axis=1), 4.)
+        self.assertTrue(arc.place_sketch_point(cursor))
+        np.testing.assert_allclose(arc.center, (0, 4, 0), atol=1e-8)
+        self.assertNotIn('sketch_arc_reference', plotter.actors)
+
+        graph = FeatureGraph.from_data(manager.history_edit_graph.to_data())
+        params = graph.features[1].parameters
+        names = params['entities'][1]['points']
+        self.assertIn({'kind': 'coincident', 'entities': [names[0], joint]}, params['constraints'])
+        self.assertIn({'kind': 'tangent_line_arc', 'entities': [[other, joint], names, names[0]]},
+                      params['constraints'])
+        graph = move_sketch_point(graph, sketch.id, joint, (0., 1.5))
+        solved = graph.results[sketch.id].constraint_status.points
+        center, _ = arc_center_radius(*(solved[name] for name in names))
+        np.testing.assert_allclose(solved[names[0]], solved[joint], atol=1e-7)
+        self.assertAlmostEqual(np.dot(solved[names[0]] - center, solved[joint] - solved[other]), 0.)
+        self.assertGreater(np.linalg.norm(solved[names[0]]), 1.)
+
+    def test_arc_tangent_from_a_draft_arc_endpoint_rebuilds_after_editing_the_support(self):
+        import numpy as np
+        import pyvista as pv
+        from UI.model.constraints import arc_center_radius
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.sketch_drag import move_sketch_point
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        plotter.camera.parallel_scale = 12.
+        manager = ActionManager(plotter)
+        manager.sketch_editing = True
+        manager.snap_to_grid = False
+        manager.activated_sketch_id = 1
+        manager.sketch_snap_hint_callback = Mock()
+        manager.sketchs_data[1] = {'sketch_func': [
+            SimpleNamespace(type='curve', points=[(-8, 0, 0), (0, 0, 0), (-4, -4, 0)], render_obj={'points': []}),
+        ]}
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {'entities': []}, plane.id)
+        manager.history_edit_id = sketch.id
+        manager.history_edit_graph = FeatureGraph([plane, sketch])
+        manager.activate_curve_mode()
+        arc = manager.active_tool
+        self.assertTrue(arc.place_sketch_point((.04, -.04, 0)))
+        self.assertTrue(arc.place_sketch_point((4, 4, 0)))
+        cursor = (1.21, 2.86, 0)
+        arc.draw_preview_line(position=cursor)
+        self.assertEqual(manager.sketch_snap_hint_callback.call_args.args[1], 'tangent_arc_arc')
+        samples = plotter.actors['sketch_arc_reference'].mapper.dataset.points
+        np.testing.assert_allclose(np.linalg.norm(samples + (4, 0, 0), axis=1), 4.)
+        self.assertTrue(np.all(samples[:, 1] <= 1e-7))
+        self.assertTrue(arc.place_sketch_point(cursor))
+        np.testing.assert_allclose(arc.center, (4, 0, 0), atol=1e-8)
+
+        graph = FeatureGraph.from_data(manager.history_edit_graph.to_data())
+        params = graph.features[1].parameters
+        source, target = (item['points'] for item in params['entities'])
+        self.assertEqual(params['constraints'], [
+            {'kind': 'tangent_arc_arc', 'entities': [target, target[0], source, source[1]]},
+        ])
+        graph = move_sketch_point(graph, sketch.id, source[2], (-4, -5))
+        solved = graph.results[sketch.id].constraint_status.points
+        first, _ = arc_center_radius(*(solved[name] for name in source))
+        second, _ = arc_center_radius(*(solved[name] for name in target))
+        np.testing.assert_allclose(solved[source[1]], solved[target[0]], atol=1e-7)
+        self.assertAlmostEqual(np.linalg.det([solved[source[1]] - first, solved[target[0]] - second]), 0.)
+        np.testing.assert_allclose(solved[source[2]], (-4, -5), atol=1e-7)
+        self.assertGreater(np.linalg.norm(second - (4, 0)), .05)
+
+    def test_exact_angle_overrides_an_incompatible_snap_to_a_draft_line(self):
+        import numpy as np
+        from UI.model.sketch_capture import capture_sketch
+
+        plotter = SimpleNamespace(camera=SimpleNamespace(parallel_scale=10),
+                                  track_click_position=Mock(), add_points=Mock(),
+                                  add_mesh=Mock(), remove_actor=Mock(), render=Mock(), disable_picking=Mock())
+        manager = ActionManager(plotter)
+        manager.snap_to_grid = False
+        manager.redraw_sketch_geometry = Mock()
+        manager.sketch_snap_hint_callback = Mock()
+        manager.activated_sketch_id = 1
+        draft = {'sketch_func': [SimpleNamespace(type='line', points=[(0, 0, 0), (8, 0, 0)])]}
+        manager.sketchs_data[1] = draft
+        manager.activate_line_mode()
+        line = manager.active_tool
+        line.draw_preview(position=(4, .08, 0))
+        self.assertEqual(manager.sketch_snap_hint_callback.call_args.args[1], 'midpoint')
+        self.assertTrue(line.place_sketch_point((4, .08, 0)))
+
+        # A first point of an unfinished tool cannot add a dangling constraint.
+        def capture():
+            return capture_sketch(draft, manager.active_center, manager.u_axis, manager.v_axis)
+
+        self.assertEqual(capture()['constraints'], [])
+        cursor = (8, 0, 0)
+        line.draw_preview(position=cursor)
+        self.assertEqual(manager.sketch_snap_hint_callback.call_args.args[1], 'coincident')
+        line.precision_values['Angle'] = 90
+        line.draw_preview(position=cursor)
+        self.assertIsNone(manager.sketch_snap_hint_callback.call_args.args[1])
+        self.assertTrue(line.place_sketch_point(cursor))
+        np.testing.assert_allclose(line.points[-1], (4, 4, 0))
+        self.assertEqual(capture()['constraints'], [
+            {'kind': 'midpoint', 'entities': ['L2.P1', ['L1.P1', 'L1.P2']]},
+            {'kind': 'line_angle', 'entities': [['L2.P1', 'L2.P2']], 'value': 90},
+        ])
+
+    def test_exact_sketch_input_cycles_fields_and_matches_preview_to_placement(self):
+        import numpy as np
+        import pyvista as pv
+        from UI.main.sketch_precision_editor import SketchPrecisionEditor
+        from UI.model.tools.Circle import Circle
+        from UI.model.tools.Line import Line
+        from UI.model.tools.StraightShape import StraightShape
+
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+        self.addCleanup(plotter.close)
+        view = QtWidgets.QWidget()
+        self.addCleanup(view.close)
+        view.resize(600, 450)
+        view.renderer, view.ren_win = plotter.renderer, plotter.ren_win
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        plotter.camera.parallel_scale = 12
+        view.show()
+        editor = SketchPrecisionEditor(view, Mock(), Mock())
+        raw = np.array([3., 2., 0.])
+        manager = SimpleNamespace(active_center=np.zeros(3), u_axis=np.array([1., 0., 0.]),
+                                  v_axis=np.array([0., 1., 0.]), get_snapped_pos=lambda p: (np.asarray(p), None),
+                                  _screen_to_sketch_plane=lambda: raw, redraw_sketch_geometry=Mock(),
+                                  sketch_pointer_callback=editor.cursor_changed)
+        manager.sketch_input_changed = lambda tool: editor.set_tool(tool if tool.is_drawing else None)
+
+        def start(tool):
+            tool.is_drawing = True
+            tool.place_sketch_point(np.zeros(3))
+            self.app.processEvents()
+            self.assertTrue(editor.isVisible())
+            tool.draw_preview(position=raw)
+
+        def type_value(index, value):
+            field = editor.fields[index]
+            field.selectAll()
+            QtTest.QTest.keyClicks(field, value)
+
+        line = Line(plotter, {}, manager)
+        start(line)
+        type_value(0, '2+3')
+        QtTest.QTest.keyClick(editor.fields[0], QtCore.Qt.Key_Tab)
+        self.assertTrue(editor.fields[1].hasFocus())
+        type_value(1, '90')
+        QtTest.QTest.keyClick(editor.fields[1], QtCore.Qt.Key_Tab, QtCore.Qt.ShiftModifier)
+        self.assertTrue(editor.fields[0].hasFocus())
+        np.testing.assert_allclose(plotter.actors['preview_line_actor'].GetBounds(), (0, 0, 0, 5, 0, 0), atol=1e-7)
+        QtTest.QTest.keyClick(editor.fields[0], QtCore.Qt.Key_Return)
+        np.testing.assert_allclose(line.points[-1], [0, 5, 0], atol=1e-7)
+        self.assertFalse(line.precision_values)
+        line.stop_drawing()
+        editor.set_tool(None)
+
+        rectangle = StraightShape(plotter, {}, manager, 'center_rectangle')
+        start(rectangle)
+        type_value(0, '4')
+        type_value(1, '6')
+        bounds = (-2, 2, -3, 3, 0, 0)
+        np.testing.assert_allclose(plotter.actors['straight_shape_preview'].GetBounds(), bounds)
+        rectangle.place_sketch_point(raw)
+        corners = np.asarray(rectangle.points)
+        np.testing.assert_allclose(corners.min(axis=0), [-2, -3, 0])
+        np.testing.assert_allclose(corners.max(axis=0), [2, 3, 0])
+        self.assertTrue(editor.isHidden())
+
+        circle = Circle(plotter, {}, manager)
+        start(circle)
+        type_value(0, '-2')
+        self.assertTrue(editor.fields[0].property('invalidSketchValue'))
+        self.assertFalse(circle.place_sketch_point(raw))
+        type_value(0, '2.5')
+        np.testing.assert_allclose(plotter.actors['preview_line_actor'].GetBounds(), [-2.5, 2.5, -2.5, 2.5, 0, 0])
+        self.assertTrue(editor.confirm())
+        self.assertAlmostEqual(circle.radius, 2.5)
+
+    def test_parametric_timeline_preview_restores_the_current_model(self):
+        import pyvista as pv
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        viewport = QtWidgets.QWidget()
+        self.addCleanup(viewport.close)
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        box = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': [2, 3, 4]})
+        plane = Feature.create('Plane', 'datum_plane', {'origin': [0, 0, 1]})
+        scale = Feature.create('Scale', 'scale', {'factor': 2}, box.id)
+        graph = FeatureGraph([box, plane, scale])
+        manager = ActionManager(plotter)
+        manager.install_parametric_graph(FeatureGraph([box]))
+        manager.install_parametric_graph(graph)
+        last_plane = Feature.create('Another plane', 'datum_plane', {'origin': [0, 0, 2]})
+        manager.install_parametric_graph(FeatureGraph([box, plane, scale, last_plane]))
+        self.assertTrue(manager.undo_solid())
+        graph = manager.parametric_graph
+        saved = graph.to_data()
+        undo_before, redo_before = manager.graph_undo.copy(), manager.graph_redo.copy()
+        self.assertTrue(undo_before and redo_before)
+        main_actor = plotter.actors['main_part']
+        current_shape = manager.current_part
+
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.action_manager = manager
+        owner.timeline_preview = None
+        owner.main_layout = QtWidgets.QVBoxLayout(viewport)
+        owner.tool_tabs = QtWidgets.QTabWidget(viewport)
+        owner.model_commands = QtWidgets.QWidget(viewport)
+        owner.model_browser = ModelBrowser(viewport)
+        owner.escape_shortcut = QtGui.QShortcut(QtGui.QKeySequence('Escape'), viewport)
+        owner.escape_shortcut.activated.connect(owner.cancel_selection)
+        owner.shortcuts = [owner.escape_shortcut]
+        owner.add_timeline()
+        owner.refresh_timeline()
+        owner.history_preview_button.click()
+        self.assertTrue(manager.interaction_locked)
+        self.assertFalse(main_actor.GetVisibility())
+        self.assertFalse(owner.tool_tabs.isEnabled())
+        self.assertEqual(owner.timeline_preview.solid_id, scale.id)
+        slider = owner.history_slider
+        self.assertEqual((slider.minimum(), slider.maximum(), slider.value()), (0, 3, 3))
+
+        owner.timeline_controls[1].click()
+        self.assertEqual(owner.timeline_widget.currentRow(), 2)
+        self.assertEqual(slider.value(), 2)
+        self.assertEqual(owner.timeline_preview.solid_id, box.id)
+        bounds = owner.timeline_preview.actor.GetBounds()
+        self.assertAlmostEqual(bounds[1] - bounds[0], 2.)
+        actor = owner.timeline_preview.actor
+        owner.timeline_controls[1].click()
+        self.assertIs(owner.timeline_preview.actor, actor)
+        owner.timeline_controls[0].click()
+        self.assertIsNone(owner.timeline_preview.actor)
+        self.assertIs(manager.current_part, current_shape)
+
+        owner.history_preview_button.click()
+        self.assertIsNone(owner.timeline_preview)
+        self.assertTrue(main_actor.GetVisibility())
+        self.assertFalse(manager.interaction_locked)
+        self.assertTrue(owner.tool_tabs.isEnabled())
+        self.assertEqual(owner.timeline_widget.currentRow(), 3)
+
+        owner.history_preview_button.click()
+        owner.history_play_button.click()
+        timer = owner.history_playback_timer
+        self.assertTrue(timer.isActive())
+        self.assertEqual(owner.timeline_widget.currentRow(), 0)
+        self.assertEqual(owner.history_play_button.text(), 'Pause')
+        owner.history_speed.setCurrentIndex(2)
+        self.assertEqual(timer.interval(), 500)
+        timer.timeout.emit()
+        self.assertEqual(owner.timeline_preview.solid_id, box.id)
+        self.assertEqual(slider.value(), 1)
+        owner.history_play_button.click()
+        self.assertFalse(timer.isActive())
+        timer.timeout.emit()
+        self.assertEqual(owner.timeline_widget.currentRow(), 1)
+        owner.history_play_button.click()
+        timer.timeout.emit()
+        self.assertEqual(owner.timeline_widget.currentRow(), 2)
+        timer.timeout.emit()
+        self.assertEqual(owner.timeline_preview.solid_id, scale.id)
+        self.assertFalse(timer.isActive())
+        self.assertEqual(owner.history_play_button.text(), 'Play')
+
+        slider.setSliderDown(True)
+        slider.setSliderPosition(1)
+        self.assertEqual(owner.timeline_widget.currentRow(), 1)
+        self.assertEqual(owner.timeline_preview.solid_id, box.id)
+        slider.setSliderPosition(0)
+        self.assertEqual(owner.timeline_widget.currentRow(), 0)
+        self.assertIsNone(owner.timeline_preview.actor)
+        slider.setSliderDown(False)
+        self.assertFalse(timer.isActive())
+
+        owner.history_play_button.click()
+        timer.timeout.emit()
+        self.assertEqual(owner.timeline_widget.currentRow(), 1)
+        slider.setSliderDown(True)
+        self.assertFalse(timer.isActive())
+        slider.setSliderPosition(2)
+        timer.timeout.emit()
+        self.assertEqual(owner.timeline_widget.currentRow(), 2)
+        self.assertEqual(owner.timeline_preview.solid_id, box.id)
+        slider.setSliderDown(False)
+        self.assertTrue(timer.isActive())
+        timer.timeout.emit()
+        self.assertEqual(slider.value(), 3)
+        self.assertFalse(timer.isActive())
+
+        owner.history_play_button.click()
+        slider.setSliderDown(True)
+        slider.setSliderPosition(1)
+        self.assertTrue(owner.history_resume_after_scrub)
+        owner.escape_shortcut.activated.emit()
+        slider.sliderReleased.emit()
+        timer.timeout.emit()
+        self.assertFalse(timer.isActive())
+        self.assertFalse(slider.isSliderDown())
+        self.assertIsNone(owner.timeline_preview)
+        self.assertTrue(main_actor.GetVisibility())
+        self.assertIs(manager.current_part, current_shape)
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertEqual(owner.timeline_widget.currentRow(), 3)
+        self.assertEqual(graph.to_data(), saved)
+        self.assertEqual(manager.graph_undo, undo_before)
+        self.assertEqual(manager.graph_redo, redo_before)
 
     def tearDown(self):
         self.app.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
@@ -114,13 +1181,219 @@ class OperationPanelTest(unittest.TestCase):
         panel.close()
 
     def test_clipping_keeps_nearby_geometry_and_far_bound(self):
-        camera = SimpleNamespace(GetClippingRange=lambda: (1., 100.), SetClippingRange=Mock())
+        camera = SimpleNamespace(GetParallelProjection=lambda: False, GetClippingRange=lambda: (1., 100.),
+                                 SetClippingRange=Mock())
         renderer = SimpleNamespace(ComputeVisiblePropBounds=lambda: (-1, 1, -1, 1, -1, 1),
                                    ResetCameraClippingRange=Mock())
         manager = ActionManager(None)
         manager.plotter = SimpleNamespace(camera=camera, renderer=renderer)
         manager.refresh_camera_clipping()
         camera.SetClippingRange.assert_called_once_with(.001, 120.)
+
+    def test_origin_planes_fit_depth_with_the_empty_scene_camera(self):
+        import numpy as np
+        import pyvista as pv
+
+        plotter = pv.Plotter(off_screen=True, window_size=(500, 440))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        camera = plotter.camera
+        camera.position = (.25, .25, .25)
+        camera.focal_point = (0, 0, 0)
+        camera.up = (0, 0, 1)
+        camera.ParallelProjectionOn()
+        camera.parallel_scale = 7
+        observer = camera.AddObserver('ModifiedEvent', manager.refresh_camera_clipping)
+        self.addCleanup(camera.RemoveObserver, observer)
+
+        def screen_point():
+            plotter.renderer.SetWorldPoint(2., 1., 0., 1.)
+            plotter.renderer.WorldToDisplay()
+            return plotter.renderer.GetDisplayPoint()[:2]
+
+        before = screen_point()
+        initial_distance = camera.GetDistance()
+        manager.show_origin_planes()
+        np.testing.assert_allclose(screen_point(), before, atol=1e-6)
+        self.assertLess(camera.clipping_range[0], 0.)
+        self.assertAlmostEqual(camera.GetDistance(), initial_distance)
+        vertices = np.concatenate([pv.wrap(plotter.actors[name].GetMapper().GetInput()).points
+                                   for name in manager.start_helper_planes])
+        for yaw, pitch in ((0, 0), (30, 20), (55, -42), (-73, 28)):
+            camera.Azimuth(yaw)
+            camera.Elevation(pitch)
+            camera.OrthogonalizeViewUp()
+            depths = (vertices - np.asarray(camera.position)) @ camera.GetDirectionOfProjection()
+            near, far = camera.clipping_range
+            self.assertTrue(np.all((near < depths) & (depths < far)))
+            self.assertEqual(camera.parallel_scale, 7)
+            self.assertEqual(camera.focal_point, (0., 0., 0.))
+
+    def test_origin_plane_pads_follow_zoom_and_pick_the_actual_zero(self):
+        import numpy as np
+        import pyvista as pv
+
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        plotter.view_isometric()
+        plotter.enable_parallel_projection()
+        camera = plotter.camera
+        camera.parallel_scale = 1.7
+        manager.show_origin_planes()
+        plotter.show(auto_close=False)
+
+        corners = {}
+        for plane, normal_axis in (('XY', 2), ('XZ', 1), ('YZ', 0)):
+            points = pv.wrap(plotter.actors[f'helper_{plane}'].GetMapper().GetInput()).points
+            np.testing.assert_array_equal(points, manager.project_plane_mesh(('origin', plane)).points)
+            np.testing.assert_allclose(points[:, normal_axis], 0, atol=1e-7)
+            along = np.delete(points, normal_axis, axis=1)
+            self.assertTrue(np.all(along > 0) and np.all(along < 1))
+            corners[plane] = points.copy()
+
+        def display(point):
+            plotter.renderer.SetWorldPoint(*point, 1.)
+            plotter.renderer.WorldToDisplay()
+            return np.asarray(plotter.renderer.GetDisplayPoint()[:2])
+
+        def width():
+            return np.ptp([display(point)[0] for point in corners['XY']])
+
+        original_width = width()
+        self.assertGreater(original_width, 30)
+        self.assertLess(original_width, 140)
+        camera.parallel_scale /= 2
+        self.assertAlmostEqual(width(), 2 * original_width)
+        camera.parallel_scale *= 4
+        self.assertAlmostEqual(width(), original_width / 2)
+
+        manager._start_sketch = Mock()
+        for plane, normal in (('XY', (0, 0, 1)), ('XZ', (0, 1, 0)), ('YZ', (1, 0, 0))):
+            x, y = display(corners[plane].mean(axis=0))
+            plotter.iren.interactor.SetEventPosition(round(x), round(y))
+            manager._select_sketch_plane()
+            actual_normal, origin = manager._start_sketch.call_args.args
+            np.testing.assert_array_equal(actual_normal, normal)
+            np.testing.assert_array_equal(origin, (0, 0, 0))
+
+        camera.ParallelProjectionOff()
+        perspective_width = width()
+        camera.Dolly(2.)
+        self.assertGreater(width(), perspective_width)
+        camera.Dolly(.5)
+        self.assertAlmostEqual(width(), perspective_width)
+
+    def test_preview_mesh_preserves_outward_normals_and_bore_winding(self):
+        import build123d as cad
+        import numpy as np
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+
+        part = cad.Box(10, 8, 14) - cad.Cylinder(2.5, 14)
+        mesh = b123d_to_pro_mesh(part)
+        centers = mesh.cell_centers().points
+        for index, face in enumerate(part.faces()):
+            selected = mesh.cell_data['face_id'] == index
+            normals = mesh.cell_normals[selected]
+            if face.geom_type == cad.GeomType.PLANE:
+                np.testing.assert_allclose(normals @ np.asarray(tuple(face.normal_at())), 1., atol=1e-6)
+            else:
+                radial = centers[selected, :2]
+                unit = radial / np.linalg.norm(radial, axis=1, keepdims=True)
+                self.assertTrue(np.all(np.sum(normals[:, :2] * unit, axis=1) < -.99))
+
+    def test_origin_plane_outline_follows_plane_visibility_and_cleanup(self):
+        import pyvista as pv
+
+        viewport = QtWidgets.QWidget()
+        self.addCleanup(viewport.close)
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        manager.show_origin_planes()
+        name = 'helper_XY'
+        plane = plotter.actors[name]
+        outline = manager.origin_plane_outlines[name]
+        overlay = plotter._fluent_overlay_renderer
+        self.assertEqual(plane.GetMapper().GetInput().GetNumberOfCells(), 1)
+        self.assertFalse(outline.GetPickable())
+        self.assertFalse(plotter.renderer.HasViewProp(outline))
+        self.assertTrue(overlay.HasViewProp(outline))
+        self.assertTrue(outline.IsA('vtkActor2D'))
+        browser = ModelBrowser(viewport)
+        browser.refresh(manager)
+        origin_xy = browser.groups['Origin'].child(0)
+        origin_xy.setCheckState(0, QtCore.Qt.Unchecked)
+        self.assertFalse(plane.GetVisibility() or outline.GetVisibility())
+        origin_xy.setCheckState(0, QtCore.Qt.Checked)
+        self.assertTrue(plane.GetVisibility() and outline.GetVisibility())
+        manager.selecting_sketch_plane = True
+        self.assertTrue(manager.cancel_pending_selection())
+        self.assertNotIn(name, plotter.actors)
+        self.assertFalse(overlay.HasViewProp(outline))
+        self.assertFalse(manager.origin_plane_outlines)
+
+    def test_origin_plane_fills_do_not_cover_outlines_when_rotated(self):
+        import numpy as np
+        import pyvista as pv
+
+        plotter = pv.Plotter(off_screen=True, window_size=(500, 440))
+        self.addCleanup(plotter.close)
+        plotter.ren_win.SetAlphaBitPlanes(1)
+        plotter.ren_win.SetMultiSamples(0)
+        plotter.renderer.SetUseDepthPeeling(True)
+        plotter.set_background('#293544')
+        manager = ActionManager(plotter)
+        manager.show_origin_planes()
+        fills = [plotter.actors[name] for name in manager.start_helper_planes]
+        outlines = list(manager.origin_plane_outlines.values())
+        colors = [np.rint(np.asarray(actor.GetProperty().GetColor()) * 255).astype(int) for actor in outlines]
+        edges = [pv.wrap(fill.GetMapper().GetInput()).extract_feature_edges(
+            boundary_edges=True, feature_edges=False, manifold_edges=False, non_manifold_edges=False)
+            for fill in fills]
+        for parallel in (False, True):
+            plotter.camera.SetParallelProjection(parallel)
+            plotter.camera.SetParallelScale(1.6)
+            for position in ((2.6, 3, 2.5), (-2.9, 2.3, 1.9), (.2, -3.6, 1.2)):
+                with self.subTest(parallel=parallel, position=position):
+                    plotter.camera.position = position
+                    plotter.camera.focal_point = (0, 0, 0)
+                    plotter.camera.up = (0, 0, 1)
+                    plotter.reset_camera_clipping_range()
+                    plotter.render()
+                    with_fills = plotter.screenshot(return_img=True)[..., :3]
+                    for fill, outline in zip(fills, outlines):
+                        fill.SetVisibility(False)
+                        outline.SetVisibility(True)
+                    plotter.render()
+                    outlines_only = plotter.screenshot(return_img=True)[..., :3]
+                    for fill in fills:
+                        fill.SetVisibility(True)
+                    self.assertGreater(np.count_nonzero(np.any(with_fills != outlines_only, axis=-1)), 500)
+                    for color in colors:
+                        stroke = np.all(outlines_only == color, axis=-1)
+                        self.assertGreater(np.count_nonzero(stroke), 70)
+                        np.testing.assert_array_equal(with_fills[stroke], outlines_only[stroke])
+                    height, width = with_fills.shape[:2]
+                    # Near-coincident outlines can occupy the same pixel.
+                    outline_pixels = np.zeros((height, width), dtype=bool)
+                    for color in colors:
+                        outline_pixels |= np.all(abs(with_fills.astype(int) - color) <= 4, axis=-1)
+                    for border in edges:
+                        for cell in border.cell:
+                            start, end = cell.points
+                            samples = 0
+                            visible_samples = 0
+                            for fraction in np.linspace(.07, .93, 12):
+                                point = start + (end - start) * fraction
+                                plotter.renderer.SetWorldPoint(*point, 1.)
+                                plotter.renderer.WorldToDisplay()
+                                x, y, depth = plotter.renderer.GetDisplayPoint()
+                                x, y = round(x), height - 1 - round(y)
+                                if 2 <= x < width - 2 and 2 <= y < height - 2 and 0 <= depth <= 1:
+                                    samples += 1
+                                    visible_samples += np.any(outline_pixels[y-2:y+3, x-2:x+3])
+                            self.assertGreaterEqual(visible_samples, samples - 1)
 
     def panel_owner(self):
         panel = QtWidgets.QFrame()
@@ -296,13 +1569,13 @@ class OperationPanelTest(unittest.TestCase):
         mesh = b123d_to_pro_mesh(shape)
         mapper = SimpleNamespace(dataset=mesh, SetInputData=Mock())
         actor = SimpleNamespace(mapper=mapper, SetVisibility=Mock())
-        manager = SimpleNamespace(current_part=shape, parametric_graph=graph, profiles=[], construction_planes=[],
-            plotter=SimpleNamespace(actors={'main_part': actor}, render=Mock()),
-            selected_face_id=-1, selected_face_ids=set(), _clear_highlight=Mock())
+        manager = ActionManager(SimpleNamespace(actors={'main_part': actor}, render=Mock()))
+        manager.current_part, manager.parametric_graph = shape, graph
+        manager.clear_body_selection = Mock()
         viewport = QtWidgets.QWidget()
         browser = ModelBrowser(viewport)
         browser.refresh(manager)
-        bodies = browser.topLevelItem(1)
+        bodies = browser.groups['Bodies']
         bodies.child(0).setCheckState(0, QtCore.Qt.Unchecked)
         displayed = mapper.SetInputData.call_args.args[0]
         self.assertLess(displayed.n_cells, mesh.n_cells)
@@ -319,12 +1592,14 @@ class OperationPanelTest(unittest.TestCase):
         def actor_for(model):
             return SimpleNamespace(mapper=SimpleNamespace(dataset=b123d_to_pro_mesh(model), SetInputData=Mock()), SetVisibility=Mock())
         plotter = SimpleNamespace(actors={'main_part': actor_for(shape)}, render=Mock())
-        manager = SimpleNamespace(current_part=shape, parametric_graph=None, sketchs_data={}, profiles=[], construction_planes=[],
-            plotter=plotter, selected_face_id=-1, selected_face_ids=set(), _clear_highlight=Mock(), status_callback=Mock())
+        manager = ActionManager(plotter)
+        manager.current_part = shape
+        manager.clear_body_selection = Mock()
+        manager.status_callback = Mock()
         viewport = QtWidgets.QWidget()
         browser = ModelBrowser(viewport)
         browser.refresh(manager)
-        browser.topLevelItem(1).child(0).setCheckState(0, QtCore.Qt.Unchecked)
+        browser.groups['Bodies'].child(0).setCheckState(0, QtCore.Qt.Unchecked)
         settings = browser.export_visibility()
         manager.current_part = cad.Part([bodies[2], bodies[1], bodies[0]])
         plotter.actors['main_part'] = actor_for(manager.current_part)
@@ -345,12 +1620,14 @@ class OperationPanelTest(unittest.TestCase):
             return SimpleNamespace(mapper=SimpleNamespace(dataset=b123d_to_pro_mesh(shape), SetInputData=Mock()), SetVisibility=Mock())
         shape = graph.results[pattern.id]
         plotter = SimpleNamespace(actors={'main_part': actor_for(shape)}, render=Mock())
-        manager = SimpleNamespace(current_part=shape, parametric_graph=graph, sketchs_data={}, profiles=[], construction_planes=[],
-            plotter=plotter, selected_face_id=-1, selected_face_ids=set(), _clear_highlight=Mock(), status_callback=Mock())
+        manager = ActionManager(plotter)
+        manager.current_part, manager.parametric_graph = shape, graph
+        manager.clear_body_selection = Mock()
+        manager.status_callback = Mock()
         viewport = QtWidgets.QWidget()
         browser = ModelBrowser(viewport)
         browser.refresh(manager)
-        browser.topLevelItem(1).child(1).setCheckState(0, QtCore.Qt.Unchecked)
+        browser.groups['Bodies'].child(1).setCheckState(0, QtCore.Qt.Unchecked)
         settings = browser.export_visibility()
         self.assertEqual(len(settings['hidden_body_ids']), 1)
         graph.set_parameters({'w': 3, 'n': 3})
@@ -379,18 +1656,17 @@ class OperationPanelTest(unittest.TestCase):
         sketch = Feature.create('Sketch', 'planar_sketch', {
             'entities': [{'type': 'circle', 'center': [0, 0], 'radius': 2}],
         }, plane.id)
-        manager = SimpleNamespace(
-            current_part=None, parametric_graph=FeatureGraph([plane, sketch]), profiles=[], construction_planes=[],
-            plotter=SimpleNamespace(actors={}, render=Mock()), show_parametric_profiles=Mock(),
-        )
+        manager = ActionManager(SimpleNamespace(actors={}, render=Mock()))
+        manager.parametric_graph = FeatureGraph([plane, sketch])
+        manager.show_parametric_profiles = Mock()
         viewport = QtWidgets.QWidget()
         browser = ModelBrowser(viewport)
         browser.restore_visibility(manager, {
             'hidden_bodies': [], 'visible_planes': [], 'visible_sketch': sketch.id,
         })
-        self.assertEqual(browser.topLevelItem(1).childCount(), 0)
-        self.assertEqual(browser.topLevelItem(2).child(0).text(0), 'Sketch')
-        manager.show_parametric_profiles.assert_called_once_with(sketch.id)
+        self.assertTrue(browser.groups['Bodies'].isHidden())
+        self.assertEqual(browser.groups['Sketches'].child(0).text(0), 'Sketch')
+        manager.show_parametric_profiles.assert_called_once_with(sketch.id, append=True)
         viewport.close()
 
     def test_browser_toggles_and_saves_spatial_only_sketch_visibility(self):
@@ -398,15 +1674,13 @@ class OperationPanelTest(unittest.TestCase):
         plane = Feature.create('Plane', 'datum_plane', {})
         sketch = Feature.create('Spatial sketch', 'planar_sketch', {'entities': []}, plane.id)
         actor = vtk.vtkActor()
-        manager = SimpleNamespace(
-            current_part=None, parametric_graph=FeatureGraph([plane, sketch]), profiles=[], construction_planes=[],
-            spatial_sketch_id=sketch.id, sketch_spatial_actors=[actor], sketch_editing=False,
-            plotter=SimpleNamespace(actors={}, render=Mock()),
-        )
+        manager = ActionManager(SimpleNamespace(actors={}, render=Mock()))
+        manager.parametric_graph = FeatureGraph([plane, sketch])
+        manager.sketch_spatial_by_feature = {sketch.id: [actor]}
         viewport = QtWidgets.QWidget()
         browser = ModelBrowser(viewport)
         browser.refresh(manager)
-        item = browser.topLevelItem(2).child(0)
+        item = browser.groups['Sketches'].child(0)
         self.assertEqual(item.checkState(0), QtCore.Qt.Checked)
         self.assertEqual(browser.export_visibility()['visible_sketch'], sketch.id)
         item.setCheckState(0, QtCore.Qt.Unchecked)
@@ -456,6 +1730,7 @@ class OperationPanelTest(unittest.TestCase):
         cube.viewRequested.connect(transition.orient)
         cube.dragRequested.connect(transition.drag)
         cube.gestureStarted.connect(transition.stop)
+        cube.rollRequested.connect(transition.roll)
         viewport.show()
         self.app.processEvents()
         self.assertEqual(cube.geometry().right(), viewport.width() - 13)
@@ -473,6 +1748,9 @@ class OperationPanelTest(unittest.TestCase):
         self.assertFalse(cube.testAttribute(QtCore.Qt.WA_TranslucentBackground))
         self.assertTrue(cube.mask().contains(cube.home.geometry().center()))
         self.assertFalse(cube.mask().contains(cube.home.geometry().topLeft()))
+        for button in cube.roll_buttons:
+            point = button.pos() + QtCore.QPoint(13, 11)
+            self.assertTrue(cube.mask().contains(point))
 
         def set_front():
             camera.SetFocalPoint(2, 3, 4)
@@ -521,6 +1799,16 @@ class OperationPanelTest(unittest.TestCase):
         self.assertEqual(cube._target_at(right_face)[0], (1, 0, 0))
         click((1, 0, 0))
 
+        set_front()
+        for button, up in zip(cube.roll_buttons, ((1., 0., 0.), (0., 0., 1.))):
+            QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton, pos=QtCore.QPoint(13, 11))
+            self.assertEqual(transition.animation.state(), QtCore.QAbstractAnimation.Running)
+            transition.animation.setCurrentTime(transition.animation.duration())
+            np.testing.assert_allclose(camera.GetViewUp(), up, atol=1e-8)
+            np.testing.assert_allclose(camera.GetPosition(), (2., -7., 4.), atol=1e-8)
+            self.assertAlmostEqual(camera.GetParallelScale(), 6.)
+        camera.SetPosition(12, 3, 4)
+
         def drag():
             start, end = QtCore.QPointF(71, 85), QtCore.QPointF(110, 54)
             for kind, point, changed, held in (
@@ -544,6 +1832,7 @@ class OperationPanelTest(unittest.TestCase):
         set_front()
         owner.action_manager.sketch_editing = True
         drag()
+        cube.roll_buttons[0].click()
         QtTest.QTest.mouseClick(cube, QtCore.Qt.LeftButton, pos=QtCore.QPoint(71, 52))
         cube.home.click()
         self.assertEqual(camera.GetDirectionOfProjection(), (0., 1., 0.))
@@ -557,6 +1846,213 @@ class OperationPanelTest(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(cube.geometry().right(), viewport.width() - 13)
 
+    def test_scene_picks_geometry_without_a_selection_mode(self):
+        import build123d as cad
+        import numpy as np
+        import pyvista as pv
+
+        plotter = pv.Plotter(off_screen=True, window_size=(640, 480))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(None)
+        manager.update_plotter(plotter)
+        manager.display_result(cad.Box(10, 10, 10))
+        plotter.enable_parallel_projection()
+        plotter.view_vector((0, -1, 0), viewup=(0, 0, 1))
+        plotter.show(auto_close=False)
+
+        def move_cursor(point, ctrl=False, double=False):
+            renderer = plotter.renderer
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            x, y, _ = renderer.GetDisplayPoint()
+            interactor = plotter.iren.interactor
+            interactor.SetEventPosition(round(x), round(y))
+            interactor.SetControlKey(int(ctrl))
+            interactor.SetRepeatCount(int(double))
+
+        def select(point, ctrl=False, double=False):
+            move_cursor(point, ctrl, double)
+            manager._on_click()
+
+        select((0, -5, 0))
+        self.assertEqual(len(manager.selected_face_ids), 1)
+        face_highlight = manager.highlight_actor
+        move_cursor((4.9, -5, 0))
+        manager._on_hover()
+        self.assertEqual(manager.hover_target[0], 'edge')
+        self.assertIsNotNone(manager.hover_actor)
+        self.assertIs(manager.highlight_actor, face_highlight)
+        select((4.9, -5, 0), ctrl=True)
+        self.assertEqual(len(manager.selected_edge_indices), 1)
+        self.assertEqual(len(manager.selected_face_ids), 1)
+        selected_edge = manager.edge_selection_actors[0].GetProperty()
+        self.assertEqual(selected_edge.GetColor(), face_highlight.GetProperty().GetColor())
+        self.assertFalse(selected_edge.GetLighting())
+        self.assertIsNone(manager.hover_actor)
+        select((4.9, -5, 0), ctrl=True)
+        self.assertFalse(manager.selected_edge_indices)
+        select((4.9, -5, 4.9))
+        self.assertEqual(set(manager.selected_vertices), {(5., -5., 5.)})
+        select((0, -5, 0), double=True)
+        self.assertEqual(len(manager.selected_face_ids), 6)
+        self.assertFalse(manager.selected_vertices)
+
+        browser = ModelBrowser()
+        self.addCleanup(browser.close)
+        browser.refresh(manager)
+        select((4.9, -5, 4.9))
+        select((4.9, -5, 0), ctrl=True)
+        browser.groups['Bodies'].child(0).setCheckState(0, QtCore.Qt.Unchecked)
+        self.assertFalse(manager.selected_edge_indices)
+        self.assertFalse(manager.selected_vertices)
+        browser.groups['Bodies'].child(0).setCheckState(0, QtCore.Qt.Checked)
+
+        plane_info = manager.create_offset_plane('XZ', -8)
+        plane = plotter.actors[plane_info['name']]
+        curve = plotter.add_mesh(pv.Line((1., -8., 2.), (4., -8., 2.)), reset_camera=False)
+        point = plotter.add_points(np.array([2., -8., 2.]), point_size=10, reset_camera=False)
+        behind_body = plotter.add_points(np.array([0., -3., 0.]), point_size=10, reset_camera=False)
+        manager.sketch_spatial_actors.extend((curve, point, behind_body))
+        manager.sketch_point_actors.extend((point, behind_body))
+        select((0, -8, 0))
+        self.assertEqual(set(manager.selected_scene_actors), {plane})
+        self.assertFalse(manager.selected_face_ids)
+        select((2, -8, 2), ctrl=True)
+        self.assertEqual(set(manager.selected_scene_actors), {point, plane})
+        move_cursor((3, -8, 2))
+        manager._on_hover()
+        self.assertEqual(manager.hover_target, ('actor', curve))
+        self.assertIsNotNone(manager.hover_actor)
+        select((3, -8, 2), ctrl=True)
+        self.assertEqual(set(manager.selected_scene_actors), {curve, point, plane})
+        self.assertTrue(manager.cancel_pending_selection())
+        self.assertFalse(manager.selected_scene_actors)
+        plane.SetVisibility(False)
+        select((0, -5, 0))
+        self.assertEqual(len(manager.selected_face_ids), 1)
+        self.assertFalse(manager.selected_scene_actors)
+
+    def test_scene_rectangle_selects_contained_or_crossing_geometry(self):
+        import build123d as cad
+        import numpy as np
+        import pyvista as pv
+
+        plotter = pv.Plotter(off_screen=True, window_size=(700, 500))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(None)
+        manager.update_plotter(plotter)
+        boxes = [cad.Pos(x, 0, 0) * cad.Box(4, 4, 4) for x in (-6, 7)]
+        manager.display_result(cad.Part(boxes))
+        plotter.enable_parallel_projection()
+        plotter.view_vector((0, -1, 0), viewup=(0, 0, 1))
+        plane_info = manager.create_offset_plane('XZ', -6)
+        plane = plotter.actors[plane_info['name']]
+        line = plotter.add_mesh(pv.Line((-12., -5., 5.), (12., -5., 5.)), reset_camera=False)
+        hidden = plotter.add_points(np.array([0., -5., 3.]), reset_camera=False)
+        hidden.SetVisibility(False)
+        manager.sketch_spatial_actors.extend((line, hidden))
+        profile = plotter.add_mesh(pv.Plane(center=(30, -5, 3), direction=(0, 1, 0), i_size=1, j_size=1),
+                                   name='test_profile', reset_camera=False)
+        profile.SetPosition(-30, 0, 0)
+        manager.profiles = [{'name': 'test_profile'}]
+        manager.refresh_camera_clipping()
+        plotter.show(auto_close=False)
+
+        def display(point):
+            renderer = plotter.renderer
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            return renderer.GetDisplayPoint()[:2]
+
+        left, right = display((-9, -5, -3)), display((7, -5, 6))
+        faces = list(manager.current_part.faces())
+        front = [next(i for i, face in enumerate(faces)
+                      if face.center().X == x and face.normal_at().Y < -.9) for x in (-6, 7)]
+        manager.select_scene_rectangle(left, right, crossing=False)
+        self.assertIn(front[0], manager.selected_face_ids)
+        self.assertNotIn(front[1], manager.selected_face_ids)
+        self.assertEqual(manager.selected_profile_indices, [0])
+        self.assertNotIn(line, manager.selected_scene_actors)
+        self.assertNotIn(plane, manager.selected_scene_actors)
+        self.assertNotIn(hidden, manager.selected_scene_actors)
+        self.assertTrue(manager.selected_edge_indices)
+        self.assertIn((-8., -2., 2.), manager.selected_vertices)
+
+        manager.select_scene_rectangle(right, left, crossing=True)
+        self.assertTrue(set(front) <= manager.selected_face_ids)
+        self.assertEqual(set(manager.selected_scene_actors), {line, plane})
+        self.assertEqual(manager.selected_profile_indices, [0])
+        count = len(manager.selected_face_ids)
+        manager.select_scene_rectangle(display((20, -5, 20)), display((21, -5, 21)), crossing=False, extend=True)
+        self.assertEqual(len(manager.selected_face_ids), count)
+
+    def test_rectangle_gesture_defers_click_and_uses_drag_direction(self):
+        viewport = QtWidgets.QWidget()
+        self.addCleanup(viewport.close)
+        viewport.resize(400, 300)
+        viewport.ren_win = SimpleNamespace(GetSize=lambda: (800, 600))
+        viewport.mousePressEvent = Mock()
+        manager = SimpleNamespace(scene_selection_enabled=lambda: True, clear_scene_hover=Mock(),
+                                  sketch_point_drag_at=Mock(return_value=False), select_scene_rectangle=Mock())
+        gesture = SceneSelectionGesture(viewport, manager)
+        viewport.show()
+
+        def send(kind, x, y, modifier=QtCore.Qt.NoModifier):
+            point = QtCore.QPointF(x, y)
+            left = QtCore.Qt.LeftButton
+            empty = QtCore.Qt.NoButton
+            changed = empty if kind == QtCore.QEvent.MouseMove else left
+            held = empty if kind == QtCore.QEvent.MouseButtonRelease else left
+            self.app.sendEvent(viewport, QtGui.QMouseEvent(kind, point, point, changed, held, modifier))
+
+        send(QtCore.QEvent.MouseButtonPress, 180, 100)
+        viewport.mousePressEvent.assert_not_called()
+        send(QtCore.QEvent.MouseMove, 90, 160)
+        self.assertFalse(gesture.band.isHidden())
+        self.assertIn('dashed', gesture.band.styleSheet())
+        send(QtCore.QEvent.MouseButtonRelease, 90, 160, QtCore.Qt.ControlModifier)
+        self.assertTrue(gesture.band.isHidden())
+        manager.select_scene_rectangle.assert_called_once_with((360., 399.), (180., 279.), crossing=True, extend=True)
+        viewport.mousePressEvent.assert_not_called()
+
+        send(QtCore.QEvent.MouseButtonPress, 90, 100)
+        send(QtCore.QEvent.MouseMove, 180, 160)
+        self.assertIn('solid', gesture.band.styleSheet())
+        self.assertTrue(gesture.cancel())
+        send(QtCore.QEvent.MouseButtonRelease, 180, 160)
+        self.assertEqual(manager.select_scene_rectangle.call_count, 1)
+
+        send(QtCore.QEvent.MouseButtonPress, 180, 100)
+        send(QtCore.QEvent.MouseButtonRelease, 180, 100)
+        viewport.mousePressEvent.assert_called_once()
+
+    def test_selected_faces_have_the_same_color_at_an_oblique_angle(self):
+        import build123d as cad
+        import numpy as np
+        import pyvista as pv
+        from UI.model.ActionManager import SELECTION_COLOR
+
+        plotter = pv.Plotter(off_screen=True, window_size=(460, 360))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(None)
+        manager.update_plotter(plotter)
+        manager.display_result(cad.Box(10, 10, 10))
+        plotter.enable_parallel_projection()
+        plotter.view_vector((1, -1, 1))
+        plotter.show(auto_close=False)
+        manager.selected_face_ids = {i for i, face in enumerate(manager.current_part.faces())
+                                     if face.normal_at().X > .9 or face.normal_at().Y < -.9}
+        manager._highlight_selected_faces()
+
+        image = plotter.screenshot()
+        for point in ((5, 0, 0), (0, -5, 0)):
+            renderer = plotter.renderer
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            x, y, _ = renderer.GetDisplayPoint()
+            rgb = image[image.shape[0] - 1 - round(y), round(x), :3]
+            np.testing.assert_allclose(rgb, pv.Color(SELECTION_COLOR).int_rgb, atol=2)
+
     def test_extrude_panel_fits_without_scrollbars(self):
         viewport = QtWidgets.QFrame()
         viewport.resize(900, 700)
@@ -566,7 +2062,7 @@ class OperationPanelTest(unittest.TestCase):
         owner.browser_toggle = QtWidgets.QToolButton(viewport)
         owner.view_menu = QtWidgets.QMenu(viewport)
         owner.command_actions = {key: owner.view_menu.addAction(key) for key in ('fit', 'projection')}
-        with patch('UI.main.content.QtInteractor', side_effect=lambda parent: QtWidgets.QWidget(parent)):
+        with patch('UI.main.content.QtInteractor', side_effect=lambda parent, **_options: QtWidgets.QWidget(parent)):
             LayoutManager.add_3d_viewport(owner)
         plotter = SimpleNamespace(actors={}, remove_actor=Mock(), render=Mock())
         manager = SimpleNamespace(plotter=plotter, current_part=None,
@@ -704,6 +2200,117 @@ class OperationPanelTest(unittest.TestCase):
         manager.build_revolution.assert_called_with(0, selection, 360, 'new_body')
         self.assertIn('Edge 6', dialog.pick_axis.text())
         dialog.reject()
+
+    def solid_ribbon_owner(self, graph):
+        import pyvista as pv
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        owner = LayoutManager.__new__(LayoutManager)
+        panel = self.panel_owner()
+        owner.__dict__.update(vars(panel))
+        del owner.show_operation_panel
+        self.addCleanup(panel.operation_panel.close)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.tool_tabs = QtWidgets.QTabWidget(owner.window)
+        owner.file_menu = QtWidgets.QMenu(owner.window)
+        owner.global_actions = []
+        owner.shortcuts = []
+        owner.command_actions = {}
+        owner.tool_tabs_widgets = {}
+        owner.action_manager = ActionManager(plotter)
+        owner.action_manager.install_parametric_graph(graph)
+        ribbon = owner.create_solid_tab()
+        self.addCleanup(ribbon.close)
+        return owner
+
+    def test_extrude_ribbon_preselects_profiles_and_target_face_and_rebuilds(self):
+        import math
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        target = Feature.create('Target', 'primitive', {
+            'type': 'box', 'dimensions': [10, 8, 2], 'position': [0, 0, 'height'],
+        })
+        plane = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Profiles', 'planar_sketch', {
+            'points': {'left': [-2, 0], 'right': [2, 0]},
+            'entities': [
+                {'type': 'circle', 'center': 'left', 'radius': 'radius'},
+                {'type': 'circle', 'center': 'right', 'radius': 1},
+            ],
+        }, plane.id)
+        other_plane = Feature.create('XZ', 'datum_plane', {'normal': [0, 1, 0], 'x_dir': [1, 0, 0]})
+        other_sketch = Feature.create('Other sketch', 'planar_sketch', {
+            'entities': [{'type': 'circle', 'center': [0, 0], 'radius': 1}],
+        }, other_plane.id)
+        owner = self.solid_ribbon_owner(FeatureGraph([target, plane, sketch, other_plane, other_sketch],
+                                                   {'height': 6, 'radius': 1}))
+        manager = owner.action_manager
+        manager.show_parametric_profiles(sketch.id)
+        manager.show_parametric_profiles(other_sketch.id, append=True)
+        for profile in manager.profiles[:2]:
+            manager._select_profile(toggle=True, picked_actor=manager.plotter.actors[profile['name']])
+        face_index = min(enumerate(manager.current_part.faces()), key=lambda pair: pair[1].center().Z)[0]
+        manager.selected_face_ids.add(face_index)
+        manager._highlight_selected_faces(face_index)
+
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.indices, (0, 1))
+        self.assertEqual(dialog.extent.currentData(), 'to_object')
+        self.assertFalse(dialog.picking_geometry)
+        self.assertIn(f'Face {face_index + 1}', dialog.pick_target.text())
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(dialog.result_shape.volume, 160 + 10 * math.pi)
+        dialog.accept()
+        graph = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        feature = graph.features[-1]
+        self.assertEqual(feature.kind, 'extrude')
+        self.assertEqual(feature.parameters['target']['reference']['feature_id'], target.id)
+        graph.set_parameters({'height': 8, 'radius': 1.5})
+        self.assertAlmostEqual(graph.results[feature.id].volume, 160 + 7 * 3.25 * math.pi)
+
+    def test_revolve_ribbon_preselects_external_sketch_axis_and_rebuilds(self):
+        import math
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        plane = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Profile', 'planar_sketch', {
+            'entities': [{'type': 'circle', 'center': [3, 0], 'radius': 'radius'}],
+        }, plane.id)
+        axis_plane = Feature.create('Axis plane', 'datum_plane', {'origin': ['axis_x', 0, 0]})
+        axis_sketch = Feature.create('Axis sketch', 'planar_sketch', {
+            'points': {'a': [0, -5], 'b': [0, 5]},
+            'entities': [{'type': 'line', 'points': ['a', 'b'], 'construction': True}],
+        }, axis_plane.id)
+        owner = self.solid_ribbon_owner(FeatureGraph([plane, sketch, axis_plane, axis_sketch],
+                                                   {'axis_x': 0, 'radius': 1}))
+        manager = owner.action_manager
+        manager.show_parametric_profiles(sketch.id)
+        manager.show_parametric_profiles(axis_sketch.id, append=True)
+        manager._select_profile(picked_actor=manager.plotter.actors[manager.profiles[0]['name']])
+        axis_actor = next(actor for actor, (source, _) in manager.sketch_curve_sources.items()
+                          if source == axis_sketch.id)
+        manager._toggle_scene_actor(axis_actor)
+
+        owner.command_actions['revolve'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.axis.currentData(), 'sketch_line')
+        self.assertFalse(dialog.picking_geometry)
+        self.assertEqual(dialog.current_axis()['feature_id'], axis_sketch.id)
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(dialog.result_shape.volume, 6 * math.pi ** 2)
+        dialog.accept()
+        graph = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        feature = graph.features[-1]
+        self.assertEqual(feature.kind, 'revolve')
+        graph.set_parameters({'axis_x': 1, 'radius': .5})
+        self.assertAlmostEqual(graph.results[feature.id].volume, math.pi ** 2)
+        graph.edit(axis_sketch.id, suppressed=True)
+        self.assertIn(feature.id, graph.blocked)
+        graph.edit(axis_sketch.id, suppressed=False)
+        self.assertAlmostEqual(graph.results[feature.id].volume, math.pi ** 2)
 
     def test_preview_coalesces_updates_and_accept_flushes_latest(self):
         dialog = ExtrudeDialog.__new__(ExtrudeDialog)

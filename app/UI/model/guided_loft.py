@@ -106,7 +106,7 @@ def guided_loft(profiles, guides, ends=None):
             raise ValueError('Use at least two guides for general Loft end conditions.')
         for side, (_, support) in ends.items():
             if support.geom_type not in PATCH_SUPPORTS:
-                raise ValueError('Select a planar, cylindrical or extruded support face for general guided Loft.')
+                raise ValueError('Select a planar, cylindrical, conical or extruded support face for general guided Loft.')
             if not support_meets_section(profiles[0 if side == 'start' else -1], support):
                 raise ValueError('The support face boundary must coincide with the end section.')
     if any(profile.inner_wires() for profile in profiles):

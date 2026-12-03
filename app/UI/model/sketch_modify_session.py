@@ -1,4 +1,6 @@
 """Select, preview and commit segment edits in the active sketch viewport."""
+from collections import defaultdict
+
 import numpy as np
 import pyvista as pv
 
@@ -9,6 +11,14 @@ from UI.model.sketch_modify import (
     NATIVE_CURVES, extend_curve_span, extend_edge, modified_sketch_parameters, offset_edge,
     source_curve_span, trim_at, trim_sections,
 )
+from UI.model.sketch_projection_curves import sketch_curve_name
+
+
+PICK_PROMPTS = {
+    'extend': 'Choose an open line, arc or spline.',
+    'trim': 'Choose a line, conic or spline.',
+    'offset': 'Offset copy requires a line, circular arc or circle. Use Offset for splines and ellipses.',
+}
 
 
 class SketchModifySession:
@@ -21,37 +31,66 @@ class SketchModifySession:
         self.sections = None
         self.preview_key = None
         self.parameters = None
+        self.targets = []
+
+    def preselect(self, actors):
+        self.targets = [actor for actor in actors if self._can_edit(self.manager.history_segment_actors[actor])]
+        if self.targets:
+            target = 'the part to trim' if self.command == 'trim' else 'the end to extend'
+            message = f'{self.command.title()}: move the cursor toward {target}, then click to apply.'
+        elif actors:
+            message = PICK_PROMPTS[self.command]
+        else:
+            message = f'{self.command.title()}: hover over a segment to preview.'
+        self.manager.status_callback(message)
+
+    def _can_edit(self, item):
+        _, _, edge, editable = item
+        return (editable and not (self.command == 'extend' and edge.is_closed)
+                and not (self.command == 'offset' and edge.geom_type in NATIVE_CURVES))
 
     def clear_preview(self):
         if self.actor is not None:
             self.manager.plotter.remove_actor(self.actor, render=False)
             self.actor = None
             self.manager.plotter.render()
+        self.preview_key = self.parameters = None
 
     def close(self):
         self.clear_preview()
 
+    def refresh_preview(self):
+        self.hover()
+
+    def _target_at_cursor(self):
+        manager = self.manager
+        if not self.targets:
+            picker = manager._pick_actor(manager.history_segment_actors, tolerance=.006)
+            return (picker.GetActor(), picker.GetPickPosition()) if picker is not None else (None, None)
+
+        cursor = cad.Vertex(*manager._screen_to_sketch_plane())
+        best_actor, best_point, best_distance = None, None, float('inf')
+        for actor in self.targets:
+            edge = manager.history_segment_actors[actor][2]
+            distance, _, point = cursor.distance_to_with_closest_points(edge)
+            if distance < best_distance:
+                best_actor, best_point, best_distance = actor, point, distance
+        return best_actor, best_point
+
     def hover(self):
         manager = self.manager
-        picker = manager._pick_actor(manager.history_segment_actors, tolerance=.006)
-        actor = picker.GetActor() if picker is not None else None
-        selected = manager.history_segment_actors.get(actor)
-        if selected is None:
-            self.clear_preview()
-            self.preview_key = self.parameters = None
-            return
-        index, segment, edge, editable = selected
-        native = edge.geom_type in NATIVE_CURVES
-        if not editable or (self.command == 'extend' and edge.is_closed) or (self.command == 'offset' and native):
-            self.clear_preview()
-            self.preview_key = self.parameters = None
-            manager.status_callback({
-                'extend': 'Choose an open line, arc or spline.',
-                'trim': 'Choose a line, conic or spline.',
-                'offset': 'Offset copy requires a line, circular arc or circle. Use Offset for splines and ellipses.',
-            }[self.command])
-            return
         try:
+            actor, point = self._target_at_cursor()
+            selected = manager.history_segment_actors.get(actor)
+            if selected is None:
+                self.clear_preview()
+                return
+            if not self._can_edit(selected):
+                self.clear_preview()
+                manager.status_callback(PICK_PROMPTS[self.command])
+                return
+            index, segment, edge, _ = selected
+            native = edge.geom_type in NATIVE_CURVES
             graph, feature_id = manager.history_edit_graph, manager.history_edit_id
             sketch = graph.results[feature_id]
             if actor != self.source:
@@ -64,11 +103,12 @@ class SketchModifySession:
                     return
                 edit = offset_edge(edge, distance, tuple(manager.active_normal))
             else:
-                _, _, point = cad.Vertex(*picker.GetPickPosition()).distance_to_with_closest_points(edge)
+                if not self.targets:
+                    _, _, point = cad.Vertex(*point).distance_to_with_closest_points(edge)
                 position = curve_fraction_at_point(edge, point) if native else edge.param_at_point(point)
                 if self.command == 'trim':
                     if self.sections is None:
-                        self.sections = trim_sections(edge, boundaries)
+                        self.sections = trim_sections(edge, boundaries, plane=sketch.plane)
                     edit = trim_at(self.sections, position)
                     key = actor, id(edit)
                 else:
@@ -77,9 +117,9 @@ class SketchModifySession:
                         return
                     if native:
                         _, base, start, end = source_curve_span(sketch, index, segment)
-                        edit = extend_curve_span(base, start, end, boundaries, position < .5)
+                        edit = extend_curve_span(base, start, end, boundaries, position < .5, plane=sketch.plane)
                     else:
-                        edit = extend_edge(edge, boundaries, position < .5, tuple(manager.active_normal))
+                        edit = extend_edge(edge, boundaries, position < .5, tuple(manager.active_normal), plane=sketch.plane)
             if key == self.preview_key:
                 return
             feature = next(item for item in graph.features if item.id == feature_id)
@@ -97,7 +137,6 @@ class SketchModifySession:
             manager.plotter.render()
         except (ValueError, RuntimeError) as exc:
             self.clear_preview()
-            self.preview_key = self.parameters = None
             manager.status_callback(str(exc))
 
     def apply(self):
@@ -105,6 +144,8 @@ class SketchModifySession:
         if self.parameters is None:
             return False
         manager = self.manager
+        original = manager.history_edit_graph.results[manager.history_edit_id]
+        remaining = [self._curve_name(original, actor) for actor in self.targets if actor != self.source]
         try:
             candidate = FeatureGraph.from_data(manager.history_edit_graph.to_data())
             candidate.edit(manager.history_edit_id, parameters=self.parameters)
@@ -116,5 +157,25 @@ class SketchModifySession:
         manager.history_edit_graph = candidate
         manager.history_selection = None
         manager.render_history_sketch()
+        self.targets = []
+        if remaining:
+            self._restore_targets(candidate.results[manager.history_edit_id], remaining)
         manager.status_callback(f'{self.command.title()} applied. Continue selecting segments or press Enter to finish.')
         return True
+
+    def _curve_name(self, sketch, actor):
+        index, segment, _, _ = self.manager.history_segment_actors[actor]
+        return sketch_curve_name(sketch.entities[index], segment)
+
+    def _restore_targets(self, sketch, remaining):
+        # A trim can split a polyline or shift entity indices. Resolve the
+        # untouched sources by their curve identities after rebuilding actors.
+        manager = self.manager
+        sources = defaultdict(list)
+        for actor, item in manager.history_segment_actors.items():
+            if self._can_edit(item):
+                sources[self._curve_name(sketch, actor)].append(actor)
+        self.targets = [sources[name][0] for name in dict.fromkeys(remaining) if len(sources[name]) == 1]
+        if self.targets:
+            segments = [manager.history_segment_actors[actor][:2] for actor in self.targets]
+            manager.set_history_selection(dict.fromkeys(('entity', index) for index, _ in segments), segments=segments)

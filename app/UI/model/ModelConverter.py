@@ -25,11 +25,12 @@ def b123d_to_pro_mesh(part, tol=0.001, ang=0.1):
     mesh.cell_data["face_id"] = np.array(face_ids, dtype=np.int32)
     mesh.cell_data["original_cell_ids"] = np.arange(mesh.n_cells, dtype=np.int32)
 
-    # Просто вычисляем нормали без переворота
+    # OCC already orients the triangles. Disconnected face meshes cannot
+    # reliably determine the inside of the original solid on their own.
     mesh.compute_normals(
         inplace=True,
-        consistent_normals=True,
-        auto_orient_normals=True,
+        consistent_normals=False,
+        auto_orient_normals=False,
         split_vertices=True,
         feature_angle=30.0
     )

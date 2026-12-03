@@ -23,6 +23,10 @@ class SketchMirrorSession:
         self.preview_key = None
         self._load_sources()
 
+    @property
+    def selecting_sources(self):
+        return not self.selecting_axis
+
     def _load_sources(self):
         manager = self.manager
         sketch = manager.history_edit_graph.results[manager.history_edit_id]
@@ -44,6 +48,11 @@ class SketchMirrorSession:
         self.actors = {actor: name for actor, name, _, _ in candidates if counts[name] == 1}
         self.edges = {name: (edge, construction) for actor, name, edge, construction in candidates
                       if actor in self.actors}
+        self.entity_curves = {}
+        for actor, name in self.actors.items():
+            index = manager.history_segment_actors[actor][0]
+            if index >= 0:
+                self.entity_curves.setdefault(index, []).append(('curve', name))
         self.points = dict(sketch.mirror_points)
         if self.command != 'sketch_mirror':
             self.points.update(sketch.pattern_points)
@@ -61,6 +70,22 @@ class SketchMirrorSession:
 
     def close(self):
         self.clear_preview()
+
+    def select_scene_sources(self, targets, extend=False):
+        selected = list(self.selected) if extend else []
+        for kind, ref in targets:
+            if kind == 'entity':
+                selected.extend(self.entity_curves.get(ref, ()))
+            elif kind == 'point' and ref in self.points:
+                selected.append((kind, ref))
+        self.selected = list(dict.fromkeys(selected))
+        self.refresh_preview()
+
+    def scene_sources(self):
+        selected = set(self.selected)
+        points = self.manager.history_point_actors
+        return ([('entity', index) for index, curves in self.entity_curves.items() if selected.issuperset(curves)]
+                + [target for target in self.selected if target[0] == 'point' and target[1] in points])
 
     def _picked_curve(self):
         actors = self.actors
@@ -127,6 +152,9 @@ class SketchMirrorSession:
             self._show(axis=self._picked_curve() or self.axis)
         else:
             self._show(hovered=self._picked_source())
+
+    def refresh_preview(self):
+        self._show(axis=self.axis)
 
     def choose_axis(self):
         if not self.selected:

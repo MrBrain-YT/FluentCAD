@@ -1,0 +1,91 @@
+"""Serialized camera and display state for a FluentCAD document."""
+import math
+
+
+DISPLAY_MODES = ('shaded', 'edges', 'wireframe', 'hidden', 'xray')
+
+
+def validate_camera(data):
+    if not isinstance(data, dict) or set(data) != {'position', 'focal', 'up', 'parallel', 'scale', 'angle'}:
+        raise ValueError('Invalid saved camera.')
+    result = {}
+    for key in ('position', 'focal', 'up'):
+        values = data[key]
+        if (not isinstance(values, list) or len(values) != 3
+                or any(type(value) not in (int, float) or not math.isfinite(value) for value in values)):
+            raise ValueError('Invalid saved camera coordinates.')
+        result[key] = [float(value) for value in values]
+    if math.dist(result['position'], result['focal']) <= 1.e-9 or math.hypot(*result['up']) <= 1.e-9:
+        raise ValueError('Invalid saved camera direction.')
+    if type(data['parallel']) is not bool:
+        raise ValueError('Invalid saved camera projection.')
+    result['parallel'] = data['parallel']
+    for key, maximum in (('scale', 1.e12), ('angle', 179.)):
+        value = data[key]
+        if type(value) not in (int, float) or not math.isfinite(value) or not 1.e-10 < value <= maximum:
+            raise ValueError('Invalid saved camera scale or angle.')
+        result[key] = float(value)
+    return result
+
+
+def validate_document_view(value):
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'expanded', 'grid', 'timeline_groups', 'axes', 'sets'}:
+        raise ValueError('Invalid document view settings.')
+    result = {}
+    for key in ('camera', 'home'):
+        if key in value and value[key] is not None:
+            result[key] = validate_camera(value[key])
+    named = value.get('named', {})
+    if (not isinstance(named, dict) or len(named) > 100 or
+            any(not isinstance(name, str) or not name.strip() or len(name) > 80 for name in named)):
+        raise ValueError('Invalid named views.')
+    result['named'] = {name: validate_camera(pose) for name, pose in named.items()}
+    display = value.get('display', 'shaded')
+    if display not in DISPLAY_MODES:
+        raise ValueError('Invalid viewport display style.')
+    result['display'] = display
+    expanded = value.get('expanded', [])
+    if not isinstance(expanded, list) or any(not isinstance(name, str) or len(name) > 80 for name in expanded):
+        raise ValueError('Invalid project tree state.')
+    result['expanded'] = list(dict.fromkeys(expanded))[:32]
+    grid = value.get('grid', False)
+    if type(grid) is not bool:
+        raise ValueError('Invalid viewport grid state.')
+    result['grid'] = grid
+    axes = value.get('axes', True)
+    if type(axes) is not bool:
+        raise ValueError('Invalid viewport axes state.')
+    result['axes'] = axes
+    groups = value.get('timeline_groups', [])
+    if not isinstance(groups, list) or len(groups) > 100:
+        raise ValueError('Invalid timeline groups.')
+    seen = set()
+    result['timeline_groups'] = []
+    for group in groups:
+        if not isinstance(group, dict) or set(group) != {'name', 'features', 'collapsed'}:
+            raise ValueError('Invalid timeline group.')
+        name, ids, collapsed = group['name'], group['features'], group['collapsed']
+        if (not isinstance(name, str) or not name.strip() or len(name) > 80 or type(collapsed) is not bool
+                or not isinstance(ids, list) or not 1 <= len(ids) <= 1000
+                or any(not isinstance(key, str) or not key or len(key) > 128 for key in ids)
+                or len(set(ids)) != len(ids) or set(ids) & seen):
+            raise ValueError('Invalid timeline group contents.')
+        seen.update(ids)
+        result['timeline_groups'].append({'name': name, 'features': ids.copy(), 'collapsed': collapsed})
+    sets = value.get('sets', {})
+    if not isinstance(sets, dict) or len(sets) > 100:
+        raise ValueError('Invalid selection sets.')
+    result['sets'] = {}
+    for name, entries in sets.items():
+        if not isinstance(name, str) or not name.strip() or len(name) > 80 or not isinstance(entries, list) or len(entries) > 1000:
+            raise ValueError('Invalid selection set.')
+        keys = []
+        for entry in entries:
+            if (not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[0], str)
+                    or type(entry[1]) not in (int, str) or len(str(entry[1])) > 180):
+                raise ValueError('Invalid object in selection set.')
+            keys.append(entry.copy())
+        result['sets'][name] = keys
+    return result

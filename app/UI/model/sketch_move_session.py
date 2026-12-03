@@ -7,7 +7,8 @@ from UI.model.sketch_move import transform_sketch_selection
 
 class SketchMoveSession:
     command = 'sketch_move'
-    prompt = 'Move / Copy: click curves and points, then enter the displacement and angle.'
+    prompt = 'Move / Copy: select curves and points by clicking or dragging a box, then enter the displacement and angle.'
+    selecting_sources = True
 
     def __init__(self, manager, settings):
         self.manager = manager
@@ -29,17 +30,16 @@ class SketchMoveSession:
     def close(self):
         self.clear_preview()
 
+    def select_scene_sources(self, targets, extend=False):
+        current = self.selected if extend else ()
+        self.selected = list(dict.fromkeys([*current, *targets]))
+        self.refresh_preview()
+
+    def scene_sources(self):
+        return self.selected.copy()
+
     def _pick(self):
-        manager = self.manager
-        name = manager._history_handle_at_cursor(named_only=True)
-        if name is not None:
-            return 'point', name
-        picker = manager._pick_actor(manager.history_entity_actors, tolerance=.006)
-        if picker is not None:
-            index = manager.history_entity_actors.get(picker.GetActor())
-            if index is not None:
-                return 'entity', index
-        return None
+        return self.manager._pick_history_selection(named_only=True)
 
     def refresh_preview(self, hovered=None):
         manager = self.manager

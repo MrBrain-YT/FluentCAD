@@ -1,231 +1,581 @@
-"""Small vector icons for the sketch ribbon."""
+"""Original vector symbols shared by the ribbon, menus and timeline."""
+from functools import lru_cache
+import math
+
 from PySide6 import QtCore, QtGui
 
 
-def tool_icon(kind):
-    if not isinstance(kind, str):
-        kind = 'feature'
-    pixmap = QtGui.QPixmap(48, 48)
-    pixmap.fill(QtCore.Qt.transparent)
-    painter = QtGui.QPainter(pixmap)
-    painter.setRenderHint(QtGui.QPainter.Antialiasing)
-    painter.scale(1.5, 1.5)
-    pen = QtGui.QPen(QtGui.QColor('#418eb6'), 2)
-    pen.setCapStyle(QtCore.Qt.RoundCap)
-    pen.setJoinStyle(QtCore.Qt.RoundJoin)
-    painter.setPen(pen)
-    painter.setBrush(QtCore.Qt.NoBrush)
-    if kind == 'sketch':
-        painter.setBrush(QtGui.QColor('#e6f3f7'))
-        painter.drawRect(5, 5, 18, 20)
-        painter.drawLine(4, 28, 25, 7)
-        painter.setPen(QtGui.QPen(QtGui.QColor('#3f9b73'), 2))
-        painter.drawLine(23, 22, 30, 22)
-        painter.drawLine(26, 19, 26, 26)
-    elif kind in ('box', 'cylinder', 'sphere'):
-        if kind == 'box':
-            painter.drawRect(6, 9, 16, 16)
-            painter.drawLine(6, 9, 11, 5)
-            painter.drawLine(22, 9, 27, 5)
-            painter.drawLine(11, 5, 27, 5)
-            painter.drawLine(27, 5, 27, 21)
-            painter.drawLine(22, 25, 27, 21)
-        elif kind == 'cylinder':
-            painter.drawEllipse(6, 5, 20, 8)
-            painter.drawLine(6, 9, 6, 23)
-            painter.drawLine(26, 9, 26, 23)
-            painter.drawArc(6, 19, 20, 8, 180 * 16, 180 * 16)
+INK = '#4c8db2'
+LIGHT = '#c1e0f0'
+MID = '#95bcd4'
+SHADE = '#648eae'
+ACCENT = '#bd701d'
+TEAL = '#228b79'
+VIOLET = '#8863b6'
+RED = '#cc5551'
+
+
+class Glyph:
+    def __init__(self, painter):
+        self.painter = painter
+
+    def pen(self, color, width, dashed):
+        pen = QtGui.QPen(QtGui.QColor(color), width, QtCore.Qt.DashLine if dashed else QtCore.Qt.SolidLine,
+                         QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
+        if dashed:
+            pen.setDashPattern([2.0, 2.0])
+        self.painter.setPen(pen)
+
+    def brush(self, fill):
+        self.painter.setBrush(QtGui.QColor(fill) if fill else QtCore.Qt.NoBrush)
+
+    @staticmethod
+    def points(points):
+        return QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in points])
+
+    def line(self, *points, color=INK, width=1.8, dashed=False):
+        self.pen(color, width, dashed)
+        self.painter.drawPolyline(self.points(points))
+
+    def polygon(self, *points, fill=None, color=INK, width=1.55):
+        self.pen(color, width, False)
+        self.brush(fill)
+        self.painter.drawPolygon(self.points(points))
+
+    def rect(self, x, y, w, h, fill=None, color=INK, radius=0):
+        self.pen(color, 1.65, False)
+        self.brush(fill)
+        self.painter.drawRoundedRect(QtCore.QRectF(x, y, w, h), radius, radius)
+
+    def oval(self, x, y, rx, ry=None, *, color=INK, fill=None, width=1.65):
+        self.pen(color, width, False)
+        self.brush(fill)
+        self.painter.drawEllipse(QtCore.QPointF(x, y), rx, rx if ry is None else ry)
+
+    def dot(self, x, y, color=TEAL):
+        self.oval(x, y, 1.35, color=color, fill=color, width=1)
+
+    def arc(self, x, y, w, h, start, span, color=INK):
+        self.pen(color, 1.85, False)
+        self.brush(None)
+        self.painter.drawArc(QtCore.QRectF(x, y, w, h), start * 16, span * 16)
+
+    def curve(self, start, *controls, color=INK, width=1.85):
+        self.pen(color, width, False)
+        self.brush(None)
+        path = QtGui.QPainterPath(QtCore.QPointF(*start))
+        if len(controls) == 2:
+            path.quadTo(*(value for xy in controls for value in xy))
         else:
-            painter.drawEllipse(5, 5, 22, 22)
-            painter.drawEllipse(10, 5, 12, 22)
-    elif kind == 'cone':
-        painter.drawLine(16, 4, 5, 24)
-        painter.drawLine(16, 4, 27, 24)
-        painter.drawArc(5, 19, 22, 9, 180 * 16, 180 * 16)
-    elif kind == 'torus':
-        painter.drawEllipse(4, 9, 24, 14)
-        painter.drawEllipse(11, 13, 10, 6)
-    elif kind == 'constraint':
-        painter.drawLine(6, 24, 6, 8)
-        painter.drawLine(6, 24, 26, 24)
-        painter.drawLine(6, 17, 13, 17)
-        painter.drawLine(13, 17, 13, 24)
-    elif kind.startswith('dimension'):
-        painter.drawLine(5, 8, 5, 24)
-        painter.drawLine(27, 8, 27, 24)
-        painter.drawLine(5, 16, 27, 16)
-        painter.drawLine(5, 16, 10, 13)
-        painter.drawLine(5, 16, 10, 19)
-        painter.drawLine(27, 16, 22, 13)
-        painter.drawLine(27, 16, 22, 19)
-    elif kind == 'extrude':
-        painter.setBrush(QtGui.QColor('#a8d5e9'))
-        painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(6, 11), QtCore.QPoint(19, 11), QtCore.QPoint(25, 6), QtCore.QPoint(12, 6)]))
-        painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(6, 11), QtCore.QPoint(19, 11), QtCore.QPoint(19, 25), QtCore.QPoint(6, 25)]))
-        painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(19, 11), QtCore.QPoint(25, 6), QtCore.QPoint(25, 20), QtCore.QPoint(19, 25)]))
-    elif kind in ('undo', 'redo'):
-        if kind == 'redo':
-            painter.translate(32, 0)
-            painter.scale(-1, 1)
-        painter.drawArc(6, 8, 20, 16, 10 * 16, 155 * 16)
-        painter.drawLine(6, 15, 6, 8)
-        painter.drawLine(6, 15, 13, 15)
-    elif kind.startswith('timeline_'):
-        if kind in ('timeline_next', 'timeline_last'):
-            painter.translate(32, 0)
-            painter.scale(-1, 1)
-        painter.drawLine(21, 8, 12, 16)
-        painter.drawLine(12, 16, 21, 24)
-        if kind in ('timeline_first', 'timeline_last'):
-            painter.drawLine(7, 7, 7, 25)
-    elif kind == 'browser':
-        painter.drawRoundedRect(4, 6, 24, 20, 2, 2)
-        painter.drawLine(13, 6, 13, 26)
-        painter.drawLine(7, 11, 10, 11)
-        painter.drawLine(7, 16, 10, 16)
-        painter.drawLine(7, 21, 10, 21)
-    elif kind == 'view_options':
-        for y, x in ((8, 12), (16, 21), (24, 10)):
-            painter.drawLine(5, y, 27, y)
-            painter.setBrush(QtGui.QColor('#bed9eb'))
-            painter.drawEllipse(QtCore.QPoint(x, y), 3, 3)
-    elif kind == 'fit':
-        painter.drawRect(8, 8, 16, 16)
-        painter.drawLine(4, 11, 4, 4)
-        painter.drawLine(4, 4, 11, 4)
-        painter.drawLine(28, 21, 28, 28)
-        painter.drawLine(28, 28, 21, 28)
-    elif kind in ('inspect', 'inspect_model'):
-        painter.drawEllipse(5, 5, 15, 15)
-        painter.drawLine(19, 19, 27, 27)
-        painter.drawLine(9, 13, 16, 13)
-        painter.drawLine(12, 10, 12, 16)
-    elif kind == 'view_menu':
-        painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(16, 4), QtCore.QPoint(27, 10),
-                                           QtCore.QPoint(27, 22), QtCore.QPoint(16, 28),
-                                           QtCore.QPoint(5, 22), QtCore.QPoint(5, 10)]))
-        painter.drawLine(16, 16, 16, 28)
-        painter.drawLine(5, 10, 16, 16)
-        painter.drawLine(16, 16, 27, 10)
-    elif kind == 'projection':
-        painter.drawRect(6, 9, 14, 14)
-        painter.drawLine(6, 9, 13, 4)
-        painter.drawLine(20, 9, 27, 4)
-        painter.drawLine(20, 23, 27, 18)
-        painter.drawLine(27, 4, 27, 18)
-        painter.drawLine(13, 4, 27, 4)
-    elif kind == 'delete_body':
-        painter.drawRect(7, 9, 18, 18)
-        painter.setPen(QtGui.QPen(QtGui.QColor('#bd4c4c'), 2))
-        painter.drawLine(10, 12, 22, 24)
-        painter.drawLine(22, 12, 10, 24)
-    elif kind in ('select_edge', 'clear_edges'):
-        painter.drawRect(5, 6, 21, 20)
-        painter.setPen(QtGui.QPen(QtGui.QColor('#ee8e20'), 3))
-        painter.drawLine(5, 26, 26, 26)
-    elif kind in ('fillet_all', 'chamfer_all', 'shell', 'offset_solid', 'hole'):
-        painter.drawRect(6, 6, 20, 20)
-        if kind == 'hole': painter.drawEllipse(12, 12, 8, 8)
-        elif kind == 'shell': painter.drawRect(10, 10, 12, 12)
-        elif kind == 'fillet_all': painter.drawArc(5, 5, 10, 10, 90 * 16, 90 * 16)
-        else: painter.drawLine(6, 16, 16, 6)
-    elif kind in ('move', 'scale', 'mirror', 'rectangular_pattern', 'circular_pattern'):
-        if kind == 'move':
-            painter.drawLine(16, 4, 16, 28)
-            painter.drawLine(4, 16, 28, 16)
-            painter.drawLine(12, 8, 16, 4)
-            painter.drawLine(20, 8, 16, 4)
-            painter.drawLine(24, 12, 28, 16)
-            painter.drawLine(24, 20, 28, 16)
-        elif kind == 'scale':
-            painter.drawRect(5, 13, 10, 10)
-            painter.drawRect(11, 6, 16, 16)
-        elif kind == 'mirror':
-            painter.drawLine(16, 4, 16, 28)
-            painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(5, 7), QtCore.QPoint(12, 12), QtCore.QPoint(12, 24), QtCore.QPoint(5, 24)]))
-            painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(27, 7), QtCore.QPoint(20, 12), QtCore.QPoint(20, 24), QtCore.QPoint(27, 24)]))
-        elif kind == 'rectangular_pattern':
-            for x in (5, 18):
-                for y in (5, 18): painter.drawRect(x, y, 8, 8)
+            path.cubicTo(*(value for xy in controls for value in xy))
+        self.painter.drawPath(path)
+
+    def arrow(self, start, end, color=ACCENT, *, both=False):
+        self.line(start, end, color=color)
+        if both:
+            self.head(end, start, color)
+        self.head(start, end, color)
+
+    def head(self, start, end, color=ACCENT):
+        x, y = end
+        angle = math.atan2(y - start[1], x - start[0])
+        back = (x - 3.8 * math.cos(angle), y - 3.8 * math.sin(angle))
+        wing = (1.9 * math.sin(angle), -1.9 * math.cos(angle))
+        self.line((back[0] + wing[0], back[1] + wing[1]), end,
+                  (back[0] - wing[0], back[1] - wing[1]), color=color)
+
+    def cube(self, x=16, y=4, half=11, height=12, *, top=LIGHT, left=MID, right=SHADE):
+        cy = y + half
+        edge = half / 2
+        a, b, c, d = (x, y), (x + half, y + edge), (x, cy), (x - half, y + edge)
+        lower = (x, cy + height)
+        self.polygon(d, c, lower, (d[0], d[1] + height), fill=left)
+        self.polygon(c, b, (b[0], b[1] + height), lower, fill=right)
+        self.polygon(a, b, c, d, fill=top)
+
+
+def _plane(g, *, color=VIOLET, fill='#ded2ed'):
+    g.polygon((4, 13), (22, 7), (28, 19), (10, 25), color=color, fill=fill)
+
+
+def _solid(g, key):
+    if key in ('box', 'frozen_body', 'view_menu'):
+        g.cube()
+        return
+    if key == 'projection':
+        g.rect(5, 9, 15, 15, fill=LIGHT)
+        g.line((5, 9), (24, 5), (28, 12), (28, 21), (20, 24), color=VIOLET)
+        g.line((20, 9), (28, 12), color=VIOLET)
+    elif key == 'cylinder':
+        g.rect(7, 9, 18, 14, fill=MID)
+        g.oval(16, 23, 9, 4, fill=MID)
+        g.rect(7, 10, 18, 12, fill=MID, color=MID)
+        g.line((7, 10), (7, 23))
+        g.line((25, 10), (25, 23))
+        g.oval(16, 9, 9, 4, fill=LIGHT)
+    elif key == 'sphere':
+        g.oval(16, 16, 11, fill=LIGHT)
+        g.oval(16, 16, 5, 11)
+        g.arc(5, 11, 22, 10, 180, 180)
+    elif key == 'cone':
+        g.polygon((16, 4), (26, 22), (6, 22), fill=MID)
+        g.oval(16, 22, 10, 4, fill=LIGHT)
+        g.line((16, 4), (16, 19), color=VIOLET, dashed=True)
+    elif key == 'torus':
+        g.oval(16, 17, 12, 8, fill=MID)
+        g.oval(16, 14, 6, 3, fill=LIGHT)
+        g.arc(4, 10, 24, 11, 180, 180)
+    elif key == 'extrude':
+        g.cube(14, 8, 10, 9)
+        g.arrow((25, 15), (25, 3))
+    elif key == 'revolve':
+        g.line((15, 3), (15, 29), color=VIOLET, dashed=True)
+        g.polygon((16, 7), (24, 11), (24, 21), (16, 25), fill=MID)
+        g.arc(4, 11, 24, 13, 160, 205, ACCENT)
+        g.head((23, 22), (28, 17), ACCENT)
+    elif key in ('loft', 'sweep'):
+        if key == 'loft':
+            g.polygon((10, 7), (22, 7), (28, 24), (4, 24), fill=MID)
+            g.oval(16, 24, 12, 4, fill=LIGHT)
+            g.oval(16, 7, 6, 3, fill=LIGHT)
+            g.line((6, 24), (10, 7), color=TEAL, width=1.3, dashed=True)
         else:
-            painter.drawEllipse(6, 6, 20, 20)
-            for x, y in ((14, 3), (25, 14), (14, 25), (3, 14)): painter.drawEllipse(x, y, 4, 4)
-    elif kind in ('plane', 'plane_visibility'):
-        painter.setBrush(QtGui.QColor('#f8e3b9'))
-        painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(4, 10), QtCore.QPoint(22, 5), QtCore.QPoint(28, 21), QtCore.QPoint(10, 26)]))
-        painter.drawLine(10, 17, 23, 13)
-    elif kind in ('parametric_new', 'parametric_add', 'parametric_parameters'):
-        painter.drawRect(5, 5, 22, 22)
-        painter.drawLine(10, 16, 22, 16)
-        painter.drawLine(16, 10, 16, 22)
-    elif kind == 'save':
-        painter.drawRect(5, 4, 22, 24)
-        painter.drawRect(9, 5, 13, 7)
-        painter.drawRect(9, 17, 14, 10)
-    elif kind == 'open':
-        painter.drawRect(4, 10, 24, 16)
-        painter.drawLine(5, 9, 5, 6)
-        painter.drawLine(5, 6, 14, 6)
-        painter.drawLine(14, 6, 17, 10)
-    elif kind == 'import':
-        painter.drawRect(6, 4, 19, 24)
-        painter.drawLine(16, 21, 16, 8)
-        painter.drawLine(12, 12, 16, 8)
-        painter.drawLine(20, 12, 16, 8)
-    elif kind == 'export':
-        painter.drawRect(6, 4, 19, 24)
-        painter.drawLine(16, 8, 16, 21)
-        painter.drawLine(12, 17, 16, 21)
-        painter.drawLine(20, 17, 16, 21)
-    elif kind == 'loft':
-        painter.drawEllipse(4, 19, 24, 8)
-        painter.drawEllipse(9, 5, 14, 6)
-        painter.drawLine(9, 8, 4, 23)
-        painter.drawLine(23, 8, 28, 23)
-    elif kind == 'sweep':
-        painter.drawEllipse(4, 20, 13, 6)
-        painter.drawArc(7, 5, 17, 22, 15 * 16, 160 * 16)
-        painter.drawLine(24, 11, 28, 10)
-        painter.drawLine(24, 11, 23, 7)
-    elif kind == 'revolve':
-        painter.drawEllipse(7, 7, 18, 18)
-        painter.drawLine(16, 4, 16, 28)
-        painter.drawArc(3, 11, 26, 10, 200 * 16, 220 * 16)
-    elif kind in ('line', 'midpoint_line'):
-        painter.drawLine(5, 25, 26, 7)
-        painter.setBrush(QtGui.QColor('#ffffff'))
-        painter.drawEllipse(QtCore.QPointF(5, 25), 2, 2)
-        painter.drawEllipse(QtCore.QPointF(26, 7), 2, 2)
-    elif kind in ('rectangle', 'center_rectangle', 'three_point_rectangle'):
-        painter.drawRect(5, 8, 22, 16)
-    elif kind in ('circle', 'circle_2point', 'circle_3point'):
-        painter.drawEllipse(6, 6, 20, 20)
-        painter.drawPoint(16, 16)
-    elif kind in ('curve', 'center_arc'):
-        painter.drawArc(5, 7, 22, 22, 25 * 16, 130 * 16)
-    elif kind in ('spline', 'fit_spline', 'nurbs', 'periodic_nurbs'):
-        path = QtGui.QPainterPath(QtCore.QPointF(4, 24))
-        path.cubicTo(8, 4, 21, 28, 28, 7)
-        painter.drawPath(path)
-        painter.setBrush(QtGui.QColor('#ffffff'))
-        painter.drawEllipse(QtCore.QPointF(4, 24), 2, 2)
-        painter.drawEllipse(QtCore.QPointF(28, 7), 2, 2)
-    elif kind in ('ellipse', 'ellipse_arc'):
-        painter.drawEllipse(4, 10, 24, 12)
-    elif kind in ('polygon', 'circumscribed_polygon', 'edge_polygon'):
-        painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(10, 5), QtCore.QPoint(22, 5), QtCore.QPoint(28, 16), QtCore.QPoint(22, 27), QtCore.QPoint(10, 27), QtCore.QPoint(4, 16)]))
-    elif kind in ('slot', 'slot_overall', 'slot_center', 'slot_polyline', 'slot_arc', 'slot_spline', 'slot_composite'):
-        painter.drawRoundedRect(4, 10, 24, 12, 6, 6)
-    elif kind == 'point':
-        painter.setBrush(QtGui.QColor('#347ca4'))
-        painter.drawEllipse(12, 12, 8, 8)
-    elif kind == 'finish':
-        painter.setPen(QtGui.QPen(QtGui.QColor('#399a69'), 3))
-        painter.drawLine(5, 17, 13, 24)
-        painter.drawLine(13, 24, 27, 8)
+            g.curve((8, 25), (10, 8), (17, 5), (28, 8), color=MID, width=7)
+            g.curve((8, 25), (10, 8), (17, 5), (28, 8), color=INK)
+            g.oval(8, 24, 5, 3, fill=LIGHT)
+            g.head((22, 7), (28, 8), TEAL)
+    elif key == 'combine':
+        g.cube(11, 5, 7, 8)
+        g.cube(21, 12, 8, 7, top='#b9e8da', left='#8fcabb', right='#54a093')
+    elif key == 'split_body':
+        g.cube(10, 6, 7, 11)
+        g.cube(23, 10, 6, 11, top='#ded2ed', left='#c3a9dc', right='#9f7cbe')
+        g.line((21, 4), (13, 28), color=ACCENT, dashed=True)
+    elif key in ('split_face', 'hole', 'shell', 'offset_solid', 'delete_body'):
+        g.cube(16, 5, 10, 12)
+        if key == 'split_face':
+            g.line((11, 12.5), (21, 7.5), color=ACCENT, width=2.4)
+        elif key == 'hole':
+            g.oval(16, 10, 4, 2, color=INK, fill=SHADE)
+            g.arrow((16, 2), (16, 7))
+        elif key == 'shell':
+            g.polygon((9, 10), (16, 6.5), (23, 10), (16, 13.5), fill='#355e80')
+            g.line((10, 10), (16, 12), (22, 10), color=LIGHT, width=1)
+        elif key == 'offset_solid':
+            g.arrow((22, 15), (29, 11))
+        else:
+            g.line((9, 7), (25, 24), color=RED, width=2.6)
+            g.line((25, 7), (9, 24), color=RED, width=2.6)
     else:
-        painter.drawRoundedRect(6, 6, 20, 20, 3, 3)
-        painter.drawLine(11, 13, 21, 13)
-        painter.drawLine(11, 19, 18, 19)
-    painter.end()
-    return QtGui.QIcon(pixmap)
+        rounded = key.startswith('fillet')
+        g.line((6, 26), (6, 6), (26, 6), color=INK, width=4)
+        if rounded:
+            g.curve((6, 19), (6, 6), (19, 6), color=ACCENT, width=2.5)
+        else:
+            g.line((6, 18), (18, 6), color=ACCENT, width=2.5)
+
+
+def _draw_sketch(g, key):
+    if key == 'sketch':
+        _plane(g)
+        g.arrow((12, 23), (25, 7), TEAL)
+        g.line((7, 5), (7, 11), color=INK)
+        g.line((4, 8), (10, 8), color=INK)
+    elif key in ('line', 'midpoint_line'):
+        g.line((5, 24), (26, 7))
+        g.dot(5, 24)
+        g.dot(26, 7)
+        if key == 'midpoint_line':
+            g.dot(15.5, 15.5, ACCENT)
+    elif 'rectangle' in key:
+        if key == 'three_point_rectangle':
+            g.polygon((4, 19), (22, 6), (29, 14), (11, 27), fill=LIGHT)
+            for x, y in ((4, 19), (22, 6), (29, 14)):
+                g.dot(x, y)
+        else:
+            g.rect(5, 8, 22, 16, fill=LIGHT)
+            g.dot(5, 8)
+            g.dot(27, 24)
+            if key == 'center_rectangle':
+                g.line((7, 10), (25, 22), color=VIOLET, width=1.2, dashed=True)
+                g.dot(16, 16, ACCENT)
+    elif key.startswith('circle'):
+        g.oval(16, 16, 9 if 'tangent' in key else 10, fill=LIGHT)
+        if 'tangent' in key:
+            g.line((7, 7), (7, 27), color=TEAL)
+            g.line((7, 25), (27, 25), color=TEAL)
+            if key.endswith('3'):
+                g.line((7, 7), (27, 7), color=TEAL)
+            g.dot(7, 16, ACCENT)
+            g.dot(16, 25, ACCENT)
+        elif key == 'circle_3point':
+            for point in ((16, 6), (24, 22), (8, 22)):
+                g.dot(*point)
+        elif key == 'circle_2point':
+            g.arrow((6, 16), (26, 16), TEAL, both=True)
+            g.dot(6, 16)
+            g.dot(26, 16)
+        else:
+            g.dot(16, 16)
+            if key == 'circle_center_diameter':
+                g.arrow((6, 16), (26, 16), ACCENT, both=True)
+    elif key in ('ellipse', 'ellipse_arc'):
+        if key == 'ellipse':
+            g.oval(16, 16, 12, 7, fill=LIGHT)
+            g.line((4, 16), (28, 16), color=VIOLET, width=1.1, dashed=True)
+        else:
+            g.arc(4, 9, 24, 14, -25, 232)
+            g.dot(28, 18)
+            g.dot(5, 19)
+        g.dot(16, 16)
+    elif key in ('curve', 'center_arc', 'tangent_arc'):
+        g.arc(5, 6, 22, 22, 0, 180)
+        g.dot(5, 17)
+        g.dot(27, 17)
+        if key == 'tangent_arc':
+            g.line((5, 17), (5, 27), color=TEAL)
+        elif key == 'center_arc':
+            g.line((16, 17), (16, 6), color=VIOLET, width=1.1, dashed=True)
+            g.dot(16, 17, ACCENT)
+        else:
+            g.dot(16, 6, ACCENT)
+    elif key in ('spline', 'fit_spline', 'nurbs', 'periodic_nurbs', 'conic'):
+        if key == 'periodic_nurbs':
+            g.curve((6, 19), (2, 1), (26, 3), (26, 12))
+            g.curve((26, 12), (29, 26), (10, 30), (6, 19))
+            for point in ((6, 19), (26, 12), (15, 26)):
+                g.dot(*point)
+        elif key == 'conic':
+            g.line((5, 25), (16, 2), (27, 25), color=VIOLET, width=1.1, dashed=True)
+            g.curve((5, 25), (16, 2), (27, 25))
+            g.dot(16, 2, ACCENT)
+        else:
+            g.curve((4, 24), (8, 2), (22, 28), (28, 8))
+            if key in ('spline', 'nurbs'):
+                g.line((4, 24), (8, 2), color=VIOLET, width=1.1, dashed=True)
+                g.line((22, 28), (28, 8), color=VIOLET, width=1.1, dashed=True)
+                g.dot(8, 2)
+                g.dot(22, 28)
+                if key == 'nurbs':
+                    g.oval(22, 28, 2.4, color=ACCENT)
+            else:
+                g.dot(16, 15, ACCENT)
+            g.dot(4, 24)
+            g.dot(28, 8)
+    elif 'polygon' in key:
+        vertices = ((10, 6), (22, 6), (28, 16), (22, 26), (10, 26), (4, 16))
+        g.polygon(*vertices, fill=LIGHT)
+        if key == 'edge_polygon':
+            g.line(vertices[0], vertices[1], color=ACCENT, width=2.5)
+        else:
+            g.oval(16, 16, 13 if key == 'polygon' else 9.5, color=VIOLET, width=1)
+            g.dot(16, 16)
+    elif key.startswith('slot'):
+        if key == 'slot_arc':
+            g.arc(3, 5, 26, 27, 23, 134)
+            g.arc(9, 11, 14, 15, 23, 134)
+            g.line((4, 13), (10, 15))
+            g.line((28, 13), (22, 15))
+        elif key in ('slot_polyline', 'slot_spline', 'slot_composite'):
+            path = ((5, 23), (14, 11), (26, 13))
+            if key == 'slot_polyline':
+                g.line(*path, color=INK, width=8)
+                g.line(*path, color=LIGHT, width=4)
+            else:
+                for color, width in ((INK, 8), (LIGHT, 4)):
+                    g.curve(path[0], (7, 9), (20, 7), path[-1], color=color, width=width)
+                if key == 'slot_composite':
+                    g.dot(16, 13, ACCENT)
+        else:
+            g.rect(4, 10, 24, 12, fill=LIGHT, radius=6)
+            points = ((4, 16), (28, 16)) if key == 'slot_overall' else ((10, 16), (22, 16))
+            for point in points:
+                g.dot(*point)
+            if key == 'slot_center':
+                g.dot(16, 16, ACCENT)
+    else:
+        g.oval(16, 16, 6, color=TEAL)
+        g.dot(16, 16, TEAL)
+
+
+def _modify(g, key):
+    if key == 'trim':
+        g.line((4, 9), (28, 23))
+        g.line((8, 27), (24, 5), color=TEAL, dashed=True)
+        g.oval(9, 11, 3, color=RED)
+        g.oval(9, 21, 3, color=RED)
+        g.line((11, 13), (23, 23), color=RED)
+        g.line((11, 19), (23, 9), color=RED)
+    elif key == 'extend':
+        g.line((5, 24), (16, 15))
+        g.line((16, 15), (25, 8), color=TEAL, dashed=True)
+        g.line((24, 4), (29, 13), color=VIOLET)
+        g.head((16, 15), (25, 8), TEAL)
+    elif key in ('offset', 'offset_copy'):
+        g.line((5, 12), (13, 19), (26, 9))
+        g.line((5, 20), (13, 27), (26, 17), color=TEAL)
+        if key == 'offset_copy':
+            g.line((17, 7), (25, 7), color=ACCENT)
+            g.line((21, 3), (21, 11), color=ACCENT)
+        else:
+            g.arrow((21, 13), (21, 21))
+    elif key == 'move':
+        g.arrow((5, 16), (27, 16), TEAL, both=True)
+        g.arrow((16, 5), (16, 27), TEAL, both=True)
+        g.dot(16, 16, INK)
+    elif key == 'scale':
+        g.rect(5, 10, 17, 17, fill=LIGHT)
+        g.rect(5, 17, 10, 10, color=TEAL)
+        g.arrow((17, 16), (27, 6))
+    elif key == 'mirror':
+        g.line((16, 3), (16, 29), color=VIOLET, dashed=True)
+        g.polygon((5, 8), (12, 15), (5, 24), fill=MID)
+        g.polygon((27, 8), (20, 15), (27, 24), fill=LIGHT, color=TEAL)
+    elif key == 'rectangular_pattern':
+        for x in (5, 18):
+            for y in (5, 18):
+                g.rect(x, y, 9, 9, fill=SHADE if (x, y) == (5, 18) else LIGHT, radius=1)
+    else:
+        g.oval(16, 16, 9, color=VIOLET, width=1)
+        for x, y in ((16, 6), (26, 16), (16, 26), (6, 16)):
+            g.oval(x, y, 2.7, fill=MID)
+        g.dot(16, 16, ACCENT)
+
+
+def _dimension(g, key):
+    mode = key.removeprefix('dimension_')
+    if mode == 'angle':
+        g.line((7, 25), (27, 25))
+        g.line((7, 25), (21, 5))
+        g.arc(-4, 14, 22, 22, 0, 54, ACCENT)
+    elif mode in ('radius', 'diameter'):
+        g.oval(16, 16, 10, fill=LIGHT)
+        start = (8.5, 23.5) if mode == 'diameter' else (16, 16)
+        g.arrow(start, (23.5, 8.5), both=mode == 'diameter')
+        g.dot(16, 16)
+    elif mode == 'vertical':
+        g.line((14, 6), (27, 6))
+        g.line((14, 26), (27, 26))
+        g.arrow((20, 7), (20, 25), both=True)
+    elif mode == 'distance':
+        g.line((4, 22), (11, 28))
+        g.line((21, 4), (28, 10))
+        g.arrow((8, 24), (25, 8), both=True)
+    else:
+        g.line((5, 10), (5, 25))
+        g.line((27, 10), (27, 25))
+        g.arrow((6, 18), (26, 18), both=True)
+        if mode == 'dimension':
+            g.dot(16, 11, INK)
+
+
+def _constraint(g, key):
+    mode = key.removeprefix('constraint_')
+    if mode in ('coincident', 'concentric', 'tangent', 'tangent_internal'):
+        if mode == 'coincident':
+            g.line((6, 24), (16, 15), (26, 24))
+            g.oval(16, 15, 4, color=TEAL)
+            g.dot(16, 15)
+        elif mode == 'tangent':
+            g.oval(13, 14, 8, fill=LIGHT)
+            g.line((4, 22), (28, 22), color=TEAL)
+            g.dot(13, 22, ACCENT)
+        else:
+            g.oval(16, 16, 11)
+            x = 16 if mode == 'concentric' else 21
+            g.oval(x, 16, 6, color=TEAL)
+            g.dot(16 if mode == 'concentric' else 27, 16, ACCENT)
+    elif mode in ('horizontal', 'vertical', 'parallel', 'collinear', 'equal', 'midpoint'):
+        vertical = mode == 'vertical'
+        a, b = ((16, 6), (16, 26)) if vertical else ((5, 16), (27, 16))
+        if mode == 'parallel':
+            g.line((6, 16), (20, 6))
+            g.line((12, 25), (26, 15), color=TEAL)
+        elif mode == 'equal':
+            g.line((6, 11), (26, 11))
+            g.line((6, 21), (26, 21), color=TEAL)
+        elif mode == 'collinear':
+            g.line((5, 16), (12, 16))
+            g.line((12, 16), (20, 16), color=VIOLET, dashed=True)
+            g.line((20, 16), (27, 16), color=TEAL)
+        else:
+            g.line(a, b)
+            g.dot(*a)
+            g.dot(*b)
+            if mode == 'midpoint':
+                g.dot(16, 16, ACCENT)
+    elif mode == 'symmetric':
+        g.line((16, 4), (16, 28), color=VIOLET, dashed=True)
+        g.arrow((7, 18), (25, 18), TEAL, both=True)
+        g.dot(7, 13)
+        g.dot(25, 13)
+    elif mode == 'fixed':
+        g.arc(10, 5, 12, 15, 0, 180)
+        g.rect(8, 13, 16, 13, fill=LIGHT, radius=2)
+        g.dot(16, 19, TEAL)
+    elif mode == 'curvature':
+        g.curve((4, 25), (9, 25), (13, 17), (16, 16))
+        g.curve((16, 16), (19, 15), (22, 7), (28, 7), color=TEAL)
+        g.dot(16, 16, ACCENT)
+    else:
+        g.line((7, 6), (7, 24), (27, 24))
+        g.line((7, 16), (15, 16), (15, 24), color=TEAL)
+
+
+def _link(g, key):
+    if key in ('relink', 'break_link'):
+        g.rect(4, 11, 11, 9, color=INK, radius=4)
+        g.rect(17, 11, 11, 9, color=TEAL, radius=4)
+        if key == 'relink':
+            g.line((12, 16), (21, 16), color=TEAL, width=2.3)
+        else:
+            g.line((18, 7), (14, 13), (18, 18), (14, 25), color=RED)
+    elif key.startswith('intersect'):
+        _plane(g)
+        g.polygon((13, 5), (22, 10), (19, 28), (10, 23), fill=LIGHT)
+        g.line((12, 17), (21, 14), color=ACCENT, width=2.4)
+    elif key in ('include', 'include_curve'):
+        g.cube(15, 5, 10, 11)
+        g.line((15, 15), (25, 10), color=TEAL, width=2.6)
+        g.line((23, 22), (29, 22), color=TEAL)
+        g.line((26, 19), (26, 25), color=TEAL)
+    else:
+        _plane(g)
+        if key == 'project_silhouette':
+            g.oval(16, 10, 8, 5, fill=LIGHT)
+        elif key == 'project_face':
+            g.polygon((8, 9), (17, 4), (23, 8), (14, 13), fill=LIGHT)
+        elif key == 'project_curve':
+            g.curve((4, 13), (9, 0), (19, 16), (26, 5))
+        else:
+            g.line((6, 8), (23, 4))
+        g.arrow((19, 11), (19, 21), VIOLET)
+
+
+def _utility(g, key):
+    if key == 'finish':
+        g.line((5, 16), (12, 23), (27, 7), color=TEAL, width=3)
+    elif key in ('undo', 'redo'):
+        if key == 'redo':
+            g.painter.translate(32, 0)
+            g.painter.scale(-1, 1)
+        g.curve((26, 24), (26, 11), (15, 12), (6, 13))
+        g.head((17, 12), (6, 13), INK)
+    elif key.startswith('timeline_'):
+        if key in ('timeline_next', 'timeline_last'):
+            g.painter.translate(32, 0)
+            g.painter.scale(-1, 1)
+        g.line((22, 8), (12, 16), (22, 24))
+        if key in ('timeline_first', 'timeline_last'):
+            g.line((7, 8), (7, 24))
+    elif key.startswith('inspect'):
+        g.oval(13, 13, 8, fill=LIGHT)
+        g.line((19, 19), (27, 27), width=2.8)
+        if key == 'inspect':
+            g.line((9, 15), (15, 9), color=TEAL)
+        else:
+            g.line((9, 13), (17, 13), color=TEAL)
+    elif key == 'clear_selection':
+        g.line((5, 16), (5, 6), (25, 6), (25, 16), color=INK, dashed=True)
+        g.line((5, 16), (5, 24), (16, 24), color=INK, dashed=True)
+        g.line((17, 17), (27, 27), color=ACCENT)
+        g.line((27, 17), (17, 27), color=ACCENT)
+    elif key == 'fit':
+        g.rect(10, 10, 12, 12, fill=LIGHT)
+        for x, dx in ((4, 5), (28, -5)):
+            for y, dy in ((4, 5), (28, -5)):
+                g.line((x + dx, y), (x, y), (x, y + dy))
+    elif key in ('plane', 'plane_visibility'):
+        _plane(g)
+        if key == 'plane_visibility':
+            g.oval(16, 16, 6, 3, color=VIOLET, fill=LIGHT)
+            g.dot(16, 16, VIOLET)
+        else:
+            g.line((10, 19), (23, 15), color=VIOLET)
+    elif key in ('open', 'folder'):
+        g.polygon((4, 9), (13, 9), (16, 12), (28, 12), (28, 25), (4, 25), fill=MID)
+        if key == 'open':
+            g.polygon((4, 25), (8, 15), (30, 15), (26, 25), fill=LIGHT)
+    elif key == 'save':
+        g.polygon((6, 4), (22, 4), (27, 9), (27, 27), (6, 27), fill=MID)
+        g.rect(10, 5, 11, 7, fill=LIGHT)
+        g.rect(10, 17, 13, 9, fill=LIGHT)
+    elif key in ('browser', 'grid', 'view_options'):
+        if key == 'browser':
+            g.rect(4, 6, 24, 20, fill=LIGHT, radius=2)
+            g.line((13, 7), (13, 25))
+            for y in (11, 16, 21):
+                g.line((7, y), (10, y))
+        elif key == 'grid':
+            for x in (7, 13, 19, 25):
+                g.line((x, 6), (x, 26), width=1.15)
+                g.line((6, x), (26, x), width=1.15)
+            g.dot(19, 19, TEAL)
+        else:
+            for x, y in ((11, 8), (22, 16), (15, 24)):
+                g.line((5, y), (27, y))
+                g.oval(x, y, 2.6, fill=MID)
+    else:
+        g.polygon((7, 4), (20, 4), (25, 9), (25, 27), (7, 27), fill=LIGHT)
+        g.line((20, 4), (20, 9), (25, 9))
+        if key in ('import', 'export', 'parametric_convert'):
+            a, b = (16, 22), (16, 10)
+            if key == 'import':
+                a, b = b, a
+            g.arrow(a, b, TEAL)
+        elif key in ('parametric_new', 'parametric_add'):
+            g.line((12, 17), (21, 17), color=TEAL)
+            g.line((16.5, 12.5), (16.5, 21.5), color=TEAL)
+        else:
+            g.line((11, 15), (21, 15))
+            g.line((11, 20), (19, 20))
+
+
+SOLID = set('box cylinder sphere cone torus extrude revolve sweep loft combine split_body split_face '
+            'fillet fillet_all fillet_selected chamfer chamfer_all chamfer_selected shell offset_solid '
+            'hole delete_body frozen_body view_menu projection'.split())
+SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_rectangle circle circle_center_diameter '
+             'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
+             'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
+             'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
+MODIFY = set('trim extend offset offset_copy move scale mirror rectangular_pattern circular_pattern'.split())
+LINK = set('project project_face project_silhouette project_curve include include_curve '
+           'intersect intersect_face intersect_edge relink break_link'.split())
+
+
+def _draw(g, key):
+    if key in SOLID:
+        _solid(g, key)
+    elif key in SKETCH:
+        _draw_sketch(g, key)
+    elif key in MODIFY:
+        _modify(g, key)
+    elif key.startswith('dimension'):
+        _dimension(g, key)
+    elif key.startswith('constraint'):
+        _constraint(g, key)
+    elif key in LINK:
+        _link(g, key)
+    else:
+        _utility(g, key)
+
+
+@lru_cache(maxsize=160)
+def _raster_icon(kind):
+    icon = QtGui.QIcon()
+    for size in (32, 64):
+        pixmap = QtGui.QPixmap(size, size)
+        pixmap.fill(QtCore.Qt.transparent)
+        painter = QtGui.QPainter(pixmap)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        painter.scale(size / 32, size / 32)
+        try:
+            _draw(Glyph(painter), kind)
+        finally:
+            painter.end()
+        icon.addPixmap(pixmap)
+    return icon
+
+
+def tool_icon(kind):
+    return QtGui.QIcon(_raster_icon(kind if isinstance(kind, str) else 'feature'))

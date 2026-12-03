@@ -5,6 +5,7 @@ from PySide6 import QtCore, QtWidgets
 class PanelInputs:
     def __init__(self, owner):
         self.owner = owner
+        self.active_dialog = None
 
     def exec_dialog(self, dialog):
         owner = self.owner
@@ -14,6 +15,16 @@ class PanelInputs:
         old_title = owner.operation_title.text()
         old_expanded = owner.operation_title.isChecked()
         was_open = not owner.operation_panel.isHidden()
+        previous_dialog = self.active_dialog
+        footer = getattr(owner.operation_panel, 'footer', None)
+        restore_footer = footer is not None and not footer.isHidden()
+        if restore_footer:
+            footer.hide()
+        self.active_dialog = dialog
+        shortcuts = [(shortcut, shortcut.isEnabled()) for shortcut in getattr(owner, 'shortcuts', ())
+                     if shortcut is not getattr(owner, 'escape_shortcut', None)]
+        for shortcut, _ in shortcuts:
+            shortcut.setEnabled(False)
         tabs = getattr(owner, 'tool_tabs', None)
         tabs_enabled = tabs.isEnabled() if tabs is not None else False
         if tabs is not None:
@@ -32,6 +43,8 @@ class PanelInputs:
             owner.operation_title.setText(old_title)
             for widget in previous:
                 widget.show()
+            if restore_footer:
+                footer.show()
             owner.operation_title.setChecked(old_expanded)
             if hasattr(owner.operation_panel, 'queue_reposition'):
                 owner.operation_panel.queue_reposition()
@@ -39,6 +52,9 @@ class PanelInputs:
             owner.operation_panel.hide()
         if tabs is not None:
             tabs.setEnabled(tabs_enabled)
+        for shortcut, enabled in shortcuts:
+            shortcut.setEnabled(enabled)
+        self.active_dialog = previous_dialog
         return result
 
     def _input(self, title, label, mode):

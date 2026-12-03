@@ -2,6 +2,8 @@
 import numpy as np
 from UI.model.types import SkecthObj
 from UI.model.tools.Ellipse import Ellipse
+from UI.model.sketch_preview import arc_points
+from UI.model.sketch_pointer_input import SketchPointerInput
 
 
 def centered_arc_points(center, start, end, normal):
@@ -10,7 +12,7 @@ def centered_arc_points(center, start, end, normal):
     normal_length = np.linalg.norm(normal)
     if normal_length < 1e-9:
         raise ValueError('Sketch plane has no normal.')
-    normal /= normal_length
+    normal = normal / normal_length
     first = start - center
     first -= np.dot(first, normal) * normal
     radius = np.linalg.norm(first)
@@ -38,12 +40,45 @@ class CenterArc(SkecthObj):
     def start(self):
         self.is_drawing = True
         self.track_sketch_click()
+        self.start_preview(self.draw_preview)
         self.sketch_instance.status_callback('Arc: select center, start, then end (counterclockwise).')
+
+    def numeric_input(self):
+        manager = self.sketch_instance
+        if not self.is_drawing or not self.clicks:
+            return None
+        if len(self.clicks) == 1:
+            return SketchPointerInput(self.clicks[0], manager.u_axis, manager.v_axis, ('Radius',))
+        if len(self.clicks) == 2:
+            axis = self.clicks[1] - self.clicks[0]
+            length = np.linalg.norm(axis)
+            if length > 1e-6:
+                axis = axis / length
+                return SketchPointerInput(self.clicks[0], axis, np.cross(manager.active_normal, axis), ('Angle',))
+
+    def draw_preview(self, *args, position=None):
+        if not self.is_drawing or not self.clicks:
+            return
+        point = self.preview_point(position)
+        if point is None:
+            return
+        if len(self.clicks) == 1:
+            self.show_preview([self.clicks[0], point])
+            return
+        normal = self.sketch_instance.active_normal
+        try:
+            start, end, through = centered_arc_points(*self.clicks, point, normal)
+        except ValueError:
+            self.show_preview(None)
+        else:
+            self.show_preview(arc_points(start, end, through, self.clicks[0], normal))
 
     def on_click(self, position):
         if not self.is_drawing:
             return
-        point, _ = self.sketch_instance.get_snapped_pos(position)
+        point = self.sketch_point(position)
+        if len(self.clicks) == 1 and np.linalg.norm(point - self.clicks[0]) < 1e-6:
+            return
         self.clicks.append(point)
         if len(self.clicks) < 3:
             return
@@ -59,6 +94,7 @@ class CenterArc(SkecthObj):
 
     def stop_drawing(self, *args):
         self.is_drawing = False
+        self.stop_preview()
         self.plotter.disable_picking()
 
 
@@ -70,16 +106,15 @@ class EllipseArc(Ellipse):
     def on_click(self, position):
         if not self.is_drawing:
             return
-        point, _ = self.sketch_instance.get_snapped_pos(position)
+        point = self.sketch_point(position)
         self.points.append(point)
         if len(self.points) == 3:
-            major = self.points[1] - self.points[0]
-            minor = self.points[2] - self.points[0]
-            if np.linalg.norm(major) < 1e-6 or np.linalg.norm(np.cross(major, minor)) < 1e-6 * np.linalg.norm(major):
+            try:
+                self.update_ellipse_geometry(*self.points)
+            except ValueError as exc:
                 self.points.pop()
-                self.sketch_instance.status_callback('Ellipse axes must have non-zero lengths.')
+                self.sketch_instance.status_callback(str(exc))
                 return
-            self.update_ellipse_geometry(*self.points[:3])
             self.sketch_instance.status_callback('Ellipse arc: select start and end directions.')
         elif len(self.points) in (4, 5):
             if np.linalg.norm(self.points[-1] - self.center) < 1e-6:
@@ -90,8 +125,8 @@ class EllipseArc(Ellipse):
             if len(self.points) == 4:
                 self.start_angle = angle
             else:
-                sweep = (angle - self.start_angle) % (2 * np.pi)
-                if sweep < 1e-6 or 2 * np.pi - sweep < 1e-6:
+                sweep = self.arc_sweep(point)
+                if sweep is None:
                     self.points.pop()
                     self.sketch_instance.status_callback('Arc start and end must be different.')
                     return

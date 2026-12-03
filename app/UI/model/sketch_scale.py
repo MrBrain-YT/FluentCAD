@@ -11,6 +11,7 @@ from UI.model.sketch_projection_curves import sketch_curve_name
 LENGTH_CONSTRAINTS = frozenset({
     'distance', 'horizontal_distance', 'vertical_distance',
     'radius', 'diameter', 'arc_radius', 'arc_diameter',
+    'slot_width', 'slot_length',
 })
 
 

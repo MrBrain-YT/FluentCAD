@@ -9,6 +9,7 @@ LIGHT = {
     'window': '#eef2f5', 'panel': '#f7f9fb', 'well': '#e9eef3', 'field': '#ffffff',
     'text': '#1d2b39', 'muted': '#536473', 'border': '#bec9d3', 'accent': '#8b4418',
     'selection': '#245980', 'hover': '#e1edf6', 'error': '#962d29',
+    'tool_selection': '#d4eafa', 'tool_border': '#397aa6',
     'finish_text': '#246447', 'finish_background': '#e6f4ec',
     'canvas': '#c4cdd9', 'canvas_top': '#e4ebf1',
 }
@@ -16,6 +17,7 @@ DARK = {
     'window': '#1a2330', 'panel': '#232e3c', 'well': '#303e4e', 'field': '#151e2a',
     'text': '#f1f4f7', 'muted': '#b9c8d7', 'border': '#546881', 'accent': '#ffc789',
     'selection': '#2b5c82', 'hover': '#3a4c62', 'error': '#ffaaa1',
+    'tool_selection': '#2a4d6c', 'tool_border': '#77b9e8',
     'finish_text': '#b1e7cd', 'finish_background': '#274338',
     'canvas': '#253345', 'canvas_top': '#42566b',
 }
@@ -40,7 +42,7 @@ def theme_palette(colors):
     return palette
 
 
-def apply_theme(window, dark):
+def apply_theme(window, dark, high_contrast=False):
     if os.name == 'nt' and not QtGui.QFontDatabase.families():
         font_file = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'Fonts' / 'segoeui.ttf'
         font_id = QtGui.QFontDatabase.addApplicationFont(str(font_file))
@@ -50,9 +52,10 @@ def apply_theme(window, dark):
             font.setFamily(families[0])
             QtWidgets.QApplication.setFont(font)
     c = DARK if dark else LIGHT
+    if high_contrast:
+        c = {**c, 'text': '#ffffff', 'muted': '#ebf1f5', 'border': '#a0b7cb', 'tool_border': '#ffdf74'}
     palette = theme_palette(c)
     QtWidgets.QApplication.setPalette(palette)
-    window.setPalette(palette)
     window.setStyleSheet(f'''
         #applicationBar {{ background: {c['window']}; border-bottom: 1px solid {c['border']}; }}
         QLabel#documentLabel {{ color: {c['text']}; font-weight: 600; padding: 1px 8px; }}
@@ -75,6 +78,11 @@ def apply_theme(window, dark):
         QToolButton[groupLabel="true"] {{ color: {c['muted']}; border: 0; background: transparent; padding: 2px 7px; font-size: 12px; }}
         QToolButton[groupLabel="true"]::menu-indicator {{ image: none; }}
         QToolButton[groupLabel="true"]:hover {{ color: {c['accent']}; background: {c['hover']}; }}
+        QToolButton[ribbon="true"][currentTool="true"], QToolButton[groupLabel="true"][currentTool="true"] {{
+            color: {c['text']}; background: {c['tool_selection']}; border: 1px solid {c['tool_border']};
+            border-bottom: 2px solid {c['tool_border']}; border-radius: 4px;
+        }}
+        QFrame#ribbonDropIndicator {{ background: {c['tool_border']}; border-radius: 1px; }}
         QToolButton#finishSketch {{ color: {c['finish_text']}; background: {c['finish_background']};
             border: 1px solid {c['border']}; padding: 3px; border-radius: 3px; }}
         QToolButton#finishSketch:hover {{ background: {c['hover']}; }}
@@ -84,8 +92,20 @@ def apply_theme(window, dark):
         QMenu::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
             background: {c['selection']}; color: #ffffff;
         }}
-        QFrame#operationPanel, QFrame#sceneValueEditor, QFrame#viewportNavigation {{
+        QFrame#operationPanel, QFrame#sceneValueEditor, QFrame#viewportNavigation, QFrame#modelBrowserPanel,
+        QFrame#sketchPrecisionEditor {{
             background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 6px;
+        }}
+        #sketchPrecisionEditor QLabel {{ color: {c['text']}; }}
+        QFrame#markingMenu, QFrame#selectionSummary {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 8px; }}
+        QFrame#startPanel, QFrame#sketchPalette {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 7px; }}
+        QLabel#startPanelTitle {{ font-weight: 700; font-size: 19px; }}
+        QFrame#timelineDropIndicator {{ background: {c['tool_border']}; }}
+        QFrame#operationFooter {{ border-top: 1px solid {c['border']}; background: {c['panel']}; }}
+        #sketchPrecisionEditor QLineEdit[invalidSketchValue="true"] {{ border: 1px solid {c['error']}; }}
+        QLabel#sketchSnapHint {{
+            background: {c['panel']}; color: {c['accent']}; border: 1px solid {c['border']};
+            border-radius: 4px; padding: 3px 6px; font-weight: 600;
         }}
         QToolButton#operationTitle {{ background: {c['well']}; color: {c['text']}; border: 0;
             border-bottom: 1px solid {c['border']}; text-align: left; padding: 3px 5px; font-weight: bold; }}
@@ -103,9 +123,13 @@ def apply_theme(window, dark):
         QPushButton:disabled {{ color: {c['muted']}; }}
         QLabel[role="error"] {{ color: {c['error']}; }}
         QLabel#sceneValueGrip {{ color: {c['muted']}; }}
-        QTreeWidget#modelBrowser {{ background: {c['panel']}; color: {c['text']}; border: 1px solid {c['border']}; }}
-        QTreeWidget#modelBrowser::item {{ min-height: 23px; }}
-        QTreeWidget#modelBrowser::indicator:unchecked {{ border: 1px solid {c['border']}; background: {c['field']}; }}
+        QToolButton#modelBrowserTitle {{ background: {c['well']}; color: {c['text']}; border: 0;
+            border-radius: 4px; text-align: left; padding: 6px 8px; font-weight: 600; }}
+        QToolButton#modelBrowserTitle:hover, QTreeWidget#modelBrowser::item:hover:!selected {{ background: {c['hover']}; }}
+        QToolButton#modelBrowserTitle:focus {{ outline: 1px solid {c['accent']}; }}
+        QTreeWidget#modelBrowser {{ background: transparent; color: {c['text']}; border: 0; padding: 3px 3px 3px 0; }}
+        QTreeWidget#modelBrowser::item {{ min-height: 24px; border-radius: 3px; }}
+        QTreeWidget#modelBrowser::indicator {{ width: 18px; height: 18px; border: 0; background: transparent; }}
         QHeaderView::section {{ background: {c['well']}; color: {c['text']}; border: 0; padding: 8px; font-weight: 600; }}
         QFrame#timelineBar {{ background: {c['panel']}; border-top: 1px solid {c['border']}; }}
         QListWidget#solidTimeline {{ background: {c['window']}; color: {c['text']}; border: 0; }}
@@ -116,3 +140,4 @@ def apply_theme(window, dark):
         QToolTip {{ background: {c['well']}; color: {c['text']}; border: 1px solid {c['border']}; }}
         QFrame[role="ribbonSeparator"] {{ color: {c['border']}; }}
     ''')
+    window.setPalette(palette)

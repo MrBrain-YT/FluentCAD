@@ -40,12 +40,15 @@ class SketchSweepTest(unittest.TestCase):
         plotter.camera.parallel_scale = 8
         plotter.show(auto_close=False)
 
-        def click(world):
+        def move_cursor(world):
             renderer = plotter.renderer
             renderer.SetWorldPoint(*world, 1.)
             renderer.WorldToDisplay()
             x, y, _ = renderer.GetDisplayPoint()
             plotter.iren.interactor.SetEventPosition(round(x), round(y))
+
+        def click(world):
+            move_cursor(world)
             dialog.scene_click()
 
         click((0, 0, 0))
@@ -61,6 +64,29 @@ class SketchSweepTest(unittest.TestCase):
         click((3, 0, 5))
         self.assertAlmostEqual(dialog.result_shape.volume, 5 * math.pi)
         click((3, 0, 5))
+        dialog.reject()
+
+        manager.show_parametric_profiles(profile.id)
+        move_cursor((.45, .45, 0))
+        manager._on_click()
+        manager.show_parametric_profiles(path.id, append=True)
+        interactor = plotter.iren.interactor
+        interactor.SetControlKey(1)
+        for world in ((3, 0, 5), (0, 0, 2.5)):
+            move_cursor(world)
+            manager._on_click()
+        interactor.SetControlKey(0)
+        dialog = SweepDialog(manager)
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.profile, (profile.id, 0))
+        self.assertEqual(len(dialog.path), 2)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(dialog.result_shape.volume, 12 * math.pi)
+        self.assertIsNotNone(dialog.preview)
+        dialog.select_profile()
+        self.assertEqual(len(dialog.path), 2)
+        click((0, 0, 0))
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
         dialog.ok.click()
         self.assertFalse(dialog.actors)
         self.assertIsNone(dialog.preview)

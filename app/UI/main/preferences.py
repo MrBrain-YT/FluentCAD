@@ -1,0 +1,219 @@
+"""Application preferences and editable shortcuts."""
+from functools import partial
+from pathlib import Path
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from UI.model.document_units import LENGTH_UNITS
+
+
+PREFERENCES = {
+    'appearance': (
+        ('theme', 'Theme', 'system', ('system', 'light', 'dark', 'contrast')),
+        ('language', 'Interface language', 'English', ('English', 'Russian')),
+        ('text_scale', 'Text scale (%)', 100, (85, 200)),
+        ('icon_size', 'Toolbar icon size', 28, (18, 44)),
+        ('compact', 'Compact toolbar', False, None),
+        ('tooltips', 'Show tooltips', True, None),
+        ('command_hints', 'Show drawing hints', True, None),
+    ),
+    'navigation': (
+        ('cube_size', 'Navigation cube size', 142, (96, 235)),
+        ('middle_orbits', 'Middle button orbits', False, None),
+        ('invert_zoom', 'Reverse wheel direction', False, None),
+        ('zoom_speed', 'Zoom speed (%)', 120, (105, 175)),
+        ('constrain_orbit', 'Keep the vertical axis upright when orbiting', False, None),
+        ('animate', 'Animate view transitions', True, None),
+        ('touchpad', 'Touchpad pan and pinch gestures', False, None),
+    ),
+    'graphics': (
+        ('quality', 'Graphics preset', 'Balanced', ('Balanced', 'Performance', 'Quality')),
+        ('edges', 'Smooth edges (FXAA)', True, None),
+        ('display', 'Default visual style', 'Shaded', ('Shaded', 'Shaded with edges', 'Wireframe', 'Hidden line removal', 'Transparent')),
+        ('outline_style', 'Selection highlights', 'Standard', ('Standard', 'High contrast')),
+    ),
+    'modeling': (
+        ('units', 'New project length units', 'mm', tuple(LENGTH_UNITS)),
+        ('decimals', 'Displayed decimal places', 3, (0, 8)),
+        ('grid', 'Sketch grid', True, None),
+        ('grid_step', 'Sketch grid step (mm)', 1., (.001, 100000.)),
+        ('snap_grid', 'Snap to grid', True, None),
+        ('snap_points', 'Snap to points and intersections', True, None),
+        ('select_through', 'Select through model', True, None),
+    ),
+    'files': (
+        ('startup', 'Show start screen', True, None),
+        ('recovery_on_start', 'Show available recovery files on the start screen', True, None),
+        ('recovery_interval', 'Recovery interval (seconds)', 10, (5, 600)),
+        ('recovery_folder', 'Recovery folder', '', None),
+        ('recovery_limit', 'Keep latest recovery files (0 keeps all)', 0, (0, 1000)),
+    ),
+}
+
+
+def preference_values(settings):
+    preferences = {}
+    for fields in PREFERENCES.values():
+        for key, _, default, options in fields:
+            value = settings.value(f'preferences/{key}', default, type=type(default))
+            if key == 'theme':
+                value = settings.value('appearance/theme', default, type=str)
+            if options is not None:
+                if isinstance(default, (int, float)):
+                    value = min(options[1], max(options[0], value))
+                elif value not in options:
+                    value = default
+            preferences[key] = value
+    return preferences
+
+
+class PreferencesDialog(QtWidgets.QDialog):
+    def __init__(self, owner):
+        super().__init__(owner.window)
+        self.owner = owner
+        self.fields = {}
+        self.key_fields = {}
+        self.setWindowTitle('FluentCAD Preferences')
+        self.resize(690, 475)
+        layout = QtWidgets.QVBoxLayout(self)
+        self.tabs = QtWidgets.QTabWidget()
+        layout.addWidget(self.tabs)
+        for section, definitions in PREFERENCES.items():
+            page = QtWidgets.QWidget()
+            form = QtWidgets.QFormLayout(page)
+            for key, title, default, options in definitions:
+                field = self.value_field(key, default, options)
+                field.setAccessibleName(title)
+                self.fields[key] = field
+                if key == 'recovery_folder':
+                    row = QtWidgets.QHBoxLayout()
+                    row.addWidget(field)
+                    browse = QtWidgets.QPushButton('Browse…')
+                    browse.clicked.connect(self.browse)
+                    row.addWidget(browse)
+                    form.addRow(title, row)
+                else:
+                    form.addRow(title, field)
+            reset = QtWidgets.QPushButton('Reset this page')
+            reset.clicked.connect(partial(self.reset_page, section))
+            form.addRow(reset)
+            self.tabs.addTab(page, section.title())
+        self.add_shortcuts()
+        self.message = QtWidgets.QLabel()
+        self.message.setProperty('role', 'error')
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+                                             | QtWidgets.QDialogButtonBox.Apply)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QtWidgets.QDialogButtonBox.Apply).clicked.connect(self.apply)
+        layout.addWidget(buttons)
+
+    def value_field(self, key, default, options):
+        value = self.owner.preferences[key]
+        if isinstance(default, bool):
+            field = QtWidgets.QCheckBox()
+            field.setChecked(value)
+        elif isinstance(default, (int, float)):
+            field = QtWidgets.QSpinBox() if isinstance(default, int) else QtWidgets.QDoubleSpinBox()
+            if isinstance(field, QtWidgets.QDoubleSpinBox):
+                field.setDecimals(4)
+            field.setRange(*options)
+            field.setValue(value)
+        elif options is not None:
+            field = QtWidgets.QComboBox()
+            field.addItems(options)
+            field.setCurrentText(value)
+        else:
+            field = QtWidgets.QLineEdit(value)
+            field.setPlaceholderText('Default application folder')
+        return field
+
+    def browse(self):
+        path = QtWidgets.QFileDialog.getExistingDirectory(self, 'Choose recovery folder',
+                                                         self.fields['recovery_folder'].text())
+        if path:
+            self.fields['recovery_folder'].setText(path)
+
+    def reset_page(self, section):
+        for key, _, value, _ in PREFERENCES[section]:
+            field = self.fields[key]
+            if isinstance(field, QtWidgets.QCheckBox):
+                field.setChecked(value)
+            elif isinstance(field, QtWidgets.QComboBox):
+                field.setCurrentText(value)
+            elif isinstance(field, QtWidgets.QLineEdit):
+                field.setText(value)
+            else:
+                field.setValue(value)
+
+    def add_shortcuts(self):
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        search = QtWidgets.QLineEdit()
+        search.setPlaceholderText('Find a shortcut')
+        layout.addWidget(search)
+        table = QtWidgets.QTableWidget(0, 2)
+        table.setHorizontalHeaderLabels(['Command', 'Shortcut'])
+        table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        layout.addWidget(table)
+        reset = QtWidgets.QPushButton('Reset shortcuts')
+        layout.addWidget(reset)
+        for name, (shortcut, default) in self.owner.shortcut_registry.items():
+            row = table.rowCount()
+            table.insertRow(row)
+            label = QtWidgets.QTableWidgetItem(name)
+            label.setFlags(label.flags() & ~QtCore.Qt.ItemIsEditable)
+            table.setItem(row, 0, label)
+            field = QtWidgets.QKeySequenceEdit(shortcut.key())
+            field.setMaximumSequenceLength(1)
+            field.setClearButtonEnabled(True)
+            field.setAccessibleName(name)
+            self.key_fields[name] = field
+            table.setCellWidget(row, 1, field)
+        search.textChanged.connect(lambda text: self.filter_shortcuts(table, text))
+        reset.clicked.connect(self.reset_shortcuts)
+        self.tabs.addTab(page, 'Shortcuts')
+
+    def filter_shortcuts(self, table, text):
+        for row in range(table.rowCount()):
+            table.setRowHidden(row, text.casefold() not in table.item(row, 0).text().casefold())
+
+    def reset_shortcuts(self):
+        for name, field in self.key_fields.items():
+            field.setKeySequence(QtGui.QKeySequence(self.owner.shortcut_registry[name][1]))
+
+    def apply(self):
+        settings = {}
+        for key, field in self.fields.items():
+            if isinstance(field, QtWidgets.QCheckBox):
+                value = field.isChecked()
+            elif isinstance(field, QtWidgets.QComboBox):
+                value = field.currentText()
+            elif isinstance(field, QtWidgets.QLineEdit):
+                value = field.text().strip()
+            else:
+                value = field.value()
+            settings[key] = value
+        if settings['recovery_folder'] and not Path(settings['recovery_folder']).is_absolute():
+            self.message.setText('Choose an absolute path for the recovery folder.')
+            return False
+        keys = {}
+        reverse = {}
+        for name, field in self.key_fields.items():
+            key = field.keySequence().toString(QtGui.QKeySequence.PortableText)
+            if key and key in reverse:
+                self.message.setText(f'{key} is assigned to both {name} and {reverse[key]}.')
+                return False
+            if key:
+                reverse[key] = name
+            keys[name] = key
+        self.owner.apply_preferences(settings, keys)
+        self.message.clear()
+        return True
+
+    def accept(self):
+        if self.apply():
+            super().accept()

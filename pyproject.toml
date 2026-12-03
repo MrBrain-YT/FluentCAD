@@ -1,7 +1,7 @@
 [project]
 name = "fluentcad"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.3.0"
+description = "Desktop parametric CAD for sketching and solid modeling"
 readme = "README.md"
 authors = [
     { name = "MrBrain-YT", email = "109616511+MrBrain-YT@users.noreply.github.com" }
@@ -77,9 +77,6 @@ dependencies = [
     "wcwidth==0.6.0",
     "webcolors==24.8.0",
 ]
-
-[project.scripts]
-fluentcad = "fluentcad:main"
 
 [build-system]
 requires = ["uv_build>=0.13.0,<0.14.0"]

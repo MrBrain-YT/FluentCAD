@@ -1,4 +1,6 @@
 """Non-parametric solid transforms; each function leaves its input unchanged."""
+from copy import copy as copy_shape
+
 import numpy as np
 import build123d as cad
 
@@ -32,8 +34,8 @@ def move_copy(shape, translation=(0, 0, 0), rotation=(0, 0, 0), pivot=(0, 0, 0),
     translation = _vector(translation, 'Translation')
     rotation = _vector(rotation, 'Rotation')
     pivot = _vector(pivot, 'Pivot')
-    transformed = (shape.moved(cad.Pos(*(-pivot))).moved(cad.Rot(*rotation))
-                   .moved(cad.Pos(*(pivot + translation))))
+    placement = cad.Pos(*(pivot + translation)) * cad.Rot(*rotation) * cad.Pos(*(-pivot))
+    transformed = copy_shape(shape).move(placement)
     return _copies([shape, transformed]) if copy else transformed
 
 

@@ -1,0 +1,47 @@
+"""Display a saved timeline result without editing the document."""
+from UI.model.ModelConverter import b123d_to_pro_mesh
+
+
+class TimelinePreview:
+    def __init__(self, manager, *, graph=None):
+        manager.clear_scene_hover(render=False)
+        self.plotter = manager.plotter
+        self.graph = manager.parametric_graph if graph is None else graph
+        self.features = self.graph.features
+        self.actor = None
+        self.solid_id = None
+        self.hidden = []
+        actors = self.plotter.actors
+        for actor in (actors.get('main_part'), manager.highlight_actor, *manager.edge_selection_actors,
+                      *manager.selected_vertices.values(), *manager.project_selection.outlines.values(),
+                      *manager.sketch_spatial_actors, *manager.history_edit_actors, *manager.sketch_edge_actors,
+                      *(actors.get(profile['name']) for profile in manager.profiles)):
+            if actor is not None and actor.GetVisibility():
+                self.hidden.append(actor)
+                actor.SetVisibility(False)
+
+    def show(self, row):
+        self.show_solid(self.graph.solid_id_at(row))
+
+    def show_solid(self, solid_id, *, pickable=False):
+        if solid_id != self.solid_id:
+            mesh = b123d_to_pro_mesh(self.graph.results[solid_id]) if solid_id is not None else None
+            if self.actor is not None:
+                self.plotter.remove_actor(self.actor, render=False)
+                self.actor = None
+            if mesh is not None:
+                self.actor = self.plotter.add_mesh(mesh, color='#d1d8e2', smooth_shading=True,
+                                                   pickable=pickable, reset_camera=False, render=False)
+            self.solid_id = solid_id
+        self.plotter.reset_camera_clipping_range()
+        self.plotter.render()
+
+    def close(self):
+        if self.actor is not None:
+            self.plotter.remove_actor(self.actor, render=False)
+            self.actor = None
+        for actor in self.hidden:
+            actor.SetVisibility(True)
+        self.hidden.clear()
+        self.plotter.reset_camera_clipping_range()
+        self.plotter.render()

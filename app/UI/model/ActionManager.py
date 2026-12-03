@@ -22,23 +22,48 @@ from UI.model.tools.StraightShape import StraightShape
 from UI.model.tools.Spline import Spline
 from UI.model.profiles import build_profiles, indexed_sketch_edges, sketch_edges, split_edges
 from UI.model.solid_operations import build_extrusion, build_revolution, build_primitive
-from UI.model.operation_geometry import extrusion_target, revolution_axis
-from UI.model.geometry_references import make_reference
-from UI.model.edge_selection import nearest_screen_edge, face_edge_indices
-from UI.model.sketch_constraints import line_points, add_automatic_coincidences
+from UI.model.operation_geometry import extrusion_target, revolution_axis, revolution_limit
+from UI.model.geometry_references import make_reference, resolve_reference
+from UI.model.sketch_projection_curves import projectable_sketch_curves
+from UI.model.edge_selection import nearest_screen_edge, nearest_screen_polyline
+from UI.model.selection_window import LassoWindow, SelectionWindow
+from UI.model.project_selection import ProjectSelection
+from UI.model.sketch_constraints import (
+    add_automatic_coincidences, arc_placement_constraints, line_placement_constraints, line_points, segment_reference,
+)
+from UI.model.sketch_arc_snap import arc_start_supports, nearest_arc_start
+from UI.model.sketch_line_snap import POINT_SNAPS, TANGENCY_SNAPS, collect_line_snaps, draft_line_segments, resolve_line_placement
+from UI.model.sketch_tangent_snap import circle_center_name, draft_tangent_curves
 from UI.model.transforms import body_index_for_face
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.timeline import Timeline
+
+SELECTION_COLOR = '#63acff'
+HOVER_COLOR = '#a0d7ff'
+ORIGIN_NORMALS = {'XY': (0, 0, 1), 'XZ': (0, 1, 0), 'YZ': (1, 0, 0)}
+ORIGIN_PLANE_SIZE = .6
+ORIGIN_PLANE_GAP = .075
 
 class ActionManager():
     
     def __init__(self, plotter):
         self.plotter:Union[QtInteractor, pv.Plotter] = plotter
+        self.highlight_renderer = getattr(plotter, 'renderer', None)
         self.init_parameters()
         
     def init_parameters(self):
+        self.document_units = 'mm'
+        self.scene_filters = {'profile', 'plane', 'curve', 'point', 'vertex', 'edge', 'face'}
+        self.selection_through = True
+        self.selection_shape = 'window'
+        self.scene_priority = 'auto'
+        self.selection_color = SELECTION_COLOR
         self.start_helper_planes = []
+        self.origin_plane_outlines = {}
+        self.origin_outline_observer = None
         self.construction_planes = []
+        self.removed_project_objects = {}
+        self.visible_datum_planes = set()
         self.sketchs_data = {}
         self.activated_sketch_id:int = None # editing sketch id
         
@@ -49,19 +74,29 @@ class ActionManager():
         self.timeline = Timeline()
         self.parametric_graph = None
         self.parametric_sketch_id = None
-        self.spatial_sketch_id = None
+        self.sketch_spatial_by_feature = {}
         self.sketch_spatial_actors = []
+        self.sketch_point_actors = []
+        self.sketch_curve_sources = {}
+        self.sketch_link_preselection = {}
         self.history_edit_id = None
         self.history_edit_graph = None
+        self._history_snap_cache = None
         self.history_origin_is_new = False
         self.history_edit_actors = []
         self.history_point_actors = {}
+        self.history_reference_points = []
+        self.history_link_actors = {}
         self.history_mirror_point_actors = {}
         self.history_entity_actors = {}
         self.history_segment_actors = {}
         self.history_dimension_labels = {}
+        self.history_constraint_labels = {}
+        self.sketch_display = dict(points=True, dimensions=True, constraints=True, projected=True, profiles=True)
         self.sketch_modifier = None
-        self.history_selection = None
+        self.history_selection_items = []
+        self.history_selected_segments = []
+        self._sketch_selection_attempt = None
         self.history_drag_name = None
         self.history_drag_start = None
         self.sketch_plane_support = None
@@ -69,9 +104,12 @@ class ActionManager():
         self.graph_redo = []
         self.legacy_migration_redo = None
         self.timeline_callback = lambda: None
+        self.sketch_activity_callback = lambda: None
+        self.project_selection = ProjectSelection(self, SELECTION_COLOR)
         self.sketch_editing = False
         self.pending_sketch = False
         self.construction_mode = False
+        self.centerline_mode = False
         self.profiles = []
         self.sketch_edge_actors = []
         self.sketch_intersection_points = []
@@ -80,7 +118,8 @@ class ActionManager():
         self.profile_selection_callback = None
         self.selecting_multiple_profiles = False
         self.selected_profile_index = None
-        self.edge_selection_mode = False
+        self.selected_scene_actors = {}
+        self.selected_vertices = {}
         self.interaction_locked = False
         self.operation_scene_click = None
         self.selected_edge_indices = set()
@@ -106,7 +145,9 @@ class ActionManager():
         self.cell_picker = vtk.vtkCellPicker()
         self.cell_picker.SetTolerance(0.0005)
         self.cell_picker.PickFromListOn()
-        self.hover_id = -1
+        self.hover_target = None
+        self.hover_actor = None
+        self._pick_part = None
         self.selected_id = -1
         
         self.highlight_actor = None
@@ -114,21 +155,16 @@ class ActionManager():
         self.selected_face_ids = set()
         
     def activate_sketch_mode(self):
+        self.sketch_link_preselection = self._capture_sketch_link_selection()
         self._clear_sketch_spatial_actors()
         self.sketch_plane_support = None
-        self.clear_selected_edges()
-        self.edge_selection_mode = False
+        self.clear_scene_selection(render=False)
         self.profile_selection_callback = None
         self.selecting_multiple_profiles = False
         self.selecting_sketch_plane = True
-        self.selected_face_id = -1
-        self.selected_face_ids.clear()
-        self._clear_highlight()
         for profile in self.profiles:
             self.plotter.remove_actor(profile["name"])
         self.profiles = []
-        self.selected_profile_index = None
-        self.selected_profile_indices.clear()
         self.show_origin_planes()
         self.set_construction_planes_visible(True)
         self.timeline_callback()
@@ -137,10 +173,10 @@ class ActionManager():
     def cancel_pending_selection(self):
         if self.selecting_sketch_plane:
             self.selecting_sketch_plane = False
-            for name in self.start_helper_planes:
-                self.plotter.remove_actor(name)
-            self.start_helper_planes.clear()
+            self.sketch_link_preselection.clear()
+            self._clear_origin_planes()
             self.set_construction_planes_visible(False)
+            self.plotter.render()
             self.timeline_callback()
             self.status_callback("Plane selection cancelled.")
             return True
@@ -149,9 +185,13 @@ class ActionManager():
             self.selecting_multiple_profiles = False
             self.status_callback("Profile selection cancelled.")
             return True
-        if self.edge_selection_mode:
-            self.edge_selection_mode = False
-            self.status_callback("Edge selection finished.")
+        if self.sketch_editing and self.history_selection_items and self.scene_selection_enabled():
+            self.set_history_selection([])
+            return True
+        if not self.sketch_editing and (self.selected_face_ids or self.selected_edge_indices or self.selected_vertices
+                                        or self.selected_profile_indices or self.selected_scene_actors
+                                        or self.project_selection.outlines):
+            self.clear_scene_selection()
             return True
         return False
 
@@ -198,41 +238,46 @@ class ActionManager():
             if data is None:
                 return
             face_id = data.GetValue(picker.GetCellId())
-            faces = list(self.current_part.faces())
-            if face_id >= len(faces) or faces[face_id].geom_type != cad_core.GeomType.PLANE:
-                self.status_callback("Choose a planar face; curved faces are not supported.")
-                return
-            face = faces[face_id]
-            if self.parametric_graph is not None:
-                from UI.model.geometry_references import make_reference
-                source_id = next((item.id for item in reversed(self.parametric_graph.features)
-                                  if item.id in self.parametric_graph.results and self.parametric_graph.results[item.id] is self.current_part), None)
-                if source_id is None:
-                    self.status_callback('Cannot identify the parametric face source.')
-                    return
-                try:
-                    reference = make_reference(source_id, self.current_part, 'face', face_id, self.parametric_graph.body_names.get(source_id))
-                except ValueError as exc:
-                    self.status_callback(str(exc))
-                    return
-                self.sketch_plane_support = (source_id, reference)
-                center = np.array(tuple(face.center()))
-            else:
-                center = np.array(picker.GetPickPosition())
-            self._start_sketch(np.array(tuple(face.normal_at())), center)
+            try:
+                self.start_sketch_on_face(face_id, getattr(picker, 'GetPickPosition', lambda: None)())
+            except ValueError as exc:
+                self.status_callback(str(exc))
         else:
+            for name, normal in ORIGIN_NORMALS.items():
+                if actor == self.plotter.actors.get(f'helper_{name}'):
+                    self._start_sketch(np.asarray(normal, dtype=float), np.zeros(3))
+                    return
             mesh = pv.wrap(actor.GetMapper().GetInput())
             self.on_plane_selected(mesh)
 
-    def _select_profile(self, toggle=False):
+    def start_sketch_on_face(self, face_id, point=None):
+        faces = self.current_part.faces() if self.current_part is not None else ()
+        if not 0 <= face_id < len(faces) or faces[face_id].geom_type != cad_core.GeomType.PLANE:
+            raise ValueError('Choose a planar face.')
+        face = faces[face_id]
+        center = np.asarray(tuple(face.center()) if point is None or self.parametric_graph is not None else point)
+        if self.parametric_graph is not None:
+            source_id = self.parametric_graph.latest_solid_id
+            reference = make_reference(source_id, self.current_part, 'face', face_id,
+                                       self.parametric_graph.body_names.get(source_id), anchor=point)
+            self.sketch_plane_support = (source_id, reference)
+        self._start_sketch(np.asarray(tuple(face.normal_at())), center)
+
+    def _select_profile(self, toggle=False, picked_actor=None):
         actors = [self.plotter.actors.get(profile["name"]) for profile in self.profiles]
-        picker = self._pick_actor(actors)
-        if picker is None:
-            return False
-        actor = picker.GetActor()
+        anchor = None
+        if picked_actor is None:
+            picker = self._pick_actor(actors)
+            if picker is None:
+                return False
+            picked_actor = picker.GetActor()
+            anchor = getattr(picker, 'GetPickPosition', lambda: None)()
+        actor = picked_actor
         index = next((i for i, candidate in enumerate(actors) if candidate == actor), None)
         if index is None:
             return False
+        if anchor is not None:
+            self.profiles[index]['pick_point'] = anchor
         if self.profile_selection_callback is not None and not self.selecting_multiple_profiles:
             self.selected_profile_indices = [index]
         elif toggle or self.selecting_multiple_profiles or self.control_modifier_active():
@@ -242,12 +287,7 @@ class ActionManager():
                 self.selected_profile_indices.append(index)
         else:
             self.selected_profile_indices = [index]
-        self.selected_profile_index = self.selected_profile_indices[0] if self.selected_profile_indices else None
-        for i, candidate in enumerate(actors):
-            if candidate is not None:
-                selected = i in self.selected_profile_indices
-                candidate.prop.color = "#f39c12" if selected else "#3498db"
-                candidate.prop.opacity = 0.7 if selected else 0.45
+        self._refresh_profile_selection(command=self.profile_selection_callback is not None)
         self.plotter.render()
         instruction = 'Press Enter to apply.' if self.selecting_multiple_profiles else 'Ctrl-click to change the selection.'
         self.status_callback(f"Profiles selected: {len(self.selected_profile_indices)}. {instruction}")
@@ -256,6 +296,16 @@ class ActionManager():
             self.profile_selection_callback = None
             callback(index)
         return True
+
+    def _refresh_profile_selection(self, command=False):
+        self.selected_profile_index = self.selected_profile_indices[0] if self.selected_profile_indices else None
+        color = '#f39c12' if command else self.selection_color
+        for i, profile in enumerate(self.profiles):
+            candidate = self.plotter.actors.get(profile['name'])
+            if candidate is not None:
+                selected = i in self.selected_profile_indices
+                candidate.prop.color = color if selected else "#3498db"
+                candidate.prop.opacity = 0.7 if selected else 0.45
 
     def get_active_sketch_points(self, mode:str="raw_numpy") -> list:
         """Get activ sketch points
@@ -348,20 +398,7 @@ class ActionManager():
         # Qt handles camera gestures. VTK still supplies selection and drawing events.
         self.plotter.iren.style = vtk.vtkInteractorStyleUser()
 
-        # Создаем второй рендерер для подсветки
-        self.highlight_renderer = vtk.vtkRenderer()
-        self.highlight_renderer.SetLayer(1)
-        self.highlight_renderer.SetInteractive(0)
-        self.highlight_renderer.SetBackgroundAlpha(0)
-        self.highlight_renderer.SetBackground(0, 0, 0)
-
-        render_window = self.plotter.ren_win
-        render_window.SetNumberOfLayers(2)
-        render_window.AddRenderer(self.highlight_renderer)
-
-        # Синхронизируем камеру (ВАЖНО: после AddRenderer)
-        self.highlight_renderer.SetActiveCamera(self.plotter.renderer.GetActiveCamera())
-        self.plotter._fluent_overlay_renderer = self.highlight_renderer
+        self.highlight_renderer = self.plotter.renderer
 
         # Add event listener
         self.plotter.iren.add_observer("MouseMoveEvent", self._on_hover)
@@ -370,17 +407,49 @@ class ActionManager():
         self.plotter.iren.add_observer("LeftButtonReleaseEvent", self._finish_history_drag)
         self.plotter.camera.AddObserver('ModifiedEvent', self.refresh_camera_clipping)
 
+    def _viewport_overlay_renderer(self):
+        overlay = getattr(self.plotter, '_fluent_overlay_renderer', None)
+        if overlay is None:
+            overlay = vtk.vtkRenderer()
+            overlay.SetLayer(1)
+            overlay.SetInteractive(0)
+            overlay.SetBackgroundAlpha(0)
+            # Keep the scene colors, but start with a fresh depth buffer.
+            overlay.PreserveDepthBufferOff()
+            render_window = self.plotter.ren_win
+            render_window.SetNumberOfLayers(max(2, render_window.GetNumberOfLayers()))
+            render_window.AddRenderer(overlay)
+            self.plotter._fluent_overlay_renderer = overlay
+        overlay.SetActiveCamera(self.plotter.renderer.GetActiveCamera())
+        return overlay
+
     def refresh_camera_clipping(self, *args):
-        if self._adjusting_clipping or self.plotter is None: return
+        renderer = getattr(self.plotter, 'renderer', None)
+        if self._adjusting_clipping or renderer is None:
+            return
         self._adjusting_clipping = True
         try:
-            bounds = self.plotter.renderer.ComputeVisiblePropBounds()
+            bounds = renderer.ComputeVisiblePropBounds()
             if not all(np.isfinite(bounds)) or any(bounds[i] > bounds[i+1] for i in (0,2,4)):
                 return
-            self.plotter.renderer.ResetCameraClippingRange()
-            near, far = self.plotter.camera.GetClippingRange()
+            camera = self.plotter.camera
+            if camera.GetParallelProjection():
+                limits = np.asarray(bounds).reshape(3, 2)
+                center = limits.mean(axis=1)
+                half_size = (limits[:, 1] - limits[:, 0]) * .5
+                origin = np.asarray(camera.GetPosition())
+                forward = np.asarray(camera.GetDirectionOfProjection())
+                depth = np.dot(center - origin, forward)
+                radius = np.dot(half_size, abs(forward))
+                padding = max(radius * .05, 1e-6)
+                # Orthographic projection can include geometry behind the
+                # eye position while preserving screen scale and framing.
+                camera.SetClippingRange(depth - radius - padding, depth + radius + padding)
+                return
+            renderer.ResetCameraClippingRange()
+            near, far = camera.GetClippingRange()
             if np.isfinite(far) and far > 0:
-                self.plotter.camera.SetClippingRange(max(1e-8, min(near, far * 1e-5)), far * 1.2)
+                camera.SetClippingRange(max(1e-8, min(near, far * 1e-5)), far * 1.2)
         finally:
             self._adjusting_clipping = False
 
@@ -389,64 +458,212 @@ class ActionManager():
         interactor = getattr(iren, 'interactor', None)
         return bool(interactor.GetControlKey()) if interactor is not None else False
 
-    def _pick_face(self):
-        main_actor = self.plotter.actors.get("main_part")
-        if not main_actor:
-            return -1, None
+    def scene_selection_enabled(self):
+        if self.interaction_locked or self.selecting_sketch_plane or self.profile_selection_callback is not None:
+            return False
+        if not self.sketch_editing:
+            return True
+        return (self.history_drag_name is None and (self.active_tool is None or not self.active_tool.is_drawing)
+                and (self.sketch_modifier is None or self._selecting_sketch_sources())
+                and (self.history_edit_id is not None or self.parametric_graph is not None or self.current_part is None))
 
-        x, y = self.plotter.iren.get_event_position()
+    def _selecting_for_sketch_move(self):
+        return getattr(self.sketch_modifier, 'command', None) == 'sketch_move'
 
-        self.cell_picker.InitializePickList()
-        self.cell_picker.AddPickList(main_actor)
-        self.cell_picker.Pick(x, y, 0, self.plotter.renderer)
+    def _selecting_sketch_sources(self):
+        return getattr(self.sketch_modifier, 'selecting_sources', False)
 
-        cell_id = self.cell_picker.GetCellId()
-        if cell_id < 0:
-            return -1, None
+    def _prepare_sketch_selection(self):
+        # Give completed drawing tools the same stable point names and entity
+        # indices used by Move / Copy. The candidate remains inside this edit.
+        data = self.get_current_sketch_data()
+        tools = (data or {}).get('sketch_func', ())
+        if tools:
+            attempt = self.history_edit_id, tuple(map(id, tools))
+            if attempt != self._sketch_selection_attempt:
+                self._sketch_selection_attempt = attempt
+                try:
+                    if self.history_edit_id is None:
+                        self.promote_current_sketch()
+                    else:
+                        self.flush_history_tools()
+                    self.active_tool = None
+                    self._sketch_selection_attempt = None
+                except (ValueError, RuntimeError) as exc:
+                    self.status_callback(str(exc))
+        return self.history_edit_id is not None
 
-        vtk_mesh = main_actor.GetMapper().GetInput()
-        face_arr = vtk_mesh.GetCellData().GetArray("face_id")
-        if not face_arr:
-            return -1, None
+    def sketch_point_drag_at(self, cursor):
+        return ('point' in self.scene_filters and self.sketch_editing and self.sketch_modifier is None and self._prepare_sketch_selection()
+                and self._history_handle_at_cursor(cursor=cursor) is not None)
 
-        face_id = face_arr.GetValue(cell_id)
+    def _scene_actors(self):
+        actors = self.plotter.actors
+        profiles = {actors[profile['name']]: index for index, profile in enumerate(self.profiles)
+                    if profile['name'] in actors and 'profile' in self.scene_filters}
+        other = []
+        if 'plane' in self.scene_filters:
+            other.extend(actors.get(name) for name in self.start_helper_planes)
+            other.extend(actors.get(plane['name']) for plane in self.construction_planes)
+        for feature_id in self.visible_datum_planes:
+            geometry = self.parametric_graph.results.get(feature_id) if self.parametric_graph is not None else None
+            kind = 'point' if isinstance(geometry, cad_core.Vector) else 'curve' if isinstance(geometry, cad_core.Axis) else 'plane'
+            if kind in self.scene_filters:
+                other.append(actors.get(self.datum_actor_name(feature_id)))
+        other.extend(actor for actor in self.sketch_spatial_actors
+                     if ('point' if actor in self.sketch_point_actors else 'curve') in self.scene_filters)
+        return profiles, [actor for actor in other if actor is not None]
 
-        # Конвертируем в PyVista, вырезаем грань, конвертируем обратно в PolyData
-        pv_mesh = pv.wrap(vtk_mesh)
-        mask = pv_mesh.cell_data["face_id"] == face_id
-        
-        # extract_cells -> UnstructuredGrid -> extract_surface -> PolyData
-        face_unstructured = pv_mesh.extract_cells(np.where(mask)[0])
-        face_poly = face_unstructured.extract_surface(algorithm="dataset_surface")
+    def _pick_scene_target(self, whole_body=False):
+        profiles, other = self._scene_actors()
+        body = self.plotter.actors.get('main_part')
+        if profiles or other:
+            picker = self._pick_actor([*profiles, *other, body], tolerance=.006)
+            if picker is not None:
+                actor = picker.GetActor()
+                for details in (self.sketch_point_actors, self.sketch_spatial_actors):
+                    if actor in details:
+                        break
+                    detail = self._pick_actor([item for item in details if item in other], tolerance=.006)
+                    if detail is not None and np.dot(
+                            np.subtract(detail.GetPickPosition(), picker.GetPickPosition()),
+                            self.plotter.camera.GetDirectionOfProjection()) <= .001:
+                        actor = detail.GetActor()
+                        break
+                if actor != body:
+                    return ('profile', profiles[actor]) if actor in profiles else ('actor', actor)
+        face_id, _ = self._get_face_under_mouse()
+        if face_id < 0:
+            return None
+        if self.scene_priority == 'body' or 'body' in self.scene_filters and 'face' not in self.scene_filters:
+            return 'body', face_id
+        allow_vertex = self.scene_priority in ('auto', 'vertex')
+        allow_edge = self.scene_priority in ('auto', 'edge')
+        if not whole_body and self.current_part is not None:
+            vertex = self._vertex_on_face(face_id) if allow_vertex and 'vertex' in self.scene_filters else None
+            if vertex is not None:
+                return 'vertex', vertex
+            edge = self._edge_on_face(face_id, tolerance=8.) if allow_edge and 'edge' in self.scene_filters else None
+            if edge is not None:
+                return 'edge', edge
+        return ('face', face_id) if 'face' in self.scene_filters and self.scene_priority in ('auto', 'face') else None
 
-        return face_id, face_poly
+    def scene_target_selected(self, target):
+        if target is None:
+            return False
+        kind, value = target
+        if kind == 'body':
+            return self._solid_face_indices(value) <= self.selected_face_ids
+        selected = {'profile': self.selected_profile_indices, 'actor': self.selected_scene_actors,
+                    'vertex': self.selected_vertices, 'edge': self.selected_edge_indices,
+                    'face': self.selected_face_ids}
+        return value in selected[kind]
+
+    def select_context_sketch_geometry(self):
+        if not self.scene_selection_enabled() or not self._prepare_sketch_selection():
+            return None
+        target = self._pick_history_selection(include_references=True, filtered=True)
+        if target is None or target[0] == 'radius':
+            return None
+        if target[0] == 'reference':
+            linked = self.history_link_actors.get(target[1])
+            if linked is None:
+                return None
+            target = ('link', linked[0])
+        if target not in self.history_selection_items:
+            self.set_history_selection([target])
+        return target
+
+    def preview_scene_face(self, index):
+        self.clear_scene_hover(render=False)
+        if index is not None:
+            self.hover_actor = self._highlight_geometry(self._face_mesh({index}), HOVER_COLOR, opacity=.55)
+        self.plotter.render()
+
+    def preview_scene_target(self, target):
+        self.clear_scene_hover(render=False)
+        if target is not None:
+            if target[0] == 'face':
+                self.preview_scene_face(target[1])
+                return
+            self.hover_actor = self._draw_scene_hover(*target)
+        self.plotter.render()
+
+    def obscured_faces(self, x, y):
+        body = self.plotter.actors.get('main_part')
+        if body is None or not body.GetVisibility() or self.current_part is None:
+            return []
+        renderer = self.plotter.renderer
+        endpoints = []
+        for depth in (0., 1.):
+            renderer.SetDisplayPoint(x, y, depth)
+            renderer.DisplayToWorld()
+            point = renderer.GetWorldPoint()
+            if abs(point[3]) < 1e-12:
+                return []
+            endpoints.append(np.asarray(point[:3]) / point[3])
+        mesh = body.mapper.dataset
+        if not isinstance(mesh, pv.PolyData):
+            return []
+        points, cells = mesh.ray_trace(*endpoints)
+        face_ids = mesh.cell_data['face_id']
+        ordered = sorted(zip(points, cells), key=lambda hit: np.linalg.norm(hit[0] - endpoints[0]))
+        return list(dict.fromkeys(int(face_ids[cell]) for _, cell in ordered))
 
     def _on_hover(self, *args):
-        """Белая подсветка при наведении"""
-        # Sketch interaction and profile picking have priority over solid highlighting.
-        if self.sketch_modifier is not None:
-            if self.control_modifier_active():
+        if self.sketch_modifier is not None and not self._selecting_for_sketch_move():
+            self.clear_scene_hover()
+            if self.control_modifier_active() and not self._selecting_sketch_sources():
                 self.sketch_modifier.clear_preview()
                 self.sketch_modifier.preview_key = None
             else:
                 self.sketch_modifier.hover()
             return
-        if self.interaction_locked or self.sketch_editing or self.selecting_sketch_plane or self.profile_selection_callback or self.edge_selection_mode:
+        if not self.scene_selection_enabled():
+            self.clear_scene_hover()
             return
-        if self.selected_face_id != -1:
-            return
-
-        face_id, face_mesh = self._pick_face()
-
-        # Оптимизация: не перерисовываем одну и ту же грань
-        if face_id == self.hover_id:
-            return
-        self.hover_id = face_id
-
-        if face_id == -1:
-            self._clear_highlight()
+        if self.sketch_editing:
+            target = (self._pick_history_selection(include_references=True, by_segment=self.sketch_modifier is None, filtered=True)
+                      if self._prepare_sketch_selection() else None)
         else:
-            self._draw_highlight(face_mesh, color=[255,255,255], opacity=0.1)
+            target = self._pick_scene_target()
+        if target == self.hover_target:
+            return
+        self.clear_scene_hover(render=False)
+        self.hover_target = target
+        if target is not None:
+            self.hover_actor = (self._draw_history_hover(*target) if self.sketch_editing
+                                else self._draw_scene_hover(*target))
+        self.plotter.render()
+
+    def clear_scene_hover(self, render=True):
+        self.hover_target = None
+        if self.hover_actor is not None:
+            self.highlight_renderer.RemoveActor(self.hover_actor)
+            self.hover_actor = None
+            if render:
+                self.plotter.render()
+
+    def _draw_scene_hover(self, kind, value):
+        if kind in ('face', 'body'):
+            if value not in self.selected_face_ids:
+                ids = self._solid_face_indices(value) if kind == 'body' else {value}
+                return self._highlight_geometry(self._face_mesh(ids), HOVER_COLOR, opacity=.75)
+        elif kind == 'edge':
+            if value not in self.selected_edge_indices:
+                return self._highlight_geometry(self._edge_mesh(value), HOVER_COLOR, width=4)
+        elif kind == 'vertex':
+            if value not in self.selected_vertices:
+                return self._highlight_geometry(pv.PolyData(np.asarray([value])), HOVER_COLOR, size=10)
+        else:
+            source = (self.plotter.actors[self.profiles[value]['name']] if kind == 'profile' else value)
+            if (kind != 'profile' or value not in self.selected_profile_indices) and source not in self.selected_scene_actors:
+                prop = source.GetProperty()
+                actor = self._highlight_geometry(source.GetMapper().GetInput(), HOVER_COLOR,
+                                                 opacity=min(.85, prop.GetOpacity() + .22),
+                                                 width=prop.GetLineWidth() + 2, size=prop.GetPointSize() + 3)
+                actor.SetUserMatrix(source.GetMatrix())
+                return actor
 
     def _on_click(self, *args):
         if self.interaction_locked:
@@ -457,48 +674,211 @@ class ActionManager():
             self._select_sketch_plane()
             return
         if self.sketch_editing:
-            if self.control_modifier_active():
-                return
             if self.sketch_modifier is not None:
-                self.sketch_modifier.apply()
+                if self._selecting_sketch_sources() or not self.control_modifier_active():
+                    self.clear_scene_hover()
+                    self.sketch_modifier.apply()
                 return
-            if self.history_edit_id is not None and (self.active_tool is None or not self.active_tool.is_drawing):
+            if self.scene_selection_enabled() and self._prepare_sketch_selection():
                 self.active_tool = None
-                self._begin_history_drag()
-            return
-        if self.edge_selection_mode:
-            self.select_edge_at_cursor()
-            return
-        if self._select_profile():
+                self._begin_history_drag(extend=self.control_modifier_active())
             return
         if self.profile_selection_callback is not None:
+            self._select_profile()
             return
-        face_id, face_mesh = self._pick_face()
-        if face_id == -1:
-            if self.control_modifier_active():
-                return
-            self.selected_face_id = -1
-            self.selected_face_ids.clear()
-            self.hover_id = -1
-            self._clear_highlight()
+        extend = self.control_modifier_active()
+        interactor = getattr(getattr(self.plotter, 'iren', None), 'interactor', None)
+        whole_body = bool(interactor is not None and interactor.GetRepeatCount())
+        target = self._pick_scene_target(whole_body=whole_body)
+        if interactor is not None and hasattr(interactor, 'GetShiftKey') and interactor.GetShiftKey():
+            if self.scene_target_selected(target):
+                self.select_scene_target(target, extend=True, whole_body=whole_body)
             return
-        face_id = int(face_id)
-        if self.control_modifier_active():
-            if face_id in self.selected_face_ids:
-                self.selected_face_ids.remove(face_id)
-            else:
-                self.selected_face_ids.add(face_id)
+        self.select_scene_target(target, extend, whole_body)
+
+    def select_scene_target(self, target, extend=False, whole_body=False):
+        self.clear_scene_hover(render=False)
+        if not extend:
+            self.clear_scene_selection(render=False)
+        if target is None:
+            self.plotter.render()
+            self.project_selection.changed()
+            return
+        kind, value = target
+        if kind == 'profile':
+            self._select_profile(picked_actor=self.plotter.actors[self.profiles[value]['name']], toggle=extend)
+        elif kind == 'actor':
+            self._toggle_scene_actor(value)
+        elif kind == 'vertex':
+            self._toggle_vertex(value)
+        elif kind == 'edge':
+            self._toggle_selected_edge(value)
         else:
-            self.selected_face_ids = {face_id}
+            face_ids = self._solid_face_indices(value) if whole_body or kind == 'body' else {value}
+            if face_ids <= self.selected_face_ids:
+                self.selected_face_ids.difference_update(face_ids)
+            else:
+                self.selected_face_ids.update(face_ids)
+            self._highlight_selected_faces(value)
+        self.project_selection.changed()
+
+    def _solid_face_indices(self, face_index):
+        body = body_index_for_face(self.current_part, face_index) if self.current_part is not None else None
+        if body is None:
+            return {face_index}
+        members = set(self.current_part.solids()[body].faces())
+        return {i for i, face in enumerate(self.current_part.faces()) if face in members}
+
+    def _face_mesh(self, face_ids, actor=None):
+        actor = self.plotter.actors['main_part'] if actor is None else actor
+        mesh = actor.mapper.dataset
+        mask = np.isin(mesh.cell_data['face_id'], list(face_ids))
+        return mesh.extract_cells(np.flatnonzero(mask)).extract_surface(algorithm='dataset_surface')
+
+    def _highlight_selected_faces(self, face_id=-1, render=True):
         self.selected_face_id = face_id if face_id in self.selected_face_ids else next(iter(self.selected_face_ids), -1)
-        if not self.selected_face_ids:
-            self._clear_highlight()
+        self._clear_highlight(render=False)
+        if self.selected_face_ids:
+            self.highlight_actor = self._highlight_geometry(self._face_mesh(self.selected_face_ids), self.selection_color)
+        if render:
+            self.plotter.render()
+
+    def select_scene_rectangle(self, start, end, crossing, extend=False, subtract=False, polygon=None):
+        if not self.scene_selection_enabled():
             return
-        if len(self.selected_face_ids) > 1 or face_id not in self.selected_face_ids:
-            mesh = self.plotter.actors['main_part'].mapper.dataset
-            mask = np.isin(mesh.cell_data['face_id'], list(self.selected_face_ids))
-            face_mesh = mesh.extract_cells(np.flatnonzero(mask)).extract_surface(algorithm='dataset_surface')
-        self._draw_highlight(face_mesh, color=[101, 164, 252], opacity=0.3)
+        window = (LassoWindow(self.plotter.renderer, polygon) if polygon is not None
+                  else SelectionWindow(self.plotter.renderer, start, end, crossing))
+        if self.sketch_editing:
+            if self._prepare_sketch_selection():
+                self._select_history_rectangle(window, extend or subtract, subtract=subtract)
+            return
+        if not extend and not subtract:
+            self.clear_scene_selection(render=False)
+        else:
+            self.clear_scene_hover(render=False)
+
+        profiles, other = self._scene_actors()
+        showable = None
+        if not self.selection_through:
+            from UI.model.visible_selection import visible_cells
+            showable = visible_cells(self.plotter.renderer, start, end)
+
+        def actor_matches(actor):
+            return (actor.GetVisibility() and actor.GetPickable() and (showable is None or actor in showable)
+                    and window.matches_actor(actor))
+
+        def update_selection(collection, matches):
+            if subtract:
+                collection.difference_update(matches)
+            else:
+                collection.update(matches)
+
+        for actor, index in profiles.items():
+            if actor_matches(actor):
+                if subtract and index in self.selected_profile_indices:
+                    self.selected_profile_indices.remove(index)
+                elif not subtract and index not in self.selected_profile_indices:
+                    self.selected_profile_indices.append(index)
+        self._refresh_profile_selection()
+        for actor in other:
+            if (actor in self.selected_scene_actors) == subtract and actor_matches(actor):
+                self._toggle_scene_actor(actor, render=False)
+
+        body = self.plotter.actors.get('main_part')
+        if self.current_part is not None and body is not None and body.GetVisibility() and body.GetPickable():
+            mesh = body.mapper.dataset
+            face_ids = mesh.cell_data['face_id']
+            visible_faces = set(np.unique(face_ids)) if showable is None else {face_ids[i] for i in showable.get(body, ())
+                                                                          if 0 <= i < len(face_ids)}
+            if 'body' in self.scene_filters or self.scene_priority == 'body':
+                faces = list(self.current_part.faces())
+                owner = {face: i for i, solid in enumerate(self.current_part.solids()) for face in solid.faces()}
+                groups = np.array([owner.get(faces[int(i)], -1) for i in face_ids])
+                visible_groups = {owner.get(faces[int(i)], -1) for i in visible_faces}
+                matches = (window.matching_groups(mesh, groups) & visible_groups) - {-1}
+                update_selection(self.selected_face_ids, {int(i) for i, face in enumerate(faces) if owner.get(face) in matches})
+            elif 'face' in self.scene_filters and self.scene_priority in ('auto', 'face'):
+                update_selection(self.selected_face_ids, window.matching_groups(mesh, face_ids) & visible_faces)
+            geometry = [self._body_face_geometry(int(index)) for index in visible_faces]
+            edges = sorted({edge for face_edges, _ in geometry for edge in face_edges})
+            if 'edge' in self.scene_filters and self.scene_priority in ('auto', 'edge'):
+                update_selection(self.selected_edge_indices, self._edges_in_window(window, edges))
+            vertices = sorted({point for _, face_points in geometry for point in face_points})
+            if vertices and 'vertex' in self.scene_filters and self.scene_priority in ('auto', 'vertex'):
+                for point, inside in zip(vertices, window.points_inside(np.asarray(vertices))):
+                    if inside and (point in self.selected_vertices) == subtract:
+                        self._toggle_vertex(point, render=False)
+            self._highlight_selected_faces(self.selected_face_id, render=False)
+            self.redraw_selected_edges(render=False)
+        self.plotter.render()
+        self.project_selection.changed()
+
+    def _edges_in_window(self, window, edges):
+        if not edges:
+            return set()
+        lines = [self._edge_points(index) for index in edges]
+        counts = np.asarray([len(line) for line in lines])
+        starts = np.delete(np.arange(counts.sum() - 1), np.cumsum(counts)[:-1] - 1)
+        cells = np.column_stack((np.full(len(starts), 2), starts, starts + 1))
+        mesh = pv.PolyData(np.concatenate(lines), lines=cells.ravel())
+        return window.matching_groups(mesh, np.repeat(edges, counts - 1))
+
+    def _toggle_scene_actor(self, actor, render=True):
+        prop = actor.GetProperty()
+        if actor in self.selected_scene_actors:
+            prop.SetColor(*self.selected_scene_actors.pop(actor))
+        else:
+            self.selected_scene_actors[actor] = prop.GetColor()
+            prop.SetColor(*pv.Color(self.selection_color).float_rgb)
+        if render:
+            self.plotter.render()
+
+    def _toggle_vertex(self, point, render=True):
+        actor = self.selected_vertices.pop(point, None)
+        if actor is None:
+            self.selected_vertices[point] = self._highlight_geometry(
+                pv.PolyData(np.asarray([point])), self.selection_color, size=12)
+        else:
+            self.highlight_renderer.RemoveActor(actor)
+        if render:
+            self.plotter.render()
+
+    def _vertex_on_face(self, face_index):
+        renderer = self.plotter.renderer
+        cursor = self.plotter.iren.get_event_position()
+        nearest, best = None, 8. ** 2
+        for point in self._body_face_geometry(face_index)[1]:
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            x, y, _ = renderer.GetDisplayPoint()
+            distance = (x - cursor[0]) ** 2 + (y - cursor[1]) ** 2
+            if distance < best:
+                nearest, best = point, distance
+        return nearest
+
+    def clear_scene_selection(self, render=True):
+        self.project_selection.clear()
+        for actor, color in self.selected_scene_actors.items():
+            actor.GetProperty().SetColor(*color)
+        self.selected_scene_actors.clear()
+        refresh_profiles = bool(self.selected_profile_indices)
+        self.selected_profile_indices.clear()
+        self.selected_profile_index = None
+        if refresh_profiles:
+            self._refresh_profile_selection()
+        self.clear_body_selection(render=render)
+        if render:
+            self.project_selection.changed()
+
+    def clear_body_selection(self, render=True):
+        self.clear_scene_hover(render=False)
+        self.selected_face_id = -1
+        self.selected_face_ids.clear()
+        for actor in self.selected_vertices.values():
+            self.highlight_renderer.RemoveActor(actor)
+        self.selected_vertices.clear()
+        self._clear_highlight(render=False)
+        self.clear_selected_edges(render=render)
 
     def selected_body_index(self):
         if self.current_part is None:
@@ -511,8 +891,13 @@ class ActionManager():
         index = self.selected_body_index()
         if index is None:
             raise ValueError("Select a body by clicking one of its faces.")
+        self.delete_snapshot_body(index)
+
+    def delete_snapshot_body(self, index):
         previous = self.current_part
         solids = list(previous.solids())
+        if not 0 <= index < len(solids):
+            raise ValueError('The body no longer exists.')
         remaining = solids[:index] + solids[index + 1:]
         if remaining:
             self.commit_result(cad_core.Part(remaining), "Delete body", {"Body index": index + 1})
@@ -520,40 +905,69 @@ class ActionManager():
             self._restore_result(None)
             self.undo_stack.append(previous)
             self.redo_stack.clear()
+            self.legacy_migration_redo = None
             self.timeline.append("Delete body", {"Body index": index + 1})
             self.timeline_callback()
         self.status_callback("Selected body deleted. Use Undo to restore it.")
 
-    def start_edge_selection(self):
-        if self.current_part is None:
-            raise ValueError("Create or import a solid body first.")
-        if self.pending_sketch or self.sketch_editing or self.selecting_sketch_plane:
-            raise ValueError("Finish the current sketch and solid operation first.")
-        self.edge_selection_mode = True
-        self.selected_face_id = -1
-        self.selected_face_ids.clear()
-        self.hover_id = -1
-        self._clear_highlight()
-        self.status_callback("Click edges to select or deselect them; press Esc to finish selection.")
-
-    def clear_selected_edges(self):
+    def clear_selected_edges(self, render=True):
         for actor in self.edge_selection_actors:
-            self.plotter.remove_actor(actor, render=False)
+            self.highlight_renderer.RemoveActor(actor)
         self.edge_selection_actors = []
         self.selected_edge_indices.clear()
-        if self.plotter is not None:
+        if render and self.plotter is not None:
             self.plotter.render()
 
     def _edge_at_cursor(self, straight_only=False):
         face_index, _ = self._get_face_under_mouse()
         if face_index < 0 or self.current_part is None:
             return None
-        edges, candidates = face_edge_indices(self.current_part, face_index)
-        if straight_only:
-            candidates = [index for index in candidates if edges[index].geom_type == cad_core.GeomType.LINE]
-        return self._nearest_edge(edges, candidates, samples=2 if straight_only else 65)
+        return self._edge_on_face(face_index, straight_only)
 
-    def _nearest_edge(self, edges, candidates, samples=65):
+    def _edge_on_face(self, face_index, straight_only=False, tolerance=12.):
+        candidates, _ = self._body_face_geometry(face_index)
+        renderer = self.plotter.renderer
+
+        def screen_points(index):
+            for point in self._edge_points(index):
+                renderer.SetWorldPoint(*point, 1.)
+                renderer.WorldToDisplay()
+                yield renderer.GetDisplayPoint()[:2]
+
+        lines = ((index, list(screen_points(index))) for index in candidates
+                 if not straight_only or self._body_edges[index].geom_type == cad_core.GeomType.LINE)
+        return nearest_screen_polyline(lines, self.plotter.iren.get_event_position(), tolerance)
+
+    def _cache_body_topology(self):
+        if self._pick_part is not self.current_part:
+            self._pick_part = self.current_part
+            self._body_faces = list(self.current_part.faces())
+            self._body_edges = list(self.current_part.edges())
+            self._edge_ids = {edge: index for index, edge in enumerate(self._body_edges)}
+            self._face_geometry = {}
+            self._edge_samples = {}
+
+    def _body_face_geometry(self, face_index):
+        self._cache_body_topology()
+        if face_index not in self._face_geometry:
+            face = self._body_faces[face_index]
+            self._face_geometry[face_index] = (
+                tuple(self._edge_ids[edge] for edge in face.edges() if edge in self._edge_ids),
+                tuple(tuple(vertex.center()) for vertex in face.vertices()),
+            )
+        return self._face_geometry[face_index]
+
+    def _edge_points(self, index):
+        if index not in self._edge_samples:
+            edge = self._body_edges[index]
+            count = 2 if edge.geom_type == cad_core.GeomType.LINE else max(65, min(257, int(edge.length * 8) + 2))
+            self._edge_samples[index] = np.asarray([tuple(edge.position_at(t)) for t in np.linspace(0, 1, count)])
+        return self._edge_samples[index]
+
+    def _edge_mesh(self, index):
+        return pv.lines_from_points(self._edge_points(index))
+
+    def _nearest_edge(self, edges, candidates, samples=65, tolerance=12.):
         if not candidates:
             return None
         renderer = self.plotter.renderer
@@ -561,84 +975,63 @@ class ActionManager():
             renderer.SetWorldPoint(float(point[0]), float(point[1]), float(point[2]), 1.0)
             renderer.WorldToDisplay()
             return renderer.GetDisplayPoint()
-        return nearest_screen_edge(edges, candidates, self.plotter.iren.get_event_position(), project, samples=samples)
+        return nearest_screen_edge(edges, candidates, self.plotter.iren.get_event_position(), project,
+                                   tolerance=tolerance, samples=samples)
 
     def select_edge_at_cursor(self):
         index = self._edge_at_cursor()
         if index is None:
             self.status_callback("Click closer to an edge.")
             return
+        self._toggle_selected_edge(index)
+        self.project_selection.changed()
+
+    def _toggle_selected_edge(self, index):
         if index in self.selected_edge_indices:
             self.selected_edge_indices.remove(index)
         else:
             self.selected_edge_indices.add(index)
         self.redraw_selected_edges()
-        self.status_callback(f"Selected edges: {len(self.selected_edge_indices)}. Press Esc to finish.")
+        self.status_callback(f"Selected edges: {len(self.selected_edge_indices)}. Ctrl-click to change the selection.")
 
-    def redraw_selected_edges(self):
+    def redraw_selected_edges(self, render=True):
         for actor in self.edge_selection_actors:
-            self.plotter.remove_actor(actor, render=False)
+            self.highlight_renderer.RemoveActor(actor)
         self.edge_selection_actors = []
-        if self.current_part is not None:
-            edges = list(self.current_part.edges())
+        if self.current_part is not None and self.selected_edge_indices:
+            self._cache_body_topology()
             for index in sorted(self.selected_edge_indices):
-                if index >= len(edges):
-                    continue
-                edge = edges[index]
-                count = max(16, min(257, int(edge.length * 8) + 2))
-                points = np.asarray([tuple(edge.position_at(t)) for t in np.linspace(0, 1, count)])
-                self.edge_selection_actors.append(self.plotter.add_mesh(
-                    pv.lines_from_points(points), color="#ff9d00", line_width=6,
-                    render_lines_as_tubes=True, pickable=False, reset_camera=False, render=False))
-        self.plotter.render()
+                if 0 <= index < len(self._body_edges):
+                    actor = self._highlight_geometry(self._edge_mesh(index), self.selection_color, width=5)
+                    self.edge_selection_actors.append(actor)
+        if render:
+            self.plotter.render()
 
-    def _draw_highlight(self, face_mesh, color=[255,255,255], opacity=0.4):
-        self._clear_highlight(render=False)
-
-        r = color[0]
-        g = color[1]
-        b = color[2]
-
-        # face_mesh уже приходит как PolyData из _pick_face
-        # НЕ вызываем extract_surface повторно!
-        
-        # Проверяем тип и конвертируем ТОЛЬКО если это не PolyData
-        if isinstance(face_mesh, pv.PolyData):
-            vtk_data = face_mesh
-        elif isinstance(face_mesh, pv.UnstructuredGrid):
-            vtk_data = face_mesh.extract_surface(algorithm="dataset_surface")
-        else:
-            surface_filter = vtk.vtkDataSetSurfaceFilter()
-            surface_filter.SetInputData(face_mesh)
-            surface_filter.Update()
-            vtk_data = pv.wrap(surface_filter.GetOutput())
-
+    def _highlight_geometry(self, mesh, color, opacity=1., width=1., size=1.):
         mapper = vtk.vtkPolyDataMapper()
-        mapper.SetInputData(vtk_data)
+        mapper.SetInputData(mesh)
+        mapper.ScalarVisibilityOff()
+        # The slope term keeps the highlight in front of its own triangles
+        # at oblique angles while preserving occlusion by the solid.
+        mapper.SetResolveCoincidentTopologyToPolygonOffset()
+        mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-1, -8)
+        mapper.SetRelativeCoincidentTopologyLineOffsetParameters(0, -16)
+        mapper.SetRelativeCoincidentTopologyPointOffsetParameter(-24)
 
         actor = vtk.vtkActor()
         actor.SetMapper(mapper)
-        
-        # ГЛАВНЫЙ ФИКС: настраиваем свойства правильно
+        actor.PickableOff()
+        actor.UseBoundsOff()
         prop = actor.GetProperty()
-        prop.SetColor(r, g, b)
+        prop.SetColor(*pv.Color(color).float_rgb)
         prop.SetOpacity(opacity)
         prop.SetLighting(False)
-        
-        # Убираем красную обратную сторону
-        prop.SetBackfaceCulling(False)
-        backface = vtk.vtkProperty()
-        backface.SetColor(r, g, b)  # Тот же цвет!
-        backface.SetOpacity(opacity)
-        backface.SetLighting(False)
-        actor.SetBackfaceProperty(backface)
-
+        prop.SetLineWidth(width)
+        prop.SetPointSize(size)
         self.highlight_renderer.AddActor(actor)
-        self.highlight_actor = actor
-        self.plotter.render()
+        return actor
 
     def _clear_highlight(self, render=True):
-        """Убирает подсветку из второго слоя"""
         if self.highlight_actor:
             self.highlight_renderer.RemoveActor(self.highlight_actor)
             self.highlight_actor = None
@@ -651,6 +1044,7 @@ class ActionManager():
         if self.history_edit_id is not None:
             self.finish_history_sketch()
             return
+        self.sketch_link_preselection.clear()
         graph = None
         sketch_feature = None
         if self.parametric_graph is not None or self.current_part is None:
@@ -680,16 +1074,19 @@ class ActionManager():
             self.parametric_sketch_id = None
             self.create_profile_mesh()
 
-    def start_history_sketch(self, feature_id):
+    def start_history_sketch(self, feature_id, *, draft_graph=None, is_new=False):
         if self.sketch_editing or self.pending_sketch or self.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current sketch first.')
-        if self.parametric_graph is None:
+        if self.parametric_graph is None and draft_graph is None:
             raise ValueError('Open a parametric model first.')
-        candidate = FeatureGraph.from_data(self.parametric_graph.to_data())
+        candidate = draft_graph if draft_graph is not None else FeatureGraph.from_data(
+            self.parametric_graph.to_data(), previous=self.parametric_graph)
         feature = next((item for item in candidate.features if item.id == feature_id), None)
         sketch = candidate.results.get(feature_id)
         if feature is None or feature.kind != 'planar_sketch' or sketch is None:
             raise ValueError('Choose an active parametric sketch.')
+        self.sketch_link_preselection = self._capture_sketch_link_selection(before=feature_id)
+        self.clear_scene_selection(render=False)
         self._clear_sketch_spatial_actors()
         for profile in self.profiles:
             self.plotter.remove_actor(profile['name'])
@@ -705,7 +1102,7 @@ class ActionManager():
                     self.plotter.remove_actor(actor, render=False)
         self.history_edit_id, self.history_edit_graph = feature_id, candidate
         self.history_selection = None
-        self.history_origin_is_new = False
+        self.history_origin_is_new = is_new
         self.active_center = np.asarray(tuple(sketch.plane.origin), dtype=float)
         self.active_normal = np.asarray(tuple(sketch.plane.z_dir), dtype=float)
         self.u_axis = np.asarray(tuple(sketch.plane.x_dir), dtype=float)
@@ -727,11 +1124,16 @@ class ActionManager():
             raise
         self.status_callback('Drag sketch points, add geometry, then finish. Esc cancels when no tool is active.')
 
-    def promote_current_sketch(self, allow_empty=False):
-        if not self.sketch_editing or self.history_edit_id is not None:
-            raise ValueError('Start a new sketch first.')
-        if self.parametric_graph is None and self.current_part is not None:
-            raise ValueError('Convert the legacy model to parametric before using this command.')
+    def rename_parametric_feature(self, feature_id, name):
+        graph = self.parametric_graph
+        previous = graph.to_data()
+        graph.edit(feature_id, name=name)
+        if previous != graph.to_data():
+            self.graph_undo.append(previous)
+            self.graph_redo.clear()
+            self.timeline_callback()
+
+    def new_sketch_candidate(self, *, allow_empty=False):
         from UI.model.sketch_capture import capture_sketch
         sketch_data = self.get_current_sketch_data()
         definition = capture_sketch(sketch_data, self.active_center, self.u_axis, self.v_axis)
@@ -743,8 +1145,27 @@ class ActionManager():
         plane = Feature.create('Sketch plane','datum_plane',args,support)
         feature = Feature.create('Sketch','planar_sketch',definition,plane.id)
         previous = self.parametric_graph
-        candidate = FeatureGraph([*(previous.features if previous else []),plane,feature], previous.parameters if previous else {})
-        self.history_edit_id, self.history_edit_graph = feature.id, candidate
+        candidate = FeatureGraph([*(previous.features if previous else []), plane, feature],
+                                 previous.parameters if previous else {}, previous=previous)
+        return candidate, feature.id
+
+    def recoverable_sketch(self):
+        if not self.sketch_editing or self.parametric_graph is None and self.current_part is not None:
+            return None
+        if self.history_edit_id is not None:
+            graph = self.merged_history_graph()
+            return {'graph': graph.to_data(), 'sketch_id': self.history_edit_id, 'is_new': self.history_origin_is_new}
+        graph, sketch_id = self.new_sketch_candidate(allow_empty=True)
+        return {'graph': graph.to_data(), 'sketch_id': sketch_id, 'is_new': True}
+
+    def promote_current_sketch(self, allow_empty=False):
+        if not self.sketch_editing or self.history_edit_id is not None:
+            raise ValueError('Start a new sketch first.')
+        if self.parametric_graph is None and self.current_part is not None:
+            raise ValueError('Convert the legacy model to parametric before using this command.')
+        candidate, feature_id = self.new_sketch_candidate(allow_empty=allow_empty)
+        sketch_data = self.get_current_sketch_data()
+        self.history_edit_id, self.history_edit_graph = feature_id, candidate
         self.history_selection = None
         self.history_origin_is_new = True
         try:
@@ -769,14 +1190,18 @@ class ActionManager():
         self.plotter.render()
 
     def clear_history_sketch_actors(self):
+        self.clear_scene_hover(render=False)
         for actor in self.history_edit_actors:
             self.plotter.remove_actor(actor, render=False)
         self.history_edit_actors = []
         self.history_point_actors = {}
+        self.history_reference_points = []
+        self.history_link_actors = {}
         self.history_mirror_point_actors = {}
         self.history_entity_actors = {}
         self.history_segment_actors = {}
         self.history_dimension_labels = {}
+        self.history_constraint_labels = {}
 
     def _prepare_named_sketch(self):
         if not self.sketch_editing:
@@ -790,61 +1215,69 @@ class ActionManager():
         from UI.model.sketch_constraint_session import SketchConstraintSession
         self._prepare_named_sketch()
         self.sketch_modifier = SketchConstraintSession(self, mode)
-        self.status_callback(self.sketch_modifier.prompt())
+        self.sketch_modifier.preselect(self._selected_sketch_points(), self._selected_sketch_segment_actors())
 
     def start_sketch_dimension(self, mode, edit_value):
         from UI.model.sketch_dimension_session import SketchDimensionSession
         self._prepare_named_sketch()
         self.sketch_modifier = SketchDimensionSession(self, mode, edit_value)
-        self.status_callback(self.sketch_modifier.prompt())
+        self.sketch_modifier.preselect(self._selected_sketch_points(), self._selected_sketch_segment_actors())
 
     def start_sketch_modifier(self, command, distance):
         from UI.model.sketch_modify_session import SketchModifySession
         self._prepare_named_sketch()
         self.sketch_modifier = SketchModifySession(self, command, distance)
-        self.status_callback(f'{command.title()}: hover over a segment to preview.')
+        actors = self._selected_sketch_segment_actors() if command in ('trim', 'extend') else ()
+        self.sketch_modifier.preselect(actors)
 
     def start_sketch_offset(self, distance, chain_selection, corner_mode=None):
         from UI.model.sketch_offset_session import SketchOffsetSession
         self._prepare_named_sketch()
         self.sketch_modifier = SketchOffsetSession(self, distance, chain_selection, corner_mode)
-        self.status_callback(self.sketch_modifier.prompt)
+        self.sketch_modifier.preselect(self._selected_sketch_segment_actors())
 
     def start_sketch_corner(self, command, size):
         from UI.model.sketch_corner_session import SketchCornerSession
         self._prepare_named_sketch()
         self.sketch_modifier = SketchCornerSession(self, command, size)
-        self.status_callback(self.sketch_modifier.prompt)
+        self.sketch_modifier.preselect(self._selected_sketch_segment_actors())
 
     def start_sketch_mirror(self):
         from UI.model.sketch_mirror_session import SketchMirrorSession
         self._prepare_named_sketch()
-        self.sketch_modifier = SketchMirrorSession(self)
-        self.status_callback(self.sketch_modifier.prompt)
+        self._start_sketch_transform(SketchMirrorSession(self))
 
     def start_sketch_move(self, settings):
         from UI.model.sketch_move_session import SketchMoveSession
         self._prepare_named_sketch()
-        self.sketch_modifier = SketchMoveSession(self, settings)
-        self.status_callback(self.sketch_modifier.prompt)
+        self._start_sketch_transform(SketchMoveSession(self, settings))
 
     def start_sketch_scale(self, factor):
         from UI.model.sketch_scale_session import SketchScaleSession
         self._prepare_named_sketch()
-        self.sketch_modifier = SketchScaleSession(self, factor)
-        self.status_callback(self.sketch_modifier.prompt)
+        self._start_sketch_transform(SketchScaleSession(self, factor))
 
     def start_sketch_pattern(self, kind, settings):
         from UI.model.sketch_pattern_session import SketchPatternSession
         self._prepare_named_sketch()
-        self.sketch_modifier = SketchPatternSession(self, kind, settings)
-        self.status_callback(self.sketch_modifier.prompt)
+        self._start_sketch_transform(SketchPatternSession(self, kind, settings))
+
+    def _start_sketch_transform(self, session):
+        selected = [item for item in self.history_selection_items if item[0] in ('point', 'entity')]
+        self.sketch_modifier = session
+        self.set_history_selection([], render=False)
+        session.select_scene_sources(selected)
 
     def stop_sketch_modifier(self):
         if self.sketch_modifier is None:
             return False
+        scene_sources = getattr(self.sketch_modifier, 'scene_sources', None)
+        selected = scene_sources() if scene_sources is not None else None
+        self.clear_scene_hover(render=False)
         self.sketch_modifier.close()
         self.sketch_modifier = None
+        if selected is not None:
+            self.set_history_selection(selected)
         self.status_callback('Sketch tool stopped.')
         return True
 
@@ -857,12 +1290,74 @@ class ActionManager():
             position = next(i for i, feature in enumerate(features) if feature.id == self.history_edit_id)
             features = features[:position]
         if kind == 'sketch_curve':
-            from UI.model.sketch_projection_curves import projectable_sketch_curves
             return [feature for feature in reversed(features)
-                    if feature.kind in ('planar_sketch', 'rectangle_sketch')
+                    if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch')
                     and projectable_sketch_curves(graph.results.get(feature.id))]
         return [feature for feature in reversed(features)
                 if hasattr(result := graph.results.get(feature.id), 'solids') and result.solids()]
+
+    def _capture_sketch_link_selection(self, before=None):
+        graph = self.parametric_graph
+        if graph is None:
+            return {}
+        sources = []
+        for feature in graph.features:
+            if feature.id == before:
+                break
+            if feature.id in graph.results:
+                sources.append(feature.id)
+        selected = {}
+        selected_curves = {}
+        for actor, (source_id, index) in self.sketch_curve_sources.items():
+            if actor in self.selected_scene_actors and actor.GetVisibility() and source_id in sources:
+                selected_curves.setdefault(source_id, []).append(index)
+        if len(selected_curves) == 1:
+            selected['sketch_curve'] = next(iter(selected_curves.items()))
+        if self.current_part is None:
+            return selected
+        for kind, ids in (('edge', self.selected_edge_indices), ('face', self.selected_face_ids)):
+            if not ids:
+                continue
+            entities = 'edges' if kind == 'edge' else 'faces'
+            shown = getattr(self.current_part, entities)()
+            picked = [shown[i] for i in sorted(ids)]
+            for source_id in reversed(sources):
+                shape = graph.results[source_id]
+                if not hasattr(shape, 'solids') or not shape.solids():
+                    continue
+                if shape is self.current_part:
+                    indices = sorted(ids)
+                else:
+                    available = {entity: i for i, entity in enumerate(getattr(shape, entities)())}
+                    if not all(entity in available for entity in picked):
+                        continue
+                    indices = [available[entity] for entity in picked]
+                body_names = graph.body_names.get(source_id)
+                try:
+                    references = {index: make_reference(source_id, shape, kind, index, body_names)
+                                  for index in indices}
+                except ValueError:
+                    continue
+                selected[kind] = source_id, list(references.values())
+                if kind == 'face':
+                    bodies = {}
+                    for index in indices:
+                        owner = body_index_for_face(shape, index)
+                        if owner is not None:
+                            bodies.setdefault(owner, index)
+                    if bodies:
+                        selected['body'] = source_id, [references[index] for index in bodies.values()]
+                break
+        return selected
+
+    def _preselected_sketch_link(self, kind, single=False):
+        source, targets = self.sketch_link_preselection.get(kind, (None, ()))
+        if single and len(targets) != 1:
+            return None, ()
+        return source, targets
+
+    def preselected_sketch_link_source(self, kind, single=False):
+        return self._preselected_sketch_link(kind, single)[0]
 
     def start_sketch_link(self, command, kind, source_id=None, replace_id=None):
         from UI.model.sketch_link_session import SketchLinkSession
@@ -878,6 +1373,10 @@ class ActionManager():
         source_label = 'sketch with curves' if kind == 'sketch_curve' else 'solid'
         if not sources:
             raise ValueError(f'This command needs an earlier {source_label} in the Timeline.')
+        preselected = ()
+        selected_source, targets = self._preselected_sketch_link(kind, single=replace_id is not None)
+        if selected_source is not None and source_id in (None, selected_source):
+            source_id, preselected = selected_source, targets
         source_id = source_id or sources[0].id
         if not any(feature.id == source_id for feature in sources):
             raise ValueError(f'Choose a {source_label} from before this sketch.')
@@ -885,36 +1384,249 @@ class ActionManager():
             self.promote_current_sketch(allow_empty=True)
         else:
             self.flush_history_tools()
-        self.sketch_modifier = SketchLinkSession(self, command, kind, source_id, replace_id)
+        if preselected and kind != 'sketch_curve':
+            graph = self.history_edit_graph
+            try:
+                preselected = [resolve_reference(reference, graph.results[source_id], source_id,
+                                                 body_names=graph.body_names.get(source_id)) for reference in preselected]
+            except ValueError:
+                self.sketch_link_preselection.pop(kind)
+                self.sketch_modifier = SketchLinkSession(self, command, kind, source_id, replace_id)
+                self.status_callback('The previous selection could not be resolved. Select the source again in the scene.')
+                return
+        self.sketch_modifier = SketchLinkSession(self, command, kind, source_id, replace_id, preselected=preselected)
+        if preselected:
+            self.sketch_link_preselection.pop(kind)
+            return
         entity = 'sketch curve' if kind == 'sketch_curve' else kind
         self.status_callback(f'{command.title()}: hover over a {entity} on the replacement source.' if replace_id
                              else f'{command.title()}: hover over a source {entity} to preview.')
 
     def break_sketch_link(self, link_id):
+        self.break_sketch_links([link_id])
+
+    def selected_sketch_links(self):
+        return [value for kind, value in self.history_selection_items if kind == 'link']
+
+    def break_sketch_links(self, link_ids):
         if not self.sketch_editing or self.history_edit_id is None:
             raise ValueError('Edit a sketch with linked geometry first.')
         graph, feature_id = self.history_edit_graph, self.history_edit_id
         params = next(feature.parameters for feature in graph.features if feature.id == feature_id)
         links = params.get('links', [])
-        link = next((item for item in links if item['id'] == link_id), None)
-        if link is None or 'fallback' not in link:
+        ids = set(link_ids)
+        selected = [item for item in links if item['id'] in ids and 'fallback' in item]
+        if not ids or len(selected) != len(ids):
             raise ValueError('This link has no saved geometry to keep.')
-        params['links'] = [item for item in links if item['id'] != link_id]
-        params.setdefault('detached_links', []).append({'id': link_id, 'geometry': link['fallback']})
+        params['links'] = [item for item in links if item['id'] not in ids]
+        params.setdefault('detached_links', []).extend({'id': link['id'], 'geometry': link['fallback']}
+                                                       for link in selected)
         candidate = FeatureGraph.from_data(graph.to_data())
         candidate.edit(feature_id, parameters=params)
         self.history_edit_graph = candidate
         self.history_selection = None
         self.render_history_sketch()
-        self.status_callback('Link broken. The curves and points remain in the sketch.')
+        label = 'Link broken' if len(selected) == 1 else f'{len(selected)} links broken'
+        self.status_callback(f'{label}. The curves and points remain in the sketch.')
 
-    def draw_sketch_edge(self, edge, color, width, pickable=True):
+    @staticmethod
+    def sketch_edge_mesh(edge):
         count = max(2, min(257, int(edge.length * 8) + 2))
         if edge.geom_type != cad_core.GeomType.LINE:
             count = max(33, count)
         vertices = np.asarray([tuple(edge.position_at(t)) for t in np.linspace(0, 1, count)])
-        return self.plotter.add_mesh(pv.lines_from_points(vertices), color=color, line_width=width,
+        return pv.lines_from_points(vertices)
+
+    def draw_sketch_edge(self, edge, color, width, pickable=True):
+        return self.plotter.add_mesh(self.sketch_edge_mesh(edge), color=color, line_width=width,
                                      pickable=pickable, reset_camera=False, render=False)
+
+    @property
+    def history_selection(self):
+        return self.history_selection_items[-1] if self.history_selection_items else None
+
+    @history_selection.setter
+    def history_selection(self, value):
+        self.history_selection_items = [] if value is None else [value]
+        self.history_selected_segments = []
+
+    def set_history_selection(self, targets, render=True, segments=()):
+        self.clear_scene_hover(render=False)
+        self.history_selection_items = list(targets)
+        self.history_selected_segments = list(segments)
+        selected = set(self.history_selection_items)
+        active_segments = set(self._history_segment_selection())
+        sketch = self.history_edit_graph.results[self.history_edit_id]
+        tools = sketch.tools
+        for actor, (index, segment, _, _) in self.history_segment_actors.items():
+            if index < 0:
+                continue
+            active = (index, segment) in active_segments
+            actor.GetProperty().SetColor(*pv.Color(self._history_curve_color(tools[index], active)).float_rgb)
+            actor.GetProperty().SetLineWidth(3 if active else 2)
+        for name, actor in self.history_point_actors.items():
+            if isinstance(name, str):
+                color = self._history_point_color(name, sketch.constraint_status, ('point', name) in selected)
+                actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
+        for actor, (link_id, color) in self.history_link_actors.items():
+            if ('link', link_id) in selected:
+                color = SELECTION_COLOR
+            actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
+        if render:
+            self.plotter.render()
+        self.project_selection.changed()
+        self.sketch_activity_callback()
+
+    def sketch_input_changed(self, tool):
+        if (self.active_tool is tool and not tool.is_drawing
+                and (tool.type not in ('spline', 'fit_spline', 'nurbs', 'periodic_nurbs')
+                     or getattr(tool, 'kind', None) == 'conic')):
+            self.active_tool = None
+            self.publish_sketch_constraints(tool)
+        self.sketch_activity_callback()
+
+    def publish_sketch_constraints(self, tool):
+        has_constraints = (getattr(tool, 'placed_precision', None) or getattr(tool, 'point_snaps', None)
+                           or getattr(tool, 'arc_start_support', None) or getattr(tool, 'tangent_lines', None))
+        if not has_constraints or (self.parametric_graph is None and self.current_part is not None):
+            return
+        try:
+            self._prepare_named_sketch()
+        except (ValueError, RuntimeError) as exc:
+            self.status_callback(str(exc))
+
+    def _history_whole_entities(self):
+        return ({ref for kind, ref in self.history_selection_items if kind == 'entity'}
+                - {index for index, _ in self.history_selected_segments})
+
+    def _history_segment_selection(self):
+        whole = self._history_whole_entities()
+        segments = self.history_selected_segments.copy()
+        segments.extend((index, segment) for index, segment, _, _ in self.history_segment_actors.values()
+                        if index in whole)
+        return segments
+
+    def _selected_sketch_segment_actors(self):
+        actors = {(index, segment): actor for actor, (index, segment, _, _) in self.history_segment_actors.items()}
+        return [actors[key] for key in self._history_segment_selection() if key in actors]
+
+    def _selected_sketch_points(self):
+        return [ref for kind, ref in self.history_selection_items if kind == 'point']
+
+    @staticmethod
+    def _history_curve_color(tool, selected):
+        if selected:
+            return SELECTION_COLOR
+        if tool.is_construction:
+            return '#43889d'
+        return '#c48243' if getattr(tool, 'is_centerline', False) else 'blue'
+
+    def set_sketch_linetype(self, kind):
+        self.construction_mode = kind == 'construction'
+        self.centerline_mode = kind == 'centerline'
+        selected = self._history_whole_entities()
+        if not selected or self.history_edit_graph is None:
+            return
+        graph = self.history_edit_graph
+        feature = next(item for item in graph.features if item.id == self.history_edit_id)
+        params = feature.parameters
+        entities = params['entities']
+        for index in selected:
+            entity = entities[index]
+            if kind == 'centerline' and entity['type'] != 'line':
+                continue
+            entity['construction'] = self.construction_mode
+            if self.centerline_mode:
+                entity['centerline'] = True
+            else:
+                entity.pop('centerline', None)
+        candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
+        candidate.edit(feature.id, parameters=params)
+        self.history_edit_graph = candidate
+        self.render_history_sketch()
+
+    @staticmethod
+    def _history_point_color(name, state, selected):
+        if selected:
+            return SELECTION_COLOR
+        return '#1785ae' if state is None or name in state.movable_points else '#41a06b'
+
+    def _pick_history_selection(self, named_only=False, include_references=False, by_segment=False, *, filtered=False):
+        points_ok = not filtered or 'point' in self.scene_filters
+        name = self._history_handle_at_cursor(named_only=named_only) if points_ok else None
+        if name is not None:
+            return ('point' if isinstance(name, str) else 'radius', name)
+        if include_references and points_ok:
+            picker = self._pick_actor([*self.history_reference_points, *self.history_mirror_point_actors], tolerance=.006)
+            if picker is not None:
+                return 'reference', picker.GetActor()
+        if filtered and 'curve' not in self.scene_filters:
+            return None
+        curves = (dict.fromkeys([*self.history_segment_actors, *self.history_link_actors])
+                  if include_references else self.history_entity_actors)
+        picker = self._pick_actor(curves, tolerance=.006)
+        if picker is not None:
+            actor = picker.GetActor()
+            if actor in self.history_entity_actors:
+                if by_segment:
+                    return 'segment', self.history_segment_actors[actor][:2]
+                return 'entity', self.history_entity_actors[actor]
+            return 'reference', actor
+        return None
+
+    def _draw_history_hover(self, kind, value):
+        selection = self.sketch_modifier.selected if self._selecting_for_sketch_move() else self.history_selection_items
+        if (kind, value) in selection:
+            return None
+        if kind == 'reference' and value in self.history_link_actors:
+            if ('link', self.history_link_actors[value][0]) in selection:
+                return None
+        if kind == 'segment':
+            if value in self._history_segment_selection():
+                return None
+            actor = next(actor for actor, item in self.history_segment_actors.items() if item[:2] == value)
+            mesh = actor.GetMapper().GetInput()
+        elif kind == 'entity':
+            meshes = [actor.GetMapper().GetInput() for actor, index in self.history_entity_actors.items() if index == value]
+            mesh = meshes[0] if len(meshes) == 1 else pv.merge(meshes, merge_points=False)
+        else:
+            actor = value if kind == 'reference' else self.history_point_actors[value]
+            mesh = actor.GetMapper().GetInput()
+        return self._highlight_geometry(mesh, HOVER_COLOR, width=4, size=14)
+
+    def _select_history_rectangle(self, window, extend, subtract=False):
+        curves = {}
+        for actor, index in self.history_entity_actors.items() if 'curve' in self.scene_filters else ():
+            if actor.GetVisibility() and actor.GetPickable():
+                curves.setdefault(index, []).append(actor)
+        targets, segments = [], []
+        for index, actors in curves.items():
+            hits = [actor for actor in actors if window.matches_actor(actor)]
+            if hits and (window.crossing or len(hits) == len(actors)):
+                targets.append(('entity', index))
+                segments.extend(self.history_segment_actors[actor][:2] for actor in hits)
+        targets.extend(('point', name) for name, actor in self.history_point_actors.items()
+                       if 'point' in self.scene_filters and isinstance(name, str) and actor.GetVisibility() and actor.GetPickable()
+                       and window.matches_actor(actor))
+        if self._selecting_sketch_sources():
+            self.clear_scene_hover()
+            if subtract:
+                kept = [item for item in self.sketch_modifier.selected if item not in targets]
+                self.sketch_modifier.select_scene_sources(kept, extend=False)
+            else:
+                self.sketch_modifier.select_scene_sources(targets, extend=extend)
+        else:
+            targets.extend(('link', link_id) for actor, (link_id, _) in self.history_link_actors.items()
+                           if 'curve' in self.scene_filters and actor.GetVisibility() and actor.GetPickable()
+                           and window.matches_actor(actor))
+            selected = self.history_selection_items if extend else ()
+            prior_segments = self._history_segment_selection() if extend else ()
+            if subtract:
+                self.set_history_selection([item for item in selected if item not in targets],
+                                           segments=[item for item in prior_segments if item not in segments])
+            else:
+                self.set_history_selection(dict.fromkeys([*selected, *targets]),
+                                           segments=dict.fromkeys([*prior_segments, *segments]))
 
     def render_history_sketch(self, graph=None):
         from UI.model.curve_spans import CURVE_TYPES
@@ -925,11 +1637,19 @@ class ActionManager():
         self.clear_history_sketch_actors()
         graph = self.history_edit_graph if graph is None else graph
         sketch = graph.results[self.history_edit_id]
+        feature = next(item for item in graph.features if item.id == self.history_edit_id)
+        links = feature.parameters.get('links', [])
+        edge_links = {name: link['id'] for link in links for name, _ in link.get('fallback', {}).get('edges', [])}
+        # The sketch flattens these points in link order, matching the saved point counts.
+        point_links = [link['id'] for link in links for _ in link.get('fallback', {}).get('points', [])]
+        selected_targets = set(self.history_selection_items)
+        selected_entities = self._history_whole_entities()
+        selected_segments = set(self.history_selected_segments)
         for entity_index, tool in enumerate(sketch.tools):
             editable = tool.type in CURVE_TYPES or tool.type in ('line', 'curve', 'circle')
             for segment, edge in indexed_sketch_edges(tool, self.active_normal):
-                selected = self.history_selection == ('entity', entity_index)
-                color = '#ffb33b' if selected else ('#43889d' if tool.is_construction else 'blue')
+                selected = entity_index in selected_entities or (entity_index, segment) in selected_segments
+                color = self._history_curve_color(tool, selected)
                 actor = self.draw_sketch_edge(edge, color, 3 if selected else 2)
                 self.history_edit_actors.append(actor)
                 self.history_entity_actors[actor] = entity_index
@@ -952,41 +1672,54 @@ class ActionManager():
             actor = self.draw_sketch_edge(edge, '#087f84', 3)
             self.history_edit_actors.append(actor)
             self.history_segment_actors[actor] = (-1, name, edge, False)
-        for edges, points, color in ((sketch.linked_edges, sketch.linked_points, '#8c4ac0'),
-                                     (sketch.detached_edges, sketch.detached_points, '#2663a0'),
-                                     (sketch.offset_edges, (), '#087f84'),
-                                     (sketch.mirror_edges, (), '#087f84'),
-                                     (sketch.pattern_edges, (), '#087f84')):
+        for edges, points, color, linked in ((sketch.linked_edges, sketch.linked_points, '#8c4ac0', True),
+                                             (sketch.detached_edges, sketch.detached_points, '#2663a0', False),
+                                             (sketch.offset_edges, (), '#087f84', False),
+                                             (sketch.mirror_edges, (), '#087f84', False),
+                                             (sketch.pattern_edges, (), '#087f84', False)):
             for name, edge in edges:
                 off_plane = name in sketch.off_plane_edge_names
+                link_id = edge_links.get(name) if linked else None
                 edge_color = '#087f84' if off_plane else color
                 if name in sketch.mirror_construction_edges or name in sketch.pattern_construction_edges:
                     edge_color = '#43889d'
-                if name.partition(':')[0] in issues:
+                if link_id in issues:
                     edge_color = '#a35a00'
-                actor = self.draw_sketch_edge(edge, edge_color, 3, pickable=not off_plane)
+                display_color = SELECTION_COLOR if ('link', link_id) in selected_targets else edge_color
+                actor = self.draw_sketch_edge(edge, display_color, 3, pickable=not off_plane or link_id is not None)
+                if linked:
+                    actor.SetVisibility(self.sketch_display['projected'])
                 self.history_edit_actors.append(actor)
+                if link_id is not None:
+                    self.history_link_actors[actor] = link_id, edge_color
                 if not off_plane:
                     self.history_segment_actors[actor] = (-1, name, edge, False)
-            if points:
-                self.history_edit_actors.append(self.plotter.add_points(
-                    np.asarray([tuple(point) for point in points]), color=color,
-                    point_size=9, pickable=False, reset_camera=False, render=False,
-                ))
+            for index, point in enumerate(points):
+                link_id = point_links[index] if linked and index < len(point_links) else None
+                point_color = '#a35a00' if link_id in issues else color
+                display_color = SELECTION_COLOR if ('link', link_id) in selected_targets else point_color
+                actor = self.plotter.add_points(np.asarray(tuple(point)), color=display_color, point_size=9,
+                                                pickable=True, reset_camera=False, render=False)
+                self.history_edit_actors.append(actor)
+                self.history_reference_points.append(actor)
+                actor.SetVisibility(self.sketch_display['points'] and (not linked or self.sketch_display['projected']))
+                if link_id is not None:
+                    self.history_link_actors[actor] = link_id, point_color
         for name, point in (*sketch.mirror_points, *sketch.pattern_points):
             actor = self.plotter.add_points(np.asarray(tuple(point)), color='#087f84', point_size=10,
                                             pickable=True, reset_camera=False, render=False)
             self.history_edit_actors.append(actor)
+            actor.SetVisibility(self.sketch_display['points'])
             self.history_mirror_point_actors[actor] = name
         state = sketch.constraint_status
         for name, point in (state.points.items() if state is not None else ()):
             world = self.get_global_pos_in_sketch(point)
-            actor = self.plotter.add_points(world, color='#ffb33b' if self.history_selection == ('point', name) else '#1785ae', point_size=12, pickable=True,
+            actor = self.plotter.add_points(world, color=self._history_point_color(name, state, ('point', name) in selected_targets), point_size=12, pickable=True,
                                             reset_camera=False, render=False)
             self.history_edit_actors.append(actor)
+            actor.SetVisibility(self.sketch_display['points'])
             self.history_point_actors[name] = actor
         from UI.model.parametric_sketch import circle_radius_name
-        feature = next(item for item in graph.features if item.id == self.history_edit_id)
         for index, entity in enumerate(feature.parameters.get('entities', [])):
             if entity.get('type') != 'circle' or not isinstance(entity.get('center'), str): continue
             center = state.points[entity['center']]
@@ -995,13 +1728,16 @@ class ActionManager():
             actor = self.plotter.add_points(world, color='#e39832', point_size=12, pickable=True,
                                             reset_camera=False, render=False)
             self.history_edit_actors.append(actor)
+            actor.SetVisibility(self.sketch_display['points'])
             self.history_point_actors[('radius', index, entity['center'])] = actor
         glyphs, labels = [], []
-        variables = resolve_parameters(graph.parameters)
+        variables = graph.values_for(self.history_edit_id)
         for index, constraint in enumerate(feature.parameters.get('constraints', [])):
             if state is not None and constraint.get('kind') in DIMENSION_NAMES:
+                if not self.sketch_display['dimensions']:
+                    continue
                 try:
-                    annotation = dimension_annotation(constraint, state, variables)
+                    annotation = dimension_annotation(constraint, state, variables, self.document_units)
                 except ValueError:
                     pass
                 else:
@@ -1010,52 +1746,70 @@ class ActionManager():
                     self.history_dimension_labels[index] = label
                     continue
             refs = constraint.get('entities', [])
+            kind = constraint.get('kind', 'constraint')
             first = refs[0] if refs else None
+            if kind in TANGENCY_SNAPS and len(refs) == 3:
+                first = refs[2]
+            elif kind == 'tangent_arc_arc' and len(refs) == 4:
+                first = refs[1]
             if isinstance(first, (list, tuple)) and first: first = first[0]
             if state is None or not isinstance(first, str) or first not in state.points: continue
             glyphs.append(self.get_global_pos_in_sketch(state.points[first]))
             value = constraint.get('value')
-            labels.append(str(constraint.get('kind', 'constraint')) + (f' {value}' if value is not None else ''))
-        if glyphs and hasattr(self.plotter, 'add_point_labels'):
+            label = 'Tangent' if kind in TANGENCY_SNAPS or kind == 'tangent_arc_arc' else kind
+            labels.append(label + (f' {value}' if value is not None else ''))
+            if self.sketch_display['constraints']:
+                self.history_constraint_labels[index] = glyphs[-1], labels[-1]
+        if glyphs and self.sketch_display['constraints'] and hasattr(self.plotter, 'add_point_labels'):
             actor = self.plotter.add_point_labels(np.asarray(glyphs), labels, font_size=11,
                 show_points=False, shape=None, always_visible=True, pickable=False)
             self.history_edit_actors.append(actor)
+        if self.sketch_display['profiles']:
+            for profile in sketch.profiles:
+                actor = self.plotter.add_mesh(b123d_to_pro_mesh(profile), color='#579bcb', opacity=.15,
+                                              pickable=False, reset_camera=False, render=False)
+                actor.SetPosition(*(-np.asarray(self.active_normal) * .0002))
+                self.history_edit_actors.append(actor)
+        if sketch.off_plane_edge_names:
+            self.refresh_camera_clipping()
         self.plotter.render()
 
-    def _begin_history_drag(self):
-        self.history_drag_name = self._history_handle_at_cursor()
+    def _begin_history_drag(self, extend=False):
+        target = self._pick_history_selection(named_only=extend, include_references=True, by_segment=True, filtered=True)
+        if target and target[0] == 'reference' and target[1] in self.history_link_actors:
+            target = 'link', self.history_link_actors[target[1]][0]
+        self.history_drag_name = target[1] if not extend and target and target[0] in ('point', 'radius') else None
         self.history_drag_start = self.plotter.iren.get_event_position() if self.history_drag_name is not None else None
-        if isinstance(self.history_drag_name, str):
-            self.history_selection = ('point', self.history_drag_name)
-        elif self.history_drag_name is None:
-            picker = vtk.vtkCellPicker()
-            picker.SetTolerance(.005)
-            picker.PickFromListOn()
-            for actor in self.history_entity_actors: picker.AddPickList(actor)
-            x, y = self.plotter.iren.get_event_position()
-            picker.Pick(x, y, 0, self.plotter.renderer)
-            index = self.history_entity_actors.get(picker.GetActor())
-            self.history_selection = ('entity', index) if index is not None else None
-        else:
-            self.history_selection = None
-        if self.history_drag_name is None:
-            self.render_history_sketch()
-        elif isinstance(self.history_drag_name, str):
-            for name, actor in self.history_point_actors.items():
-                if isinstance(name, str):
-                    actor.GetProperty().SetColor(*((1., .7, .2) if name == self.history_drag_name else (.09, .52, .68)))
-            self.plotter.render()
+        targets = list(self.history_selection_items) if extend else []
+        segments = self._history_segment_selection() if extend else []
+        if target and target[0] == 'segment':
+            key = target[1]
+            entity = ('entity', key[0])
+            if key in segments:
+                segments.remove(key)
+                if not any(index == key[0] for index, _ in segments):
+                    targets.remove(entity)
+            else:
+                segments.append(key)
+                if entity not in targets:
+                    targets.append(entity)
+        elif target and target[0] in ('point', 'link'):
+            if target in targets:
+                targets.remove(target)
+            else:
+                targets.append(target)
+        self.set_history_selection(targets, segments=segments)
 
-    def _history_handle_at_cursor(self, named_only=False, excluded=()):
+    def _history_handle_at_cursor(self, named_only=False, excluded=(), cursor=None):
         from UI.model.parametric_sketch import circle_radius_name
         state = self.history_edit_graph.results[self.history_edit_id].constraint_status
         if state is None:
             return None
-        cursor = np.asarray(self.plotter.iren.get_event_position(), dtype=float)
+        cursor = np.asarray(self.plotter.iren.get_event_position() if cursor is None else cursor, dtype=float)
         renderer = self.plotter.renderer
         nearest, best = None, 12.0
-        for name in self.history_point_actors:
-            if name in excluded:
+        for name, actor in self.history_point_actors.items():
+            if name in excluded or not actor.GetVisibility():
                 continue
             if isinstance(name, tuple):
                 if named_only:
@@ -1139,9 +1893,11 @@ class ActionManager():
     def merged_history_graph(self):
         from copy import deepcopy
         from UI.model.sketch_capture import capture_sketch
+        from UI.model.parametric_sketch import circle_radius_name
         feature_id = self.history_edit_id
-        candidate = FeatureGraph.from_data(self.history_edit_graph.to_data())
-        new = capture_sketch(self.get_current_sketch_data(), self.active_center, self.u_axis, self.v_axis)
+        candidate = FeatureGraph.from_data(self.history_edit_graph.to_data(), previous=self.history_edit_graph)
+        draft = self.get_current_sketch_data()
+        new = capture_sketch(draft, self.active_center, self.u_axis, self.v_axis)
         if new['points'] or new['entities'] or new['constraints']:
             feature = next(item for item in candidate.features if item.id == feature_id)
             params = deepcopy(feature.parameters)
@@ -1151,6 +1907,12 @@ class ActionManager():
                 number = 1
                 while f'N{number}_{name}' in points: number += 1
                 mapping[name] = f'N{number}_{name}'
+            entity_offset = len(params['entities'])
+            new_circle_radii = {}
+            for index, entity in enumerate(new['entities']):
+                if entity['type'] == 'circle':
+                    new_circle_radii[entity['center']] = circle_radius_name(entity_offset + index)
+                    mapping[circle_radius_name(index)] = circle_radius_name(entity_offset + index)
             def remap(value):
                 if isinstance(value, str): return mapping.get(value, value)
                 if isinstance(value, (tuple, list)): return [remap(item) for item in value]
@@ -1158,7 +1920,20 @@ class ActionManager():
             points.update({mapping[name]: point for name, point in new['points'].items()})
             state = candidate.results[feature_id].constraint_status
             old_points = state.points if state is not None else {}
+            local_constraints = tuple(line_placement_constraints(draft))
+            external_constraints = tuple(line_placement_constraints(draft, history=True))
+            external_arc_constraints = tuple(arc_placement_constraints(draft, history=True))
+            placements = (*local_constraints, *external_constraints)
+            snapped_names = {constraint.entities[0] for constraint in placements if constraint.kind in POINT_SNAPS}
+            snapped_names.update(constraint.entities[2] for constraint in placements if constraint.kind in TANGENCY_SNAPS)
+            for constraint in (*arc_placement_constraints(draft), *external_arc_constraints):
+                if constraint.kind == 'coincident':
+                    snapped_names.add(constraint.entities[0])
+                elif constraint.kind == 'tangent_arc_arc':
+                    snapped_names.add(constraint.entities[1])
             for name, point in new['points'].items():
+                if name in snapped_names:
+                    continue
                 matching = [old for old, position in old_points.items() if np.linalg.norm(np.asarray(point)-position) < 1e-7]
                 if matching:
                     params.setdefault('constraints', []).append({'kind':'coincident', 'entities':[mapping[name], sorted(matching)[0]]})
@@ -1170,6 +1945,28 @@ class ActionManager():
             for constraint in new['constraints']:
                 constraint = deepcopy(constraint); constraint['entities'] = remap(constraint['entities'])
                 params.setdefault('constraints', []).append(constraint)
+            def append_external(constraint, existing):
+                refs = [remap(ref) for ref in constraint.entities]
+                for index in existing:
+                    ref = constraint.entities[index]
+                    refs[index] = list(ref) if isinstance(ref, tuple) else ref
+                params.setdefault('constraints', []).append({
+                    'kind': constraint.kind, 'entities': refs,
+                })
+
+            for constraint in external_constraints:
+                append_external(constraint, (1,))
+            arc_source_refs = {'coincident': (1,), 'tangent_line_arc': (0,), 'tangent_arc_arc': (2, 3)}
+            for constraint in external_arc_constraints:
+                append_external(constraint, arc_source_refs[constraint.kind])
+            for index, tool in enumerate(draft['sketch_func']):
+                refs = getattr(tool, 'tangent_lines', ())
+                if refs:
+                    center = circle_center_name(index)
+                    circle = [mapping[center], new_circle_radii[center]]
+                    params.setdefault('constraints', []).extend({
+                        'kind': 'tangent_line_circle', 'entities': [list(reference.names), circle.copy()]
+                    } for reference in refs)
             candidate.edit(feature_id, parameters=params)
         return candidate
 
@@ -1189,11 +1986,13 @@ class ActionManager():
         self.history_edit_graph = candidate
         self.render_history_sketch()
 
-    def finish_history_sketch(self):
+    def finish_history_sketch(self, candidate=None):
         self.stop_sketch_modifier()
         feature_id = self.history_edit_id
-        candidate = self.merged_history_graph()
+        if candidate is None:
+            candidate = self.merged_history_graph()
         self.install_parametric_graph(candidate, allow_empty=True)
+        self.sketch_link_preselection.clear()
         self.clear_history_sketch_actors()
         for actor in self.sketch_edge_actors: self.plotter.remove_actor(actor, render=False)
         self.sketch_edge_actors = []
@@ -1206,6 +2005,8 @@ class ActionManager():
         self.sketch_editing = False
         self.pending_sketch = False
         self.history_edit_id = self.history_edit_graph = None
+        self._history_snap_cache = None
+        self.history_selection = None
         self.history_origin_is_new = False
         self.history_drag_name = self.history_drag_start = None
         self.sketchs_data.pop(self.activated_sketch_id, None)
@@ -1213,8 +2014,10 @@ class ActionManager():
         self.show_parametric_profiles(feature_id)
 
     def cancel_history_sketch(self):
-        if self.history_edit_id is None: return False
+        if not self.sketch_editing:
+            return False
         self.stop_sketch_modifier()
+        self.sketch_link_preselection.clear()
         feature_id = self.history_edit_id
         was_new = self.history_origin_is_new
         self.clear_history_sketch_actors()
@@ -1231,64 +2034,140 @@ class ActionManager():
         self.activated_sketch_id = None
         self.sketch_editing = self.pending_sketch = False
         self.history_edit_id = self.history_edit_graph = self.history_drag_name = self.history_drag_start = None
+        self._history_snap_cache = None
+        self.history_selection = None
         self.history_origin_is_new = False
         body = self.plotter.actors.get('main_part')
         if body is not None: body.SetVisibility(True)
-        if not was_new: self.show_parametric_profiles(feature_id)
+        if feature_id is not None and not was_new:
+            self.show_parametric_profiles(feature_id)
         self.plotter.render()
         self.status_callback('Sketch edits cancelled.')
         return True
 
-    def show_parametric_profiles(self, feature_id):
+    def show_parametric_profiles(self, feature_id, append=False):
+        self.clear_scene_hover(render=False)
         sketch = self.parametric_graph.results.get(feature_id)
         if sketch is None or not hasattr(sketch, 'profiles'):
             raise ValueError('The parametric sketch is unavailable.')
-        for profile in self.profiles:
-            self.plotter.remove_actor(profile['name'])
-        self.profiles, self.selected_profile_index = [], None
-        self.selected_profile_indices.clear()
+        existing = {}
+        if not append:
+            self.project_selection.clear()
+            for profile in self.profiles:
+                self.plotter.remove_actor(profile['name'])
+            self.profiles, self.selected_profile_index = [], None
+            self.selected_profile_indices.clear()
+            self._clear_sketch_spatial_actors()
+        else:
+            existing = {profile['profile_index']: self.plotter.actors.get(profile['name'])
+                        for profile in self.profiles if profile.get('sketch_id') == feature_id}
+            for actor in (*existing.values(), *self.sketch_spatial_by_feature.get(feature_id, ())):
+                if actor is not None:
+                    actor.SetVisibility(True)
         self.active_normal = np.asarray(tuple(sketch.plane.z_dir), dtype=float)
         self.active_center = np.asarray(tuple(sketch.plane.origin), dtype=float)
         self.u_axis = np.asarray(tuple(sketch.plane.x_dir), dtype=float)
         self.v_axis = np.asarray(tuple(sketch.plane.y_dir), dtype=float)
         self.parametric_sketch_id = feature_id
         for index, face in enumerate(sketch.profiles):
+            if index in existing:
+                continue
             name = f'parametric_profile_{feature_id}_{index}'
             actor = self.plotter.add_mesh(b123d_to_pro_mesh(face), color='#3498db', opacity=.45,
                                           name=name, pickable=True, reset_camera=False)
             actor.SetPosition(*(self.active_normal * 1e-4))
             self.profiles.append({'name':name, 'face':face, 'sketch_id':feature_id, 'profile_index':index})
-        self._show_sketch_spatial_geometry(feature_id, sketch)
-        self.timeline_callback()
+        if feature_id not in self.sketch_spatial_by_feature:
+            self._show_sketch_spatial_geometry(feature_id, sketch)
+        self.refresh_camera_clipping()
+        self.plotter.render()
+        if not append:
+            self.timeline_callback()
         return self.profiles
 
     def _clear_sketch_spatial_actors(self):
+        self.clear_scene_hover(render=False)
         for actor in self.sketch_spatial_actors:
+            self.selected_scene_actors.pop(actor, None)
             self.plotter.remove_actor(actor, render=False)
         self.sketch_spatial_actors.clear()
-        self.spatial_sketch_id = None
+        self.sketch_point_actors.clear()
+        self.sketch_curve_sources.clear()
+        self.sketch_spatial_by_feature.clear()
 
     def _show_sketch_spatial_geometry(self, feature_id, sketch):
-        self._clear_sketch_spatial_actors()
-        edges = (*sketch.spatial_edges, *sketch.offset_edges, *sketch.corner_edges, *sketch.mirror_edges,
-                 *sketch.pattern_edges)
-        handles = (*sketch.mirror_points, *sketch.pattern_points)
-        if not edges and not handles:
+        edges = projectable_sketch_curves(sketch)
+        points = [tuple(point) for point in (*getattr(sketch, 'linked_points', ()), *getattr(sketch, 'detached_points', ()))]
+        points.extend(getattr(sketch, 'spatial_points', ()))
+        points.extend(tuple(point) for _, point in (*getattr(sketch, 'mirror_points', ()), *getattr(sketch, 'pattern_points', ())))
+        if getattr(sketch, 'constraint_status', None) is not None:
+            points.extend(tuple(sketch.plane.from_local_coords((*point, 0.)))
+                          for point in sketch.constraint_status.points.values())
+        if not edges and not points:
             return
-        self.spatial_sketch_id = feature_id
+        actors = []
         issues = self.parametric_graph.link_issues.get(feature_id, {})
-        for name, edge in edges:
+        for index, (name, edge) in enumerate(edges):
+            name = name.removeprefix('derived:')
             color = '#a35a00' if name.partition(':')[0] in issues else '#087f84'
-            if name in sketch.mirror_construction_edges or name in sketch.pattern_construction_edges:
+            if name in getattr(sketch, 'mirror_construction_edges', ()) or name in getattr(sketch, 'pattern_construction_edges', ()):
                 color = '#43889d'
-            self.sketch_spatial_actors.append(self.draw_sketch_edge(edge, color, 3, pickable=False))
-        if handles:
-            points = np.asarray([tuple(point) for _, point in handles])
-            self.sketch_spatial_actors.append(self.plotter.add_points(
-                points, color='#087f84', point_size=10, pickable=False, reset_camera=False, render=False))
-        self.plotter.render()
+            actor = self.draw_sketch_edge(edge, color, 3)
+            actors.append(actor)
+            self.sketch_curve_sources[actor] = feature_id, index
+        for point in dict.fromkeys(points):
+            actor = self.plotter.add_mesh(
+                pv.PolyData(np.asarray([point])), color='#087f84', point_size=10,
+                pickable=True, reset_camera=False, render=False)
+            actors.append(actor)
+            self.sketch_point_actors.append(actor)
+        self.sketch_spatial_by_feature[feature_id] = actors
+        self.sketch_spatial_actors.extend(actors)
 
-    def create_offset_plane(self, base, offset, origin=None, normal=None):
+    def show_browser_sketch(self, identity, *, legacy=False):
+        if not legacy:
+            sketch = self.parametric_graph.results.get(identity)
+            if hasattr(sketch, 'profiles'):
+                self.show_parametric_profiles(identity, append=True)
+                return
+            if identity not in self.sketch_spatial_by_feature:
+                self._show_sketch_spatial_geometry(identity, sketch)
+        elif identity not in self.sketch_spatial_by_feature:
+            sketch = self.sketchs_data[identity]
+            edges = sketch_edges(sketch['sketch_func'], sketch.get('normal', self.active_normal))
+            actors = [self.draw_sketch_edge(edge, '#087f84', 3) for edge in edges]
+            if actors:
+                self.sketch_spatial_by_feature[identity] = actors
+                self.sketch_spatial_actors.extend(actors)
+        for actor in self.sketch_spatial_by_feature.get(identity, ()):
+            actor.SetVisibility(True)
+        for profile in self.profiles:
+            if legacy and profile.get('legacy_sketch_id') == identity:
+                actor = self.plotter.actors.get(profile['name'])
+                if actor is not None:
+                    actor.SetVisibility(True)
+        self.refresh_camera_clipping()
+
+    def selected_sketch_operation_inputs(self):
+        profiles = []
+        for index in self.selected_profile_indices:
+            profile = self.profiles[index]
+            actor = self.plotter.actors.get(profile['name'])
+            if profile.get('sketch_id') and actor is not None and actor.GetVisibility():
+                profiles.append((profile['sketch_id'], profile['profile_index']))
+        curves = []
+        sources = {}
+        for actor in self.selected_scene_actors:
+            if actor not in self.sketch_curve_sources or not actor.GetVisibility():
+                continue
+            source_id, index = self.sketch_curve_sources[actor]
+            if source_id not in sources:
+                sources[source_id] = projectable_sketch_curves(self.parametric_graph.results.get(source_id))
+            if 0 <= index < len(sources[source_id]):
+                curves.append((source_id, sources[source_id][index][0]))
+        return profiles, list(dict.fromkeys(curves))
+
+    def create_offset_plane(self, base, offset, origin=None, normal=None, *, label=None, identity=None):
         normals = {"XY": (0, 0, 1), "XZ": (0, 1, 0), "YZ": (1, 0, 0)}
         if not np.isfinite(offset):
             raise ValueError("Offset must be finite.")
@@ -1306,14 +2185,22 @@ class ActionManager():
         else:
             raise ValueError("Choose a valid base plane.")
         center = origin + normal * float(offset)
-        name = f"construction_plane_{secrets.token_hex(8)}"
-        mesh = pv.Plane(center=center, direction=normal, i_size=20, j_size=20)
-        self.plotter.add_mesh(mesh, color="#d8a24a", opacity=0.3, name=name,
-                              pickable=True, reset_camera=False)
-        plane = {"name": name, "base": base, "offset": float(offset)}
+        identity = identity or secrets.token_hex(8)
+        name = f'construction_plane_{identity}'
+        mesh = self._datum_mesh(center, normal)
+        actor = self.plotter.add_mesh(mesh, color="#d8a24a", opacity=0.3, name=name,
+                                      pickable=True, reset_camera=False, render=False)
+        if ('construction', name) in self.removed_project_objects:
+            actor.SetVisibility(False)
+            actor.SetPickable(False)
+        plane = {"name": name, "id": identity, "base": base, "offset": float(offset)}
+        if label is not None:
+            plane['label'] = label
         if base == "face":
             plane.update(origin=origin.tolist(), normal=normal.tolist())
         self.construction_planes.append(plane)
+        self.refresh_camera_clipping()
+        self.plotter.render()
         self.status_callback(f"Created offset plane at distance {offset:g}.")
         self.timeline_callback()
         return plane
@@ -1330,35 +2217,201 @@ class ActionManager():
         return self.create_offset_plane("face", offset, tuple(face.center()), tuple(face.normal_at()))
 
     def set_construction_planes_visible(self, visible):
+        if not visible:
+            self.clear_scene_hover(render=False)
         for plane in self.construction_planes:
             actor = self.plotter.actors.get(plane["name"])
             if actor is not None:
-                actor.SetVisibility(visible)
-                actor.SetPickable(visible)
+                shown = visible and ('construction', plane['name']) not in self.removed_project_objects
+                actor.SetVisibility(shown)
+                actor.SetPickable(shown)
+
+    @staticmethod
+    def _removed_snapshot_object(entry):
+        params = entry['parameters']
+        kind = params.get('Browser object')
+        identity = params.get('Object ID')
+        if (kind == 'construction' and isinstance(identity, str)
+                or kind == 'legacy_sketch' and type(identity) is int):
+            return (kind, identity), params.get('Was visible') is True
+        return None
+
+    def sync_project_removals(self):
+        graph = self.parametric_graph
+        if graph is not None:
+            removed = {('construction', feature.parameters['name']): feature.parameters['visible']
+                       for feature in graph.features if feature.kind == 'remove_construction_plane' and not feature.suppressed}
+        else:
+            removed = dict(data for entry in self.timeline.entries[:self.timeline.cursor]
+                           if (data := self._removed_snapshot_object(entry)) is not None)
+        for key in self.removed_project_objects.keys() | removed.keys():
+            kind, identity = key
+            visible = key not in removed and self.removed_project_objects[key]
+            if kind == 'construction':
+                actor = self.plotter.actors.get(identity)
+                if actor is not None:
+                    actor.SetVisibility(visible)
+                    actor.SetPickable(visible)
+            elif identity in self.sketchs_data:
+                if visible:
+                    self.show_browser_sketch(identity, legacy=True)
+                else:
+                    for actor in self.sketch_spatial_by_feature.get(identity, ()):
+                        actor.SetVisibility(False)
+                    for profile in self.profiles:
+                        if profile.get('legacy_sketch_id') == identity:
+                            actor = self.plotter.actors.get(profile['name'])
+                            if actor is not None:
+                                actor.SetVisibility(False)
+        changed = self.removed_project_objects != removed
+        self.removed_project_objects = removed
+        return changed
+
+    def delete_auxiliary_project_object(self, key, visible):
+        kind, identity = key
+        self.clear_scene_selection(render=False)
+        if self.parametric_graph is not None:
+            graph = self.parametric_graph
+            deletion = Feature.create('Delete plane', 'remove_construction_plane', {'name': identity, 'visible': visible})
+            self.install_parametric_graph(FeatureGraph([*graph.features, deletion], graph.parameters), allow_empty=True)
+        else:
+            self.undo_stack.append(self.current_part)
+            self.redo_stack.clear()
+            self.legacy_migration_redo = None
+            self.timeline.append('Delete plane' if kind == 'construction' else 'Delete sketch',
+                                 {'Browser object': kind, 'Object ID': identity, 'Was visible': visible})
+            self.sync_project_removals()
+            self.timeline_callback()
+            self.plotter.render()
 
     def clear_construction_planes(self):
         for plane in self.construction_planes:
+            self.selected_scene_actors.pop(self.plotter.actors.get(plane['name']), None)
             self.plotter.remove_actor(plane["name"])
         self.construction_planes = []
+        for feature_id in tuple(self.visible_datum_planes):
+            self.set_datum_plane_visible(feature_id, False)
 
-    def show_origin_planes(self):
-        """Рисует три прозрачные плоскости в начале координат"""
-        size = 20
-        # Создаем плоскости
-        planes = {
-            "XY": pv.Plane(direction=(0, 0, 1), i_size=size, j_size=size),
-            "XZ": pv.Plane(direction=(0, 1, 0), i_size=size, j_size=size),
-            "YZ": pv.Plane(direction=(1, 0, 0), i_size=size, j_size=size)
-        }
-        
-        colors = {"XY": "red", "XZ": "green", "YZ": "blue"}
-        
-        for name, mesh in planes.items():
-            actor = self.plotter.add_mesh(
-                mesh, color=colors[name], opacity=0.3, 
-                name=f"helper_{name}", label=name
-            )
-            self.start_helper_planes.append(f"helper_{name}")
+    @staticmethod
+    def datum_actor_name(feature_id):
+        return f'datum_plane_{feature_id}'
+
+    def project_plane_names(self):
+        names = {('origin', axis): f'helper_{axis}' for axis in ORIGIN_NORMALS}
+        names.update({('construction', plane['name']): plane['name'] for plane in self.construction_planes})
+        names.update({('datum', feature_id): self.datum_actor_name(feature_id) for feature_id in self.visible_datum_planes})
+        return names
+
+    def project_plane_mesh(self, key):
+        kind, identity = key
+        if kind == 'origin':
+            return self._origin_plane_mesh(identity)
+        if kind == 'datum' and self.parametric_graph is not None:
+            plane = self.parametric_graph.results.get(identity)
+            if isinstance(plane, cad_core.Plane):
+                return self._datum_mesh(tuple(plane.origin), tuple(plane.z_dir))
+            if isinstance(plane, cad_core.Axis):
+                length = max(10., self.current_part.bounding_box().diagonal / 4) if self.current_part is not None else 10.
+                return pv.Line(tuple(plane.position - plane.direction * length), tuple(plane.position + plane.direction * length))
+            if isinstance(plane, cad_core.Vector):
+                return pv.PolyData(np.asarray([tuple(plane)]))
+        if kind == 'construction':
+            actor = self.plotter.actors.get(identity)
+            if actor is not None:
+                return pv.wrap(actor.GetMapper().GetInput())
+        return None
+
+    @staticmethod
+    def _datum_mesh(center=(0, 0, 0), direction=(0, 0, 1)):
+        return pv.Plane(center=center, direction=direction, i_size=20, j_size=20,
+                        i_resolution=1, j_resolution=1)
+
+    @staticmethod
+    def _origin_plane_mesh(name):
+        normal = ORIGIN_NORMALS[name]
+        center = tuple(0. if axis else ORIGIN_PLANE_GAP + ORIGIN_PLANE_SIZE / 2 for axis in normal)
+        return pv.Plane(center=center, direction=normal, i_size=ORIGIN_PLANE_SIZE,
+                        j_size=ORIGIN_PLANE_SIZE, i_resolution=1, j_resolution=1)
+
+    def set_datum_plane_visible(self, feature_id, visible):
+        name = self.datum_actor_name(feature_id)
+        actor = self.plotter.actors.get(name)
+        if not visible:
+            self.visible_datum_planes.discard(feature_id)
+            self.selected_scene_actors.pop(actor, None)
+            self.plotter.remove_actor(name, render=False)
+        elif actor is None:
+            mesh = self.project_plane_mesh(('datum', feature_id))
+            if mesh is not None:
+                geometry = self.parametric_graph.results.get(feature_id)
+                self.plotter.add_mesh(mesh, color='#d8a24a', opacity=.3 if isinstance(geometry, cad_core.Plane) else 1.,
+                                      line_width=3, point_size=10, name=name, pickable=True,
+                                      reset_camera=False, render=False)
+                self.visible_datum_planes.add(feature_id)
+
+    def show_origin_planes(self, *, visible=True, render=True):
+        """Draw the three selectable datum planes with visible borders."""
+        self._clear_origin_planes()
+        overlay = self._viewport_overlay_renderer()
+        near_plane = vtk.vtkPlane()
+
+        def update_near_plane(renderer, _event):
+            camera = renderer.GetActiveCamera()
+            normal = np.asarray(camera.GetDirectionOfProjection())
+            near = camera.GetClippingRange()[0]
+            near_plane.SetNormal(*normal)
+            near_plane.SetOrigin(*(np.asarray(camera.GetPosition()) + near * normal))
+
+        self.origin_outline_observer = overlay.AddObserver('StartEvent', update_near_plane)
+        coordinates = vtk.vtkCoordinate()
+        coordinates.SetCoordinateSystemToWorld()
+        for name in ORIGIN_NORMALS:
+            mesh = self._origin_plane_mesh(name)
+            actor_name = f"helper_{name}"
+            fill = self.plotter.add_mesh(mesh, color='#f3bf62', opacity=.35, lighting=False,
+                                         name=actor_name, label=name, render=False, reset_camera=False)
+            border = mesh.extract_feature_edges(boundary_edges=True, feature_edges=False,
+                                                manifold_edges=False, non_manifold_edges=False)
+            # Project the clipped lines into the viewport's foreground. A 3D
+            # line can still fail depth testing on some rendering paths.
+            clip = vtk.vtkClipPolyData()
+            clip.SetInputData(border)
+            clip.SetClipFunction(near_plane)
+            mapper = vtk.vtkPolyDataMapper2D()
+            mapper.SetInputConnection(clip.GetOutputPort())
+            mapper.SetTransformCoordinate(coordinates)
+            mapper.TransformCoordinateUseDoubleOn()
+            outline = vtk.vtkActor2D()
+            outline.SetMapper(mapper)
+            outline.PickableOff()
+            outline.UseBoundsOff()
+            prop = outline.GetProperty()
+            prop.SetColor(*pv.Color('#d7a24a').float_rgb)
+            prop.SetDisplayLocationToForeground()
+            prop.SetLineWidth(1.5)
+            overlay.AddActor(outline)
+            self.start_helper_planes.append(actor_name)
+            self.origin_plane_outlines[actor_name] = outline
+            fill.AddObserver('ModifiedEvent', lambda actor, _event, outline=outline:
+                             outline.SetVisibility(actor.GetVisibility()))
+            fill.SetVisibility(visible)
+        self.refresh_camera_clipping()
+        if render:
+            self.plotter.render()
+
+    def _clear_origin_planes(self):
+        self.clear_scene_hover(render=False)
+        if self.origin_outline_observer is not None:
+            overlay = self._viewport_overlay_renderer()
+            overlay.RemoveObserver(self.origin_outline_observer)
+            self.origin_outline_observer = None
+            for outline in self.origin_plane_outlines.values():
+                overlay.RemoveActor(outline)
+            self.origin_plane_outlines.clear()
+        for name in self.start_helper_planes:
+            self.selected_scene_actors.pop(self.plotter.actors.get(name), None)
+            self.plotter.remove_actor(name, render=False)
+        self.start_helper_planes.clear()
 
     def on_plane_selected(self, picked_mesh):
         if picked_mesh is None:
@@ -1372,9 +2425,7 @@ class ActionManager():
     def _start_sketch(self, normal, center):
         self.selecting_sketch_plane = False
         self.plotter.disable_picking()
-        for name in self.start_helper_planes:
-            self.plotter.remove_actor(name)
-        self.start_helper_planes.clear()
+        self._clear_origin_planes()
         self.set_construction_planes_visible(False)
         self._clear_highlight()
         self.active_center = np.asarray(center, dtype=float)
@@ -1383,6 +2434,7 @@ class ActionManager():
 
         self.activated_sketch_id = len(self.sketchs_data.keys()) + 1
         self.sketchs_data[self.activated_sketch_id] = {
+            "normal": tuple(normal),
             "sketch_func" : [],
             "sketch_profiles": [],
             "sketch_points": [], # only points rendering
@@ -1466,6 +2518,54 @@ class ActionManager():
         self.plotter.reset_camera()
         self.plotter.render()
         
+    def _history_snap_points(self):
+        sketch = self.history_edit_graph.results[self.history_edit_id]
+        plane = tuple(map(tuple, (self.active_center, self.active_normal, self.u_axis, self.v_axis)))
+        cached = self._history_snap_cache
+        if cached is not None and cached[0] is sketch and cached[1] == plane:
+            return cached[2]
+        state = sketch.constraint_status
+        points = [self.get_global_pos_in_sketch(p) for p in state.points.values()] if state is not None else []
+        points.extend(tuple(point) for _, point in (*sketch.mirror_points, *sketch.pattern_points))
+        for point in (*sketch.linked_points, *sketch.detached_points):
+            world = np.asarray(tuple(point))
+            if abs(np.dot(world - self.active_center, self.active_normal)) <= 1e-6:
+                points.append(world)
+        for name, edge in (*sketch.linked_edges, *sketch.detached_edges, *sketch.offset_edges,
+                           *sketch.corner_edges, *sketch.mirror_edges, *sketch.pattern_edges):
+            if name not in sketch.off_plane_edge_names and not edge.is_closed:
+                points.extend(tuple(edge.position_at(t)) for t in (0, 1))
+        coordinates = np.asarray(points, dtype=float)
+        self._history_snap_cache = sketch, plane, coordinates
+        return coordinates
+
+    def get_line_placement(self, position, frame, overrides):
+        raw = self.get_global_pos_in_sketch(self.get_local_pos_in_sketch(position))
+        base, _ = self.get_snapped_pos(raw)
+        sketch = self.get_current_sketch_data()
+        draft_targets, draft_refs = collect_line_snaps(draft_line_segments(sketch['sketch_func'])) if sketch else ((), ())
+        history = self.history_edit_graph.results[self.history_edit_id] if self.history_edit_id else None
+        history_targets, history_refs = history.line_snaps if history is not None else ((), ())
+        targets = draft_targets + history_targets if self.snap_to_points else ()
+        curves = ()
+        if frame is not None and self.snap_to_points and (self.parametric_graph is not None or self.current_part is None):
+            draft_curves = tuple(draft_tangent_curves(sketch['sketch_func'])) if sketch else ()
+            curves = draft_curves + (history.line_tangent_curves if history is not None else ())
+        return resolve_line_placement(raw, base, targets, draft_refs + history_refs,
+                                      self.plotter.camera.parallel_scale * .025, frame, overrides, curves=curves)
+
+    def get_arc_start_supports(self, position):
+        if not self.snap_to_points or (self.parametric_graph is None and self.current_part is not None):
+            return ()
+        sketch = self.get_current_sketch_data()
+        tools = sketch['sketch_func'] if sketch else ()
+        _, lines = collect_line_snaps(draft_line_segments(tools))
+        draft = tuple(arc_start_supports(lines, draft_tangent_curves(tools), self.active_normal))
+        history = self.history_edit_graph.results[self.history_edit_id] if self.history_edit_id else None
+        supports = draft + (history.arc_start_supports if history is not None else ())
+        raw = self.get_global_pos_in_sketch(self.get_local_pos_in_sketch(position))
+        return nearest_arc_start(raw, supports, self.plotter.camera.parallel_scale * .025)
+
     def get_snapped_pos(self, raw_pos) -> tuple[np.ndarray, np.ndarray]:
         """Возвращает точку с привязкой к сетке или точкам скетча"""
         p = np.array(raw_pos)
@@ -1477,26 +2577,21 @@ class ActionManager():
         
         # Existing points take priority; choose the nearest, not the first one.
         if self.snap_to_points:
-            points = self.get_active_sketch_points() + self.sketch_intersection_points
+            points = np.asarray(self.get_active_sketch_points() + self.sketch_intersection_points, dtype=float)
             if self.history_edit_graph is not None and self.history_edit_id is not None:
-                sketch = self.history_edit_graph.results[self.history_edit_id]
-                state = sketch.constraint_status
-                if state is not None:
-                    points += [self.get_global_pos_in_sketch(point) for point in state.points.values()]
-                points += [np.asarray(tuple(point)) for _, point in (*sketch.mirror_points, *sketch.pattern_points)]
-                for point in (*sketch.linked_points, *sketch.detached_points):
-                    world = np.asarray(tuple(point))
-                    if abs(np.dot(world - self.active_center, self.active_normal)) <= 1e-6:
-                        points.append(world)
-                for name, edge in (*sketch.linked_edges, *sketch.detached_edges, *sketch.offset_edges,
-                                   *sketch.corner_edges, *sketch.mirror_edges, *sketch.pattern_edges):
-                    if name not in sketch.off_plane_edge_names and not edge.is_closed:
-                        points.extend(np.asarray(tuple(edge.position_at(t))) for t in (0, 1))
-            if points:
-                nearest = min(points, key=lambda point: np.linalg.norm(p_on_plane - point))
+                history = self._history_snap_points()
+                if history.size:
+                    points = np.vstack((points, history)) if points.size else history
+            else:
+                self._history_snap_cache = None
+            if points.size:
+                delta = points - p_on_plane
+                distances = np.einsum('ij,ij->i', delta, delta)
+                nearest = distances.argmin()
                 point_radius = self.plotter.camera.parallel_scale * 0.025
-                if np.linalg.norm(p_on_plane - nearest) < point_radius:
-                    return nearest, self.get_local_pos_in_sketch(nearest)
+                if distances[nearest] < point_radius**2:
+                    point = points[nearest].copy()
+                    return point, self.get_local_pos_in_sketch(point)
 
         if not self.snap_to_grid:
             return p_on_plane, self.get_local_pos_in_sketch(p_on_plane)
@@ -1536,7 +2631,9 @@ class ActionManager():
         construction_edges = sketch_edges(construction, self.active_normal)
         parts = split_edges(regular_edges)
         construction_parts = split_edges(construction_edges)
-        all_parts = split_edges(regular_edges + construction_edges)
+        # A combined split only adds intersections between regular and construction curves.
+        all_parts = (split_edges(regular_edges + construction_edges) if regular_edges and construction_edges
+                     else parts + construction_parts)
         for actor in self.sketch_edge_actors:
             self.plotter.remove_actor(actor, render=False)
         self.sketch_edge_actors = []
@@ -1564,10 +2661,14 @@ class ActionManager():
             self.plotter.remove_actor(self.constraint_glyph_actor, render=False)
             self.constraint_glyph_actor = None
         glyph_positions, glyph_labels = [], []
-        symbols = {'coincident': 'Coincident', 'horizontal': 'Horizontal', 'vertical': 'Vertical',
+        symbols = {'coincident': 'Coincident', 'midpoint': 'Midpoint', 'horizontal': 'Horizontal', 'vertical': 'Vertical',
+                   'parallel': 'Parallel', 'perpendicular': 'Perpendicular',
+                   'tangent_line_circle': 'Tangent', 'tangent_line_arc': 'Tangent',
                    'fixed': 'Fixed', 'distance': 'D', 'horizontal_distance': 'DX', 'vertical_distance': 'DY'}
-        for constraint in sketch.get('constraints', []):
-            first = constraint.entities[0]
+        for constraint in (*sketch.get('constraints', []), *line_placement_constraints(sketch),
+                           *line_placement_constraints(sketch, history=True)):
+            first = (constraint.entities[2] if constraint.kind in TANGENCY_SNAPS and len(constraint.entities) == 3
+                     else constraint.entities[0])
             first = first[0] if isinstance(first, tuple) else first
             if first in points_for_constraints:
                 glyph_positions.append(self.get_global_pos_in_sketch(points_for_constraints[first][2]))
@@ -1598,7 +2699,7 @@ class ActionManager():
                                           name=name, pickable=True, reset_camera=False)
             # Avoid z-fighting when the sketch lies on a solid face.
             actor.SetPosition(*(np.asarray(self.active_normal) * 1e-4))
-            self.profiles.append({"name": name, "face": face})
+            self.profiles.append({"name": name, "face": face, "legacy_sketch_id": self.activated_sketch_id})
         return self.profiles
 
     def prepare_selected_face_profile(self):
@@ -1630,20 +2731,45 @@ class ActionManager():
             return (self.selected_profile_index,)
         return tuple(self.selected_profile_indices)
 
-    def operation_geometry_selection(self, kind, index):
+    def profile_operation_base(self):
+        return self.parametric_graph.latest_solid_id if self.parametric_graph is not None else None
+
+    def operation_geometry_selection(self, kind, index, *, anchor=None):
         graph = self.parametric_graph
         if graph is None:
             return {'kind': kind, 'index': int(index)}
-        source_id = graph.latest_solid_id
-        reference = make_reference(source_id, self.current_part, 'edge' if kind == 'edge' else 'face',
-                                   int(index), graph.body_names.get(source_id))
+        source_id = self.profile_operation_base()
+        reference = make_reference(source_id, self.current_part, kind if kind in ('edge', 'vertex') else 'face',
+                                   int(index), graph.body_names.get(source_id), anchor=anchor)
         return {'kind': kind, 'reference': reference}
 
     def pick_extrusion_target(self, kind):
         index, _ = self._get_face_under_mouse()
         if index < 0:
             raise ValueError('Click a face of the target object.')
-        return self.operation_geometry_selection(kind, index), int(index)
+        return self.operation_geometry_selection(kind, index, anchor=self.cell_picker.GetPickPosition()), int(index)
+
+    def pick_revolution_vertex(self):
+        face, _ = self._get_face_under_mouse()
+        point = self._vertex_on_face(face) if face >= 0 else None
+        if point is None:
+            raise ValueError('Click a model vertex in the scene.')
+        matches = [index for index, vertex in enumerate(self.current_part.vertices())
+                   if np.linalg.norm(np.asarray(tuple(vertex.center())) - point) <= 1e-7]
+        if len(matches) != 1:
+            raise ValueError('The selected vertex is shared or ambiguous.')
+        return self.operation_geometry_selection('vertex', matches[0]), matches[0]
+
+    def selected_extrusion_target(self):
+        if (self.current_part is None or len(self.selected_face_ids) != 1
+                or any(profile.get('temporary') for profile in self.profiles)):
+            return None
+        index, = self.selected_face_ids
+        try:
+            return self.operation_geometry_selection('face', index), index
+        except ValueError as exc:
+            self.status_callback(str(exc))
+            return None
 
     def extrusion_planes(self):
         graph = self.parametric_graph
@@ -1653,6 +2779,8 @@ class ActionManager():
                   if isinstance(graph.results.get(feature.id), cad_core.Plane)] if graph is not None else []
         normals = {'XY': (0, 0, 1), 'XZ': (0, 1, 0), 'YZ': (1, 0, 0)}
         for index, plane in enumerate(self.construction_planes, start=1):
+            if ('construction', plane['name']) in self.removed_project_objects:
+                continue
             normal = np.asarray(plane['normal'] if plane['base'] == 'face' else normals[plane['base']])
             origin = np.asarray(plane.get('origin', (0, 0, 0))) + normal * plane['offset']
             label = f"Offset plane {index} ({plane['base']}, {plane['offset']:g})"
@@ -1663,7 +2791,7 @@ class ActionManager():
         graph = self.parametric_graph
         if graph is not None:
             sketch = graph.results.get(self.profiles[index].get('sketch_id'))
-            return sketch.axis_segments if sketch else ()
+            return getattr(sketch, 'axis_segments', ())
         segments = []
         for tool in (self.get_current_sketch_data() or {}).get('sketch_func', []):
             if tool.type != 'line':
@@ -1687,51 +2815,116 @@ class ActionManager():
             return selection, f'Sketch segment {selected + 1}'
         edge_index = self._edge_at_cursor(straight_only=True)
         if edge_index is not None:
-            selection = self.operation_geometry_selection('edge', edge_index)
-            _, direction = self.revolution_axis_geometry(index, selection)
-            selection['forward'] = list(direction)
-            return selection, f'Edge {edge_index + 1}'
+            return self._model_revolution_axis(index, 'edge', edge_index)
         face_index, _ = self._get_face_under_mouse()
         if face_index >= 0:
-            selection = self.operation_geometry_selection('face', face_index)
-            _, direction = self.revolution_axis_geometry(index, selection)
-            selection['forward'] = list(direction)
-            return selection, f'Cylindrical face {face_index + 1}'
+            return self._model_revolution_axis(index, 'face', face_index)
         raise ValueError('Click a straight edge or a cylindrical face.')
 
-    def build_extrusion(self, index, amount, operation="new_body", offset=0.0,
-                        taper=0.0, symmetric=False, second_distance=None, extent="distance", target=None, reverse=False):
-        indices = (index,) if isinstance(index, int) else index
-        if not indices or any(not 0 <= i < len(self.profiles) for i in indices):
-            raise ValueError("Select a closed profile.")
+    def _model_revolution_axis(self, profile_index, kind, index):
+        selection = self.operation_geometry_selection(kind, index)
+        _, direction = self.revolution_axis_geometry(profile_index, selection)
+        selection['forward'] = list(direction)
+        label = 'Edge' if kind == 'edge' else 'Cylindrical face'
+        return selection, f'{label} {index + 1}'
+
+    def selected_revolution_axis(self, profile_index):
+        candidates = []
+        if self.parametric_graph is not None:
+            _, curves = self.selected_sketch_operation_inputs()
+            for source_id, name in curves:
+                selection = {'kind': 'sketch_curve', 'feature_id': source_id, 'curve': name}
+                try:
+                    self.revolution_axis_geometry(profile_index, selection)
+                except ValueError:
+                    continue
+                candidates.append((selection, 'Sketch line'))
+        if self.current_part is not None:
+            for kind, indices in (('edge', self.selected_edge_indices), ('face', self.selected_face_ids)):
+                for index in indices:
+                    try:
+                        candidates.append(self._model_revolution_axis(profile_index, kind, index))
+                    except ValueError:
+                        continue
+        return candidates[0] if len(candidates) == 1 else None
+
+    def extrusion_profile_normal(self, index):
+        profile = self.profiles[index]
+        if profile.get('temporary') or profile.get('direct_face'):
+            return np.array(tuple(profile['face'].normal_at()))
         graph = self.parametric_graph
-        base_id = graph.latest_solid_id if graph is not None else None
-        limit = extrusion_target(target, self.current_part, base_id, graph.body_names.get(base_id) if graph else None,
-                                 graph.results if graph else None) if extent == 'to_object' else None
-        return build_extrusion([self.profiles[i]["face"] for i in indices], self.active_normal, amount,
-                               operation, self.current_part, offset, taper, symmetric, second_distance, extent, limit, reverse)
+        sketch = graph.results.get(profile.get('sketch_id')) if graph is not None else None
+        return np.array(tuple(sketch.plane.z_dir)) if sketch is not None else self.active_normal
+
+    def build_extrusion(self, index, amount, operation="new_body", offset=0.0,
+                        taper=0.0, symmetric=False, second_distance=None, extent="distance", target=None, reverse=False,
+                        **options):
+        from UI.model.operation_geometry import affected_bodies, thin_sketch_chains
+        indices = (index,) if isinstance(index, int) else index
+        graph = self.parametric_graph
+        curves = options.pop('curves', None)
+        if curves and graph is not None:
+            profiles, normal = thin_sketch_chains(curves, curves[0][0], graph.results)
+        else:
+            if not indices or any(not 0 <= i < len(self.profiles) for i in indices):
+                raise ValueError("Select a closed profile or thin sketch chain.")
+            if graph is not None and len({self.profiles[i].get('sketch_id') for i in indices}) != 1:
+                raise ValueError('Select profiles from the same sketch.')
+            profiles, normal = [self.profiles[i]['face'] for i in indices], self.extrusion_profile_normal(indices[0])
+        base_id = self.profile_operation_base()
+        names, results = (graph.body_names.get(base_id), graph.results) if graph else (None, None)
+        limit = extrusion_target(target, self.current_part, base_id, names, results) if extent == 'to_object' else None
+        if options.get('start'):
+            options['start'] = extrusion_target(options['start'], self.current_part, base_id, names, results)
+        if options.get('second_target'):
+            options['second_target'] = extrusion_target(options['second_target'], self.current_part, base_id, names, results)
+        if options.get('affected') is not None:
+            options['affected'] = affected_bodies(options['affected'], self.current_part, base_id, names)
+        return build_extrusion(profiles, normal, amount, operation, self.current_part, offset, taper, symmetric,
+                               second_distance, extent, limit, reverse, **options)
 
     def commit_parametric_extrusion(self, index, distance, operation='new_body', offset=0.0,
-                                    taper=0.0, symmetric=False, second_distance=None, extent='distance', target=None, reverse=False):
+                                    taper=0.0, symmetric=False, second_distance=None, extent='distance', target=None,
+                                    reverse=False, **options):
+        feature = self.extrusion_feature(index, distance, operation, offset, taper, symmetric,
+                                         second_distance, extent, target, reverse, **options)
+        return self._install_profile_feature(feature)
+
+    def extrusion_feature(self, index, distance, operation='new_body', offset=0.0,
+                          taper=0.0, symmetric=False, second_distance=None, extent='distance', target=None,
+                          reverse=False, *, expressions=None, **options):
         args = {'distance':float(distance), 'operation':operation, 'offset':float(offset),
                 'taper':float(taper), 'symmetric':bool(symmetric),
                 'second_distance':float(second_distance) if second_distance is not None else None, 'extent':extent}
         if extent == 'to_object':
-            args.update(target=target, reverse=bool(reverse))
-        return self._commit_parametric_profile_feature(index, 'Extrude', 'extrude', args)
+            args['target'] = target
+        if extent == 'to_object' or options.get('second_extent'):
+            args['reverse'] = bool(reverse)
+        args.update(options)
+        args.update(expressions or {})
+        if curves := args.get('curves'):
+            graph = self.parametric_graph
+            if (base_id := self.profile_operation_base()) is not None:
+                args['base_id'] = base_id
+            return Feature.create('Extrude', 'extrude', args, curves[0][0])
+        return self._profile_feature(index, 'Extrude', 'extrude', args)
 
-    def commit_parametric_revolution(self, index, axis, angle, operation='new_body'):
-        args = {'angle':float(angle), 'operation':operation}
+    def commit_parametric_revolution(self, index, axis, angle, operation='new_body', **options):
+        return self._install_profile_feature(self.revolution_feature(index, axis, angle, operation, **options))
+
+    def revolution_feature(self, index, axis, angle, operation='new_body', *, expressions=None, **options):
+        args = {'angle':float(angle), 'operation':operation, **options}
+        args.update(expressions or {})
         args['sketch_axis' if isinstance(axis, str) else 'axis_selection'] = axis
-        return self._commit_parametric_profile_feature(index, 'Revolve', 'revolve', args)
+        return self._profile_feature(index, 'Revolve', 'revolve', args)
 
-    def _commit_parametric_profile_feature(self, index, name, kind, args):
+    def _profile_feature(self, index, name, kind, args):
         indices = (index,) if isinstance(index, int) else index
         if self.parametric_graph is None or not indices or any(not 0 <= i < len(self.profiles) for i in indices):
             raise ValueError('Select a parametric sketch profile.')
         profiles = [self.profiles[i] for i in indices]
-        base_id = self.parametric_graph.latest_solid_id
-        if kind == 'extrude' and all(profile.get('temporary') for profile in profiles):
+        base_id = self.profile_operation_base()
+        if all(profile.get('temporary') for profile in profiles):
             input_id = base_id
             args['profile_faces'] = [
                 self.operation_geometry_selection('face', profile['face_index'])['reference'] for profile in profiles
@@ -1743,25 +2936,35 @@ class ActionManager():
                 raise ValueError('The selected profile is not part of a parametric sketch.')
             if any(profile.get('sketch_id') != input_id for profile in profiles):
                 raise ValueError('Select profiles from the same sketch.')
-            if kind == 'extrude':
-                args['along_sketch_normal'] = True
-            selections = [self.profile_selection_parameters(sketch, profile['profile_index']) for profile in profiles]
-            if len(selections) == 1:
-                args.update(selections[0])
-            else:
-                args['profiles'] = selections
+            if not isinstance(sketch, cad_core.Face):
+                if kind == 'extrude':
+                    args['along_sketch_normal'] = True
+                selections = [self.profile_selection_parameters(sketch, profile['profile_index'], profile.get('pick_point'))
+                              for profile in profiles]
+                if len(selections) == 1:
+                    args.update(selections[0])
+                else:
+                    args['profiles'] = selections
         if base_id: args['base_id'] = base_id
-        feature = Feature.create(name, kind, args, input_id)
-        graph = FeatureGraph([*self.parametric_graph.features, feature], self.parametric_graph.parameters)
+        return Feature.create(name, kind, args, input_id)
+
+    def _install_profile_feature(self, feature):
+        graph = FeatureGraph([*self.parametric_graph.features, feature], self.parametric_graph.parameters,
+                             previous=self.parametric_graph)
         self.install_parametric_graph(graph)
         self.parametric_sketch_id = None
         return feature.id
 
     @staticmethod
-    def profile_selection_parameters(sketch, index):
+    def profile_selection_parameters(sketch, index, anchor=None):
+        from UI.model.feature_graph import sketch_profile_witness
         key = sketch.profile_keys[index]
         if key is not None:
-            return {'profile_index': index, 'profile_count': len(sketch.profiles), 'profile_key': key}
+            selection = {'profile_index': index, 'profile_count': len(sketch.profiles), 'profile_key': key}
+            witness = sketch_profile_witness(sketch, index, anchor)
+            if witness is not None:
+                selection['profile_witness'] = witness
+            return selection
         if len(sketch.profiles) > 1:
             raise ValueError('The selected profile cannot be identified unambiguously after rebuild.')
         return {'profile_index': index, 'profile_count': len(sketch.profiles)}
@@ -1772,20 +2975,38 @@ class ActionManager():
         self.commit_result(result)
         return result
 
-    def build_revolution(self, index, axis, angle, operation="new_body"):
-        if not 0 <= index < len(self.profiles):
-            raise ValueError("Select a closed profile.")
-        origin, direction = self.revolution_axis_geometry(index, axis)
-        return build_revolution(self.profiles[index]["face"], origin, direction, angle, operation, self.current_part)
+    def build_revolution(self, index, axis, angle, operation="new_body", **options):
+        from UI.model.operation_geometry import affected_bodies
+        indices = (index,) if isinstance(index, int) else index
+        if not indices or any(not 0 <= i < len(self.profiles) for i in indices):
+            raise ValueError("Select at least one closed profile.")
+        if self.parametric_graph is not None and len({self.profiles[i].get('sketch_id') for i in indices}) != 1:
+            raise ValueError('Select profiles from the same sketch.')
+        origin, direction = self.revolution_axis_geometry(indices[0], axis)
+        graph = self.parametric_graph
+        source_id = self.profile_operation_base()
+        names, results = (graph.body_names.get(source_id), graph.results) if graph else (None, None)
+        if options.get('target'):
+            options['target'] = revolution_limit(options['target'], self.current_part, source_id, names, results)
+        if options.get('affected'):
+            options['affected'] = affected_bodies(options['affected'], self.current_part, source_id, names)
+        return build_revolution([self.profiles[i]['face'] for i in indices],
+                                origin, direction, angle, operation, self.current_part, **options)
 
     def revolution_axis_geometry(self, index, axis):
-        if isinstance(axis, str):
-            return self.active_center, self.u_axis if axis == 'horizontal' else self.v_axis
         graph = self.parametric_graph
-        source_id = graph.latest_solid_id if graph is not None else None
+        source_id = self.profile_operation_base()
         sketch = graph.results.get(self.profiles[index].get('sketch_id')) if graph else None
-        return revolution_axis(axis, sketch, self.current_part, source_id,
-                               graph.body_names.get(source_id) if graph else None)
+        if isinstance(axis, str):
+            if self.profiles[index].get('temporary') or self.profiles[index].get('direct_face'):
+                plane = cad_core.Plane(self.profiles[index]['face'])
+                return tuple(plane.origin), tuple(plane.x_dir if axis == 'horizontal' else plane.y_dir)
+            if sketch is not None:
+                plane = sketch.plane
+                return tuple(plane.origin), tuple(plane.x_dir if axis == 'horizontal' else plane.y_dir)
+            return self.active_center, self.u_axis if axis == 'horizontal' else self.v_axis
+        return revolution_axis(axis, sketch if hasattr(sketch, 'axis_segments') else None, self.current_part, source_id,
+                               graph.body_names.get(source_id) if graph else None, graph.results if graph else None)
 
     def build_primitive(self, kind, dimensions, position, operation):
         return build_primitive(kind, dimensions, position, operation, self.current_part)
@@ -1806,12 +3027,17 @@ class ActionManager():
         if solid is None and self.current_part is not None and not allow_empty:
             raise ValueError('The graph has no active solid result.')
         previous = self.parametric_graph.to_data() if self.parametric_graph is not None else None
-        visible_spatial = None
-        if not reset_history and not self.sketch_editing and any(actor.GetVisibility() for actor in self.sketch_spatial_actors):
-            visible_spatial = self.spatial_sketch_id
+        visible_spatial = []
+        visible_datums = () if reset_history else tuple(self.visible_datum_planes)
+        for feature_id in tuple(self.visible_datum_planes):
+            self.set_datum_plane_visible(feature_id, False)
+        if not reset_history and not self.sketch_editing:
+            visible_spatial = [feature_id for feature_id, actors in self.sketch_spatial_by_feature.items()
+                               if any(actor.GetVisibility() for actor in actors)]
         if solid is not None:
             self.display_result(solid)
         else:
+            self.project_selection.clear()
             self._clear_sketch_spatial_actors()
             if self.current_part is not None:
                 self._restore_result(None)
@@ -1826,6 +3052,8 @@ class ActionManager():
             self.selected_profile_index = None
             self.selected_profile_indices.clear()
         self.parametric_graph = graph
+        for feature_id in visible_datums:
+            self.set_datum_plane_visible(feature_id, True)
         if reset_history or previous is None:
             self.graph_undo.clear()
             self.graph_redo.clear()
@@ -1835,8 +3063,13 @@ class ActionManager():
         self.undo_stack.clear()
         self.redo_stack.clear()
         self.timeline = Timeline()
-        if visible_spatial in graph.results:
-            self._show_sketch_spatial_geometry(visible_spatial, graph.results[visible_spatial])
+        removals_changed = self.sync_project_removals()
+        for feature_id in visible_spatial:
+            if feature_id in graph.results:
+                self._show_sketch_spatial_geometry(feature_id, graph.results[feature_id])
+        if visible_spatial or visible_datums or removals_changed:
+            self.refresh_camera_clipping()
+            self.plotter.render()
         self.timeline_callback()
 
     def commit_result(self, part, title="Solid operation", parameters=None):
@@ -1857,13 +3090,8 @@ class ActionManager():
         if part is not None:
             self.display_result(part)
         else:
-            self.clear_selected_edges()
-            self.edge_selection_mode = False
+            self.clear_scene_selection(render=False)
             self.current_part = None
-            self.selected_face_id = -1
-            self.selected_face_ids.clear()
-            self.hover_id = -1
-            self._clear_highlight(render=False)
             self.plotter.remove_actor("main_part")
             self.plotter.render()
 
@@ -1889,7 +3117,7 @@ class ActionManager():
                 self.status_callback("Nothing to undo.")
                 return False
             previous = self.parametric_graph.to_data()
-            target = FeatureGraph.from_data(self.graph_undo[-1])
+            target = FeatureGraph.from_data(self.graph_undo[-1], previous=self.parametric_graph)
             self.install_parametric_graph(target, record=False, allow_empty=True)
             if self.current_part is None:
                 sketch_id = next((item.id for item in reversed(target.features)
@@ -1899,7 +3127,9 @@ class ActionManager():
             self.graph_redo.append(previous)
             self.status_callback("Parametric edit undone.")
             return True
-        if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch or self.profiles:
+        entry = self.timeline.entries[self.timeline.cursor - 1] if self.timeline.cursor else None
+        auxiliary = entry is not None and self._removed_snapshot_object(entry) is not None
+        if self.profiles and not auxiliary and (entry is None or entry['title'] != 'Delete body'):
             self.status_callback("Finish or cancel the current sketch before undoing a solid operation.")
             return False
         if not self.undo_stack:
@@ -1907,11 +3137,15 @@ class ActionManager():
             return False
         target = self.undo_stack[-1]
         current = self.current_part
-        self._restore_result(target)
+        if not auxiliary:
+            self._restore_result(target)
         self.legacy_migration_redo = None
         self.undo_stack.pop()
         self.redo_stack.append(current)
         self.timeline.undo()
+        self.sync_project_removals()
+        if auxiliary:
+            self.plotter.render()
         self.timeline_callback()
         self.status_callback("Solid operation undone.")
         return True
@@ -1925,7 +3159,7 @@ class ActionManager():
                 self.status_callback("Nothing to redo.")
                 return False
             previous = self.parametric_graph.to_data()
-            target = FeatureGraph.from_data(self.graph_redo[-1])
+            target = FeatureGraph.from_data(self.graph_redo[-1], previous=self.parametric_graph)
             self.install_parametric_graph(target, record=False, allow_empty=True)
             if self.current_part is None:
                 sketch_id = next((item.id for item in reversed(target.features)
@@ -1941,7 +3175,9 @@ class ActionManager():
             self.legacy_migration_redo = None
             self.status_callback('Legacy model converted to a frozen parametric base.')
             return True
-        if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch or self.profiles:
+        entry = self.timeline.entries[self.timeline.cursor] if self.timeline.cursor < len(self.timeline.entries) else None
+        auxiliary = entry is not None and self._removed_snapshot_object(entry) is not None
+        if self.profiles and not auxiliary and (entry is None or entry['title'] != 'Delete body'):
             self.status_callback("Finish or cancel the current sketch before redoing a solid operation.")
             return False
         if not self.redo_stack:
@@ -1949,10 +3185,14 @@ class ActionManager():
             return False
         target = self.redo_stack[-1]
         current = self.current_part
-        self._restore_result(target)
+        if not auxiliary:
+            self._restore_result(target)
         self.redo_stack.pop()
         self.undo_stack.append(current)
         self.timeline.redo()
+        self.sync_project_removals()
+        if auxiliary:
+            self.plotter.render()
         self.timeline_callback()
         self.status_callback("Solid operation redone.")
         return True
@@ -1961,18 +3201,11 @@ class ActionManager():
         # Prepare the display mesh before committing or removing the existing scene.
         pv_mesh = b123d_to_pro_mesh(part, 0.001, 0.05)
         self._clear_sketch_spatial_actors()
-        self.selected_face_id = -1
-        self.selected_face_ids.clear()
-        self.hover_id = -1
-        self._clear_highlight(render=False)
-        self.clear_selected_edges()
-        self.edge_selection_mode = False
+        self.clear_scene_selection(render=False)
         self.current_part = part
         self.pending_sketch = False
         self.profile_selection_callback = None
         self.selecting_multiple_profiles = False
-        self.selected_profile_index = None
-        self.selected_profile_indices.clear()
         for profile in self.profiles:
             self.plotter.remove_actor(profile["name"])
         self.profiles = []
@@ -2059,25 +3292,35 @@ class ActionManager():
         line = Line(self.plotter, self.sketchs_data[self.activated_sketch_id], self)
         self.sketchs_data[self.activated_sketch_id]["sketch_func"].append(line)
         line.is_construction = self.construction_mode
+        line.is_centerline = self.centerline_mode
         self.active_tool = line
         line.create_line()
 
     def activate_spline_mode(self, kind):
-        tool = Spline(self.plotter, self.get_current_sketch_data(), self, kind)
-        self.get_current_sketch_data()['sketch_func'].append(tool)
+        sketch = self.get_current_sketch_data()
+        if kind == 'conic':
+            from UI.model.tools.Conic import Conic
+
+            tool = Conic(self.plotter, sketch, self)
+        else:
+            tool = Spline(self.plotter, sketch, self, kind)
+        sketch['sketch_func'].append(tool)
         tool.is_construction = self.construction_mode
         self.active_tool = tool
         tool.start()
         
-    def activate_circle_mode(self):
-        circle = Circle(self.plotter, self.sketchs_data[self.activated_sketch_id], self)
+    def activate_circle_mode(self, *, diameter=False):
+        circle = Circle(self.plotter, self.sketchs_data[self.activated_sketch_id], self, diameter=diameter)
         self.sketchs_data[self.activated_sketch_id]["sketch_func"].append(circle)
         circle.is_construction = self.construction_mode
         self.active_tool = circle
         circle.create_circle()
 
-    def activate_curve_mode(self):
-        curve = Curve(self.plotter, self.sketchs_data[self.activated_sketch_id], self)
+    def activate_curve_mode(self, *, tangent=False):
+        from UI.model.tools.TangentArc import TangentArc
+
+        tool_type = TangentArc if tangent else Curve
+        curve = tool_type(self.plotter, self.sketchs_data[self.activated_sketch_id], self)
         self.sketchs_data[self.activated_sketch_id]["sketch_func"].append(curve)
         curve.is_construction = self.construction_mode
         self.active_tool = curve
@@ -2099,6 +3342,30 @@ class ActionManager():
     def activate_point_circle(self, mode):
         tool = PointCircle(self.plotter, self.get_current_sketch_data(), self, mode)
         self.get_current_sketch_data()["sketch_func"].append(tool)
+        tool.is_construction = self.construction_mode
+        self.active_tool = tool
+        tool.create_circle()
+
+    def activate_tangent_circle(self, count):
+        from UI.model.tools.TangentCircle import TangentCircle
+
+        self._prepare_named_sketch()
+        result = self.history_edit_graph.results[self.history_edit_id]
+        references = result.line_snaps[1]
+        if len(references) < count:
+            raise ValueError(f'This circle requires {count} straight sketch segments.')
+        by_names = {reference.names: reference for reference in references}
+        selected = {}
+        for index, segment in self._history_segment_selection():
+            if index < 0:
+                continue
+            ref = segment_reference(result.entities, index, segment)
+            if ref is not None and ref[0] == 'line' and ref[1] in by_names:
+                selected[ref[1]] = by_names[ref[1]]
+        preselection = tuple(selected.values()) if len(selected) <= count else ()
+        sketch = self.get_current_sketch_data()
+        tool = TangentCircle(self.plotter, sketch, self, references, count, preselection)
+        sketch['sketch_func'].append(tool)
         tool.is_construction = self.construction_mode
         self.active_tool = tool
         tool.create_circle()

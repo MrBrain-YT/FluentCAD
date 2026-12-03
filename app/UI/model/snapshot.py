@@ -14,10 +14,13 @@ from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_COMPSOLID, TopAbs_SOLID
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 from UI.model.timeline import validate_timeline
 from UI.model.feature_graph import FeatureGraph
+from UI.model.document_units import validate_units
+from UI.model.document_view import validate_document_view
 
 MAX_ENTRY_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_HISTORY = 100
+MAX_GRAPH_HISTORY = 1000
 
 
 def _write_shape(shape):
@@ -46,9 +49,10 @@ def _read_shape(data):
     return shape
 
 
-def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature_graph=None, graph_history=None, visibility=None):
+def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature_graph=None, graph_history=None,
+                  visibility=None, *, units='mm', sketch_draft=None, view=None):
     if current is None:
-        if feature_graph is None:
+        if feature_graph is None and sketch_draft is None and not any(shape is not None for shape in (*undo, *redo)):
             raise ValueError('Create a solid before saving a model snapshot.')
     elif not current.solids():
         raise ValueError('The current model does not contain a solid.')
@@ -59,24 +63,33 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
     timeline_data = validate_timeline(timeline, len(undo), len(redo))
     manifest = {'format': 'FluentCAD-solid-snapshot', 'version': 1,
                 'undo': [x is not None for x in undo], 'redo': [x is not None for x in redo],
-                'planes': plane_data, 'timeline': timeline_data}
+                'planes': plane_data, 'timeline': timeline_data, 'units': validate_units(units)}
     if visibility is not None:
         manifest['visibility'] = validate_visibility(visibility)
+    if view is not None:
+        manifest['view'] = validate_document_view(view)
+    if current is None:
+        manifest['has_current'] = False
     if feature_graph is not None:
         graph_data = feature_graph.to_data()
-        rebuilt_graph = FeatureGraph.from_data(graph_data)
+        rebuilt_graph = FeatureGraph.from_data(graph_data, previous=feature_graph)
         if current is None:
             if rebuilt_graph.latest_solid is not None or undo or redo:
                 raise ValueError('Inconsistent parametric document without a solid.')
-            manifest['has_current'] = False
         manifest['feature_graph'] = graph_data
         manifest['graph_history'] = validate_graph_history(graph_history)
+    if sketch_draft is not None:
+        graph, sketch_id, is_new = validate_sketch_draft(sketch_draft, previous=feature_graph)
+        manifest['sketch_draft'] = {'graph': graph.to_data(), 'sketch_id': sketch_id, 'is_new': is_new}
+    payload = json.dumps(manifest)
+    if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
+        raise ValueError('The model and its parametric history exceed the snapshot size limit.')
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(prefix='.fluentcad-', suffix='.tmp', dir=path.parent, delete=False) as file:
             temporary = Path(file.name)
         with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr('manifest.json', json.dumps(manifest))
+            archive.writestr('manifest.json', payload)
             if current is not None:
                 archive.writestr('current.brep', _write_shape(current))
             for name, shapes in [('undo', undo), ('redo', redo)]:
@@ -89,10 +102,17 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
             temporary.unlink()
 
 
+def validate_display_name(name):
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 128 or any(ord(ch) < 32 for ch in name):
+        raise ValueError('Enter a name of 1 to 128 characters.')
+    return name.strip()
+
+
 def validate_planes(planes):
     if not isinstance(planes, list) or len(planes) > 1000:
         raise ValueError('Invalid construction planes in snapshot.')
     result = []
+    identities = set()
     for plane in planes:
         if not isinstance(plane, dict) or plane.get('base') not in ('XY', 'XZ', 'YZ', 'face'):
             raise ValueError('Invalid construction plane in snapshot.')
@@ -100,6 +120,15 @@ def validate_planes(planes):
         if type(offset) not in (int, float) or not math.isfinite(offset) or abs(offset) > 1000000:
             raise ValueError('Invalid construction plane offset in snapshot.')
         item = {'base': plane['base'], 'offset': float(offset)}
+        if 'id' in plane:
+            identity = plane['id']
+            if (not isinstance(identity, str) or len(identity) != 16
+                    or any(char not in '0123456789abcdef' for char in identity) or identity in identities):
+                raise ValueError('Invalid construction plane identity.')
+            identities.add(identity)
+            item['id'] = identity
+        if 'label' in plane:
+            item['label'] = validate_display_name(plane['label'])
         if plane['base'] == 'face':
             for key in ('origin', 'normal'):
                 vector = plane.get(key)
@@ -121,16 +150,34 @@ def validate_graph_history(history):
     result = {}
     for key in ('undo', 'redo'):
         values = history[key]
-        if not isinstance(values, list) or len(values) > MAX_HISTORY:
+        if not isinstance(values, list) or len(values) > MAX_GRAPH_HISTORY:
             raise ValueError('Invalid parametric history length.')
-        result[key] = [FeatureGraph.from_data(value).to_data() for value in values]
+        result[key] = []
+        graph = None
+        for value in values:
+            graph = FeatureGraph.from_data(value, previous=graph)
+            result[key].append(graph.to_data())
     return result
+
+
+def validate_sketch_draft(draft, *, previous=None):
+    if (not isinstance(draft, dict) or set(draft) != {'graph', 'sketch_id', 'is_new'}
+            or not isinstance(draft['sketch_id'], str) or type(draft['is_new']) is not bool):
+        raise ValueError('Invalid sketch draft.')
+    graph = FeatureGraph.from_data(draft['graph'], previous=previous)
+    feature = next((item for item in graph.features if item.id == draft['sketch_id']), None)
+    if feature is None or feature.kind != 'planar_sketch' or feature.id not in graph.results:
+        raise ValueError('The recovered sketch draft is unavailable.')
+    return graph, feature.id, draft['is_new']
 
 
 def validate_visibility(value):
     if value is None:
         return {'hidden_bodies': [], 'visible_planes': [], 'visible_sketch': None, 'hidden_body_refs': []}
-    if not isinstance(value, dict) or not {'hidden_bodies', 'visible_planes', 'visible_sketch'} <= set(value) or set(value) - {'hidden_bodies', 'visible_planes', 'visible_sketch', 'hidden_body_refs', 'hidden_body_ids'}:
+    required = {'hidden_bodies', 'visible_planes', 'visible_sketch'}
+    optional = {'visible_sketches', 'hidden_body_refs', 'hidden_body_ids', 'body_labels', 'origin_labels',
+                'visible_datum_planes', 'visible_origin_planes'}
+    if not isinstance(value, dict) or not required <= set(value) or set(value) - required - optional:
         raise ValueError('Invalid visibility settings.')
     for key in ('hidden_bodies', 'visible_planes'):
         if not isinstance(value[key], list) or len(value[key]) > 1000 or any(type(x) is not int or x < 0 or x > 999 for x in value[key]):
@@ -144,6 +191,13 @@ def validate_visibility(value):
         raise ValueError('Invalid visibility settings.')
     result = {'hidden_bodies': sorted(set(value['hidden_bodies'])),
               'visible_planes': sorted(set(value['visible_planes'])), 'visible_sketch': sketch}
+    for key in ('visible_sketches', 'visible_datum_planes'):
+        if key in value:
+            ids = value[key]
+            if (not isinstance(ids, list) or len(ids) > 1000
+                    or any(not isinstance(item, str) or not 1 <= len(item) <= 128 for item in ids)):
+                raise ValueError('Invalid visibility settings.')
+            result[key] = list(dict.fromkeys(ids))
     if 'hidden_body_refs' in value:
         result['hidden_body_refs'] = [validate_body_reference(ref) for ref in refs]
     if 'hidden_body_ids' in value:
@@ -151,10 +205,38 @@ def validate_visibility(value):
         if not isinstance(ids, list) or len(ids) > 1000 or any(not isinstance(item, str) or not item or len(item) > 4096 for item in ids):
             raise ValueError('Invalid visibility settings.')
         result['hidden_body_ids'] = list(dict.fromkeys(ids))
+    if 'body_labels' in value:
+        labels = value['body_labels']
+        if not isinstance(labels, list) or len(labels) > 1000:
+            raise ValueError('Invalid body names.')
+        result['body_labels'] = []
+        for entry in labels:
+            if not isinstance(entry, dict) or set(entry) not in ({'name', 'id'}, {'name', 'reference'}):
+                raise ValueError('Invalid body name.')
+            name = validate_display_name(entry['name'])
+            if 'id' in entry:
+                identity = entry['id']
+                if not isinstance(identity, str) or not 1 <= len(identity) <= 4096:
+                    raise ValueError('Invalid body identity.')
+                result['body_labels'].append({'id': identity, 'name': name})
+            else:
+                result['body_labels'].append({'reference': validate_body_reference(entry['reference']), 'name': name})
+    if 'origin_labels' in value:
+        labels = value['origin_labels']
+        if not isinstance(labels, dict) or set(labels) - {'XY', 'XZ', 'YZ'}:
+            raise ValueError('Invalid origin plane names.')
+        result['origin_labels'] = {axis: validate_display_name(name) for axis, name in labels.items()}
+    if 'visible_origin_planes' in value:
+        axes = value['visible_origin_planes']
+        if not isinstance(axes, list) or len(axes) > 3 or any(axis not in ('XY', 'XZ', 'YZ') for axis in axes):
+            raise ValueError('Invalid origin plane visibility.')
+        result['visible_origin_planes'] = list(dict.fromkeys(axes))
     return result
 
 
-def load_snapshot(path, include_planes=False, include_timeline=False, include_feature_graph=False, include_graph_history=False, include_visibility=False):
+def load_snapshot(path, include_planes=False, include_timeline=False, include_feature_graph=False,
+                  include_graph_history=False, include_visibility=False, *, include_units=False,
+                  include_sketch_draft=False, include_view=False):
     try:
         with zipfile.ZipFile(path, 'r') as archive:
             entries = archive.infolist()
@@ -188,8 +270,14 @@ def load_snapshot(path, include_planes=False, include_timeline=False, include_fe
             graph_data = manifest.get('feature_graph')
             if graph_data is not None and (include_feature_graph or not has_current):
                 graph = FeatureGraph.from_data(graph_data)
-            if not has_current and (graph is None or graph.latest_solid is not None or any(histories)):
-                raise ValueError('Inconsistent parametric document without a solid.')
+            draft = manifest.get('sketch_draft')
+            if draft is not None and (include_sketch_draft or not has_current and graph is None):
+                draft = validate_sketch_draft(draft, previous=graph)
+            if not has_current:
+                if graph is not None and (graph.latest_solid is not None or any(histories)):
+                    raise ValueError('Inconsistent parametric document without a solid.')
+                if graph is None and draft is None and not any(shape is not None for history in histories for shape in history):
+                    raise ValueError('A snapshot without a solid must contain model history.')
             result = (current, histories[0], histories[1])
             if include_planes:
                 result += (plane_data,)
@@ -201,6 +289,12 @@ def load_snapshot(path, include_planes=False, include_timeline=False, include_fe
                 result += (validate_graph_history(manifest.get('graph_history')),)
             if include_visibility:
                 result += (validate_visibility(manifest['visibility']) if 'visibility' in manifest else None,)
+            if include_units:
+                result += (validate_units(manifest.get('units', 'mm')),)
+            if include_sketch_draft:
+                result += (draft,)
+            if include_view:
+                result += (validate_document_view(manifest.get('view')),)
             return result
     except (zipfile.BadZipFile, KeyError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ValueError('Invalid or damaged model snapshot.') from exc

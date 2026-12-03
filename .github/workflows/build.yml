@@ -27,6 +27,22 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
+      - name: Определить версию сборки
+        id: version
+        shell: python
+        env:
+          BUILD_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+        run: |
+          import os
+          from pathlib import Path
+          import tomllib
+
+          version = tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+          tag = os.environ.get('BUILD_TAG')
+          if tag and tag != f'v{version}':
+              raise SystemExit(f'Tag {tag} does not match project version {version}.')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f'value={version}\n')
       - name: Установить системные библиотеки Linux
         if: runner.os == 'Linux'
         run: |
@@ -84,23 +100,23 @@ jobs:
       - name: Упаковать Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path dist/FluentCAD -DestinationPath FluentCAD-windows-x86_64.zip
+        run: Compress-Archive -Path dist/FluentCAD -DestinationPath FluentCAD-${{ steps.version.outputs.value }}-windows-x86_64.zip
       - name: Упаковать Linux
         if: runner.os == 'Linux'
-        run: tar -C dist -czf FluentCAD-linux-x86_64.tar.gz FluentCAD
+        run: tar -C dist -czf FluentCAD-${{ steps.version.outputs.value }}-linux-x86_64.tar.gz FluentCAD
       - name: Сохранить сборку Windows
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: FluentCAD-windows-x86_64
-          path: FluentCAD-windows-x86_64.zip
+          name: FluentCAD-${{ steps.version.outputs.value }}-windows-x86_64
+          path: FluentCAD-${{ steps.version.outputs.value }}-windows-x86_64.zip
           if-no-files-found: error
       - name: Сохранить сборку Linux
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: FluentCAD-linux-x86_64
-          path: FluentCAD-linux-x86_64.tar.gz
+          name: FluentCAD-${{ steps.version.outputs.value }}-linux-x86_64
+          path: FluentCAD-${{ steps.version.outputs.value }}-linux-x86_64.tar.gz
           if-no-files-found: error
 
   release:
@@ -111,6 +127,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: release
@@ -124,5 +141,16 @@ jobs:
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release/FluentCAD-* --clobber
           else
-            gh release create "$RELEASE_TAG" release/FluentCAD-* --verify-tag --generate-notes
+            awk -v heading="## $RELEASE_TAG" '
+                { sub(/\r$/, "") }
+                $0 == heading { section = 1; next }
+                section && /^## / { exit }
+                section { print }
+            ' CHANGELOG.md > release-notes.md
+            notes=(--generate-notes)
+            if [ -s release-notes.md ]; then
+              notes=(--notes-file release-notes.md)
+            fi
+            gh release create "$RELEASE_TAG" release/FluentCAD-* --verify-tag \
+              --title "FluentCAD ${RELEASE_TAG#v}" "${notes[@]}"
           fi

@@ -63,14 +63,30 @@ class SketchOffsetTest(unittest.TestCase):
         self.assertFalse(manual.preview)
         self.assertFalse(manager.history_edit_graph.results[sketch.id].offset_edges)
 
-        join = ['auto']
-        manager.start_sketch_offset(lambda: current_distance[0], lambda: True, lambda: join[0])
-        session = manager.sketch_modifier
         hover(3, 0)
-        self.assertEqual(len(session.preview), 2)
-        self.assertEqual(session.selected, [])
-        self.assertFalse(session.confirm())
         manager._on_click()
+        interactor = plotter.iren.interactor
+        interactor.SetControlKey(1)
+        hover(6, 2)
+        manager._on_click()
+        interactor.SetControlKey(0)
+        join = ['auto']
+        automatic = [True]
+        manager.start_sketch_offset(lambda: current_distance[0], lambda: automatic[0], lambda: join[0])
+        session = manager.sketch_modifier
+        self.assertEqual(len(session.selected), 2)
+        self.assertEqual(len(session.preview), 2)
+        manager.stop_sketch_modifier()
+        hover(3, 0)
+        manager._on_click()
+        manager.start_sketch_offset(lambda: current_distance[0], lambda: automatic[0], lambda: join[0])
+        session = manager.sketch_modifier
+        self.assertEqual(len(session.selected), 4)
+        automatic[0] = False
+        session.reset_selection()
+        self.assertEqual(len(session.selected), 1)
+        automatic[0] = True
+        session.reset_selection()
         self.assertEqual(len(session.selected), 4)
         self.assertEqual(len(manager.history_edit_graph.results[sketch.id].offset_edges), 0)
         current_distance[0] = 1.5

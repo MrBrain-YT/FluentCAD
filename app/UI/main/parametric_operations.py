@@ -33,13 +33,29 @@ def commit_parametric_operation(manager, dialog):
         indices = dialog.edge_indices if selected else range(len(list(shape.edges())))
         params = {'edges': [make_reference(source.id, shape, 'edge', i, body_names) for i in indices],
                   'radius' if kind == 'fillet' else 'distance': value('value')}
+        if 'variable' in c and c['variable'].isChecked():
+            params['end_radius'] = value('end_radius')
     elif kind in ('shell', 'hole'):
-        params = {'face': make_reference(source.id, shape, 'face', dialog.face_index, body_names)}
-        if kind == 'shell': params['thickness'] = value('value')
-        else: params.update(diameter=value('diameter'), depth=value('depth'), offset_u=value('offset_u'),
-                            offset_v=value('offset_v'), through_all=c['through'].isChecked())
+        reference = make_reference(source.id, shape, 'face', dialog.face_index, body_names)
+        if kind == 'shell':
+            params = {'face': reference, 'thickness': value('value')}
+            if 'direction' in c:
+                thickness, outside = dialog.shell_values()
+                params = {'faces': [make_reference(source.id, shape, 'face', i, body_names)
+                                    for i in sorted(dialog.face_indices)],
+                          'thickness': thickness, 'outside': outside}
+        else:
+            params = {'face': reference, 'diameter': value('diameter'), 'depth': value('depth'),
+                      'offset_u': value('offset_u'), 'offset_v': value('offset_v'),
+                      'through_all': c['through'].isChecked()}
+            if 'hole_kind' in c:
+                params.update(dialog.hole_parameters())
+        if len(shape.solids()) > 1:
+            params['body_face'] = reference
     elif kind == 'offset':
         params = {'distance': value('value')}
+    elif kind in ('combine', 'split_body', 'split_face'):
+        params = dialog.feature_parameters(tuple(body_names or ()))
     else:
         raise ValueError(f'Unsupported parametric operation: {kind}')
     if selected_body:

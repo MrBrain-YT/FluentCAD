@@ -3,12 +3,16 @@ import numpy as np
 
 
 def nearest_screen_edge(edges, candidate_indices, cursor, project, tolerance=12.0, samples=65):
+    lines = ((index, [project(tuple(edges[index].position_at(t)))[:2] for t in np.linspace(0, 1, samples)])
+             for index in candidate_indices)
+    return nearest_screen_polyline(lines, cursor, tolerance)
+
+
+def nearest_screen_polyline(lines, cursor, tolerance):
     cursor = np.asarray(cursor, dtype=float)
     best_index, best_distance = None, float(tolerance)
-    for index in candidate_indices:
-        edge = edges[index]
-        projected = np.asarray([project(tuple(edge.position_at(t)))[:2]
-                                for t in np.linspace(0, 1, samples)], dtype=float)
+    for index, points in lines:
+        projected = np.asarray(points, dtype=float)
         if not np.isfinite(projected).all():
             continue
         start, delta = projected[:-1], np.diff(projected, axis=0)

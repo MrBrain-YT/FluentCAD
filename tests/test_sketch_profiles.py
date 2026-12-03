@@ -120,6 +120,31 @@ class GridAndShapesTest(unittest.TestCase):
             manager.set_grid_step(0)
         self.assertEqual(manager.grid_step, 0.5)
 
+    def test_snap_reuses_history_endpoints_and_refreshes_after_rebuild(self):
+        from UI.model.parametric_sketch import ParametricSketch
+
+        manager = self.manager()
+        manager.snap_to_grid = False
+        edge = SimpleNamespace(is_closed=False, position_at=Mock(side_effect=[(6., 6., 4.), (8., 6., 4.)]))
+        state = SimpleNamespace(points={'anchor': (1., 1.)})
+        manager.history_edit_id = 'sketch'
+        manager.history_edit_graph = SimpleNamespace(results={
+            'sketch': ParametricSketch(None, (), state, linked_edges=(('linked', edge),))
+        })
+        for x in (6.04, 8.07, 6.01):
+            point, _ = manager.get_snapped_pos((x, 6., 4.))
+            np.testing.assert_allclose(point, (round(x), 6., 4.))
+        self.assertEqual(edge.position_at.call_count, 2)
+
+        replacement = SimpleNamespace(is_closed=False, position_at=lambda t: (6.5 + 2 * t, 6., 4.))
+        manager.history_edit_graph.results['sketch'] = ParametricSketch(
+            None, (), state, linked_edges=(('linked', replacement),))
+        point, _ = manager.get_snapped_pos((6.46, 6., 4.))
+        np.testing.assert_allclose(point, (6.5, 6., 4.))
+        manager.active_center[0] += 1
+        point, _ = manager.get_snapped_pos((4.04, 4., 4.))
+        np.testing.assert_allclose(point, (4., 4., 4.))
+
     def test_grid_follows_a_panned_sketch_view_along_the_original_lattice(self):
         manager = self.manager()
         manager.plotter.camera.focal_point = (101.2, -57.6, 4.)
@@ -430,7 +455,7 @@ class SlotAndPreviewTest(unittest.TestCase):
             tool = cls(plotter, {}, sketch)
             getattr(tool, method)()
             tool.points = [np.zeros(3)]
-            tool.draw_preview_line()
+            tool.draw_preview()
             self.assertEqual(len(tool.points), 1)
             tool.stop_drawing()
             iren.remove_observer.assert_called_with(10)
@@ -555,7 +580,10 @@ class ConstructionPlaneTest(unittest.TestCase):
             def SetPickable(self, value): self.pickable = value
             def GetMapper(self): return SimpleNamespace(GetInput=lambda: self.mesh)
         class Plotter:
-            def __init__(self): self.actors = {}
+            def __init__(self):
+                self.actors = {}
+                self.render = Mock()
+                self.renderer = SimpleNamespace(ComputeVisiblePropBounds=lambda: (1, -1) * 3)
             def add_mesh(self, mesh, **kwargs):
                 actor = Actor(mesh)
                 self.actors[kwargs['name']] = actor
@@ -627,11 +655,13 @@ class ConstructionPlaneTest(unittest.TestCase):
     def test_cancel_plane_selection(self):
         manager = ActionManager(self.plotter())
         manager.create_offset_plane('XY', 2)
+        manager.plotter.render.reset_mock()
         manager.selecting_sketch_plane = True
         self.assertTrue(manager.cancel_pending_selection())
         self.assertFalse(manager.selecting_sketch_plane)
         actor = manager.plotter.actors[manager.construction_planes[0]['name']]
         self.assertFalse(actor.pickable)
+        manager.plotter.render.assert_called_once()
 
 
 class PrimitiveAndImportTest(unittest.TestCase):
@@ -984,6 +1014,7 @@ class EdgeSelectionTest(unittest.TestCase):
         manager = ActionManager(plotter)
         manager.current_part = body
         manager._get_face_under_mouse = Mock(return_value=(face_index, None))
+        manager.highlight_renderer = Mock()
         manager.select_edge_at_cursor()
         self.assertEqual(manager.selected_edge_indices, {target})
         manager.select_edge_at_cursor()
@@ -1233,11 +1264,12 @@ class MoveHandleTest(unittest.TestCase):
         import pyvista as pv
         mesh = pv.Plane(i_resolution=1, j_resolution=1).triangulate()
         mesh.cell_data['face_id'] = [0, 1]
-        manager.plotter = SimpleNamespace(actors={'main_part': SimpleNamespace(mapper=SimpleNamespace(dataset=mesh))})
+        manager.plotter = SimpleNamespace(actors={'main_part': SimpleNamespace(mapper=SimpleNamespace(dataset=mesh))}, render=Mock())
         manager._select_profile = Mock(return_value=False)
-        manager._pick_face = Mock(side_effect=[(0, mesh), (1, mesh), (1, mesh)])
+        manager._get_face_under_mouse = Mock(side_effect=[(0, mesh), (1, mesh), (1, mesh)])
         manager.control_modifier_active = Mock(side_effect=[False, True, True])
-        manager._draw_highlight = Mock()
+        manager._highlight_geometry = Mock()
+        manager.highlight_renderer = Mock()
         manager._on_click()
         manager._on_click()
         self.assertEqual(manager.selected_face_ids, {0, 1})
@@ -1643,6 +1675,10 @@ class ParametricSketchChainTest(unittest.TestCase):
         manager._edge_at_cursor = Mock(return_value=None)
         manager._get_face_under_mouse = Mock(return_value=(face_index, None))
         selection, _ = manager.pick_revolution_axis(0, sketch_line=False)
+        manager.selected_face_ids.add(face_index)
+        preselected_axis, label = manager.selected_revolution_axis(0)
+        self.assertEqual(preselected_axis, selection)
+        self.assertEqual(label, f'Cylindrical face {face_index + 1}')
         revolve_id = manager.commit_parametric_revolution(0, selection, 360)
         restored = FeatureGraph.from_data(manager.parametric_graph.to_data())
         restored.set_parameters({'axis_x': 1})
@@ -2043,7 +2079,7 @@ class ParametricEditorIntegrationTest(unittest.TestCase):
         actors = {}
         def add_mesh(mesh, **kwargs):
             actor = Mock(); actor.prop = SimpleNamespace(color=None, opacity=None)
-            actors[kwargs['name']] = actor
+            actors[kwargs.get('name', f'mesh_{len(actors)}')] = actor
             return actor
         manager.plotter = SimpleNamespace(actors=actors, add_mesh=add_mesh, remove_actor=Mock(),
                                           disable_picking=Mock(), render=Mock())
@@ -2059,6 +2095,7 @@ class ParametricEditorIntegrationTest(unittest.TestCase):
         manager.sketch_editing = True
         manager.exit_sketch_mode()
         self.assertEqual(len(manager.profiles), 2)
+        self.assertEqual(len(manager.sketch_point_actors), 8)
         sketch_id = manager.parametric_sketch_id
         manager._pick_actor = Mock(return_value=SimpleNamespace(GetActor=lambda: actors[manager.profiles[1]['name']]))
         self.assertTrue(manager._select_profile())

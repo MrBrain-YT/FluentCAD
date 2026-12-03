@@ -42,6 +42,8 @@ class CameraTransition(QtCore.QObject):
         self.plotter, self.manager = plotter, manager
         self.camera = plotter.camera
         self._applying = False
+        self.animations_enabled = True
+        self.home_pose = None
         self.animation = QtCore.QVariantAnimation(self)
         self.animation.setDuration(280)
         self.animation.setStartValue(0.)
@@ -77,8 +79,19 @@ class CameraTransition(QtCore.QObject):
         target = _Pose(_orientation(direction, up), start.center, start.distance, start.scale)
         self._start(start, target)
 
+    def roll(self, direction):
+        if not self._can_rotate():
+            return
+        start = _Pose.read(self.camera)
+        rotation = Rotation.from_euler('z', -90 * direction, degrees=True)
+        target = _Pose(start.orientation * rotation, start.center, start.distance, start.scale)
+        self._start(start, target)
+
     def home(self):
         if not self._can_rotate():
+            return
+        if self.home_pose is not None:
+            self.restore(self.home_pose, animated=True)
             return
         self.stop()
         start = _Pose.read(self.camera)
@@ -97,9 +110,33 @@ class CameraTransition(QtCore.QObject):
 
     def _start(self, start, target):
         self.stop()
+        if not self.animations_enabled:
+            self._apply(target)
+            return
         self.start_pose, self.target_pose = start, target
         self.interpolate = Slerp([0., 1.], Rotation.concatenate((start.orientation, target.orientation)))
         self.animation.start()
+
+    def snapshot(self):
+        camera = self.camera
+        return {'position': list(camera.GetPosition()), 'focal': list(camera.GetFocalPoint()),
+                'up': list(camera.GetViewUp()), 'parallel': bool(camera.GetParallelProjection()),
+                'scale': camera.GetParallelScale(), 'angle': camera.GetViewAngle()}
+
+    def restore(self, record, *, animated=False):
+        if animated and not self._can_rotate():
+            return
+        self.stop()
+        start = _Pose.read(self.camera)
+        position, focal, up = (np.array(record[key], dtype=float) for key in ('position', 'focal', 'up'))
+        delta = position - focal
+        target = _Pose(_orientation(delta, up), focal, np.linalg.norm(delta), record['scale'])
+        self.camera.SetParallelProjection(record['parallel'])
+        self.camera.SetViewAngle(record['angle'])
+        if animated:
+            self._start(start, target)
+        else:
+            self._apply(target)
 
     def _advance(self, amount):
         if self.manager.sketch_editing:

@@ -229,7 +229,7 @@ class ExtrudeHandle:
         self.dialog = dialog
         self.plotter = dialog.manager.plotter
         self.anchor = np.asarray(tuple(dialog.manager.profiles[dialog.index]['face'].center()), dtype=float)
-        self.normal = np.array(dialog.manager.active_normal, dtype=float)
+        self.normal = np.array(dialog.manager.extrusion_profile_normal(dialog.index), dtype=float)
         self.normal /= np.linalg.norm(self.normal)
         self.drag_start = None
         self.updating = False

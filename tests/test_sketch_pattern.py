@@ -8,6 +8,7 @@ import pyvista as pv
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.sketch_projection_curves import sketch_curve_name
 
 
 class SketchPatternTest(unittest.TestCase):
@@ -16,7 +17,7 @@ class SketchPatternTest(unittest.TestCase):
             with self.subTest(kind=kind):
                 plane = Feature.create('Plane', 'datum_plane', {})
                 sketch = Feature.create('Sketch', 'planar_sketch', {
-                    'points': {'o': [5, 0], 'center': ['cx', 0], 'a': [-5, -4], 'b': ['bx', 'by']},
+                    'points': {'o': [5, 0], 'center': ['cx', 0], 'a': [-5, -4], 'b': ['bx', 'by'], 'p': [5.6, 1.5]},
                     'entities': [{'type': 'circle', 'center': 'o', 'radius': 'radius'},
                                  {'type': 'line', 'points': ['a', 'b'], 'construction': True}],
                 }, plane.id)
@@ -35,19 +36,33 @@ class SketchPatternTest(unittest.TestCase):
                 plotter.camera.parallel_scale = 12
                 plotter.show(auto_close=False)
                 settings = [2, 2, 8., 7.] if kind == 'rectangular' else [4, 360.]
-                manager.start_sketch_pattern(kind, lambda: tuple(settings))
-                session = manager.sketch_modifier
 
-                def click(x, y):
+                def pixel(x, y):
                     plotter.renderer.SetWorldPoint(x, y, 0., 1.)
                     plotter.renderer.WorldToDisplay()
-                    px, py, _ = plotter.renderer.GetDisplayPoint()
-                    plotter.iren.interactor.SetEventPosition(round(px), round(py))
+                    return tuple(round(value) for value in plotter.renderer.GetDisplayPoint()[:2])
+
+                def click(x, y):
+                    plotter.iren.interactor.SetEventPosition(*pixel(x, y))
                     manager._on_hover()
                     manager._on_click()
 
-                click(5, 1)
+                manager.select_scene_rectangle(pixel(6.5, 2.1), pixel(5.2, .2), crossing=True)
+                manager.start_sketch_pattern(kind, lambda: tuple(settings))
+                session = manager.sketch_modifier
+                circle = sketch_curve_name(graph.results[sketch.id].entities[0], 0)
+                self.assertEqual(set(session.selected), {('curve', circle), ('point', 'p')})
+                self.assertTrue(session.preview)
+                manager.select_scene_rectangle(pixel(5.35, 1.3), pixel(5.85, 1.8), crossing=False)
+                self.assertEqual(session.selected, [('point', 'p')])
+                manager.select_scene_rectangle(pixel(6.5, .85), pixel(5.2, .2), crossing=True, extend=True)
+                self.assertEqual(set(session.selected), {('curve', circle), ('point', 'p')})
+                self.assertTrue(manager.stop_sketch_modifier())
+                self.assertEqual(set(manager.history_selection_items), {('entity', 0), ('point', 'p')})
+                manager.start_sketch_pattern(kind, lambda: tuple(settings))
+                session = manager.sketch_modifier
                 self.assertTrue(session.choose_reference())
+                self.assertFalse(manager.scene_selection_enabled())
                 click(*((-2.5, -4) if kind == 'rectangular' else (0, 0)))
                 self.assertGreaterEqual(len(session.preview), 5)
                 old_preview = session.preview[-1]
@@ -61,6 +76,7 @@ class SketchPatternTest(unittest.TestCase):
                 committed = manager.parametric_graph
                 before = committed.results[sketch.id]
                 self.assertEqual(len(before.pattern_edges), 3)
+                self.assertEqual(len(before.pattern_points), 3)
                 self.assertEqual(len(before.profiles), 4)
                 initial_x, initial_y = (13, 7) if kind == 'rectangular' else (-5, 0)
                 index = next(i for i, face in enumerate(before.profiles)

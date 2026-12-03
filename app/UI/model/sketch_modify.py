@@ -1,5 +1,6 @@
 """Geometry and parameter edits for the in-scene sketch modification tools."""
 from bisect import bisect_right
+from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
 import math
@@ -7,14 +8,18 @@ from uuid import uuid4
 
 import build123d as cad
 
+from UI.model.constraints import AXIAL_DIMENSIONS
 from UI.model.curve_spans import (
     CURVE_TYPES, PARAMETER_LIMIT, curve_fraction_at_point, curve_interval, native_curve,
 )
 from UI.model.profiles import native_sketch_edges
+from UI.model.sketch_dimensions import DIMENSION_NAMES, LINEAR, SCALE
+from UI.model.sketch_round_modify import RoundCurveEdit
 
 
 TOLERANCE = 1e-6
 NATIVE_CURVES = frozenset({cad.GeomType.ELLIPSE, cad.GeomType.BEZIER, cad.GeomType.BSPLINE})
+LINE_DIRECTION_CONSTRAINTS = {'horizontal', 'vertical', 'parallel', 'perpendicular', 'collinear', 'angle', 'line_angle'}
 
 
 @dataclass(frozen=True)
@@ -25,7 +30,12 @@ class SketchModification:
     extension: bool = False
 
 
-def _intersection_parameters(edge, boundaries, extending=False):
+def _intersection_parameters(edge, boundaries, extending=False, *, plane=None):
+    if plane is not None:
+        # Edge.intersect projects its inputs to 2D. In sketch coordinates that
+        # projection remains well-defined for vertical and oblique sketch planes.
+        edge = plane.to_local_coords(edge)
+        boundaries = (plane.to_local_coords(boundary) for boundary in boundaries)
     parameters = []
     tolerance = TOLERANCE / edge.length
     def position(point):
@@ -71,10 +81,10 @@ def _trim_edit(edge, first, last, keep):
     return SketchModification(_portion(edge, first, last), tuple(_portion(edge, a, b) for a, b in keep), tuple(keep))
 
 
-def trim_sections(edge, boundaries):
+def trim_sections(edge, boundaries, *, plane=None):
     """Return clickable intervals, their removed edges and their remaining geometry."""
     tolerance = TOLERANCE / edge.length
-    hits = _intersection_parameters(edge, boundaries)
+    hits = _intersection_parameters(edge, boundaries, plane=plane)
     if edge.is_closed:
         if len(hits) < 2:
             return (0.0,), (SketchModification(edge, ()),)
@@ -113,7 +123,7 @@ def source_curve_span(sketch, index, token):
     raise ValueError('The source curve segment is missing.')
 
 
-def extend_curve_span(base, start, end, boundaries, at_start):
+def extend_curve_span(base, start, end, boundaries, at_start, *, plane=None):
     """Continue the conic or the spline's end polynomial up to the first boundary."""
     if not boundaries:
         raise ValueError('There is no boundary in that direction.')
@@ -144,7 +154,7 @@ def extend_curve_span(base, start, end, boundaries, at_start):
         except (ValueError, RuntimeError):
             break
         directed = edge.reversed() if at_start else edge
-        hits = [t for t in _intersection_parameters(directed, boundaries, extending=True)
+        hits = [t for t in _intersection_parameters(directed, boundaries, extending=True, plane=plane)
                 if t > TOLERANCE / directed.length]
         if hits:
             hit = position + (limit - position) * hits[0]
@@ -157,9 +167,9 @@ def extend_curve_span(base, start, end, boundaries, at_start):
     raise ValueError('No boundary was reached along the curve continuation.')
 
 
-def extend_edge(edge, boundaries, at_start, normal):
+def extend_edge(edge, boundaries, at_start, normal, *, plane=None):
     if edge.geom_type in NATIVE_CURVES and not edge.is_closed:
-        return extend_curve_span(edge, 0., 1., boundaries, at_start)
+        return extend_curve_span(edge, 0., 1., boundaries, at_start, plane=plane)
     endpoint = edge.position_at(0 if at_start else 1)
     if not boundaries:
         raise ValueError('There is no boundary in that direction.')
@@ -182,7 +192,7 @@ def extend_edge(edge, boundaries, at_start, normal):
     else:
         raise ValueError('Extend requires a line, open arc or open spline.')
     tolerance = TOLERANCE / extension.length
-    hits = [t for t in _intersection_parameters(extension, boundaries, extending=True) if t > tolerance]
+    hits = [t for t in _intersection_parameters(extension, boundaries, extending=True, plane=plane) if t > tolerance]
     if not hits:
         raise ValueError('There is no boundary in that direction.')
     hit = hits[0]
@@ -217,12 +227,13 @@ def offset_edge(edge, distance, normal):
     return SketchModification(copy, (copy,))
 
 
-def _mentions(value, names, entity_index):
+def _mentions(value, names, entity_index=None):
     if isinstance(value, str):
-        return value in names or value == f'@circle:{entity_index}'
+        return value in names or (entity_index is not None and value == f'@circle:{entity_index}')
     if not isinstance(value, (list, tuple)):
         return False
-    if len(value) >= 2 and isinstance(value[0], str) and value[0].startswith('@') and value[1] == entity_index:
+    if (entity_index is not None and len(value) >= 2 and isinstance(value[0], str)
+            and value[0].startswith('@') and value[1] == entity_index):
         return True
     return any(_mentions(item, names, entity_index) for item in value)
 
@@ -238,8 +249,197 @@ def _shift_references(value, removed):
     return [_shift_references(item, removed) for item in value]
 
 
+def _linear_dimension(kind, refs, positions):
+    a, b = (positions[name] for name in refs)
+    if kind == 'distance':
+        return math.dist(a, b)
+    axis = AXIAL_DIMENSIONS[kind]
+    return b[axis] - a[axis]
+
+
+def _dimension_description(constraint, positions):
+    kind, refs, value = constraint['kind'], constraint['entities'], constraint['value']
+    if kind in LINEAR and isinstance(value, str):
+        measured = _linear_dimension(kind, refs, positions)
+        value = f'{measured:.7g} mm ({value})'
+    elif not isinstance(value, str):
+        suffix = '°' if kind in ('angle', 'line_angle', 'arc_sweep') else ' mm'
+        value = f'{value:.7g}{suffix}'
+    points = ('–'.join(refs) if kind in LINEAR
+              else ' / '.join('–'.join(ref) if isinstance(ref, list) else ref for ref in refs))
+    return f'{DIMENSION_NAMES[kind]} {value} · {points}'
+
+
+def _keep_linear_dimension(constraint, names, replacements, removed, before, after):
+    kind, refs = constraint['kind'], constraint['entities']
+    if refs == names:
+        candidates = replacements
+    elif refs == names[::-1]:
+        candidates = [pair[::-1] for pair in replacements]
+    elif not _mentions(refs, removed):
+        return constraint
+    elif not replacements:
+        return None
+    else:
+        moved = dict(zip(names, (replacements[0][0], replacements[-1][1])))
+        candidates = [[moved.get(ref, ref) if ref in removed else ref for ref in refs]]
+
+    expected = _linear_dimension(kind, refs, before)
+    for pair in candidates:
+        if pair[0] != pair[1] and (constraint.get('driven') or abs(_linear_dimension(kind, pair, after) - expected) <= TOLERANCE):
+            return {**constraint, 'entities': pair}
+    return None
+
+
+def _named_points(refs, positions):
+    if isinstance(refs, str) and refs in positions:
+        yield refs
+    elif isinstance(refs, (list, tuple)):
+        for ref in refs:
+            yield from _named_points(ref, positions)
+
+
+def _seed_connected_points(points, solved, constraints, affected):
+    # Keep the existing solution when dropping a joint or changing its neighbour.
+    # Seeding one point alone would let the solver pull it back toward an old partner's seed.
+    neighbours = defaultdict(set)
+    for constraint in constraints:
+        refs = set(_named_points(constraint['entities'], solved))
+        if refs:
+            first = refs.pop()
+            neighbours[first].update(refs)
+            for name in refs:
+                neighbours[name].add(first)
+    visited = set()
+    pending = list(affected & solved.keys())
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        if all(not isinstance(value, str) for value in points[name]):
+            points[name] = [float(value) for value in solved[name]]
+        pending.extend(neighbours[name] - visited)
+    return visited
+
+
+def _update_line_constraints(constraints, names, replacements, removed, before, points):
+    kept, dimensions, blocked = [], [], []
+    affected = {ref for pair in replacements for ref in pair}
+    after = {**points, **before}
+    for constraint in constraints:
+        kind, refs = constraint['kind'], constraint['entities']
+        if kind in LINEAR:
+            compatible = _keep_linear_dimension(constraint, names, replacements, removed, before, after)
+            if compatible is None and not constraint.get('driven'):
+                dimensions.append(_dimension_description(constraint, before))
+            elif compatible is not None:
+                kept.append(compatible)
+                if compatible is not constraint:
+                    affected.update(compatible['entities'])
+            continue
+        if kind in LINE_DIRECTION_CONSTRAINTS and (names in refs or names[::-1] in refs):
+            if not replacements and kind in DIMENSION_NAMES and not constraint.get('driven'):
+                dimensions.append(_dimension_description(constraint, before))
+            for index, pair in enumerate(replacements):
+                mapped = [pair if ref == names else pair[::-1] if ref == names[::-1] else ref for ref in refs]
+                if _mentions(mapped, removed):
+                    if constraint.get('driven'):
+                        break
+                    if kind in DIMENSION_NAMES:
+                        dimensions.append(_dimension_description(constraint, before))
+                    else:
+                        blocked.append(kind)
+                    break
+                if index == 0 or kind not in DIMENSION_NAMES:
+                    kept.append({**constraint, 'entities': mapped})
+                elif not constraint.get('driven'):
+                    parallel = {'kind': 'parallel', 'entities': [replacements[0], pair]}
+                    if parallel not in kept:
+                        kept.append(parallel)
+            continue
+        if not _mentions(refs, removed):
+            kept.append(constraint)
+            continue
+        # A placement snap can disappear with its endpoint. Keep other relations
+        # on surviving points and require a decision when the edit changes a driving constraint.
+        if kind == 'coincident':
+            affected.update(ref for ref in refs if ref not in removed)
+        elif kind in ('midpoint', 'point_on_line', 'point_on_arc', 'point_on_circle') and refs[0] in removed:
+            continue
+        elif constraint.get('driven'):
+            continue
+        elif kind in DIMENSION_NAMES:
+            dimensions.append(_dimension_description(constraint, before))
+        else:
+            blocked.append(kind)
+    if dimensions:
+        raise ValueError('Edit the blocking dimensions before applying.\n' + '\n'.join(dict.fromkeys(dimensions)))
+    if blocked:
+        kind = blocked[0].replace('_', ' ')
+        raise ValueError(f'This edit would remove a point used by {kind}. Edit that constraint first.')
+
+    _seed_connected_points(points, before, kept, affected)
+    return kept
+
+
+def _update_round_constraints(constraints, edit, retained, removed, points):
+    before = edit.state.points if edit.state is not None else {}
+    expression = edit.radius_expression()
+    if expression is not None and expression not in constraints:
+        constraints = [*constraints, expression]
+    if not edit.pieces:
+        blocked = [edit.radial_description(c) if c['kind'] in SCALE else _dimension_description(c, before)
+                   for c in constraints if (c['kind'] in SCALE or c['kind'] == 'arc_sweep') and not c.get('driven')
+                   and any(edit.matches(ref) for ref in c['entities'])]
+        if blocked:
+            raise ValueError('Remove constraints on the deleted curve before applying.\n'
+                             + '\n'.join(dict.fromkeys(blocked)))
+
+    kept, affected, dimensions = [], set(), []
+    centre = edit.center if isinstance(edit.center, str) else None
+    bind_centre = centre is not None and edit.pieces and (centre in retained or any(
+        _mentions([ref for ref in c['entities'] if not edit.matches(ref)], {centre}) for c in constraints))
+    if bind_centre:
+        removed.discard(centre)
+        kept.append({'kind': 'arc_center_point', 'entities': [edit.pieces[0][1], centre]})
+        affected.add(centre)
+
+    removed.difference_update(edit.retained_contact_points(constraints))
+    shared_support = bool(bind_centre)
+    removed_references = removed | ({edit.reference[1]} if edit.center is not None else set())
+    for constraint in constraints:
+        kind, refs = constraint['kind'], constraint['entities']
+        if any(edit.matches(ref) for ref in refs):
+            new = edit.rewrite(constraint)
+            affected.update(_named_points(refs, before))
+            if new is not None:
+                kept.append(new)
+                shared_support = True
+        elif not _mentions(refs, removed_references):
+            kept.append(constraint)
+        elif constraint.get('driven'):
+            continue
+        elif kind in DIMENSION_NAMES:
+            dimensions.append(_dimension_description(constraint, before))
+        elif kind in ('coincident', 'point_on_arc', 'point_on_circle', 'point_on_line', 'midpoint'):
+            affected.update(_named_points(refs, before))
+        else:
+            raise ValueError(f'This edit would remove a point used by {kind.replace("_", " ")}. Edit that constraint first.')
+    if dimensions:
+        raise ValueError('Edit the blocking dimensions before applying.\n' + '\n'.join(dict.fromkeys(dimensions)))
+    if shared_support:
+        first = edit.pieces[0][1]
+        for _, piece in edit.pieces[1:]:
+            for kind in ('concentric_arc_arc', 'equal_radius_arc_arc'):
+                kept.append({'kind': kind, 'entities': [first, piece]})
+    affected.update(ref for _, piece in edit.pieces for ref in piece)
+    seeded = _seed_connected_points(points, before, kept, affected - removed)
+    return kept, seeded
+
+
 def modified_sketch_parameters(parameters, sketch, index, segment, edge, modification, copy_only=False):
-    """Keep unaffected entities and refuse edits that would detach constraints or paths."""
+    """Preserve unaffected sketch geometry and update references on edited segments."""
     params = deepcopy(parameters)
     entities, points = params['entities'], params.setdefault('points', {})
     entity = entities[index]
@@ -263,20 +463,16 @@ def modified_sketch_parameters(parameters, sketch, index, segment, edge, modific
         return params
     names = entity['points'][segment:segment + 2] if kind == 'line' else entity.get('points', [entity.get('center')])
     named = {name for name in names if isinstance(name, str)}
-    if not copy_only:
-        if any(_mentions(c['entities'], named, index) for c in params.get('constraints', [])):
-            raise ValueError('Remove constraints on this segment before using Trim or Extend.')
-        point_values = [points[name] for name in named] + [value for value in names if isinstance(value, list)]
-        if isinstance(entity.get('radius'), str) or any(isinstance(v, str) for pair in point_values for v in pair):
-            raise ValueError('This segment uses an expression. Edit its parameter before changing the geometry.')
+    original_points = ([cad.Vector(*point) for point in sketch.tools[index].points] if kind == 'arc'
+                       else [edge.position_at(0), edge.position_at(1)])
 
     next_point = 1
 
     def point_at(position):
         nonlocal next_point
         if not copy_only and kind != 'circle':
-            for name, t in zip(names[:2], (0, 1)):
-                if (position - edge.position_at(t)).length <= TOLERANCE:
+            for name, previous in zip(names, original_points):
+                if (position - previous).length <= TOLERANCE:
                     return name
         while f'Edit.P{next_point}' in points:
             next_point += 1
@@ -289,16 +485,25 @@ def modified_sketch_parameters(parameters, sketch, index, segment, edge, modific
     def line(vertices):
         return {**entity, 'points': vertices}
 
-    replacements = []
+    replacements, edited_pairs, edited_arcs = [], [], []
     if not copy_only and kind == 'line' and segment > 0:
         replacements.append(line(entity['points'][:segment + 1]))
     for item in modification.replacement:
         if item.geom_type == cad.GeomType.LINE:
             new_entity = line([point_at(item.position_at(0)), point_at(item.position_at(1))])
+            edited_pairs.append(new_entity['points'])
         elif item.is_closed:
             new_entity = {'type': 'circle', 'center': point_at(item.arc_center), 'radius': item.radius}
         else:
-            new_entity = {'type': 'arc', 'points': [point_at(item.position_at(t)) for t in (0, 1, .5)]}
+            start, end = item.position_at(0), item.position_at(1)
+            middle = item.position_at(.5)
+            if not copy_only and kind == 'arc':
+                previous = original_points[2]
+                if min((previous - start).length, (previous - end).length) > TOLERANCE and item.distance_to(previous) <= TOLERANCE:
+                    middle = previous
+            arc_points = [point_at(position) for position in (start, end, middle)]
+            new_entity = {'type': 'arc', 'points': arc_points}
+            edited_arcs.append((item, arc_points))
         new_entity['construction'] = entity.get('construction', False)
         replacements.append(new_entity)
     if not copy_only and kind == 'line' and segment + 2 < len(entity['points']):
@@ -315,10 +520,28 @@ def modified_sketch_parameters(parameters, sketch, index, segment, edge, modific
                 item['curve'] -= item['curve'] > index
             if 'curves' in item:
                 item['curves'] = [i - (i > index) for i in item['curves']]
-        for constraint in params.get('constraints', []):
-            constraint['entities'] = _shift_references(constraint['entities'], index)
     if not copy_only:
         retained = {value for item in entities for value in item.get('points', [item.get('center')]) if isinstance(value, str)}
-        for name in named - retained:
+        removed = named - retained
+        if kind == 'line':
+            if 'constraints' in params:
+                before = sketch.constraint_status.points if sketch.constraint_status is not None else {}
+                params['constraints'] = _update_line_constraints(params['constraints'], names, edited_pairs,
+                                                                  removed, before, points)
+        elif kind in ('circle', 'arc'):
+            edit = RoundCurveEdit(sketch, index, edge, edited_arcs, TOLERANCE)
+            constraints, seeded = _update_round_constraints(params.get('constraints', []), edit, retained, removed, points)
+            if constraints or 'constraints' in params:
+                params['constraints'] = constraints
+            for position, item in enumerate(entities):
+                if item['type'] == 'circle' and isinstance(item['center'], str) and item['center'] in seeded and not isinstance(item['radius'], str):
+                    original = position + (not replacements and position >= index)
+                    item['radius'] = float(sketch.constraint_status.radii[f'@circle:{original}'])
+        if any(isinstance(v, str) for name in removed for v in points[name]):
+            raise ValueError('A point removed by this edit uses an expression. Edit its parameter first.')
+        if not replacements:
+            for constraint in params.get('constraints', []):
+                constraint['entities'] = _shift_references(constraint['entities'], index)
+        for name in removed:
             points.pop(name)
     return params

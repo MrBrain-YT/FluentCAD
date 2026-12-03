@@ -10,6 +10,12 @@ class SketchPoint(SkecthObj):
     def start(self):
         self.is_drawing = True
         self.track_sketch_click()
+        self.start_preview(self.draw_preview)
+
+    def draw_preview(self, *args, position=None):
+        if self.is_drawing:
+            point = self.preview_point(position)
+            self.show_preview([point] if point is not None else None, point=True)
 
     def on_click(self, position):
         if not self.is_drawing:
@@ -21,4 +27,5 @@ class SketchPoint(SkecthObj):
 
     def stop_drawing(self, *args):
         self.is_drawing = False
+        self.stop_preview()
         self.plotter.disable_picking()

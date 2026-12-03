@@ -56,9 +56,19 @@ def _selected_edges(shape, indices):
     return body, selected
 
 
-def fillet_edges(shape, indices, radius):
+def fillet_edges(shape, indices, radius, end_radius=None):
     _positive(radius, 'Radius')
     body, edges = _selected_edges(shape, indices)
+    if end_radius is not None and end_radius != radius:
+        from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+        _positive(end_radius, 'End radius')
+        builder = BRepFilletAPI_MakeFillet(body.wrapped)
+        for edge in edges:
+            builder.Add(radius, end_radius, edge.wrapped)
+        builder.Build()
+        if not builder.IsDone():
+            raise ValueError('The selected edges cannot be filleted with those end radii.')
+        return _validate(cad.Part(cad.Compound(builder.Shape()).solids()))
     return _validate(body.fillet(radius, edges))
 
 
@@ -69,13 +79,24 @@ def chamfer_edges(shape, indices, distance):
 
 
 def shell_face(shape, face_index, thickness):
+    return shell_faces(shape, [face_index], thickness)
+
+
+def shell_faces(shape, face_indices, thickness, outside=0):
     _body(shape)
     if not math.isfinite(thickness) or abs(thickness) <= 1e-6:
         raise ValueError('Thickness must be non-zero and finite.')
+    if not math.isfinite(outside) or outside < 0 or outside and thickness > 0:
+        raise ValueError('Enter positive thicknesses for the inside and outside.')
     solids = list(shape.solids())
     if len(solids) != 1:
-        raise ValueError('Shell currently requires exactly one body.')
-    return _validate(solids[0].hollow([_face(shape, face_index)], thickness))
+        raise ValueError('Select opening faces from one body.')
+    openings = [_face(shape, index) for index in dict.fromkeys(face_indices)]
+    solid = solids[0]
+    inner_or_outer = solid.hollow(openings, thickness)
+    if outside:
+        inner_or_outer = inner_or_outer.fuse(solid.hollow(openings, outside))
+    return _validate(inner_or_outer)
 
 
 def offset_solid(shape, distance):
@@ -87,11 +108,22 @@ def offset_solid(shape, distance):
     return _validate(cad.offset(shape.solids()[0], amount=distance))
 
 
-def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v=0, through_all=False):
+def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v=0, through_all=False,
+                        *, kind='simple', head_diameter=0., head_depth=0., head_angle=90., locations=None,
+                        flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False):
     _body(shape)
+    preset = None
+    if designation is not None:
+        from UI.model.metric_threads import metric_thread
+        preset = metric_thread(designation)
+        diameter = preset.diameter - preset.pitch
+        if tolerance is not None:
+            diameter = max(diameter, preset.blank_range(True, tolerance)[0])
     _positive(diameter, 'Diameter')
-    if not through_all:
+    if not through_all and target is None:
         _positive(depth, 'Depth')
+    if target is not None and (through_all or not isinstance(target, (cad.Plane, cad.Face))):
+        raise ValueError('Choose a planar face or plane as the hole depth limit.')
     if not np.isfinite([offset_u, offset_v]).all():
         raise ValueError('Position offsets must be finite.')
     face = _face(shape, face_index)
@@ -103,10 +135,95 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
     u = np.cross(normal, reference)
     u /= np.linalg.norm(u)
     v = np.cross(normal, u)
-    point = center + u * offset_u + v * offset_v
-    if not face.is_inside(tuple(point)):
-        raise ValueError('Hole center must lie on the selected face.')
-    plane = cad.Plane(origin=tuple(point), z_dir=tuple(normal))
-    profile = cad.Face(cad.Wire(cad.Edge.make_circle(diameter / 2, plane)))
-    return build_extrusion(profile, normal, -depth, 'cut', shape,
-                           extent='all' if through_all else 'distance')
+    points = [center] if locations is None else [np.asarray(tuple(point), dtype=float) for point in locations]
+    if not points or len(points) > 1000:
+        raise ValueError('Select between 1 and 1000 hole centers.')
+    if kind not in ('simple', 'counterbore', 'countersink'):
+        raise ValueError('Choose a hole type.')
+    if kind != 'simple':
+        _positive(head_diameter, 'Head diameter')
+        if head_diameter <= diameter:
+            raise ValueError('Head diameter must be greater than hole diameter.')
+        if kind == 'countersink':
+            if not 0 < head_angle < 180:
+                raise ValueError('Countersink angle must be between 0 and 180 degrees.')
+            head_depth = (head_diameter - diameter) / 2 / math.tan(math.radians(head_angle / 2))
+        _positive(head_depth, 'Head depth')
+        if not through_all and target is None and head_depth >= depth:
+            raise ValueError('Head depth must be less than the hole depth.')
+    inward = normal if flip else -normal
+    if kind == 'simple' and locations is None and not flip and target is None and preset is None:
+        point = center + u * offset_u + v * offset_v
+        if not face.is_inside(tuple(point)):
+            raise ValueError('Hole center must lie on the selected face.')
+        plane = cad.Plane(origin=tuple(point), z_dir=tuple(normal))
+        profile = cad.Face(cad.Wire(cad.Edge.make_circle(diameter / 2, plane)))
+        return build_extrusion(profile, normal, -depth, 'cut', shape,
+                               extent='all' if through_all else 'distance')
+    if through_all:
+        depth = shape.bounding_box().diagonal * 2
+    end_plane = None
+    if target is not None:
+        end_plane = cad.Plane(target) if isinstance(target, cad.Face) else target
+        alignment = end_plane.z_dir.dot(cad.Vector(inward))
+        if abs(alignment) < 1.e-9:
+            raise ValueError('The depth limit is parallel to the hole.')
+        if alignment < 0:
+            end_plane = -end_plane
+    tools = []
+    centers = []
+    for location in points:
+        point = location + u * offset_u + v * offset_v
+        if not np.isfinite(point).all() or not face.is_inside(tuple(point)):
+            raise ValueError('Every hole center must lie on the selected face.')
+        plane = cad.Plane(origin=tuple(point), z_dir=tuple(inward))
+        centers.append(plane.origin)
+        if end_plane is None:
+            tools.append(cad.Solid.make_cylinder(diameter / 2, depth, plane))
+        else:
+            from UI.model.solid_operations import _extrude_to_object
+            axial = end_plane.z_dir.dot(plane.z_dir)
+            center_depth = (end_plane.origin - plane.origin).dot(end_plane.z_dir) / axial
+            slope = math.sqrt(max(0., 1 - axial * axial)) / axial
+            if center_depth <= diameter / 2 * slope or kind != 'simple' and center_depth <= head_depth + head_diameter / 2 * slope:
+                raise ValueError('The depth limit must lie beyond the complete hole opening and head.')
+            profile = cad.Face(cad.Wire(cad.Edge.make_circle(diameter / 2, plane)))
+            tools.append(_extrude_to_object(profile, inward, end_plane))
+        if kind == 'counterbore':
+            tools.append(cad.Solid.make_cylinder(head_diameter / 2, head_depth, plane))
+        elif kind == 'countersink':
+            tools.append(cad.Solid.make_cone(head_diameter / 2, diameter / 2, head_depth, plane))
+    result = shape.cut(*tools)
+    if isinstance(result, list):
+        result = cad.Part(result)
+    if result is None or shape.volume - result.volume <= 1e-9:
+        raise ValueError('The holes do not intersect the target in this direction.')
+    result = _validate(result)
+    if preset is not None and modeled:
+        from UI.model.solid_details import thread_cylinder, thread_face
+        for center in centers:
+            matches = []
+            for candidate in result.faces():
+                if candidate.geom_type != cad.GeomType.CYLINDER:
+                    continue
+                axis, radius, internal = thread_cylinder(candidate)
+                delta = center - axis.position
+                if internal and abs(2 * radius - diameter) < 1.e-6 and delta.cross(axis.direction).length < 1.e-6:
+                    matches.append(candidate)
+            if len(matches) != 1:
+                raise ValueError('The bore wall cannot be identified for threading. Check the hole spacing and depth.')
+            result = thread_face(result, matches[0], None, None, left=left, designation=designation,
+                                 tolerance=tolerance, end_plane=end_plane)
+    return result
+
+
+def hole_locations(results, reference):
+    if not reference:
+        return None
+    sketch = results.get(reference.get('sketch_id'))
+    state = getattr(sketch, 'constraint_status', None)
+    points = reference.get('points')
+    if not isinstance(points, list) or not points or state is None or any(
+            not isinstance(name, str) or name not in state.points for name in points):
+        raise ValueError('A selected hole center is missing. Reselect the sketch points.')
+    return [sketch.plane.from_local_coords((*state.points[name], 0)) for name in dict.fromkeys(points)]

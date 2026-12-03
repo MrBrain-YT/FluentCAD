@@ -16,7 +16,7 @@ class SketchScaleTest(unittest.TestCase):
     def test_scene_center_factor_preview_and_existing_extrude(self):
         plane = Feature.create('Plane', 'datum_plane', {})
         sketch = Feature.create('Sketch', 'planar_sketch', {
-            'points': {'a': [0, 0], 'b': [4, 0], 'c': [4, 3], 'd': [0, 3], 'center': [1, 1]},
+            'points': {'a': [0, 0], 'b': [4, 0], 'c': [4, 3], 'd': [0, 3], 'center': [1, 1], 'p': [2, 1.5]},
             'entities': [{'type': 'line', 'points': list('abcda')}],
             'constraints': [{'kind': 'horizontal', 'entities': [['a', 'b']]},
                             {'kind': 'distance', 'entities': ['a', 'b'], 'value': 'width'}],
@@ -37,21 +37,25 @@ class SketchScaleTest(unittest.TestCase):
         plotter.enable_parallel_projection()
         plotter.camera.parallel_scale = 10
         plotter.show(auto_close=False)
-        factor = [1.5]
-        manager.start_sketch_scale(lambda: factor[0])
-        session = manager.sketch_modifier
-
-        def click(x, y):
+        def pixel(x, y):
             renderer = plotter.renderer
             renderer.SetWorldPoint(x, y, 0., 1.)
             renderer.WorldToDisplay()
-            px, py, _ = renderer.GetDisplayPoint()
-            plotter.iren.interactor.SetEventPosition(round(px), round(py))
+            return tuple(round(value) for value in renderer.GetDisplayPoint()[:2])
+
+        def click(x, y):
+            plotter.iren.interactor.SetEventPosition(*pixel(x, y))
             manager._on_hover()
             manager._on_click()
 
-        click(2, 0)
+        manager.select_scene_rectangle(pixel(3, 2.1), pixel(-1, 1.2), crossing=True)
+        factor = [1.5]
+        manager.start_sketch_scale(lambda: factor[0])
+        session = manager.sketch_modifier
+        self.assertEqual(set(session.selected), {('entity', 0), ('point', 'p')})
+        self.assertTrue(session.preview)
         self.assertTrue(session.choose_center())
+        self.assertFalse(manager.scene_selection_enabled())
         manager.snap_to_grid = manager.snap_to_points = False
         click(-2, -2)
         np.testing.assert_allclose(session.center, (-2., -2.), atol=.05)
@@ -69,12 +73,17 @@ class SketchScaleTest(unittest.TestCase):
         rebuilt = FeatureGraph.from_data(manager.parametric_graph.to_data())
         result = rebuilt.results[sketch.id]
         self.assertEqual(result.profile_keys, (key,))
+        self.assertAlmostEqual(rebuilt.results[solid.id].volume, 96)
         np.testing.assert_allclose(result.constraint_status.points['a'], (-1, -1), atol=1e-6)
         np.testing.assert_allclose(result.constraint_status.points['b'], (7, -1), atol=1e-6)
+        np.testing.assert_allclose(result.constraint_status.points['p'], (3, 2), atol=1e-6)
         self.assertEqual(rebuilt.features[1].parameters['constraints'][0]['kind'], 'horizontal')
         rebuilt.set_parameters({'width': 5})
-        points = rebuilt.results[sketch.id].constraint_status.points
+        updated = rebuilt.results[sketch.id]
+        points = updated.constraint_status.points
         self.assertAlmostEqual(np.linalg.norm(points['b'] - points['a']), 10)
+        self.assertEqual(updated.profile_keys, (key,))
+        self.assertAlmostEqual(rebuilt.results[solid.id].volume, updated.profiles[0].area * 2)
 
     def test_circle_scale_preserves_expression_and_conflict_rejects_move(self):
         plane = Feature.create('Plane', 'datum_plane', {})

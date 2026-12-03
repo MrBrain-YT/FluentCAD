@@ -1,22 +1,27 @@
-"""Driving dimensions for named sketch geometry."""
+"""Driving and reference dimensions for named sketch geometry."""
 from dataclasses import replace
 import math
 
 import numpy as np
 
-from UI.model.constraints import arc_center_radius
+from UI.model.constraints import arc_center_radius, arc_sweep_degrees, is_joint_constraint, slot_dimensions
 from UI.model.expressions import evaluate_expression
-from UI.model.feature_graph import FeatureGraph, resolve_parameters
+from UI.model.feature_graph import FeatureGraph
+from UI.model.parametric_sketch import circle_radius_name
+from UI.model.document_units import LENGTH_UNITS
 
 
 DIMENSION_NAMES = {
     'distance': 'Distance', 'horizontal_distance': 'Horizontal distance',
-    'vertical_distance': 'Vertical distance', 'angle': 'Angle',
+    'vertical_distance': 'Vertical distance', 'angle': 'Angle', 'line_angle': 'Angle',
     'radius': 'Radius', 'diameter': 'Diameter',
     'arc_radius': 'Radius', 'arc_diameter': 'Diameter',
+    'arc_sweep': 'Arc sweep', 'slot_width': 'Slot width', 'slot_length': 'Slot length',
 }
 LINEAR = ('distance', 'horizontal_distance', 'vertical_distance')
 SCALE = {'radius': 1, 'arc_radius': 1, 'diameter': 2, 'arc_diameter': 2}
+SLOT_DIMENSIONS = {'slot_width', 'slot_length'}
+ANGULAR_DIMENSIONS = {'angle', 'line_angle', 'arc_sweep'}
 
 
 def dimension_from_selection(mode, selected, state):
@@ -73,17 +78,47 @@ def _radial_geometry(kind, refs, state):
     return state.points[refs[0]], state.radii[refs[1]]
 
 
-def dimension_annotation(constraint, state, variables):
+def measure_dimension(dimension, state):
+    kind, refs = dimension['kind'], dimension['entities']
+    if kind in LINEAR:
+        start, end = (state.points[name] for name in refs)
+        delta = end - start
+        return float(np.linalg.norm(delta) if kind == 'distance' else delta[int(kind == 'vertical_distance')])
+    if kind in SCALE:
+        _, radius = _radial_geometry(kind, refs[0], state)
+        return radius * SCALE[kind]
+    if kind in SLOT_DIMENSIONS:
+        *_, radius, length = slot_dimensions([state.points[name] for name in refs])
+        return 2 * radius + (length if kind == 'slot_length' else 0)
+    if kind == 'arc_sweep':
+        return arc_sweep_degrees([state.points[name] for name in refs[0]])
+    if kind == 'line_angle':
+        (line,) = refs
+        u, v = (1., 0.), _line_direction(state, line)
+    else:
+        u, v = (_line_direction(state, line) for line in refs)
+    return math.degrees(math.atan2(_cross(u, v), np.dot(u, v)))
+
+
+def dimension_annotation(constraint, state, variables, unit='mm'):
     """Return label anchor, leader polylines and display value in sketch coordinates."""
     kind, refs = constraint['kind'], constraint['entities']
     placement = constraint.get('placement')
     anchor = np.asarray(placement, dtype=float) if placement is not None else None
     if anchor is not None and (anchor.shape != (2,) or not np.isfinite(anchor).all()):
         raise ValueError('Dimension placement must contain two finite coordinates.')
-    if kind in LINEAR:
-        a, b = (state.points[name] for name in refs)
-        direction = _line_direction(state, refs) if kind == 'distance' else (
-            np.array([1., 0.]) if kind == 'horizontal_distance' else np.array([0., 1.]))
+    if kind in LINEAR or kind in SLOT_DIMENSIONS:
+        if kind in SLOT_DIMENSIONS:
+            a, b, direction, normal, radius, _ = slot_dimensions([state.points[name] for name in refs])
+            if kind == 'slot_length':
+                a, b = a - direction * radius, b + direction * radius
+            else:
+                center = (a + b) / 2
+                a, b, direction = center - normal * radius, center + normal * radius, normal
+        else:
+            a, b = (state.points[name] for name in refs)
+            direction = _line_direction(state, refs) if kind == 'distance' else (
+                np.array([1., 0.]) if kind == 'horizontal_distance' else np.array([0., 1.]))
         perpendicular = np.array([-direction[1], direction[0]])
         mid = (a + b) / 2
         if anchor is None:
@@ -103,14 +138,25 @@ def dimension_annotation(constraint, state, variables):
         paths = [(start, center + radius * direction, anchor)]
         prefix, suffix = ('⌀' if SCALE[kind] == 2 else 'R'), ''
     else:
-        first, second = refs
-        a, b = state.points[first[0]], state.points[second[0]]
-        u, v = _line_direction(state, first), _line_direction(state, second)
+        if kind == 'arc_sweep':
+            start_point, end_point, through = (state.points[name] for name in refs[0])
+            pivot, size = arc_center_radius(start_point, end_point, through)
+            u, v = (start_point - pivot) / size, (end_point - pivot) / size
+        elif kind == 'line_angle':
+            first, = refs
+            pivot = state.points[first[0]]
+            size = np.linalg.norm(state.points[first[1]] - pivot)
+            u, v = np.array([1., 0.]), _line_direction(state, first)
+        else:
+            first, second = refs
+            a, b = state.points[first[0]], state.points[second[0]]
+            u, v = _line_direction(state, first), _line_direction(state, second)
+            cross = _cross(u, v)
+            pivot = a + (_cross(b - a, v) / cross) * u if abs(cross) > 1e-7 else (a + b) / 2
+            size = min(np.linalg.norm(state.points[first[1]] - a), np.linalg.norm(state.points[second[1]] - b))
         cross = _cross(u, v)
-        turn = math.atan2(cross, np.dot(u, v))
-        pivot = a + (_cross(b - a, v) / cross) * u if abs(cross) > 1e-7 else (a + b) / 2
+        turn = math.radians(measure_dimension(constraint, state)) if kind == 'arc_sweep' else math.atan2(cross, np.dot(u, v))
         start = math.atan2(u[1], u[0])
-        size = min(np.linalg.norm(state.points[first[1]] - a), np.linalg.norm(state.points[second[1]] - b))
         radius = np.linalg.norm(anchor - pivot) if anchor is not None else size * .65
         radius = max(radius, size * .05)
         angles = start + np.linspace(0, turn, 33)
@@ -118,30 +164,65 @@ def dimension_annotation(constraint, state, variables):
         anchor = arc[len(arc) // 2]
         paths = [(pivot, arc[0]), arc, (pivot, arc[-1])]
         prefix, suffix = '', '°'
-    value = constraint['value']
+    driven = constraint.get('driven', False)
+    value = measure_dimension(constraint, state) if driven else constraint['value']
     if isinstance(value, str):
         value = evaluate_expression(value, variables)
-    return anchor, paths, f'{prefix}{value:.7g}{suffix}'
+    if kind not in ANGULAR_DIMENSIONS:
+        value /= LENGTH_UNITS[unit]
+        if unit != 'mm':
+            suffix = f' {unit}'
+    label = f'{prefix}{value:.7g}{suffix}'
+    if driven:
+        name = constraint.get('parameter_name')
+        label = f'({name} = {label})' if name else f'({label})'
+    return anchor, paths, label
 
 
-def update_sketch_dimension(graph, feature_id, dimension, text, index=None):
+def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, driven=None, parameter_name=None):
     """Return a rebuilt candidate, leaving the current sketch and solid untouched."""
-    text = text.strip()
-    value = evaluate_expression(text, resolve_parameters(graph.parameters))
     kind = dimension['kind']
-    if kind in SCALE or kind == 'distance':
-        if value <= 1e-7:
+    driven = dimension.get('driven', False) if driven is None else driven
+    state = graph.results[feature_id].constraint_status
+    if driven:
+        stored = measure_dimension(dimension, state)
+    else:
+        text = text.strip()
+        value = evaluate_expression(text, graph.values_for(feature_id))
+        if (kind in SCALE or kind in SLOT_DIMENSIONS or kind == 'distance') and value <= 1e-7:
             raise ValueError('Enter a positive dimension.')
-    elif kind == 'angle' and not -180 <= value <= 180:
-        raise ValueError('Enter an angle between −180° and 180°.')
-    try:
-        stored = float(text)
-    except ValueError:
-        stored = text
+        if kind == 'angle' and not -180 <= value <= 180:
+            raise ValueError('Enter an angle between −180° and 180°.')
+        if kind == 'arc_sweep' and not 0 < abs(value) < 360:
+            raise ValueError('Enter a non-zero sweep smaller than 360°.')
+        try:
+            stored = float(text)
+        except ValueError:
+            stored = text
     features = graph.features
     feature = next(item for item in features if item.id == feature_id)
     constraints = feature.parameters.setdefault('constraints', [])
     entry = {**dimension, 'value': stored}
+    entry.pop('driven', None)
+    if driven:
+        entry['driven'] = True
+        previous_name = entry.pop('parameter_name', '')
+        name = previous_name if parameter_name is None else parameter_name.strip()
+        if name:
+            entry['parameter_name'] = name
+    elif (index is None or entry != constraints[index]) and any(is_joint_constraint(item['kind']) for item in constraints):
+        # Start from the displayed sketch so moving a dimension doesn't restore
+        # the neighbouring geometry's original, unsolved coordinates.
+        for name, point in state.points.items():
+            previous = feature.parameters['points'][name]
+            feature.parameters['points'][name] = [
+                literal if isinstance(literal, str) else float(position) for literal, position in zip(previous, point)
+            ]
+        for entity_index, entity in enumerate(feature.parameters['entities']):
+            if entity['type'] == 'circle' and not isinstance(entity['radius'], str):
+                entity['radius'] = state.radii[circle_radius_name(entity_index)]
+    if not driven:
+        entry.pop('parameter_name', None)
     if index is None:
         constraints.append(entry)
     else:

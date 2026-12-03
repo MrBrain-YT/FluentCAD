@@ -7,6 +7,8 @@ import random
 from copy import deepcopy
 
 from UI.model.types import SkecthObj
+from UI.model.sketch_pointer_input import SketchPointerInput
+from UI.model.sketch_preview import oval_points
 from utils.utils import distance_3d
 
 if TYPE_CHECKING:
@@ -14,7 +16,7 @@ if TYPE_CHECKING:
 
 class Circle(SkecthObj):
     
-    def __init__(self, plotter, sketch_data, sketch_instance:"ActionManager"):
+    def __init__(self, plotter, sketch_data, sketch_instance:"ActionManager", *, diameter=False):
         super().__init__(
             plotter=plotter,
             sketch_data=sketch_data,
@@ -25,14 +27,14 @@ class Circle(SkecthObj):
             }
         )
         self.type = "circle"
+        self.diameter_input = diameter
         self.center = None
         self.radius = None
     
     def create_circle(self):
         self.is_drawing = True
         self.track_sketch_click()
-        if type(self) is Circle:
-            self.preview_observer = self.plotter.iren.add_observer('MouseMoveEvent', self.draw_preview_line)
+        self.start_preview(self.draw_preview)
         # self.plotter.track_click_position(callback=self.stop_drawing_line, side='right')
         # self.plotter.add_key_event("Delete", self.sketch_instance.delete_selected)
         # self.plotter.add_key_event("esc", self.stop_drawing_line)
@@ -41,34 +43,32 @@ class Circle(SkecthObj):
         
     def stop_drawing(self, *args):
         self.is_drawing = False
-        if getattr(self, 'preview_observer', None) is not None:
-            self.plotter.iren.remove_observer(self.preview_observer)
-            self.preview_observer = None
+        self.stop_preview()
         self.plotter.disable_picking()
-        self.plotter.remove_actor("preview_line_actor")
-        self.plotter.render()
         
-    def draw_preview_line(self, *args):
+    def numeric_input(self):
+        if type(self) is Circle and self.is_drawing and len(self.points) == 1:
+            manager = self.sketch_instance
+            label, scale = ('Diameter', 2) if self.diameter_input else ('Radius', 1)
+            return SketchPointerInput(self.points[0], manager.u_axis, manager.v_axis, (label,), scale=scale)
+
+    def draw_preview(self, *args, position=None):
         if not self.is_drawing or len(self.points) != 1:
             return
-        raw_pos = self.plotter.pick_mouse_position()
-        if raw_pos is None:
+        snapped_pos = self.preview_point(position)
+        if snapped_pos is None:
             return
-        snapped_pos, _ = self.sketch_instance.get_snapped_pos(raw_pos)
         radius = distance_3d(self.points[0], snapped_pos)
-        if radius < 1e-9:
-            self.plotter.remove_actor("preview_line_actor")
-            return
-        angles = np.linspace(0, 2 * np.pi, 97)
-        center = self.points[0]
+        self.preview_circle(self.points[0], radius)
+
+    def preview_circle(self, center, radius, *, render=True):
         u, v = self.sketch_instance.u_axis, self.sketch_instance.v_axis
-        points = np.asarray([center + radius * (np.cos(t) * u + np.sin(t) * v) for t in angles])
-        self.plotter.add_mesh(pv.lines_from_points(points), color="#f3b842", line_width=2,
-                              name="preview_line_actor", pickable=False, reset_camera=False)
+        points = oval_points(center, radius * u, radius * v) if radius >= 1e-6 else None
+        return self.show_preview(points, 'preview_line_actor', render=render)
 
     def on_click(self, pos):
         if not self.is_drawing: return
-        snapped_pos, sketch_local_pos = self.sketch_instance.get_snapped_pos(pos)
+        snapped_pos = self.sketch_point(pos)
         self.points.append(snapped_pos)
         self.render_obj["points"].append(self.plotter.add_points(snapped_pos, point_size=10.0))
         if len(self.points) == 1:

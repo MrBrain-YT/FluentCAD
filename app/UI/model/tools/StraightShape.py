@@ -3,6 +3,7 @@ import numpy as np
 import pyvista as pv
 
 from UI.model.types import SkecthObj
+from UI.model.sketch_pointer_input import SketchPointerInput
 
 
 def shape_points(kind, clicks, center, u_axis, v_axis, sides=6):
@@ -68,11 +69,44 @@ class StraightShape(SkecthObj):
     def start(self):
         self.is_drawing = True
         self.track_sketch_click()
+        self.start_preview(self.draw_preview)
+
+    def numeric_input(self):
+        if not self.is_drawing or not self.clicks:
+            return None
+        manager = self.sketch_instance
+        u, v = manager.u_axis, manager.v_axis
+        if self.kind in ('rectangle', 'center_rectangle'):
+            return SketchPointerInput(self.clicks[0], u, v, ('Width', 'Height'),
+                                      scale=2 if self.kind == 'center_rectangle' else 1)
+        if self.kind == 'three_point_rectangle':
+            if len(self.clicks) == 1:
+                return SketchPointerInput(self.clicks[0], u, v, ('Width',))
+            edge = self.clicks[1] - self.clicks[0]
+            direction = edge / np.linalg.norm(edge)
+            return SketchPointerInput(self.clicks[0], direction, np.cross(np.cross(u, v), direction), ('Height',))
+
+    def draw_preview(self, *_args, position=None):
+        if not self.is_drawing or not self.clicks:
+            return
+        manager = self.sketch_instance
+        position = self.preview_point(position)
+        if position is None:
+            return
+        if self.kind == 'three_point_rectangle' and len(self.clicks) == 1:
+            points = [self.clicks[0], position] if np.linalg.norm(position - self.clicks[0]) > 1e-9 else None
+        else:
+            points = shape_points(self.kind, [*self.clicks, position], manager.active_center,
+                                  manager.u_axis, manager.v_axis, self.sides)
+        self.show_preview(points, 'straight_shape_preview')
 
     def on_click(self, position):
         if not self.is_drawing:
             return
-        point, _ = self.sketch_instance.get_snapped_pos(position)
+        point = self.sketch_point(position)
+        if (self.kind == 'three_point_rectangle' and len(self.clicks) == 1
+                and np.linalg.norm(point - self.clicks[0]) < 1e-9):
+            return
         self.clicks.append(point)
         needed = 3 if self.kind == 'three_point_rectangle' else 2
         if len(self.clicks) < needed:
@@ -88,4 +122,5 @@ class StraightShape(SkecthObj):
 
     def stop_drawing(self, *args):
         self.is_drawing = False
+        self.stop_preview()
         self.plotter.disable_picking()

@@ -69,6 +69,8 @@ def native_sketch_edges(tools, normal, tolerance=1e-6):
                 start = np.degrees(tool.start_angle + angle_shift)
                 end = np.degrees(tool.end_angle + angle_shift)
                 edges.append(cad.Edge.make_ellipse(major, minor, plane, start_angle=start, end_angle=end))
+        elif tool.type == 'text':
+            edges.extend(tool.shape.edges())
     return edges
 
 

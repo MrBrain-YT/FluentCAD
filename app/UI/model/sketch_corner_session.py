@@ -2,9 +2,12 @@
 from collections import Counter
 from uuid import uuid4
 
+import build123d as cad
+
 from UI.model.curve_spans import curve_interval
 from UI.model.feature_graph import FeatureGraph
 from UI.model.sketch_corners import build_corner, common_corner, corner_source_name
+from UI.model.sketch_modify import TOLERANCE
 
 
 class SketchCornerSession:
@@ -12,7 +15,7 @@ class SketchCornerSession:
         self.manager = manager
         self.command = command
         self.size = size
-        self.prompt = f'{command.title()}: select the first segment at the corner.'
+        self.prompt = f'{command.title()}: click a corner or select its two segments.'
         self.selected = []
         self.preview = []
         self.preview_key = None
@@ -44,9 +47,41 @@ class SketchCornerSession:
         picker = self.manager._pick_actor(self.actors, tolerance=.006)
         return self.actors.get(picker.GetActor()) if picker is not None else None
 
-    def _show(self, names):
+    def _picked_corner(self):
+        manager = self.manager
+        name = manager._history_handle_at_cursor(named_only=True)
+        if name is None:
+            return None
+        state = manager.history_edit_graph.results[manager.history_edit_id].constraint_status
+        point = cad.Vector(*manager.get_global_pos_in_sketch(state.points[name]))
+        names = [ref for ref, edge in self.edges.items()
+                 if any((edge.position_at(end) - point).length <= TOLERANCE for end in (0, 1))]
+        if len(names) != 2 or (self.selected and self.selected[0] not in names):
+            return None
+        try:
+            common_corner(*(self.edges[ref] for ref in names))
+        except ValueError:
+            return None
+        return names
+
+    def preselect(self, actors):
+        names = list(dict.fromkeys(self.actors[actor] for actor in actors if actor in self.actors))
+        if len(names) > 2:
+            self._show([], 'Select two segments for a single corner.')
+            return
+        if len(names) == 2:
+            try:
+                common_corner(*(self.edges[name] for name in names))
+            except ValueError as exc:
+                self.selected = names[:1]
+                self._show(self.selected, str(exc))
+                return
+        self.selected = names
+        self.refresh_preview()
+
+    def _show(self, names, message=None):
         size = self.size()
-        key = tuple(names), size
+        key = tuple(names), size, message
         if key == self.preview_key:
             return
         self.clear_preview()
@@ -55,9 +90,8 @@ class SketchCornerSession:
         edges = [self.edges[name] for name in names]
         for edge in edges:
             self.preview.append(manager.draw_sketch_edge(edge, '#c58524', 4, pickable=False))
-        message = self.prompt
-        if self.selected:
-            message = 'Select the second segment sharing an endpoint.'
+        if message is None:
+            message = 'Select the second segment sharing an endpoint.' if self.selected else self.prompt
         if len(edges) == 2:
             try:
                 connector, cuts = build_corner(self.plane, edges, common_corner(*edges), self.command, size)
@@ -75,15 +109,22 @@ class SketchCornerSession:
     def hover(self):
         names = self.selected.copy()
         if len(names) < 2:
-            name = self._picked()
-            if name is not None and name not in names:
-                names.append(name)
+            if corner := self._picked_corner():
+                names = corner
+            else:
+                name = self._picked()
+                if name is not None and name not in names:
+                    names.append(name)
         self._show(names)
 
     def refresh_preview(self):
         self._show(self.selected)
 
     def apply(self):
+        if len(self.selected) < 2 and (corner := self._picked_corner()):
+            self.selected = corner
+            self.refresh_preview()
+            return True
         name = self._picked()
         if name is None:
             return False

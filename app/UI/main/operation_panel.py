@@ -9,6 +9,8 @@ class OperationPanel(QtWidgets.QFrame):
         self.title = None
         self.content = None
         self.scroll = None
+        self.footer = None
+        self.hosted_buttons = None
         self.navigation_size = lambda: (0, 0)
         self._layout_timer = QtCore.QTimer(self)
         self._layout_timer.setSingleShot(True)
@@ -37,12 +39,37 @@ class OperationPanel(QtWidgets.QFrame):
         width = min(320, available_width)
         header = max(24, self.title.sizeHint().height())
         content_height = self.content.sizeHint().height() if self.title.isChecked() else 0
-        height = min(available_height, header + content_height + (24 if self.title.isChecked() else 2))
+        footer_height = self.footer.sizeHint().height() if self.footer is not None and not self.footer.isHidden() else 0
+        height = min(available_height, header + content_height + footer_height + (24 if self.title.isChecked() else 2))
+        if self.property('verticallyCentered'):
+            top = max(top, (parent.height() - height) // 2)
         right = parent.width() - margin - (int(nav_width) + margin if left_of_navigation else 0)
         geometry = QtCore.QRect(max(0, right - width), top, width, max(1, height))
         if self.geometry() != geometry:
             self.setGeometry(geometry)
         self.raise_()
+
+    def host_buttons(self, dialog):
+        layout = dialog.layout()
+        if self.footer is None or not isinstance(layout, QtWidgets.QBoxLayout):
+            return
+        buttons = next((layout.itemAt(i).widget() for i in range(layout.count())
+                        if isinstance(layout.itemAt(i).widget(), QtWidgets.QDialogButtonBox)), None)
+        if buttons is None:
+            return
+        self.hosted_buttons = dialog, layout.indexOf(buttons), buttons
+        layout.removeWidget(buttons)
+        self.footer.layout().addWidget(buttons)
+        self.footer.show()
+
+    def return_buttons(self, dialog):
+        if self.hosted_buttons is None or self.hosted_buttons[0] is not dialog:
+            return
+        _, index, buttons = self.hosted_buttons
+        self.hosted_buttons = None
+        self.footer.layout().removeWidget(buttons)
+        dialog.layout().insertWidget(index, buttons)
+        self.footer.hide()
 
     def queue_reposition(self):
         self.reposition()

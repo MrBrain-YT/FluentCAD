@@ -18,9 +18,11 @@ class SketchMirrorTest(unittest.TestCase):
     def test_viewport_mirror_rebuilds_reflected_profile_and_solid(self):
         plane = Feature.create('Plane', 'datum_plane', {})
         sketch = Feature.create('Sketch', 'planar_sketch', {
-            'points': {'o': [5, 0], 'a': ['axis', -8], 'b': ['axis', 8], 'p': [6, 4]},
+            'points': {'o': [5, 0], 'a': ['axis', -8], 'b': ['axis', 8], 'p': [6, 4],
+                       'u': [2, 2], 'v': [8, 2], 'w': [8, 3]},
             'entities': [{'type': 'circle', 'center': 'o', 'radius': 'radius'},
-                         {'type': 'line', 'points': ['a', 'b'], 'construction': True}],
+                         {'type': 'line', 'points': ['a', 'b'], 'construction': True},
+                         {'type': 'line', 'points': ['u', 'v', 'w'], 'construction': True}],
         }, plane.id)
         graph = FeatureGraph([plane, sketch], {'radius': 2, 'axis': 0})
         plotter = pv.Plotter(off_screen=True, window_size=(620, 480))
@@ -40,28 +42,30 @@ class SketchMirrorTest(unittest.TestCase):
         camera.parallel_scale = 10
         plotter.show(auto_close=False)
 
-        def hover(x, y):
+        def pixel(x, y):
             plotter.renderer.SetWorldPoint(x, y, 0., 1.)
             plotter.renderer.WorldToDisplay()
-            px, py, _ = plotter.renderer.GetDisplayPoint()
-            plotter.iren.interactor.SetEventPosition(round(px), round(py))
+            return tuple(round(value) for value in plotter.renderer.GetDisplayPoint()[:2])
+
+        def hover(x, y):
+            plotter.iren.interactor.SetEventPosition(*pixel(x, y))
             manager._on_hover()
 
+        manager.select_scene_rectangle(pixel(7.25, 4.5), pixel(5.35, .35), crossing=True)
         manager.start_sketch_mirror()
         session = manager.sketch_modifier
         unmodified = manager.history_edit_graph
-        self.assertFalse(session.choose_axis())
-        hover(5, 2)
-        manager._on_click()
-        hover(6, 4)
-        manager._on_click()
-        self.assertEqual([kind for kind, _ in session.selected], ['curve', 'point'])
+        entities = unmodified.results[sketch.id].entities
+        self.assertEqual(set(session.selected), {('curve', sketch_curve_name(entities[i], segment))
+                                                 for i, segment in ((0, 0), (2, 0), (2, 1))} | {('point', 'p')})
+        self.assertTrue(session.preview)
         self.assertTrue(session.confirm())
+        self.assertFalse(manager.scene_selection_enabled())
         hover(5, 2)
         manager._on_click()
         self.assertIsNone(session.axis)
         hover(0, 0)
-        self.assertEqual(len(session.preview), 5)
+        self.assertEqual(len(session.preview), 9)
         manager._on_click()
         self.assertIs(manager.history_edit_graph, unmodified)
         self.assertIsNotNone(session.axis)
@@ -69,7 +73,8 @@ class SketchMirrorTest(unittest.TestCase):
         manager.finish_history_sketch()
         committed = manager.parametric_graph
         mirrored = committed.results[sketch.id]
-        self.assertEqual(len(mirrored.mirror_edges), 1)
+        self.assertEqual(len(mirrored.mirror_edges), 3)
+        self.assertEqual(len(mirrored.mirror_construction_edges), 2)
         self.assertEqual(len(mirrored.mirror_points), 1)
         np.testing.assert_allclose(tuple(mirrored.mirror_points[0][1]), (-6, 4, 0))
         index = next(i for i, face in enumerate(mirrored.profiles) if face.center().X < 0)

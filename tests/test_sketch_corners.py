@@ -30,14 +30,16 @@ class SketchCornersTest(unittest.TestCase):
         plotter.camera.parallel_scale = 9
         plotter.show(auto_close=False)
 
-        def hover(x, y):
+        def pixel(x, y):
             plotter.renderer.SetWorldPoint(x, y, 0., 1.)
             plotter.renderer.WorldToDisplay()
-            px, py, _ = plotter.renderer.GetDisplayPoint()
-            plotter.iren.interactor.SetEventPosition(round(px), round(py))
+            return tuple(round(value) for value in plotter.renderer.GetDisplayPoint()[:2])
+
+        def hover(x, y):
+            plotter.iren.interactor.SetEventPosition(*pixel(x, y))
             manager._on_hover()
 
-        return manager, hover
+        return manager, hover, pixel
 
     def rectangle(self):
         plane = Feature.create('Plane', 'datum_plane', {})
@@ -49,25 +51,33 @@ class SketchCornersTest(unittest.TestCase):
         return plane, sketch, outline
 
     def test_scene_fillet_and_chamfer_rebuild_preexisting_extrude(self):
-        plane, sketch, _ = self.rectangle()
+        plane, sketch, outline = self.rectangle()
         parameters = {'width': 8}
         key, = FeatureGraph([plane, sketch], parameters).results[sketch.id].profile_keys
         solid = Feature.create('Extrude', 'extrude', {'distance': 3, 'profile_key': key}, sketch.id)
         for command, removed in [('fillet', 4 - math.pi), ('chamfer', 2)]:
             with self.subTest(command=command):
                 graph = FeatureGraph([plane, sketch, solid], parameters)
-                manager, hover = self.viewport(graph, sketch)
+                manager, hover, pixel = self.viewport(graph, sketch)
+                if command == 'fillet':
+                    hover(4, 0)
+                    manager._on_click()
+                    interactor = manager.plotter.iren.interactor
+                    interactor.SetControlKey(1)
+                    hover(8, 3)
+                    manager._on_click()
+                    interactor.SetControlKey(0)
+                else:
+                    manager.select_scene_rectangle(pixel(8.8, 1), pixel(7, -1), crossing=True)
+                self.assertEqual(manager.history_selected_segments, [(0, 0), (0, 1)])
                 size = [1.]
                 manager.start_sketch_corner(command, lambda: size[0])
                 session = manager.sketch_modifier
-                hover(4, 0)
-                manager._on_click()
+                self.assertEqual(session.selected, [sketch_curve_name(outline, i) for i in (0, 1)])
+                self.assertEqual(len(session.preview), 5)
                 hover(4, 6)
                 manager._on_click()
-                self.assertEqual(len(session.selected), 1)
-                hover(8, 3)
-                self.assertEqual(len(session.preview), 5)
-                manager._on_click()
+                self.assertEqual(session.selected, [sketch_curve_name(outline, i) for i in (0, 1)])
                 old = session.preview[-1]
                 size[0] = 2.
                 session.refresh_preview()

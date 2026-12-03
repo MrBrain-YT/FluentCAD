@@ -36,3 +36,21 @@ def resolve_body_reference(reference, bodies):
     if len(matches) != 1:
         raise ValueError('Hidden body is missing or ambiguous after rebuild.')
     return matches[0]
+
+
+def solid_body_reference(bodies, names, index):
+    name = names[index] if index < len(names) else None
+    return name if name and names.count(name) == 1 else describe_body(bodies[index])
+
+
+def resolve_solid_body_reference(reference, bodies, names):
+    if isinstance(reference, str):
+        matches = [index for index, name in enumerate(names) if name == reference]
+        if len(matches) == 1 and matches[0] < len(bodies):
+            return matches[0]
+    else:
+        try:
+            return resolve_body_reference(reference, bodies)
+        except ValueError as exc:
+            raise ValueError('A selected body is missing or ambiguous.') from exc
+    raise ValueError('A selected body is missing or ambiguous.')

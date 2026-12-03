@@ -15,12 +15,14 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from UI.main.content import LayoutManager
 from UI.main.loft_dialog import LoftDialog
+from UI.main.model_browser import ModelBrowser
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.geometry_references import make_reference
 from UI.model.loft_rims import section_rims
 from UI.model.sketch_loft import build_sketch_loft
 from UI.model.curve_spans import native_curve
+from UI.model.snapshot import validate_visibility
 
 
 class SketchLoftTest(unittest.TestCase):
@@ -40,8 +42,8 @@ class SketchLoftTest(unittest.TestCase):
         self.addCleanup(plotter.close)
         manager = ActionManager(plotter)
         manager.install_parametric_graph(graph)
-        dialog = LoftDialog(manager)
-        self.addCleanup(dialog.deleteLater)
+        manager.show_parametric_profiles(features[1].id)
+        manager.show_parametric_profiles(features[3].id, append=True)
         plotter.view_isometric()
         plotter.camera.position = (20, 20, 17)
         plotter.camera.focal_point = (0, 0, 5)
@@ -49,28 +51,52 @@ class SketchLoftTest(unittest.TestCase):
         plotter.camera.parallel_scale = 10
         plotter.show(auto_close=False)
 
-        def click(x, y, z):
+        def move_cursor(x, y, z):
             renderer = plotter.renderer
             renderer.SetWorldPoint(x, y, z, 1.)
             renderer.WorldToDisplay()
             x, y, _ = renderer.GetDisplayPoint()
             plotter.iren.interactor.SetEventPosition(round(x), round(y))
+
+        def click(x, y, z):
+            move_cursor(x, y, z)
             dialog.scene_click()
 
-        click(3, 0, 0)
-        click(3, 0, 10)
+        move_cursor(3, 0, 0)
+        manager._on_click()
+        interactor = plotter.iren.interactor
+        interactor.SetControlKey(1)
+        move_cursor(3, 0, 10)
+        manager._on_click()
+        move_cursor(.5, 2, 10)
+        manager._on_click()
+        interactor.SetControlKey(0)
+        dialog = LoftDialog(manager)
+        self.addCleanup(dialog.deleteLater)
         self.assertEqual([section[0] for section in dialog.sections], [features[1].id, features[3].id])
-        dialog.match_holes.setChecked(True)
-        click(-1.5, 0, 0)
-        self.assertIsNotNone(dialog.pending_hole)
+        self.assertTrue(dialog.match_holes.isChecked())
+        self.assertEqual(dialog.pending_hole[0], 1)
         self.assertFalse(dialog.ok.isEnabled())
-        click(.5, 2, 10)
+        click(-1.5, 0, 0)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertEqual(dialog.match_list.count(), 1)
+        dialog.reject()
+
+        interactor.SetControlKey(1)
+        move_cursor(-1.5, 0, 0)
+        manager._on_click()
+        interactor.SetControlKey(0)
+        dialog = LoftDialog(manager)
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(dialog.match_holes.isChecked())
+        self.assertIsNone(dialog.pending_hole)
         self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
         self.assertIsNotNone(dialog.preview)
         solid = dialog.result_shape.solids()[-1]
         self.assertFalse(solid.is_inside((-1, 1, 5)))
         self.assertTrue(solid.is_inside((-1, -1, 5)))
         self.assertEqual(dialog.match_list.count(), 1)
+        dialog.order.setCurrentRow(1)
         dialog.move_section(-1)
         self.assertEqual(dialog.match_list.count(), 1)
         reverse = dialog.result_shape.solids()[-1]
@@ -97,6 +123,7 @@ class SketchLoftTest(unittest.TestCase):
         app.processEvents()
 
     def test_two_hole_supports_follow_sketch_contours_after_source_edit(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         features, sections = [], []
         for height in (0, 5, 10):
             plane = Feature.create('Section plane', 'datum_plane', {'origin': [0, 0, height]})
@@ -139,24 +166,51 @@ class SketchLoftTest(unittest.TestCase):
             by_position.append({round(face.center().X): key for key, face in section_rims(section, profile)[1:]})
         matches = [[level, left[x], right[x]]
                    for level, (left, right) in enumerate(zip(by_position, by_position[1:])) for x in left]
-        loft = Feature.create('Loft', 'loft', {'sections': selections, 'rim_ends': {'end': conditions},
-                                             'hole_matches': matches})
-        graph = FeatureGraph([*features, support, loft], params)
-        volume = graph.results[loft.id].volume
+        plotter = pv.Plotter(off_screen=True, window_size=(860, 660))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        manager.install_parametric_graph(graph)
+        for section, selection in zip(sections, selections):
+            manager.show_parametric_profiles(section.id, append=True)
+            index = graph.results[section.id].profile_keys.index(selection['profile_key'])
+            actor = plotter.actors[f'parametric_profile_{section.id}_{index}']
+            manager._select_profile(toggle=True, picked_actor=actor)
+            for actor, (source_id, curve_index) in manager.sketch_curve_sources.items():
+                if source_id == section.id and curve_index in (1, 2):
+                    manager._toggle_scene_actor(actor)
+        manager.selected_face_ids = {i for i, face in enumerate(shape.faces()) if face.geom_type == cad.GeomType.CYLINDER}
+        dialog = LoftDialog(manager)
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(dialog.match_holes.isChecked())
+        self.assertEqual(sum(map(len, dialog.hole_matches.values())), 4)
+        for key, condition in conditions.items():
+            rim = dialog.rim_choices['end']
+            rim.setCurrentIndex(rim.findData(key))
+            mode = dialog.end_modes['end']
+            mode.setCurrentIndex(mode.findData(condition['mode']))
+            self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertIsNotNone(dialog.preview)
+        dialog.ok.click()
+        graph = FeatureGraph.from_data(dialog.candidate.to_data())
+        loft = graph.features[-1]
+        self.assertCountEqual(loft.parameters['hole_matches'], matches)
+        matches = loft.parameters['hole_matches']
+        volume = graph.results[loft.id].solids()[-1].volume
         graph.edit(end.id, parameters={**end.parameters, 'entities': list(reversed(end.parameters['entities']))})
         graph.edit(support.id, parameters={**support.parameters, 'distance': 4})
-        solid = graph.results[loft.id].solids()[0]
+        solid = graph.results[loft.id].solids()[-1]
         self.assertAlmostEqual(solid.volume, volume, places=5)
         self.assertFalse(solid.is_inside((-2, 0, 5)))
         self.assertFalse(solid.is_inside((2, 0, 5)))
         graph.set_parameters({'left_radius': .8})
-        solid = graph.results[loft.id].solids()[0]
+        solid = graph.results[loft.id].solids()[-1]
         self.assertAlmostEqual(volume - solid.volume, math.pi * 10 * (.8**2 - .5**2), places=5)
         self.assertFalse(solid.is_inside((-2, .7, 5)))
         self.assertEqual(graph.features[-1].parameters['hole_matches'], matches)
         self.assertEqual(graph.features[-1].parameters['rim_ends']['end'], conditions)
         with self.assertRaisesRegex(ValueError, 'only once'):
             graph.edit(loft.id, parameters={**loft.parameters, 'hole_matches': [*matches, matches[0]]})
+        app.processEvents()
 
     def test_guided_loft_matches_multiple_holes_and_accepts_an_inner_support(self):
         def ring(radius, x, z):
@@ -229,6 +283,10 @@ class SketchLoftTest(unittest.TestCase):
         self.addCleanup(plotter.close)
         manager = ActionManager(plotter)
         manager.install_parametric_graph(graph)
+        manager.selected_face_ids = {i for i, face in enumerate(manager.current_part.faces())
+                                     if face.geom_type == cad.GeomType.CYLINDER
+                                     and abs(BRepAdaptor_Surface(face.wrapped).Cylinder().Radius() - params['hole']) < 1e-6}
+        self.assertEqual(len(manager.selected_face_ids), 2)
         dialog = LoftDialog(manager)
         self.addCleanup(dialog.deleteLater)
         plotter.view_isometric()
@@ -264,20 +322,13 @@ class SketchLoftTest(unittest.TestCase):
             dialog.choose_support(side)
             click((5 / math.sqrt(2), 5 / math.sqrt(2), height))
             self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
-        for side, height, camera in (('start', -1, (-5, 0, -19)), ('end', 11, (-5, 0, 29))):
-            plotter.camera.position = camera
-            plotter.camera.focal_point = (0, 0, 5)
-            plotter.camera.up = (0, 1, 0)
-            plotter.camera.parallel_scale = 6
-            plotter.reset_camera_clipping_range()
+        for side in ('start', 'end'):
             self.assertEqual(dialog.rim_choices[side].itemText(1), 'Hole 1')
             dialog.rim_choices[side].setCurrentIndex(1)
             self.assertEqual(dialog.end_modes[side].currentIndex(), 0)
             dialog.end_modes[side].setCurrentIndex(1 if side == 'start' else 2)
-            self.assertFalse(dialog.ok.isEnabled())
-            dialog.choose_support(side)
-            click((1, 0, height))
             self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+            self.assertEqual(dialog.support_buttons[side].text(), 'Change Face')
             dialog.rim_choices[side].setCurrentIndex(0)
             self.assertEqual(dialog.end_modes[side].currentIndex(), 2)
             self.assertEqual(dialog.support_buttons[side].text(), 'Change Face')
@@ -473,8 +524,6 @@ class SketchLoftTest(unittest.TestCase):
         self.addCleanup(plotter.close)
         manager = ActionManager(plotter)
         manager.install_parametric_graph(graph)
-        dialog = LoftDialog(manager)
-        self.addCleanup(dialog.deleteLater)
         plotter.view_isometric()
         plotter.camera.position = (20, 20, 19)
         plotter.camera.focal_point = (0, 0, 5)
@@ -482,26 +531,51 @@ class SketchLoftTest(unittest.TestCase):
         plotter.camera.parallel_scale = 13
         plotter.show(auto_close=False)
 
-        def click(world):
+        def move_cursor(world):
             renderer = plotter.renderer
             renderer.SetWorldPoint(*world, 1.)
             renderer.WorldToDisplay()
             x, y, _ = renderer.GetDisplayPoint()
             plotter.iren.interactor.SetEventPosition(round(x), round(y))
+
+        def click(world):
+            move_cursor(world)
             dialog.scene_click()
 
+        move_cursor((1.5 / math.sqrt(2), 1.5 / math.sqrt(2), -2))
+        manager._on_click()
+        interactor = plotter.iren.interactor
+        interactor.SetControlKey(1)
+        move_cursor((4 / math.sqrt(2), 4 / math.sqrt(2), 12))
+        manager._on_click()
+        interactor.SetControlKey(0)
+        self.assertEqual(len(manager.selected_face_ids), 2)
+
+        cap = next(i for i, face in enumerate(manager.current_part.faces())
+                   if face.geom_type == cad.GeomType.PLANE and abs(face.center().Z) < 1e-7)
+        manager.selected_face_ids.add(cap)
+        dialog = LoftDialog(manager)
+        self.addCleanup(dialog.deleteLater)
+        click((0, 0, 0))
+        click((0, 0, 10))
+        dialog.end_modes['start'].setCurrentIndex(1)
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertIn('Several selected faces', dialog.message.text())
+        self.assertNotIn(dialog._rim_setting_key('start'), dialog.support_faces)
+        dialog.reject()
+        manager.selected_face_ids.remove(cap)
+
+        dialog = LoftDialog(manager)
+        self.addCleanup(dialog.deleteLater)
         click((0, 0, 0))
         click((0, 0, 10))
         self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
         dialog.end_modes['start'].setCurrentIndex(1)
-        self.assertFalse(dialog.ok.isEnabled())
-        dialog.choose_support('start')
-        click((1.5 / math.sqrt(2), 1.5 / math.sqrt(2), -2))
         self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
         dialog.end_modes['end'].setCurrentIndex(2)
-        dialog.choose_support('end')
-        click((4 / math.sqrt(2), 4 / math.sqrt(2), 12))
         self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertEqual(dialog.support_buttons['start'].text(), 'Change Face')
+        self.assertEqual(dialog.support_buttons['end'].text(), 'Change Face')
 
         def derivatives(shape, at_end):
             edge = next(edge for edge in shape.solids()[-1].edges()
@@ -722,13 +796,16 @@ class SketchLoftTest(unittest.TestCase):
         plotter.camera.parallel_scale = 8
         plotter.show(auto_close=False)
 
-        def click(world):
+        def click(world, preselect=False):
             renderer = plotter.renderer
             renderer.SetWorldPoint(*world, 1.)
             renderer.WorldToDisplay()
             x, y, _ = renderer.GetDisplayPoint()
             plotter.iren.interactor.SetEventPosition(round(x), round(y))
-            dialog.scene_click()
+            if preselect:
+                manager._on_click()
+            else:
+                dialog.scene_click()
 
         for height in (0, 5, 10):
             click((0, 0, height))
@@ -744,6 +821,36 @@ class SketchLoftTest(unittest.TestCase):
         self.assertEqual(len(dialog.guides), 2)
         self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
         self.assertIsNotNone(dialog.preview)
+        dialog.reject()
+
+        browser = ModelBrowser()
+        self.addCleanup(browser.close)
+        browser.refresh(manager)
+        for index in range(4):
+            item = browser.groups['Sketches'].child(index)
+            item.setCheckState(0, QtCore.Qt.Checked)
+            self.assertIs(browser.groups['Sketches'].child(index), item)
+        sections = [(features[i].id, 0) for i in (1, 3, 5)]
+        settings = validate_visibility(browser.export_visibility())
+        self.assertEqual(settings['visible_sketches'], [section[0] for section in sections] + [rail.id])
+        manager.show_parametric_profiles(sections[0][0])
+        browser.restore_visibility(manager, settings)
+        self.assertEqual(browser.export_visibility(), settings)
+        click((0, .5, 0), preselect=True)
+        interactor = plotter.iren.interactor
+        interactor.SetControlKey(1)
+        for height in (5, 10):
+            click((0, .5, height), preselect=True)
+        for world in (tuple(curves[0][1].position_at(.25)), (-2, 0, 7)):
+            click(world, preselect=True)
+        interactor.SetControlKey(0)
+        dialog = LoftDialog(manager)
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.sections, sections)
+        self.assertEqual(dialog.guides, [(rail.id, name) for name, _ in curves])
+        self.assertIsNotNone(dialog.preview)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertGreater(dialog.result_shape.bounding_box().max.X, plain.bounding_box().max.X + .4)
         dialog.ok.click()
         self.assertFalse(dialog.guide_actors)
 
