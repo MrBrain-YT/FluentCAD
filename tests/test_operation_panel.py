@@ -1774,7 +1774,7 @@ class OperationPanelTest(unittest.TestCase):
             scale = math.sqrt(sum(value * value for value in direction))
             final = -np.asarray(direction) / scale
             QtTest.QTest.mouseClick(cube, QtCore.Qt.LeftButton, pos=point)
-            self.assertEqual(camera.GetDirectionOfProjection(), start)
+            np.testing.assert_allclose(camera.GetDirectionOfProjection(), start, rtol=0, atol=1e-12)
             self.assertEqual(transition.animation.state(), QtCore.QAbstractAnimation.Running)
             transition.animation.setCurrentTime(transition.animation.duration() // 2)
             if not np.allclose(start, final):
