@@ -5,8 +5,9 @@ from vtkmodules.vtkCommonDataModel import vtkPolyData
 from vtkmodules.vtkRenderingCore import vtkActor
 from vtkmodules.vtkRenderingOpenGL2 import vtkOpenGLPolyDataMapper
 
-from UI.main.surface_shader import draft_ink, zebra_ink
-from UI.model.surface_analysis import DraftSettings
+from UI.main.surface_shader import curvature_ink, draft_ink, zebra_ink
+from UI.model.curvature_mesh import CURVATURE, curvature_field
+from UI.model.surface_analysis import CurvatureSettings, DraftSettings, ZebraSettings
 
 ACTOR_NAME = 'surface_analysis_overlay'
 
@@ -19,6 +20,7 @@ class SurfaceOverlay:
         self.settings = None
         self.mapper = None
         self._geometry_key = None
+        self._curved = None
         self._plane = None
 
     def clear(self):
@@ -27,6 +29,7 @@ class SurfaceOverlay:
         self.plotter.remove_actor(self.actor, render=False)
         self.actor = self.geometry = self.settings = self.mapper = self._plane = None
         self._geometry_key = None
+        self._curved = None
         return True
 
     @staticmethod
@@ -60,7 +63,7 @@ class SurfaceOverlay:
         actor.SetUseBounds(False)
         self.plotter.add_actor(actor, name=ACTOR_NAME, reset_camera=False, pickable=False, render=False)
 
-    def update(self, main, topology, body_ids, settings, section_plane=None):
+    def update(self, main, topology, body_ids, settings, section_plane=None, *, source=None):
         data = (main.GetMapper().GetInputDataObject(0, 0)
                 if main is not None and main.GetVisibility() else None)
         if (not body_ids or settings is None or not isinstance(data, vtkPolyData)):
@@ -69,15 +72,27 @@ class SurfaceOverlay:
         identity = data.GetAddressAsString(''), data.GetMeshMTime(), id(topology), body_ids
         changed = False
         if self._geometry_key != identity:
+            self._curved = None
             geometry = self._subset(data, topology, body_ids)
             if geometry is None:
                 return self.clear()
             self.geometry = geometry
             self._geometry_key = identity
-            if self.actor is None:
-                self._install(geometry)
-            else:
-                self.mapper.SetInputData(geometry)
+            changed = True
+        geometry = self.geometry
+        if isinstance(settings, CurvatureSettings):
+            if source is None:
+                return self.clear()
+            if self._curved is None or self._curved[0] is not source:
+                mesh = pv.wrap(geometry).copy(deep=False)
+                mesh.point_data[CURVATURE] = curvature_field(source, mesh)
+                self._curved = source, mesh
+            geometry = self._curved[1]
+        if self.actor is None:
+            self._install(geometry)
+            changed = True
+        elif self.mapper.GetInputDataObject(0, 0) != geometry:
+            self.mapper.SetInputData(geometry)
             changed = True
         # A document/viewport rebuild can replace the PyVista actor collection.
         if self.plotter.actors.get(ACTOR_NAME) is not self.actor:
@@ -105,11 +120,13 @@ class SurfaceOverlay:
                         (old.scale, old.direction, old.quality) != (settings.scale, settings.direction, settings.quality)):
                     draft_ink(self.actor, settings.scale, settings.direction, quality=settings.quality,
                               install=not isinstance(old, DraftSettings))
-            elif (old is None or isinstance(old, DraftSettings) or
+            elif isinstance(settings, CurvatureSettings):
+                curvature_ink(self.actor, settings, install=not isinstance(old, CurvatureSettings))
+            elif (not isinstance(old, ZebraSettings) or
                   (old.vertical, old.repeats, old.quality, old.locked) !=
                   (settings.vertical, settings.repeats, settings.quality, settings.locked)):
                 zebra_ink(self.actor, vertical=settings.vertical, repeats=settings.repeats, quality=settings.quality,
                           locked=settings.locked.shader_frame() if settings.locked is not None else None,
-                          install=old is None or isinstance(old, DraftSettings))
+                          install=not isinstance(old, ZebraSettings))
             changed = True
         return changed

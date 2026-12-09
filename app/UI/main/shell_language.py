@@ -125,6 +125,19 @@ _RU = {
     'Faces': 'Грани', 'Edges': 'Рёбра', 'Vertices': 'Вершины',
     'Center Distance': 'Расстояние между центрами',
     'Section Analysis': 'Анализ сечения', 'Section': 'Сечение', 'Analysis': 'Анализ',
+    'Curvature Comb Analysis': 'Гребёнка кривизны', 'New Curvature Comb Analysis…': 'Создать гребёнку кривизны…',
+    'Select solid edges in the canvas.': 'Выберите рёбра твёрдого тела на холсте.',
+    'Selected edges': 'Выбранные рёбра', 'Comb Scale': 'Масштаб гребёнки', 'Flip Comb': 'Развернуть гребёнку',
+    'Some saved edges cannot be found. Reselect the edges to repair this analysis.':
+        'Некоторые сохранённые рёбра не найдены. Заново выберите рёбра для анализа.',
+    'Select at most 64 edges.': 'Выберите не более 64 рёбер.',
+    'Curvature Map Analysis': 'Карта кривизны', 'New Curvature Map Analysis…': 'Создать карту кривизны…',
+    'Gaussian': 'Гауссова', 'Principal Minimum': 'Минимальная главная', 'Principal Maximum': 'Максимальная главная',
+    'Scale / Limit': 'Шкала / порог', 'Smooth': 'Плавная', 'Bands': 'Полосы',
+    'Purple/blue: negative · Green: zero · Yellow/red: positive · Gray: undefined':
+        'Фиолетовый и синий: отрицательная · Зелёный: ноль · Жёлтый и красный: положительная · Серый: не определена',
+    'Green: meets limit · Red: outside limit · Gray: undefined':
+        'Зелёный: в допуске · Красный: вне допуска · Серый: не определена',
     'Draft Analysis': 'Анализ уклонов', 'Zebra Analysis': 'Анализ «Зебра»',
     'New Draft Analysis…': 'Создать анализ уклонов…', 'New Zebra Analysis…': 'Создать анализ «Зебра»…',
     'Select a straight edge, an axis, or a planar face.': 'Выберите прямое ребро, ось или плоскую грань.',

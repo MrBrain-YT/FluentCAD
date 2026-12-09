@@ -26,18 +26,26 @@ in vec3 inspectViewPosition;
 """
 
 
-def _replace(actor, fragment):
+def _replace(actor, fragment, *, curvature=False):
     mapper = actor.GetMapper()
     mapper.MapDataArrayToVertexAttribute('inspectNormalMC', 'Normals',
                                          vtkDataObject.FIELD_ASSOCIATION_POINTS, -1)
+    mapper.RemoveVertexAttributeMapping('inspectCurvatureMC')
     shader = actor.GetShaderProperty()
+    vertex_decl, vertex_impl, fragment_decl = _VERTEX_DECL, _VERTEX_IMPL, _FRAGMENT_DECL
+    if curvature:
+        mapper.MapDataArrayToVertexAttribute('inspectCurvatureMC', 'FluentCAD_Curvature',
+                                             vtkDataObject.FIELD_ASSOCIATION_POINTS, -1)
+        vertex_decl += 'in vec4 inspectCurvatureMC;\nout vec4 inspectCurvature;\n'
+        vertex_impl += 'inspectCurvature = inspectCurvatureMC;\n'
+        fragment_decl += 'in vec4 inspectCurvature;\n'
     shader.ClearAllShaderReplacements()
     shader.AddVertexShaderReplacement('//VTK::PositionVC::Dec', True,
-                                      '//VTK::PositionVC::Dec\n' + _VERTEX_DECL, False)
+                                      '//VTK::PositionVC::Dec\n' + vertex_decl, False)
     shader.AddVertexShaderReplacement('//VTK::PositionVC::Impl', True,
-                                      '//VTK::PositionVC::Impl\n' + _VERTEX_IMPL, False)
+                                      '//VTK::PositionVC::Impl\n' + vertex_impl, False)
     shader.AddFragmentShaderReplacement('//VTK::PositionVC::Dec', True,
-                                        '//VTK::PositionVC::Dec\n' + _FRAGMENT_DECL, False)
+                                        '//VTK::PositionVC::Dec\n' + fragment_decl, False)
     shader.AddFragmentShaderReplacement('//VTK::Light::Impl', True,
                                         '//VTK::Light::Impl\n' + fragment, False)
 
@@ -117,3 +125,35 @@ def zebra_ink(actor, *, vertical=True, repeats=12, quality=True, locked=None, in
     uniforms.SetUniform3f('inspectEye', pos)
     uniforms.SetUniform3f('inspectOutward', outward)
     uniforms.SetUniform3f('inspectAxis', right if vertical else up)
+
+_CURVATURE = """
+    vec3 neutral = vec3(.20, .64, .37);
+    vec3 result = vec3(.38, .41, .47);
+    if (inspectCurvature.w >= .999) {
+        float angle = inspectCurvature.z;
+        if (inspectMode == 1) { angle = inspectCurvature.x; }
+        if (inspectMode == 2) { angle = inspectCurvature.y; }
+        if (inspectMode == 0) {
+            float ratio = clamp(abs(angle) / inspectLimit, 0.0, 1.0);
+            if (inspectBands == 1) { ratio = floor(ratio * 7.0 + .5) / 7.0; }
+            vec3 cool = mix(vec3(.18, .63, .93), vec3(.30, .11, .65), ratio);
+            vec3 warm = mix(vec3(1., .86, .20), vec3(.91, .21, .11), ratio);
+            result = mix(neutral, angle < 0.0 ? cool : warm, ratio);
+        } else {
+            // Minimum checks its positive limit; Maximum flags the negative side.
+            bool failing = inspectMode == 1 ? angle > inspectLimit : angle < inspectLimit;
+            result = failing ? vec3(.87, .21, .19) : neutral;
+        }
+    }
+    gl_FragData[0].rgb = result;
+"""
+
+
+def curvature_ink(actor, settings, *, install=True):
+    uniforms = actor.GetShaderProperty().GetFragmentCustomUniforms()
+    if install:
+        uniforms.RemoveAllUniforms()
+        _replace(actor, _CURVATURE, curvature=True)
+    uniforms.SetUniformi('inspectMode', ('gaussian', 'minimum', 'maximum').index(settings.mode))
+    uniforms.SetUniformi('inspectBands', int(settings.bands))
+    uniforms.SetUniformf('inspectLimit', settings.limit)

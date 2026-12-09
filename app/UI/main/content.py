@@ -1824,7 +1824,7 @@ class LayoutManager:
             return self.section_analysis.open()
         if mode == 'mass':
             return self.mass_analysis.open()
-        if mode in ('draft', 'zebra'):
+        if mode in ('draft', 'zebra', 'curvature', 'comb'):
             return self.surface_analysis.open(mode)
         if mode != 'interference':
             return False
@@ -2607,7 +2607,7 @@ class LayoutManager:
             self.sketch_palette = SketchPalette(self)
 
     def run_browser_command(self, command):
-        if command in ('new_draft', 'new_zebra'):
+        if command in ('new_draft', 'new_zebra', 'new_curvature', 'new_comb'):
             return self.surface_analysis.open(command.removeprefix('new_'))
         if command.startswith('surface_') and ':' in command:
             verb, identity = command.split(':', 1)
@@ -4034,6 +4034,8 @@ class LayoutManager:
             ("center_of_mass", "Center of Mass", lambda: self.inspect_solid_analysis('mass')),
             ("draft_analysis", "Draft Analysis", lambda: self.inspect_solid_analysis('draft')),
             ("zebra_analysis", "Zebra Analysis", lambda: self.inspect_solid_analysis('zebra')),
+            ("curvature_analysis", "Curvature Map Analysis", lambda: self.inspect_solid_analysis('curvature')),
+            ("comb_analysis", "Curvature Comb Analysis", lambda: self.inspect_solid_analysis('comb')),
         ], {"inspect"})
 
         self.ribbon_group(top_layout, 'select', "Select", [

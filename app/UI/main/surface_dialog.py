@@ -2,11 +2,21 @@
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.model.document_units import LENGTH_UNITS
 from UI.model.measure_selection import MeasureSelection
-from UI.model.surface_analysis import AXES, NAMES, DraftSettings, StripeFrame, ZebraSettings
+from UI.model.surface_analysis import AXES, NAMES, CombSettings, CurvatureSettings, DraftSettings, StripeFrame, ZebraSettings
 from UI.model.surface_fields import DraftScale
 
 _ROLE = QtCore.Qt.UserRole
+
+
+class _CurvatureNumber(QtWidgets.QDoubleSpinBox):
+    """Show only significant decimal places without sacrificing a small limit."""
+    def textFromValue(self, value):
+        locale = self.locale()
+        point = locale.decimalPoint()
+        text = locale.toString(value, 'f', self.decimals())
+        return text.rstrip(locale.zeroDigit()).rstrip(point) if point in text else text
 
 
 class SurfaceDialog(QtWidgets.QDialog):
@@ -28,27 +38,37 @@ class SurfaceDialog(QtWidgets.QDialog):
         self._picking_direction = False
         self._pending_frame = None
         self.saved_targets = None
+        self._reference_key = None
+        self._references = ()
         self.status_text = ''
         self.chosen = set()
-        self.initial = entry.settings if entry is not None else (DraftSettings() if mode == 'draft' else ZebraSettings())
+        initial_type = {'draft': DraftSettings, 'zebra': ZebraSettings, 'curvature': CurvatureSettings,
+                        'comb': CombSettings}[mode]
+        self.initial = entry.settings if entry is not None else initial_type()
         if entry is not None:
             try:
-                self.chosen.update(entry.resolve(controller.bodies, controller.lineage))
+                self.chosen.update(entry.resolve(controller.bodies, controller.lineage, controller._source))
             except ValueError:
-                self.status_text = self.text('Some saved bodies cannot be found. Reselect the bodies to repair this analysis.')
+                self.status_text = self.text('Some saved edges cannot be found. Reselect the edges to repair this analysis.'
+                                             if mode == 'comb' else
+                                             'Some saved bodies cannot be found. Reselect the bodies to repair this analysis.')
         else:
-            self.chosen.update(target.identity for target in self.selection.preselected('body'))
+            self.chosen.update(target.identity for target in self.selection.preselected('edge' if mode == 'comb' else 'body'))
         layout = QtWidgets.QVBoxLayout(self)
-        self.help = QtWidgets.QLabel(self.text('Select solid bodies in the canvas or Browser.'))
+        self.help = QtWidgets.QLabel(self.text('Select solid edges in the canvas.' if mode == 'comb'
+                                                else 'Select solid bodies in the canvas or Browser.'))
         self.help.setWordWrap(True)
         layout.addWidget(self.help)
         self.bodies = QtWidgets.QListWidget()
-        self.bodies.setAccessibleName(self.text('Selected bodies'))
+        self.bodies.setAccessibleName(self.text('Selected edges' if mode == 'comb' else 'Selected bodies'))
         self.bodies.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.bodies.setMaximumHeight(105)
         layout.addWidget(self.bodies)
         buttons = QtWidgets.QHBoxLayout()
-        for label, fn in (('All Visible', self.select_all), ('Remove', self.remove_selected), ('Clear', self.clear_selection)):
+        actions = [('Remove', self.remove_selected), ('Clear', self.clear_selection)]
+        if mode != 'comb':
+            actions.insert(0, ('All Visible', self.select_all))
+        for label, fn in actions:
             button = QtWidgets.QPushButton(self.text(label))
             button.clicked.connect(fn)
             buttons.addWidget(button)
@@ -57,19 +77,25 @@ class SurfaceDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout()
         if mode == 'draft':
             self.create_draft_controls(form)
-        else:
+        elif mode == 'zebra':
             self.create_zebra_controls(form)
-        self.opacity = QtWidgets.QSpinBox()
-        self.opacity.setRange(0, 100)
-        self.opacity.setSuffix('%')
-        self.opacity.setValue(round(self.initial.opacity * 100))
-        self.opacity.setKeyboardTracking(False)
-        self.opacity.valueChanged.connect(self.queue)
-        form.addRow(self.text('Opacity'), self._slider(self.opacity, 'Opacity'))
-        self.quality = QtWidgets.QCheckBox(self.text('High Quality'))
-        self.quality.setChecked(self.initial.quality)
-        self.quality.toggled.connect(self.queue)
-        form.addRow('', self.quality)
+        elif mode == 'curvature':
+            self.create_curvature_controls(form)
+        else:
+            self.create_comb_controls(form)
+        if mode != 'comb':
+            self.opacity = QtWidgets.QSpinBox()
+            self.opacity.setRange(0, 100)
+            self.opacity.setSuffix('%')
+            self.opacity.setValue(round(self.initial.opacity * 100))
+            self.opacity.setKeyboardTracking(False)
+            self.opacity.valueChanged.connect(self.queue)
+            form.addRow(self.text('Opacity'), self._slider(self.opacity, 'Opacity'))
+        if mode in ('draft', 'zebra'):
+            self.quality = QtWidgets.QCheckBox(self.text('High Quality'))
+            self.quality.setChecked(self.initial.quality)
+            self.quality.toggled.connect(self.queue)
+            form.addRow('', self.quality)
         layout.addLayout(form)
 
         self.message = QtWidgets.QLabel()
@@ -174,6 +200,86 @@ class SurfaceDialog(QtWidgets.QDialog):
         self.lock.toggled.connect(self.lock_stripes)
         form.addRow('', self.lock)
 
+    def create_comb_controls(self, form):
+        self.comb_count = QtWidgets.QSpinBox()
+        self.comb_count.setRange(2, 250)
+        self.comb_count.setValue(self.initial.count)
+        self.comb_count.setKeyboardTracking(False)
+        self.comb_count.valueChanged.connect(self.queue)
+        form.addRow(self.text('Density'), self._slider(self.comb_count, 'Density'))
+        self.comb_factor = LENGTH_UNITS[self.manager.document_units] ** 2
+        self.comb_scale = _CurvatureNumber()
+        self.comb_scale.setDecimals(12)
+        self.comb_scale.setRange(.000001 / self.comb_factor, 1.e6 / self.comb_factor)
+        self.comb_scale.setValue(self.initial.scale_mm2 / self.comb_factor)
+        self.comb_scale.setSuffix(f' {self.manager.document_units}²')
+        self.comb_scale.setKeyboardTracking(False)
+        self.comb_scale.valueChanged.connect(self.queue)
+        form.addRow(self.text('Comb Scale'), self.comb_scale)
+        self.comb_flip = QtWidgets.QCheckBox(self.text('Flip Comb'))
+        self.comb_flip.setChecked(self.initial.flip)
+        self.comb_flip.toggled.connect(self.queue)
+        form.addRow('', self.comb_flip)
+
+    def create_curvature_controls(self, form):
+        self.curvature_modes = QtWidgets.QComboBox()
+        for key, label in (('gaussian', 'Gaussian'), ('minimum', 'Principal Minimum'), ('maximum', 'Principal Maximum')):
+            self.curvature_modes.addItem(self.text(label), key)
+        self.curvature_modes.setCurrentIndex(self.curvature_modes.findData(self.initial.mode))
+        self.curvature_kind = self.initial.mode
+        self.curvature_limits = {'gaussian': .04, 'minimum': .2, 'maximum': -.2}
+        self.curvature_limits[self.initial.mode] = self.initial.limit
+        form.addRow(self.text('Type'), self.curvature_modes)
+        self.curvature_limit = _CurvatureNumber()
+        self.curvature_limit.setDecimals(10)
+        self.curvature_limit.setKeyboardTracking(False)
+        self.curvature_limit.valueChanged.connect(self.remember_curvature_limit)
+        form.addRow(self.text('Scale / Limit'), self.curvature_limit)
+        self.curvature_display = QtWidgets.QComboBox()
+        self.curvature_display.addItem(self.text('Smooth'), False)
+        self.curvature_display.addItem(self.text('Bands'), True)
+        self.curvature_display.setCurrentIndex(1 if self.initial.bands else 0)
+        self.curvature_display.currentIndexChanged.connect(self.queue)
+        form.addRow(self.text('Display'), self.curvature_display)
+        self.curvature_bar = QtWidgets.QWidget()
+        self.curvature_bar.setObjectName('curvatureLegend')
+        self.curvature_bar.setMinimumHeight(7)
+        form.addRow(self.curvature_bar)
+        self.curvature_legend = QtWidgets.QLabel()
+        self.curvature_legend.setWordWrap(True)
+        form.addRow(self.curvature_legend)
+        self.update_curvature_controls()
+        self.curvature_modes.currentIndexChanged.connect(self.update_curvature_controls)
+
+    def curvature_scale(self):
+        scale = LENGTH_UNITS[self.manager.document_units]
+        return scale**2 if self.curvature_kind == 'gaussian' else scale
+
+    def remember_curvature_limit(self, value):
+        lower = 1.e-9 if self.curvature_kind == 'gaussian' else -1.e6
+        self.curvature_limits[self.curvature_kind] = max(lower, min(1.e6, value / self.curvature_scale()))
+        self.queue()
+
+    def update_curvature_controls(self):
+        self.curvature_kind = self.curvature_modes.currentData()
+        gaussian = self.curvature_kind == 'gaussian'
+        scale = self.curvature_scale()
+        unit = self.manager.document_units
+        with QtCore.QSignalBlocker(self.curvature_limit):
+            self.curvature_limit.setRange(1.e-9 * scale if gaussian else -1.e6 * scale, 1.e6 * scale)
+            self.curvature_limit.setValue(self.curvature_limits[self.curvature_kind] * scale)
+            self.curvature_limit.setSuffix(f' 1/{unit}' + ('²' if gaussian else ''))
+            self.curvature_limit.setSingleStep(.01 * scale)
+        self.curvature_display.setEnabled(gaussian)
+        colors = ('stop:0 #4d1ca6, stop:.25 #30a1ec, stop:.5 #33a35e, stop:.75 #ffda33, stop:1 #e8361c'
+                  if gaussian else 'stop:0 #33a35e, stop:.499 #33a35e, stop:.5 #de3630, stop:1 #de3630')
+        self.curvature_bar.setStyleSheet('QWidget#curvatureLegend { background: '
+                                        'qlineargradient(x1:0, y1:0, x2:1, y2:0, ' + colors + '); }')
+        self.curvature_legend.setText(
+            self.text('Purple/blue: negative · Green: zero · Yellow/red: positive · Gray: undefined')
+            if gaussian else self.text('Green: meets limit · Red: outside limit · Gray: undefined'))
+        self.queue()
+
     def set_direction(self, vector, name):
         self.pull = tuple(vector)
         self._direction_label = self.text(name)
@@ -205,6 +311,8 @@ class SurfaceDialog(QtWidgets.QDialog):
         self.flush()
 
     def body_name(self, index):
+        if self.mode == 'comb':
+            return self.text('Edge {number}').format(number=index + 1)
         item = self.browser.object_rows.get(('body', index))
         return item.text(0) if item else self.text('Body {number}').format(number=index + 1)
 
@@ -214,8 +322,13 @@ class SurfaceDialog(QtWidgets.QDialog):
                 self.set_direction(*target)
                 return True
             return False
-        target = self.selection.pick('body')
-        if target is None or target.identity not in self.selection.visible_body_ids():
+        target = self.selection.pick('edge' if self.mode == 'comb' else 'body')
+        if target is None:
+            return False
+        if self.mode != 'comb' and target.identity not in self.selection.visible_body_ids():
+            return False
+        if self.mode == 'comb' and target.identity not in self.chosen and len(self.chosen) >= 64:
+            self.message.setText(self.text('Select at most 64 edges.'))
             return False
         self.chosen.symmetric_difference_update({target.identity})
         self.status_text = ''
@@ -223,6 +336,9 @@ class SurfaceDialog(QtWidgets.QDialog):
         return True
 
     def browser_pick(self, keys):
+        if self.mode == 'comb':
+            self.browser.show_body_targets(())
+            return
         if self._picking_direction:
             for key in reversed(keys):
                 if target := self.controller.direction_for_browser_key(key):
@@ -251,7 +367,8 @@ class SurfaceDialog(QtWidgets.QDialog):
         self.sync_bodies()
 
     def sync_bodies(self):
-        visible = self.selection.visible_body_ids()
+        visible = ({target.identity for target in self.selection.edge_targets(sorted(self.chosen))}
+                   if self.mode == 'comb' else self.selection.visible_body_ids())
         self.bodies.clear()
         for identity in sorted(self.chosen):
             label = self.body_name(identity)
@@ -260,13 +377,19 @@ class SurfaceDialog(QtWidgets.QDialog):
             item = QtWidgets.QListWidgetItem(label, self.bodies)
             item.setData(_ROLE, identity)
         if self._active:
-            self.browser.show_body_targets(self.chosen & visible)
+            self.browser.show_body_targets(self.chosen & visible if self.mode != 'comb' else ())
         self.queue()
 
     def controls(self):
+        if self.mode == 'comb':
+            scale = min(1.e6, max(.000001, self.comb_scale.value() * self.comb_factor))
+            return CombSettings(self.comb_count.value(), scale, self.comb_flip.isChecked())
         if self.mode == 'draft':
             return DraftSettings(self.pull, DraftScale(self.low.value(), self.high.value(), self.tolerance.value()),
                                  self.opacity.value() / 100., self.flip.isChecked(), self.quality.isChecked())
+        if self.mode == 'curvature':
+            return CurvatureSettings(self.curvature_kind, self.curvature_limits[self.curvature_kind],
+                                     self.opacity.value() / 100., self.curvature_display.currentData())
         return ZebraSettings(self.stripes.currentData(), self.repeats.value(), self.opacity.value() / 100.,
                              self.quality.isChecked(), self._pending_frame)
 
@@ -288,7 +411,11 @@ class SurfaceDialog(QtWidgets.QDialog):
             else:
                 try:
                     settings = self.controls()
-                    refs = self.controller.references(self.chosen)
+                    key = (frozenset(self.chosen), self.controller.lineage)
+                    if key != self._reference_key:
+                        self._references = self.controller.references(self.chosen, self.mode)
+                        self._reference_key = key
+                    refs = self._references
                 except ValueError as exc:
                     message = self.text(str(exc))
         self.message.setText(message)

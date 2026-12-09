@@ -3544,7 +3544,7 @@ class ActionManager():
 
     def display_result(self, part, *, fit_camera=True):
         # Prepare the display mesh before committing or removing the existing scene.
-        pv_mesh = b123d_to_pro_mesh(part, 0.001, 0.05)
+        pv_mesh = b123d_to_pro_mesh(part, 0.001, 0.05, capture_parameters=True)
         self._clear_sketch_spatial_actors()
         self.clear_scene_selection(render=False)
         self.current_part = part

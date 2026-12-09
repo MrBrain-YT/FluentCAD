@@ -4,10 +4,12 @@ from PySide6 import QtWidgets
 from vtkmodules.vtkRenderingCore import vtkCellPicker
 
 from UI.main.surface_dialog import SurfaceDialog
+from UI.main.comb_overlay import CombOverlay
 from UI.main.surface_overlay import SurfaceOverlay
 from UI.model.body_visibility import resolve_solid_body_reference, solid_body_reference
+from UI.model.comb_references import make_comb_reference
 from UI.model.measure_selection import MeasureSelection
-from UI.model.surface_analysis import KINDS, NAMES, SurfaceBook
+from UI.model.surface_analysis import KINDS, NAMES, CombSettings, SurfaceBook
 
 
 class SurfaceController:
@@ -15,6 +17,7 @@ class SurfaceController:
         self.owner = owner
         self.plotter = self.manager.plotter or owner.plotter
         self.overlay = SurfaceOverlay(self.plotter)
+        self.comb_overlay = CombOverlay(self.plotter)
         self.book = SurfaceBook()
         self.editor = None
         self.preview = None
@@ -46,6 +49,7 @@ class SurfaceController:
         if self.editor is not None:
             self.editor.reject()
         self.overlay.clear()
+        self.comb_overlay.reset()
         self._source = self._graph = self.selection = None
         self.bodies = self.lineage = ()
         self.install(SurfaceBook.load(raw), notify=False)
@@ -70,7 +74,11 @@ class SurfaceController:
         self.selection = MeasureSelection(self.manager) if part is not None else None
         self._resolved.clear()
 
-    def references(self, body_ids):
+    def references(self, body_ids, mode=None):
+        if mode == 'comb':
+            if len(body_ids) > 64:
+                raise ValueError('Select at most 64 edges.')
+            return tuple(make_comb_reference(self._source, edge, self.lineage) for edge in sorted(body_ids))
         refs = []
         for index in sorted(body_ids):
             ref = solid_body_reference(self.bodies, self.lineage, index)
@@ -100,7 +108,7 @@ class SurfaceController:
             for entry in self.book.entries:
                 if entry.identity not in self._resolved:
                     try:
-                        self._resolved[entry.identity] = frozenset(entry.resolve(self.bodies, self.lineage))
+                        self._resolved[entry.identity] = frozenset(entry.resolve(self.bodies, self.lineage, self._source))
                     except ValueError:
                         self._resolved[entry.identity] = None
                 if self._resolved[entry.identity] is None:
@@ -109,16 +117,24 @@ class SurfaceController:
             self._statuses = statuses
             self.browser.set_surface_analyses(self.book, statuses)
         active = self._active()
+        section = getattr(self.owner, 'section_analysis', None)
+        plane = section.visual.plane if section is not None and section.visual.mappers else None
         if active is not None and self.selection is not None:
             settings, selected = active
-            visible = self.selection.visible_body_ids()
-            selected = visible.intersection(selected)
-            main = self.plotter.actors.get('main_part')
-            section = getattr(self.owner, 'section_analysis', None)
-            plane = section.visual.plane if section is not None and section.visual.mappers else None
-            changed = self.overlay.update(main, self.browser.body_topology(), selected, settings, section_plane=plane)
+            if isinstance(settings, CombSettings):
+                changed = self.overlay.clear()
+                targets = self.selection.edge_targets(sorted(selected))
+                shown = frozenset(target.identity for target in targets)
+                changed = self.comb_overlay.update(self._source, shown, settings, section_plane=plane) or changed
+            else:
+                changed = self.comb_overlay.clear()
+                selected = self.selection.visible_body_ids().intersection(selected)
+                main = self.plotter.actors.get('main_part')
+                changed = self.overlay.update(main, self.browser.body_topology(), selected, settings,
+                                              section_plane=plane, source=self._source) or changed
         else:
             changed = self.overlay.clear()
+            changed = self.comb_overlay.clear() or changed
         if changed and render:
             self.plotter.render()
 
@@ -204,7 +220,7 @@ class SurfaceController:
                 refs, settings = dialog.saved_targets
                 try:
                     book = (self.book.add(mode, refs, settings, self.text(NAMES[mode])) if entry is None
-                            else self.book.edit(identity, bodies=refs, settings=settings).show(identity))
+                            else self.book.edit(identity, targets=refs, settings=settings).show(identity))
                     self.install(book)
                 except ValueError as exc:
                     self.owner.report_status(self.text(str(exc)))

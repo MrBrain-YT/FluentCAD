@@ -292,7 +292,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             return None
         if item is self.groups['Analysis']:
             actions = [('New Section Analysis…', 'new_section'), ('New Center of Mass…', 'new_mass'),
-                       ('New Draft Analysis…', 'new_draft'), ('New Zebra Analysis…', 'new_zebra')]
+                       ('New Draft Analysis…', 'new_draft'), ('New Zebra Analysis…', 'new_zebra'),
+                       ('New Curvature Map Analysis…', 'new_curvature'), ('New Curvature Comb Analysis…', 'new_comb')]
         elif key := item.data(0, self.SECTION_ROLE):
             shown = item.checkState(0) == QtCore.Qt.Checked
             actions = [('Hide' if shown else 'Show', 'section_toggle:' + key),

@@ -89,6 +89,9 @@ class MeasureSelection:
             return [target for target in targets if target.identity in available]
         return targets
 
+    def edge_targets(self, identities):
+        return self._visible_preselection(self._distinct(('edge', identity) for identity in identities))
+
     def visible_body_ids(self):
         actor = self._actor()
         if actor is None:

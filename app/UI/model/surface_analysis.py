@@ -7,10 +7,12 @@ import numpy as np
 
 from UI.model.body_visibility import resolve_solid_body_reference, validate_body_reference
 from UI.model.surface_fields import DraftScale
+from UI.model.comb_references import resolve_comb_reference, validate_comb_reference
 
 AXES = {'X': (1., 0., 0.), 'Y': (0., 1., 0.), 'Z': (0., 0., 1.)}
-KINDS = ('draft', 'zebra')
-NAMES = {'draft': 'Draft Analysis', 'zebra': 'Zebra Analysis'}
+KINDS = ('draft', 'zebra', 'curvature', 'comb')
+NAMES = {'draft': 'Draft Analysis', 'zebra': 'Zebra Analysis', 'curvature': 'Curvature Map Analysis',
+         'comb': 'Curvature Comb Analysis'}
 _MAX_ENTRIES = 64
 _MAX_TARGETS = 1024
 
@@ -157,41 +159,105 @@ class ZebraSettings:
 
 
 @dataclass(frozen=True)
+class CurvatureSettings:
+    mode: str = 'gaussian'
+    limit: float = .04
+    opacity: float = 1.
+    bands: bool = False
+
+    def __post_init__(self):
+        if self.mode not in ('gaussian', 'minimum', 'maximum'):
+            raise ValueError('Choose a supported curvature map.')
+        minimum = 1.e-9 if self.mode == 'gaussian' else -1.e6
+        object.__setattr__(self, 'limit', _number(self.limit, minimum, 1.e6))
+        _boolean(self.bands)
+        object.__setattr__(self, 'opacity', _number(self.opacity, 0., 1.))
+
+    @property
+    def unit(self):
+        return '1/mm²' if self.mode == 'gaussian' else '1/mm'
+
+    def serialize(self):
+        return {'mode': self.mode, 'limit': self.limit, 'opacity': self.opacity, 'bands': self.bands}
+
+    @classmethod
+    def load(cls, data):
+        if not isinstance(data, dict) or set(data) != {'mode', 'limit', 'opacity', 'bands'}:
+            raise ValueError('Invalid curvature map settings.')
+        return cls(**data)
+
+
+@dataclass(frozen=True)
+class CombSettings:
+    count: int = 25
+    scale_mm2: float = 25.
+    flip: bool = False
+
+    def __post_init__(self):
+        if type(self.count) is not int or not 2 <= self.count <= 250:
+            raise ValueError('Choose between 2 and 250 curvature samples.')
+        object.__setattr__(self, 'scale_mm2', _number(self.scale_mm2, .000001, 1.e6))
+        _boolean(self.flip)
+
+    def serialize(self):
+        return {'count': self.count, 'scale_mm2': self.scale_mm2, 'flip': self.flip}
+
+    @classmethod
+    def load(cls, data):
+        if not isinstance(data, dict) or set(data) != {'count', 'scale_mm2', 'flip'}:
+            raise ValueError('Invalid curvature comb settings.')
+        return cls(**data)
+
+
+_OPTIONS = {'draft': DraftSettings, 'zebra': ZebraSettings, 'curvature': CurvatureSettings, 'comb': CombSettings}
+
+
+@dataclass(frozen=True)
 class SurfaceEntry:
     identity: str
     name: str
     kind: str
-    bodies: tuple
-    settings: DraftSettings | ZebraSettings
+    targets: tuple
+    settings: DraftSettings | ZebraSettings | CurvatureSettings | CombSettings
 
     def __post_init__(self):
         object.__setattr__(self, 'identity', _text(self.identity, 64))
         object.__setattr__(self, 'name', _text(self.name, 80))
-        if (self.kind not in KINDS or not isinstance(self.bodies, (tuple, list))
-                or not 1 <= len(self.bodies) <= _MAX_TARGETS):
+        if (self.kind not in KINDS or not isinstance(self.targets, (tuple, list))
+                or not 1 <= len(self.targets) <= (64 if self.kind == 'comb' else _MAX_TARGETS)):
             raise ValueError('Invalid analysis data.')
-        expected = DraftSettings if self.kind == 'draft' else ZebraSettings
+        expected = _OPTIONS[self.kind]
         if not isinstance(self.settings, expected):
             raise ValueError('Analysis settings do not match the selected type.')
-        object.__setattr__(self, 'bodies', tuple(map(_body_reference, self.bodies)))
+        parser = validate_comb_reference if self.kind == 'comb' else _body_reference
+        object.__setattr__(self, 'targets', tuple(map(parser, self.targets)))
 
-    def resolve(self, solids, names):
-        ids = tuple(resolve_solid_body_reference(ref, solids, names) for ref in self.bodies)
+    def resolve(self, solids, names, source=None):
+        if self.kind == 'comb':
+            if source is None:
+                raise ValueError('The referenced solid edge is not available.')
+            ids = tuple(resolve_comb_reference(ref, source, names) for ref in self.targets)
+        else:
+            ids = tuple(resolve_solid_body_reference(ref, solids, names) for ref in self.targets)
         if len(set(ids)) != len(ids):
             raise ValueError('Some saved targets resolve to the same body.')
         return ids
 
     def serialize(self):
+        kind = 'edges' if self.kind == 'comb' else 'bodies'
+        parser = validate_comb_reference if self.kind == 'comb' else _body_reference
         return {'id': self.identity, 'name': self.name, 'kind': self.kind,
-                'bodies': list(map(_body_reference, self.bodies)), 'settings': self.settings.serialize()}
+                kind: list(map(parser, self.targets)), 'settings': self.settings.serialize()}
 
     @classmethod
     def load(cls, data):
-        if (not isinstance(data, dict) or set(data) != {'id', 'name', 'kind', 'bodies', 'settings'}
-                or data['kind'] not in KINDS):
+        if not isinstance(data, dict) or data.get('kind') not in KINDS:
             raise ValueError('Invalid saved surface analysis.')
-        parser = DraftSettings if data['kind'] == 'draft' else ZebraSettings
-        return cls(data['id'], data['name'], data['kind'], data['bodies'], parser.load(data['settings']))
+        kind = 'edges' if data['kind'] == 'comb' else 'bodies'
+        if set(data) != {'id', 'name', 'kind', kind, 'settings'}:
+            raise ValueError('Invalid saved surface analysis.')
+        parser = _OPTIONS[data['kind']]
+        return cls(data['id'], data['name'], data['kind'], data[kind], parser.load(data['settings']))
 
 
 @dataclass(frozen=True)

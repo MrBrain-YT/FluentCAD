@@ -472,6 +472,16 @@ def _utility(g, key):
         g.polygon((8, 24), (12, 9), (24, 9), (28, 24), fill=LIGHT)
         g.line((8, 24), (12, 9), color=ACCENT, width=2.6)
         g.arrow((18, 19), (18, 3), TEAL)
+    elif key == 'comb_analysis':
+        g.curve((4, 25), (10, 4), (23, 7), (29, 22), color=INK, width=2.)
+        for a, b in (((8, 17), (4, 12)), ((12, 12), (9, 4)), ((17, 11), (17, 3)),
+                     ((22, 13), (24, 6)), ((26, 17), (30, 11))):
+            g.line(a, b, color=TEAL, width=1.6)
+    elif key == 'curvature_analysis':
+        g.polygon((4, 21), (11, 7), (21, 6), (28, 12), (25, 24), (10, 28), fill=LIGHT)
+        g.curve((8, 24), (11, 16), (12, 11), (19, 7), color=VIOLET, width=2.1)
+        g.curve((14, 26), (18, 19), (19, 15), (24, 10), color=TEAL, width=2.1)
+        g.curve((21, 25), (22, 21), (24, 17), (27, 16), color=ACCENT, width=2.1)
     elif key == 'zebra_analysis':
         g.oval(16, 16, 11., fill=LIGHT)
         g.curve((8, 11), (11, 12), (15, 20), (12, 25), color=SHADE, width=2.1)
