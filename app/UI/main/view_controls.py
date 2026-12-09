@@ -159,7 +159,9 @@ class ViewControls:
     def _camera_commands_allowed(self):
         manager = self.owner.action_manager
         panel = getattr(self.owner, 'panel_inputs', None)
-        return not (manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
+        operation = getattr(self.owner, 'active_operation_dialog', None)
+        locked = manager.interaction_locked and not getattr(operation, 'measure_read_only', False)
+        return not (locked or manager.sketch_editing or manager.pending_sketch
                     or manager.selecting_sketch_plane or getattr(panel, 'active_dialog', None) is not None)
 
     def bind_viewport_layout(self):

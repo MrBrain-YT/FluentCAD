@@ -1,0 +1,163 @@
+"""Resolve read-only Measure picks without changing editor selection filters."""
+
+from dataclasses import dataclass
+from numbers import Integral
+
+import numpy as np
+import pyvista as pv
+
+import build123d as cad
+from vtkmodules.util.numpy_support import vtk_to_numpy
+from vtkmodules.vtkCommonDataModel import vtkDataSet
+
+_MODES = {
+    'geometry': frozenset(('face', 'edge', 'vertex')),
+    **{kind: frozenset((kind,)) for kind in ('face', 'edge', 'vertex', 'body')},
+}
+
+
+@dataclass(frozen=True)
+class MeasureTarget:
+    kind: str
+    identity: int | tuple
+    geometry: object
+
+
+class MeasureSelection:
+    """Hold canonical CAD geometry for the life of one Measure panel."""
+
+    def __init__(self, manager):
+        self.manager = manager
+        self.source = manager.current_part
+        self._geometry = {}
+        self._face_bodies = None
+
+    def _index(self, kind, value):
+        if self.source is None or self.manager.current_part is not self.source:
+            return None
+        if kind == 'vertex':
+            point = tuple(map(float, value))
+            if len(point) != 3:
+                return None
+            return MeasureTarget(kind, point, cad.Vertex(*point))
+        if not isinstance(value, Integral):
+            return None
+        value = int(value)
+        if kind not in self._geometry:
+            channel = {'body': 'solids', 'face': 'faces', 'edge': 'edges'}.get(kind)
+            if channel is None:
+                return None
+            self._geometry[kind] = tuple(getattr(self.source, channel)())
+        geometry = self._geometry[kind]
+        if 0 <= value < len(geometry):
+            return MeasureTarget(kind, value, geometry[value])
+        return None
+
+    def _distinct(self, pairs):
+        seen, targets = set(), []
+        for kind, value in pairs:
+            target = self._index(kind, value)
+            if target is not None and (identity := (kind, target.identity)) not in seen:
+                targets.append(target)
+                seen.add(identity)
+        return targets
+
+    @property
+    def current(self):
+        return self.source is not None and self.manager.current_part is self.source
+
+    def _actor(self):
+        if not self.current:
+            return None
+        actor = self.manager.plotter.actors.get('main_part')
+        return actor if actor is not None and actor.GetVisibility() else None
+
+    def _bodies(self):
+        if self._face_bodies is None:
+            membership = {face: body_index for body_index, solid in enumerate(self.source.solids())
+                          for face in solid.faces()}
+            self._face_bodies = tuple(membership.get(face) for face in self.source.faces())
+        return self._face_bodies
+
+    def _visible_preselection(self, targets):
+        if not targets or (actor := self._actor()) is None:
+            return []
+        mesh = actor.GetMapper().GetInput()
+        if not isinstance(mesh, vtkDataSet) or (face_ids := mesh.GetCellData().GetArray('face_id')) is None:
+            return targets
+        visible = set(map(int, np.unique(vtk_to_numpy(face_ids))))
+        if len(visible) == len(self.source.faces()):
+            return targets
+        wanted = {kind for kind in ('edge', 'vertex') if any(t.kind == kind for t in targets)}
+        edges, vertices = set(), set()
+        if wanted:
+            for index in visible:
+                face_edges, face_vertices = self.manager._body_face_geometry(index)
+                if 'edge' in wanted:
+                    edges.update(face_edges)
+                if 'vertex' in wanted:
+                    vertices.update(face_vertices)
+        bodies = {self._bodies()[index] for index in visible} if any(t.kind == 'body' for t in targets) else set()
+        allowed = {'face': visible, 'edge': edges, 'vertex': vertices, 'body': bodies}
+        return [target for target in targets if target.identity in allowed[target.kind]]
+
+    def preselected(self, mode='geometry'):
+        manager = self.manager
+        if not self.current:
+            return []
+        kinds = _MODES[mode]
+        if mode == 'body':
+            if getattr(manager, 'project_selection', None) is None:
+                return []
+            indices = sorted(identity for kind, identity in manager.project_selection.keys() if kind == 'body')
+            return self._visible_preselection(self._distinct(('body', identity) for identity in indices))
+        faces = sorted(manager.selected_face_ids)
+        if manager.selected_face_id in faces and faces[0] != manager.selected_face_id:
+            faces.remove(manager.selected_face_id)
+            faces.insert(0, manager.selected_face_id)
+        candidates = [
+            *(('vertex', identity) for identity in manager.selected_vertices),
+            *(('edge', identity) for identity in sorted(manager.selected_edge_indices)),
+            *(('face', identity) for identity in faces),
+        ]
+        targets = self._distinct((kind, value) for kind, value in candidates if kind in kinds)
+        return self._visible_preselection(targets)
+
+    def pick(self, mode='geometry'):
+        manager = self.manager
+        if mode not in _MODES:
+            raise ValueError('Choose a supported measurement selection filter.')
+        actor = self._actor()
+        if actor is None:
+            return None
+        plotter = manager.plotter
+        renderer, interactor = getattr(plotter, 'renderer', None), getattr(plotter, 'iren', None)
+        if renderer is not None and interactor is not None and not renderer.IsInViewport(*interactor.get_event_position()):
+            return None
+        face, _ = manager._get_face_under_mouse(actor)
+        if face < 0:
+            return None
+        if mode == 'body':
+            bodies = self._bodies()
+            return self._index('body', bodies[face]) if face < len(bodies) else None
+        kinds = _MODES[mode]
+        if 'vertex' in kinds and (vertex := manager._vertex_on_face(face)) is not None:
+            return self._index('vertex', vertex)
+        if 'edge' in kinds and (edge := manager._edge_on_face(face, tolerance=8.)) is not None:
+            return self._index('edge', edge)
+        return self._index('face', face) if 'face' in kinds else None
+
+    def display_geometry(self, target):
+        """Use the displayed mesh, not a second tessellation of the BREP."""
+        actor = self._actor()
+        if actor is None:
+            return None
+        kind, identity = target.kind, target.identity
+        if kind == 'vertex':
+            return pv.PolyData(np.asarray([identity], dtype=float))
+        if kind == 'edge':
+            self.manager._cache_body_topology()
+            return self.manager._edge_mesh(identity)
+        ids = ([identity] if kind == 'face' else
+               [face for face, solid in enumerate(self._bodies()) if solid == identity])
+        return self.manager._face_mesh(ids, actor)

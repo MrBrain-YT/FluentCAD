@@ -45,6 +45,8 @@ from UI.main.solid_analysis_dialog import SolidAnalysisDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
 from UI.main.press_pull_picker import PressPullPicker
 from UI.main.appearance_dialog import AppearanceDialog
+from UI.main.measure_dialog import MeasureDialog
+from UI.main.measure_overlay import MeasureOverlay
 from UI.main.sketch_text_dialog import SketchTextDialog
 from UI.main.spatial_sketch_dialog import SpatialSketchDialog
 from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_selections, reference_slots
@@ -1661,6 +1663,9 @@ class LayoutManager:
                     legacy_sketches=manager.sketchs_data.copy(), legacy_migration=manager.legacy_migration_redo)
 
     def restore_document_state(self, state, path):
+        operation = getattr(self, 'active_operation_dialog', None)
+        if isinstance(operation, MeasureDialog):
+            operation.reject()
         manager = self.action_manager
         state = state or {}
         self.history_preview_action.setChecked(False)
@@ -1997,7 +2002,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind == 'move'
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
-        scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog))
+        scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog, MeasureDialog))
         scene_pick = scene_pick or isinstance(dialog, ReferenceRepairDialog)
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
@@ -3412,6 +3417,44 @@ class LayoutManager:
         if type(dialog) is ExtrudeDialog and (identity := item.data(QtCore.Qt.UserRole)):
             dialog.choose_sketch(identity)
 
+    def open_measure(self):
+        manager = self.action_manager
+        if not self._direct_model_allowed() or manager.current_part is None:
+            self.report_status('Open a solid model and finish the active operation before using Measure.')
+            return False
+        language = getattr(getattr(self, 'shell_language', None), 'text', None)
+        display = {'precision': self.settings.value('measure/precision', 3, type=int),
+                   'secondary_unit': self.settings.value('measure/secondary_unit', '', type=str),
+                   'xyz_delta': self.settings.value('measure/xyz_delta', True, type=bool)}
+        if getattr(manager, 'viewport_navigation_mode', None):
+            self.set_navigation_mode(None)
+        dialog = MeasureDialog(manager, self.window, display=display, translate=language)
+        overlay = MeasureOverlay(manager.plotter, geometry_for=dialog.selection.display_geometry)
+        manager.clear_scene_hover(render=False)
+        manager.operation_scene_hover = dialog.scene_hover
+        dialog.canvas = self.plotter
+        self.plotter.installEventFilter(dialog)
+
+        def refresh_overlay(*_):
+            overlay.refresh(dialog.targets, dialog.measurement, xyz_delta=dialog.delta.isChecked(),
+                            label_text=dialog.canvas_value())
+
+        def finish(*_):
+            manager.operation_scene_hover = None
+            self.plotter.removeEventFilter(dialog)
+            overlay.clear()
+            for key, value in dialog.display_options().items():
+                self.settings.setValue(f'measure/{key}', value if value is not None else '')
+
+        dialog.display_changed.connect(refresh_overlay)
+        dialog.hover_measurement.connect(overlay.emphasize)
+        dialog.hover_target.connect(overlay.hover)
+        dialog.finished.connect(finish)
+        self.show_scene_operation(dialog, 'Measure')
+        refresh_overlay()
+        self.plotter.setFocus()
+        return True
+
     def open_appearance(self, keys=None):
         manager = self.action_manager
         if manager.interaction_locked or manager.profile_selection_callback is not None:
@@ -3910,7 +3953,8 @@ class LayoutManager:
                 f"Surface area: {data['area'] / scale**2:.4f} {unit}²\nBounds: {dimensions} {unit}")
 
         self.ribbon_group(top_layout, 'inspect', "Inspect", [
-            ("inspect", "Measure selected face or profile", inspect_selection),
+            ("inspect", "Measure", self.open_measure),
+            ("inspect_face", "Measure selected face or profile", inspect_selection),
             ("inspect_model", "Measure model", inspect_model),
             ("inspect_edges", "Measure selected edges", inspect_edges),
             ("inspect_body", "Measure selected body", inspect_selected_body),

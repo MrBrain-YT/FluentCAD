@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added Inspect → Measure (I) for exact distances, angles, arc centers and body dimensions, with two selection slots, live viewport annotations and copyable values in two unit systems.
+- Measuring works across the four CAD views and never creates a history entry or edits the model.
+
 ## v0.3.0
 
 ### Parametric Modeling and Workspace Tools

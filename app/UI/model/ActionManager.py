@@ -129,6 +129,7 @@ class ActionManager():
         self.selected_vertices = {}
         self.interaction_locked = False
         self.operation_scene_click = None
+        self.operation_scene_hover = None
         self.selected_edge_indices = set()
         self.edge_selection_actors = []
         self.status_callback = lambda message: None
@@ -745,6 +746,9 @@ class ActionManager():
         return list(dict.fromkeys(int(face_ids[cell]) for _, cell in ordered))
 
     def _on_hover(self, *args):
+        if self.interaction_locked and self.operation_scene_hover is not None:
+            self.operation_scene_hover()
+            return
         if self.sketch_modifier is not None and not self._selecting_for_sketch_move():
             self.clear_scene_hover()
             if self.control_modifier_active() and not self._selecting_sketch_sources():
