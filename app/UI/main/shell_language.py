@@ -16,6 +16,8 @@ _RU = {
     'Open model': 'Открыть', 'Recover model': 'Восстановить проект', 'Recover…': 'Восстановить…',
     'Preferences…': 'Настройки…', 'FluentCAD Preferences': 'Настройки FluentCAD',
     'Find a command': 'Поиск команды', 'Search commands': 'Поиск команд', 'Play': 'Воспроизвести',
+    'Scroll to history marker': 'Перейти к маркеру истории',
+    'Playback speed': 'Скорость воспроизведения', 'Timeline position': 'Позиция в истории',
     'Pause': 'Пауза', 'Preview history': 'Просмотр истории', 'Return to model': 'Вернуться к модели',
     'Roll History Marker Here': 'Переместить маркер истории сюда', 'Return to current model': 'Вернуться к текущей модели',
     'Edit Profile Sketch': 'Редактировать эскиз профиля', 'Rename': 'Переименовать', 'Delete': 'Удалить',

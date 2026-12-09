@@ -285,6 +285,7 @@ class LayoutManager:
             controls.refresh_grid()
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
+        self.update_timeline_controls()
         if ((panel := getattr(self, 'sketch_modifier_panel', None)) is not None
                 and panel.session is not manager.sketch_modifier):
             self.sketch_modifier_panel = None
@@ -380,7 +381,7 @@ class LayoutManager:
         if getattr(self, 'scene_selection', None) is not None and self.scene_selection.cancel():
             return
         if self.timeline_preview is not None:
-            self.history_preview_button.setChecked(False)
+            self.history_preview_action.setChecked(False)
             return
         if getattr(getattr(self, 'mouse_navigation', None), 'mode', None) is not None:
             self.set_navigation_mode(None)
@@ -506,7 +507,7 @@ class LayoutManager:
 
     def refresh_timeline(self):
         if getattr(self, 'timeline_preview', None) is not None:
-            self.history_preview_button.setChecked(False)
+            self.history_preview_action.setChecked(False)
         timeline = self.action_manager.timeline
         graph = self.action_manager.parametric_graph
         if hasattr(self, 'model_browser'):
@@ -598,21 +599,22 @@ class LayoutManager:
             return
         if row == last:
             if self.timeline_preview is not None:
-                self.history_preview_button.setChecked(False)
+                self.history_preview_action.setChecked(False)
             else:
                 self.timeline_widget.setCurrentRow(last)
                 self.update_timeline_controls()
             return
         if self.timeline_preview is None:
             self.timeline_widget.setCurrentRow(row)
-            self.history_preview_button.setChecked(True)
+            self.history_preview_action.setChecked(True)
         else:
             self.timeline_widget.setCurrentRow(row)
-        self.timeline_widget.scrollToItem(self.timeline_widget.item(row))
+        if (item := self.timeline_widget.marker_item(row)) is not None:
+            self.timeline_widget.scrollToItem(item)
 
     def toggle_history_preview(self, checked):
         manager = self.action_manager
-        button = self.history_preview_button
+        button = self.history_preview_action
         if checked:
             if (manager.interaction_locked or manager.parametric_graph is None or manager.sketch_editing
                     or manager.pending_sketch or manager.selecting_sketch_plane
@@ -635,6 +637,8 @@ class LayoutManager:
             last = self.timeline_widget.count() - 1
             with QtCore.QSignalBlocker(self.timeline_widget):
                 self.timeline_widget.setCurrentRow(last)
+            if (item := self.timeline_widget.marker_item(last)) is not None:
+                self.timeline_widget.scrollToItem(item)
             manager.status_callback('Returned to the current model.')
         manager.interaction_locked = checked
         for widget in (self.tool_tabs, self.model_commands, self.model_browser):
@@ -651,7 +655,7 @@ class LayoutManager:
         try:
             self.timeline_preview.show(row)
         except (ValueError, RuntimeError) as exc:
-            self.history_preview_button.setChecked(False)
+            self.history_preview_action.setChecked(False)
             self.action_manager.status_callback(f'Could not preview this timeline step. {exc}')
             return
         title = self.timeline_widget.item(row).text()
@@ -724,7 +728,7 @@ class LayoutManager:
             edit.triggered.connect(lambda: self.edit_from_history_preview(item))
             menu.addSeparator()
         menu.addAction('Roll History Marker Here', lambda: self.move_history_marker(row))
-        menu.addAction('Return to current model', lambda: self.history_preview_button.setChecked(False))
+        menu.addAction('Return to current model', lambda: self.history_preview_action.setChecked(False))
         self.execute_timeline_menu(menu, position)
 
     def edit_from_history_preview(self, item):
@@ -740,7 +744,7 @@ class LayoutManager:
                     and self.can_move_history_marker()):
                 self.move_history_marker(previous_row)
 
-        self.history_preview_button.setChecked(False)
+        self.history_preview_action.setChecked(False)
         try:
             edit()
         except (ValueError, RuntimeError) as exc:
@@ -1329,7 +1333,7 @@ class LayoutManager:
     def restore_document_state(self, state, path):
         manager = self.action_manager
         state = state or {}
-        self.history_preview_button.setChecked(False)
+        self.history_preview_action.setChecked(False)
         self.set_navigation_mode(None)
         self.disable_active_tool()
         if manager.sketch_editing:
@@ -1954,12 +1958,10 @@ class LayoutManager:
     def add_timeline(self):
         strip = QtWidgets.QFrame()
         strip.setObjectName('timelineBar')
-        strip_layout = QtWidgets.QVBoxLayout(strip)
-        strip_layout.setContentsMargins(5, 1, 6, 1)
-        strip_layout.setSpacing(2)
-        layout = QtWidgets.QHBoxLayout()
+        strip.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        layout = QtWidgets.QHBoxLayout(strip)
+        layout.setContentsMargins(5, 1, 6, 1)
         layout.setSpacing(2)
-        strip_layout.addLayout(layout)
         strip.setAccessibleName('Timeline')
         self.timeline_controls = []
         for icon, title, step in (
@@ -1968,6 +1970,7 @@ class LayoutManager:
                 ('timeline_next', 'Next timeline entry', 1),
                 ('timeline_last', 'Last timeline entry', 'last')):
             button = chrome_button(icon, title, lambda _checked=False, step=step: self.step_timeline(step))
+            button.setIconSize(QtCore.QSize(16, 16))
             self.timeline_controls.append(button)
             layout.addWidget(button)
         self.timeline_widget = TimelineList()
@@ -1993,26 +1996,41 @@ class LayoutManager:
         self.timeline_widget.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.timeline_widget.customContextMenuRequested.connect(self.timeline_context_menu)
         layout.addWidget(self.timeline_widget, 1)
-        self.history_preview_button = QtWidgets.QPushButton('Preview history')
-        self.history_preview_button.setCheckable(True)
-        self.history_preview_button.setToolTip('Show the model at the selected timeline step. Esc returns to the current model.')
-        self.history_preview_button.toggled.connect(self.toggle_history_preview)
-        layout.addWidget(self.history_preview_button)
-        self.history_play_button = QtWidgets.QToolButton()
+        self.history_play_button = chrome_button('history_play', 'Play or pause history preview',
+                                                 self.toggle_history_playback)
+        self.history_play_button.setIconSize(QtCore.QSize(16, 16))
         self.history_play_button.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
-        self.history_play_button.setToolTip('Play or pause history preview')
-        self.history_play_button.clicked.connect(self.toggle_history_playback)
         self.set_history_play_icon(False)
         layout.insertWidget(2, self.history_play_button)
+
+        self.history_options = chrome_button('view_options', 'Timeline settings')
+        self.history_options.setObjectName('timelineOptions')
+        self.history_options.setIconSize(QtCore.QSize(17, 17))
+        self.history_options.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        menu = QtWidgets.QMenu(self.history_options)
+        self.history_options.setMenu(menu)
+        layout.addWidget(self.history_options)
+        self.history_preview_action = menu.addAction('Preview history')
+        self.history_preview_action.setCheckable(True)
+        self.history_preview_action.setToolTip('Show the selected timeline step. Esc returns to the current model.')
+        self.history_preview_action.toggled.connect(self.toggle_history_preview)
+        self.history_marker_action = menu.addAction('Scroll to history marker', self.scroll_to_history_marker)
+        menu.addSeparator()
+
+        self.history_popup_controls = QtWidgets.QWidgetAction(menu)
+        controls = QtWidgets.QWidget(menu)
+        controls_layout = QtWidgets.QFormLayout(controls)
+        controls_layout.setContentsMargins(10, 4, 10, 8)
+        controls_layout.setSpacing(5)
         self.history_speed = QtWidgets.QComboBox()
         self.history_speed.setAccessibleName('History playback speed')
         self.history_speed.setToolTip('History playback speed')
         for label, interval in (('0.5×', 2000), ('1×', 1000), ('2×', 500), ('4×', 250)):
             self.history_speed.addItem(label, interval)
         self.history_speed.setCurrentIndex(1)
-        layout.addWidget(self.history_speed)
+        controls_layout.addRow('Playback speed', self.history_speed)
 
-        self.history_scrub_row = QtWidgets.QWidget(strip)
+        self.history_scrub_row = QtWidgets.QWidget(controls)
         scrub_layout = QtWidgets.QHBoxLayout(self.history_scrub_row)
         scrub_layout.setContentsMargins(0, 0, 0, 0)
         scrub_layout.setSpacing(8)
@@ -2027,7 +2045,9 @@ class LayoutManager:
         scrub_layout.addWidget(self.history_slider, 1)
         self.history_position = QtWidgets.QLabel()
         scrub_layout.addWidget(self.history_position)
-        strip_layout.addWidget(self.history_scrub_row)
+        controls_layout.addRow('Timeline position', self.history_scrub_row)
+        self.history_popup_controls.setDefaultWidget(controls)
+        menu.addAction(self.history_popup_controls)
         self.history_resume_after_scrub = False
 
         self.history_playback_timer = QtCore.QTimer(strip)
@@ -2041,22 +2061,30 @@ class LayoutManager:
         if not hasattr(self, 'timeline_controls'):
             return
         row, last = self.timeline_widget.currentRow(), self.timeline_widget.count() - 1
-        self.history_preview_button.setVisible(self.action_manager.parametric_graph is not None and last > 0)
+        parametric = self.action_manager.parametric_graph is not None and last > 0
+        can_preview = parametric and self.can_move_history_marker()
+        self.history_preview_action.setEnabled(can_preview)
         previewing = self.timeline_preview is not None
         self.timeline_widget.set_marker_row(row if previewing else (
             last if self.action_manager.parametric_graph is not None else self.action_manager.timeline.cursor))
-        self.history_play_button.setVisible(self.action_manager.parametric_graph is not None and last > 0)
-        self.history_play_button.setEnabled(self.can_move_history_marker())
-        self.history_speed.setVisible(previewing)
-        self.history_scrub_row.setVisible(previewing)
-        if previewing:
-            with QtCore.QSignalBlocker(self.history_slider):
-                self.history_slider.setRange(0, last)
-                self.history_slider.setValue(row)
-            self.history_position.setText(f'{row} / {last}')
+        self.history_play_button.setEnabled(can_preview)
+        self.history_popup_controls.setVisible(parametric)
+        self.history_popup_controls.setEnabled(can_preview)
+        position = self.timeline_widget.marker_row
+        self.history_marker_action.setEnabled(self.timeline_widget.marker_item(position) is not None)
+        with QtCore.QSignalBlocker(self.history_slider):
+            self.history_slider.setRange(0, max(0, last))
+            self.history_slider.setValue(max(0, position))
+        self.history_position.setText(f'{max(0, position)} / {max(0, last)}')
+        can_step = can_preview if parametric else not self.action_manager.interaction_locked
         for index, button in enumerate(self.timeline_controls):
-            position = self.timeline_widget.marker_row
-            button.setEnabled(position > 0 if index < 2 else position < last)
+            button.setEnabled(can_step and (position > 0 if index < 2
+                                           else position < last or index == 3 and previewing))
+
+    def scroll_to_history_marker(self):
+        item = self.timeline_widget.marker_item(self.timeline_widget.marker_row)
+        if item is not None:
+            self.timeline_widget.scrollToItem(item, QtWidgets.QAbstractItemView.PositionAtCenter)
 
     def step_timeline(self, step):
         if self.action_manager.interaction_locked and getattr(self, 'timeline_preview', None) is None:
@@ -2065,7 +2093,7 @@ class LayoutManager:
         position = self.timeline_widget.marker_row
         row = 0 if step == 'first' else last if step == 'last' else position + step
         row = min(last, max(0, row))
-        if self.action_manager.parametric_graph is not None and self.timeline_preview is None:
+        if self.action_manager.parametric_graph is not None and (self.timeline_preview is None or step == 'last'):
             self.move_history_marker(row)
         else:
             self.timeline_widget.setCurrentRow(row)
@@ -2088,6 +2116,7 @@ class LayoutManager:
         label = 'Pause' if playing else 'Play'
         button.setText(label)
         button.setAccessibleName(label)
+        button.setToolTip(label + ' history preview')
         icon = QtWidgets.QStyle.SP_MediaPause if playing else QtWidgets.QStyle.SP_MediaPlay
         button.setIcon(button.style().standardIcon(icon))
 
@@ -2108,6 +2137,8 @@ class LayoutManager:
             self.timeline_widget.setCurrentRow(row)
             if self.history_playback_timer.isActive():
                 self.history_playback_timer.start()
+        elif row < self.timeline_widget.count() - 1:
+            self.move_history_marker(row)
 
     def begin_history_scrub(self):
         self.history_resume_after_scrub = self.history_playback_timer.isActive()

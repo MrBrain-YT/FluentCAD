@@ -1006,7 +1006,7 @@ class OperationPanelTest(unittest.TestCase):
         owner.shortcuts = [owner.escape_shortcut]
         owner.add_timeline()
         owner.refresh_timeline()
-        owner.history_preview_button.click()
+        owner.history_preview_action.trigger()
         self.assertTrue(manager.interaction_locked)
         self.assertFalse(main_actor.GetVisibility())
         self.assertFalse(owner.tool_tabs.isEnabled())
@@ -1027,14 +1027,14 @@ class OperationPanelTest(unittest.TestCase):
         self.assertIsNone(owner.timeline_preview.actor)
         self.assertIs(manager.current_part, current_shape)
 
-        owner.history_preview_button.click()
+        owner.history_preview_action.trigger()
         self.assertIsNone(owner.timeline_preview)
         self.assertTrue(main_actor.GetVisibility())
         self.assertFalse(manager.interaction_locked)
         self.assertTrue(owner.tool_tabs.isEnabled())
         self.assertEqual(owner.timeline_widget.currentRow(), 3)
 
-        owner.history_preview_button.click()
+        owner.history_preview_action.trigger()
         owner.history_play_button.click()
         timer = owner.history_playback_timer
         self.assertTrue(timer.isActive())

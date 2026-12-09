@@ -69,12 +69,18 @@ class TimelineList(QtWidgets.QListWidget):
             self.marker_row = row
             self.viewport().update()
 
-    def _marker_x(self, row):
+    def marker_item(self, row):
         if not 0 <= row < self.count():
             return None
         while row > 0 and self.item(row).isHidden():
             row -= 1
-        bounds = self.visualItemRect(self.item(row))
+        return self.item(row)
+
+    def _marker_x(self, row):
+        item = self.marker_item(row)
+        if item is None:
+            return None
+        bounds = self.visualItemRect(item)
         return bounds.right() if bounds.isValid() else None
 
     def _marker_target(self, point):

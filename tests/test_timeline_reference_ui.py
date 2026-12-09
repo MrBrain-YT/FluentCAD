@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.icons import tool_icon
 from UI.main.timeline_widget import GROUP_ROLE, TimelineList
@@ -93,6 +93,70 @@ class TimelineReferenceTest(unittest.TestCase):
         owner.add_timeline()
         owner.refresh_timeline()
         return owner, sketch, extrusion
+
+    def test_narrow_timeline_stays_one_row_while_previewing(self):
+        owner, _, _ = self.layout()
+        owner.window.resize(360, 250)
+        owner.window.show()
+        self.app.processEvents()
+        strip = owner.timeline_widget.parentWidget()
+        controls = [*owner.timeline_controls[:2], owner.history_play_button,
+                    *owner.timeline_controls[2:], owner.timeline_widget, owner.history_options]
+        self.assertEqual([strip.layout().itemAt(index).widget() for index in range(len(controls))], controls)
+        self.assertTrue(all(widget.isVisible() for widget in controls))
+        self.assertLessEqual(strip.height(), 36)
+        height = strip.height()
+        owner.history_options.menu().popup(owner.history_options.mapToGlobal(QtCore.QPoint(0, 0)))
+        self.app.processEvents()
+        self.assertTrue(owner.history_speed.isVisible())
+        self.assertTrue(owner.history_slider.isVisible())
+        self.assertEqual(owner.history_playback_timer.interval(), 1000)
+        owner.history_speed.setCurrentIndex(2)
+        self.assertEqual(owner.history_playback_timer.interval(), 500)
+        owner.history_options.menu().close()
+        self.assertFalse(owner.history_speed.isVisible())
+
+        graph = owner.action_manager.parametric_graph
+        before = graph.to_data()
+        self.assertFalse(owner.action_manager.graph_undo)
+        with patch('UI.main.content.TimelinePreview') as preview:
+            owner.history_slider.setValue(2)
+            self.assertTrue(owner.action_manager.interaction_locked)
+            self.assertEqual(owner.timeline_widget.marker_row, 2)
+            self.assertEqual(strip.height(), height)
+            preview.return_value.show.assert_called_with(2)
+            owner.timeline_controls[-1].click()
+            self.assertFalse(owner.history_preview_action.isChecked())
+            self.assertIsNone(owner.timeline_preview)
+            preview.return_value.close.assert_called_once()
+            self.assertFalse(owner.action_manager.interaction_locked)
+            self.assertEqual(owner.timeline_widget.marker_row, 3)
+        self.assertEqual(graph.to_data(), before)
+        self.assertFalse(owner.action_manager.graph_undo)
+
+    def test_long_timeline_wheel_and_menu_recenter_the_marker(self):
+        owner, _, _ = self.layout()
+        owner.window.resize(370, 240)
+        owner.window.show()
+        for index in range(40):
+            owner.timeline_widget.addItem(QtWidgets.QListWidgetItem(tool_icon('feature'), f'Step {index}'))
+        self.app.processEvents()
+        timeline = owner.timeline_widget
+        last = timeline.count() - 1
+        timeline.item(last).setHidden(True)
+        timeline.set_marker_row(last)
+        bar = timeline.horizontalScrollBar()
+        bar.setValue(0)
+        point = QtCore.QPointF(timeline.viewport().rect().center())
+        event = QtGui.QWheelEvent(point, point, QtCore.QPoint(), QtCore.QPoint(0, -120),
+                                  QtCore.Qt.NoButton, QtCore.Qt.NoModifier, QtCore.Qt.NoScrollPhase, False)
+        self.app.sendEvent(timeline.viewport(), event)
+        self.assertGreater(bar.value(), 0)
+        owner.history_marker_action.trigger()
+        self.assertGreaterEqual(bar.value(), bar.maximum() - 3)
+        marker = timeline.marker_item(last)
+        self.assertIs(marker, timeline.item(last - 1))
+        self.assertTrue(timeline.viewport().rect().contains(timeline.visualItemRect(marker).center()))
 
     def test_marker_rolls_back_without_changes_to_graph_or_undo(self):
         owner, sketch, _ = self.layout()

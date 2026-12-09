@@ -159,6 +159,9 @@ def apply_theme(window, dark, high_contrast=False):
         QTreeWidget#modelBrowser::indicator {{ width: 18px; height: 18px; border: 0; background: transparent; }}
         QHeaderView::section {{ background: {c['well']}; color: {c['text']}; border: 0; padding: 8px; font-weight: 600; }}
         QFrame#timelineBar {{ background: {c['panel']}; border-top: 1px solid {c['border']}; }}
+        QFrame#timelineBar QToolButton[chrome="true"] {{
+            border-radius: 2px; min-width: 18px; min-height: 20px; padding: 1px 2px;
+        }}
         QFrame#projectDataPanel {{ background: {c['panel']}; border-right: 1px solid {c['border']}; }}
         QLabel#projectDataHeading {{ font-size: 15px; font-weight: 600; }}
         QLabel#projectDataSubheading {{ font-weight: 600; }}
