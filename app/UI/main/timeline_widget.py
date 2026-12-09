@@ -5,6 +5,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 GROUP_ROLE = QtCore.Qt.UserRole + 2
 WARNING_ROLE = QtCore.Qt.UserRole + 3
 INACTIVE_ROLE = QtCore.Qt.UserRole + 4
+ERROR_ROLE = QtCore.Qt.UserRole + 5
 
 
 class FeatureIconDelegate(QtWidgets.QStyledItemDelegate):
@@ -35,9 +36,10 @@ class FeatureIconDelegate(QtWidgets.QStyledItemDelegate):
             points = ([(x - 3, y - 9), (x + 2, y - 6), (x - 3, y - 3)] if index.data(GROUP_ROLE) == 'collapsed'
                       else [(x - 3, y - 9), (x + 3, y - 9), (x, y - 4)])
             painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(i, j) for i, j in points]))
-        if index.data(WARNING_ROLE):
+        failed = index.data(ERROR_ROLE)
+        if failed or index.data(WARNING_ROLE):
             painter.setPen(QtCore.Qt.NoPen)
-            painter.setBrush(QtGui.QColor('#c47712'))
+            painter.setBrush(QtGui.QColor('#cc4747' if failed else '#c47712'))
             painter.drawEllipse(QtCore.QPoint(option.rect.right() - 4, option.rect.top() + 4), 3, 3)
         painter.restore()
 

@@ -55,6 +55,7 @@ _RU = {
     'Sketch grid': 'Сетка эскиза', 'Snap to grid': 'Привязка к сетке', 'Show profiles': 'Показать профили',
     'Show points': 'Показать точки', 'Show dimensions': 'Показать размеры', 'Show constraints': 'Показать ограничения',
     'Construction geometry': 'Вспомогательная геометрия', 'Select through the model': 'Выбирать сквозь модель',
+    'Compute All': 'Пересчитать всё',
     'Change Parameters': 'Параметры модели', 'Add parameter': 'Добавить параметр', 'Remove selected': 'Удалить выбранное',
     'OK': 'ОК', 'Cancel': 'Отмена', 'Apply': 'Применить', 'Save': 'Сохранить', 'Discard': 'Отбросить',
 }

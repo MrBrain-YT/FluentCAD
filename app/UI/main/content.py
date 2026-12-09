@@ -27,7 +27,7 @@ from UI.main.ribbon_overflow import RibbonOverflow
 from UI.main.view_controls import ViewControls
 from UI.main.sketch_palette import SketchPalette
 from UI.main.feature_editor import FeatureEditor
-from UI.main.timeline_widget import GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE, TimelineList
+from UI.main.timeline_widget import ERROR_ROLE, GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE, TimelineList
 from UI.main.document_tabs import Documents
 from UI.main.project_data_panel import ProjectDataPanel
 from UI.main.preferences import PreferencesDialog, preference_values
@@ -134,6 +134,7 @@ class LayoutManager:
                                     ('Redo (alternate)', 'Ctrl+Shift+Z', self.action_manager.redo_solid)]:
             shortcut = self.register_shortcut(name, key, callback)
             self.shortcuts.append(shortcut)
+        self.register_compute_shortcut()
         view_names = ("top", "bottom", "front", "back", "right", "left", "isometric")
         for index, name in enumerate(view_names, 1):
             shortcut = self.register_shortcut(f'{name.title()} view', f'Ctrl+Alt+{index}',
@@ -159,6 +160,12 @@ class LayoutManager:
         self.shell_language = ShellLanguage(self)
         self.documents = Documents(self, self.document_tabs)
         self.apply_preferences(self.preferences, {}, persist=False)
+
+    def register_compute_shortcut(self):
+        action = self.command_actions['compute_all']
+        shortcut = self.register_shortcut('Compute All', 'Ctrl+B', action.trigger)
+        action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+        self.shortcuts.append(shortcut)
 
     def register_design_shortcuts(self):
         bindings = [('Extrude', 'E', self.command_actions['extrude'].trigger),
@@ -252,6 +259,9 @@ class LayoutManager:
             if name == 'Move / Copy':
                 for action in self.move_commands():
                     action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+            if name == 'Compute All':
+                self.command_actions['compute_all'].setProperty(
+                    'shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name.startswith('Sketch: '):
                 title = name[8:]
                 for action in self.sketch_actions.values():
@@ -577,15 +587,24 @@ class LayoutManager:
             icons = {'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
                      'delete_body': 'delete_body', 'remove_construction_plane': 'plane',
                      'frozen_body': 'box', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
+            failed_graph, failed_id, failure = getattr(self, 'compute_failure', (None, None, ''))
+            if failed_graph is not graph:
+                self.compute_failure = (None, None, '')
+                failed_id = None
             for index, feature in enumerate(graph.features):
                 key = (feature.parameters.get('type', 'box') if feature.kind == 'primitive'
                        else icons.get(feature.kind, feature.kind))
                 item = QtWidgets.QListWidgetItem(tool_icon(key), feature.name)
                 item.setData(QtCore.Qt.UserRole, feature.id)
                 item.setData(QtCore.Qt.UserRole + 1, feature.name)
-                if feature.id in graph.blocked:
+                if feature.id == failed_id:
+                    item.setData(ERROR_ROLE, True)
+                    item.setToolTip(f'{feature.name}\n{failure}')
+                elif feature.id in graph.blocked:
                     item.setForeground(self.timeline_widget.palette().color(QtGui.QPalette.PlaceholderText))
                     item.setData(INACTIVE_ROLE, True)
+                    if not feature.suppressed:
+                        item.setData(WARNING_ROLE, True)
                     item.setToolTip(f'{feature.name}\n{graph.blocked[feature.id]}')
                 elif issues := graph.link_issues.get(feature.id):
                     item.setData(WARNING_ROLE, True)
@@ -1336,6 +1355,53 @@ class LayoutManager:
             self.recovery.new_document()
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Parametric model', str(exc))
+
+    def compute_all(self):
+        manager = self.action_manager
+        if (manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane
+                or manager.interaction_locked or manager.profile_selection_callback is not None
+                or self.timeline_preview is not None or self.panel_inputs.active_dialog is not None):
+            self.report_status('Finish or cancel the current operation before computing history.')
+            return False
+        graph = manager.parametric_graph
+        if graph is None:
+            self.report_status('Compute All is available only in parametric models.')
+            return False
+
+        before = self.document_fingerprint()
+        visibility = self.model_browser.export_visibility()
+        try:
+            # No previous graph: force every step to rebuild rather than reuse cached results.
+            candidate = FeatureGraph.from_data(graph.to_data())
+            self.compute_failure = (None, None, '')
+            manager.install_parametric_graph(candidate, record=False, allow_empty=True,
+                                             preserve_camera=True)
+        except (ValueError, RuntimeError) as exc:
+            self.compute_failure = (graph, getattr(exc, 'feature_id', None), str(exc))
+            self.refresh_timeline()
+            self.report_status(f'Compute All failed: {exc}')
+            return False
+
+        # The installer restores construction geometry and the Browser reapplies hidden
+        # bodies by their stable IDs. Restore visible sketch profiles as well.
+        for feature_id in visibility.get('visible_sketches', [visibility['visible_sketch']]):
+            if feature_id in candidate.results:
+                manager.show_browser_sketch(feature_id)
+        self.model_browser.refresh(manager)
+
+        # A rebuild replaces the cached graph and solid objects, not the document.
+        # Move the saved and recovery identities only if they referred to this version.
+        after = self.document_fingerprint()
+        for owner, attribute in ((self.documents.current, 'baseline'), (self.recovery, 'last')):
+            saved = getattr(owner, attribute)
+            if saved is not None and saved[0] is before[0] and saved[1] is graph:
+                setattr(owner, attribute, after[:2] + saved[2:])
+
+        inactive = {feature.id for feature in candidate.features if feature.suppressed}
+        issues = (set(candidate.blocked) - inactive) | set(candidate.link_issues)
+        self.report_status(f'Compute All finished with {len(issues)} step(s) needing attention.'
+                           if issues else 'Compute All finished.')
+        return True
 
     def document_fingerprint(self):
         manager = self.action_manager
@@ -3182,6 +3248,7 @@ class LayoutManager:
             ("split_face", "Split Face", split_face),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("delete_body", "Delete selected body", delete_selected_body),
+            ("compute_all", "Compute All", self.compute_all),
         ], {"move", "press_pull", "fillet_selected", "shell", "combine"})
 
         def create_offset_plane():

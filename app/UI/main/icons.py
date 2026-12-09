@@ -480,6 +480,10 @@ def _utility(g, key):
         g.line((5, 16), (5, 24), (16, 24), color=INK, dashed=True)
         g.line((17, 17), (27, 27), color=ACCENT)
         g.line((27, 17), (17, 27), color=ACCENT)
+    elif key == 'compute_all':
+        g.arc(5, 5, 22, 22, 48, 260)
+        g.head((22, 24), (25, 16), color=INK)
+        g.line((11, 16), (15, 20), (22, 12), color=TEAL)
     elif key == 'fit':
         g.rect(10, 10, 12, 12, fill=LIGHT)
         for x, dx in ((4, 5), (28, -5)):

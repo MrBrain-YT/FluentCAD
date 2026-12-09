@@ -3142,20 +3142,25 @@ class ActionManager():
         self.legacy_migration_redo = None
         self.status_callback('Model converted; existing solid is a frozen base. Undo restores the snapshot history.')
 
-    def install_parametric_graph(self, graph, record=True, reset_history=False, allow_empty=False):
+    def install_parametric_graph(self, graph, record=True, reset_history=False, allow_empty=False,
+                                 *, preserve_camera=False):
         solid = graph.latest_solid
         if solid is None and self.current_part is not None and not allow_empty:
             raise ValueError('The graph has no active solid result.')
         previous = self.parametric_graph.to_data() if self.parametric_graph is not None else None
         visible_spatial = []
         visible_datums = () if reset_history else tuple(self.visible_datum_planes)
-        for feature_id in tuple(self.visible_datum_planes):
-            self.set_datum_plane_visible(feature_id, False)
+        if not preserve_camera:
+            for feature_id in tuple(self.visible_datum_planes):
+                self.set_datum_plane_visible(feature_id, False)
         if not reset_history and not self.sketch_editing:
             visible_spatial = [feature_id for feature_id, actors in self.sketch_spatial_by_feature.items()
                                if any(actor.GetVisibility() for actor in actors)]
         if solid is not None:
-            self.display_result(solid)
+            if preserve_camera:
+                self.display_result(solid, fit_camera=False)
+            else:
+                self.display_result(solid)
         else:
             self.project_selection.clear()
             self._clear_sketch_spatial_actors()
@@ -3171,6 +3176,9 @@ class ActionManager():
             self.profiles = []
             self.selected_profile_index = None
             self.selected_profile_indices.clear()
+        if preserve_camera:
+            for feature_id in tuple(self.visible_datum_planes):
+                self.set_datum_plane_visible(feature_id, False)
         self.parametric_graph = graph
         for feature_id in visible_datums:
             self.set_datum_plane_visible(feature_id, True)
@@ -3317,7 +3325,7 @@ class ActionManager():
         self.status_callback("Solid operation redone.")
         return True
 
-    def display_result(self, part):
+    def display_result(self, part, *, fit_camera=True):
         # Prepare the display mesh before committing or removing the existing scene.
         pv_mesh = b123d_to_pro_mesh(part, 0.001, 0.05)
         self._clear_sketch_spatial_actors()
@@ -3360,9 +3368,13 @@ class ActionManager():
         actor.SetBackfaceProperty(None)
         self.plotter.renderer.SetTwoSidedLighting(True)
         
-        self.plotter.view_isometric()
-        self.plotter.reset_camera()
-        
+        if fit_camera:
+            self.plotter.view_isometric()
+            self.plotter.reset_camera()
+        else:
+            self.refresh_camera_clipping()
+            self.plotter.render()
+
     def on_cell_picked(self, picked_data):
         """Подсвечивает всю грань, к которой принадлежит выбранный треугольник"""
         if picked_data is None:
