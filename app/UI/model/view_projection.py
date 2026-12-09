@@ -4,6 +4,19 @@ import math
 from UI.model.document_view import validate_camera
 
 
+def is_standard_face_view(direction, *, tolerance=.12):
+    """Match one of the six principal-axis views; cube edges aren't faces."""
+    values = tuple(direction)
+    if len(values) != 3 or not all(math.isfinite(value) for value in values):
+        return False
+    length = math.hypot(*values)
+    if not length or not 0 <= tolerance < 45:
+        return False
+    axis = max(range(3), key=lambda index: abs(values[index]))
+    side = math.hypot(*(value for index, value in enumerate(values) if index != axis))
+    return math.degrees(math.atan2(side, abs(values[axis]))) <= tolerance
+
+
 def project_camera(record, parallel, *, aspect=1., horizontal_angle=False):
     """Match the view's half-height at the focal plane, leaving its orientation alone."""
     camera = validate_camera(record)

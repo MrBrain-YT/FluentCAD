@@ -3,10 +3,9 @@ import math
 
 from UI.model.appearance_palette import validate_appearance_palette
 from UI.model.body_appearance import validate_body_appearances
+from UI.model.display_styles import DISPLAY_MODES
+from UI.model.canvas_environment import validate_canvas_environment
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
-
-
-DISPLAY_MODES = ('shaded', 'edges', 'wireframe', 'hidden', 'xray')
 
 
 def validate_camera(data):
@@ -35,7 +34,7 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     for key in ('camera', 'home'):
@@ -50,6 +49,14 @@ def validate_document_view(value):
     if display not in DISPLAY_MODES:
         raise ValueError('Invalid viewport display style.')
     result['display'] = display
+    if 'environment' in value:
+        environment = validate_canvas_environment(value['environment'])
+        if environment != 'theme':
+            result['environment'] = environment
+    if 'projection' in value:
+        if value['projection'] != 'orthofaces':
+            raise ValueError('Invalid hybrid camera projection mode.')
+        result['projection'] = 'orthofaces'
     expanded = value.get('expanded', [])
     if not isinstance(expanded, list) or any(not isinstance(name, str) or len(name) > 80 for name in expanded):
         raise ValueError('Invalid project tree state.')

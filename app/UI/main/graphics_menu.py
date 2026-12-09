@@ -1,0 +1,70 @@
+"""Quick access to supported rendering settings from Display Settings."""
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from UI.model.graphics_options import GRAPHICS_PRESET_NAMES, GraphicsOptions
+
+
+class GraphicsMenu:
+    def __init__(self, owner, menu, before):
+        self.owner = owner
+        self.preset_menu = QtWidgets.QMenu('Graphics Preset', menu)
+        self.effects_menu = QtWidgets.QMenu('Effects', menu)
+        menu.insertMenu(before, self.preset_menu)
+        menu.insertMenu(before, self.effects_menu)
+        group = QtGui.QActionGroup(self.preset_menu)
+        group.setExclusive(True)
+        self.presets = {}
+        for name in GRAPHICS_PRESET_NAMES:
+            action = self.preset_menu.addAction(name)
+            action.setCheckable(True)
+            group.addAction(action)
+            action.triggered.connect(lambda _checked=False, name=name: self.choose(name))
+            self.presets[name] = action
+        self.effects = {}
+        effects = (
+            ('edges', 'Anti-Aliasing', 'Smooth jagged edges and outlines.'),
+            ('advanced_transparency', 'Advanced Transparency',
+             'Blend intersecting transparent surfaces accurately. Uses more graphics resources.'),
+        )
+        self.effects_menu.setToolTipsVisible(True)
+        for key, label, tip in effects:
+            action = self.effects_menu.addAction(label)
+            action.setCheckable(True)
+            action.setToolTip(tip)
+            action.triggered.connect(lambda enabled, key=key: self.set_effect(key, enabled))
+            self.effects[key] = action
+        self.preset_menu.aboutToShow.connect(self.sync)
+        self.effects_menu.aboutToShow.connect(self.sync)
+        self.sync()
+
+    def state(self):
+        return GraphicsOptions.from_preferences(getattr(self.owner, 'preferences', {}))
+
+    def sync(self):
+        state = self.state()
+        active = state.preferences()
+        for name, action in self.presets.items():
+            with QtCore.QSignalBlocker(action):
+                action.setChecked(name == state.preset)
+        for key, action in self.effects.items():
+            with QtCore.QSignalBlocker(action):
+                action.setChecked(active[key])
+        return state
+
+    def apply_preferences(self):
+        self.sync().apply(self.owner.plotter.renderer)
+
+    def _commit(self, options):
+        owner = self.owner
+        changes = options.preferences()
+        owner.preferences.update(changes)
+        for key, value in changes.items():
+            owner.settings.setValue(f'preferences/{key}', value)
+        self.apply_preferences()
+        owner.plotter.render()
+
+    def choose(self, name):
+        self._commit(self.state().choose(name))
+
+    def set_effect(self, key, enabled):
+        self._commit(self.state().change_effect(key, enabled))

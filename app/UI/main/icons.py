@@ -533,6 +533,22 @@ def _utility(g, key):
         for x in (8, 16, 24):
             for y in (8, 16, 24):
                 g.rect(x - 2, y - 2, 4, 4, fill=MID, radius=.8)
+    elif key.startswith('style_'):
+        style = key.removeprefix('style_')
+        shaded = style in ('shaded', 'edges', 'shaded_hidden', 'xray')
+        if shaded:
+            colors = ('#d4e5ef', '#abc6d9', '#7798b1') if style != 'xray' else ('#edf7fc', '#d2e8f4', '#b9dbe9')
+            g.cube(top=colors[0], left=colors[1], right=colors[2])
+        else:
+            g.polygon((16, 5), (27, 11), (27, 23), (16, 29), (5, 23), (5, 11), color=SHADE)
+            g.line((5, 11), (16, 17), (27, 11), color=SHADE)
+            g.line((16, 17), (16, 29), color=SHADE)
+        if style in ('wireframe', 'wireframe_hidden', 'shaded_hidden'):
+            g.line((16, 5), (16, 17), color=VIOLET, width=1.1, dashed=True)
+            g.line((5, 23), (16, 17), (27, 23), color=VIOLET, width=1.1, dashed=True)
+        if style == 'edges':
+            g.line((5, 11), (16, 17), (27, 11), color=INK, width=2.)
+            g.line((16, 17), (16, 28), color=INK, width=2.)
     elif key == 'appearance':
         g.oval(15, 15, 11, 10, fill=LIGHT)
         g.oval(10, 11, 2.2, fill=TEAL, color=TEAL)

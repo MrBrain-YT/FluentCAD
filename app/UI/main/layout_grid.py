@@ -12,14 +12,15 @@ from UI.model.layout_grid import (MAJOR_MAX, MAJOR_MIN, SNAP_MAX, SNAP_MIN, plan
 
 
 class LayoutGridOverlay(QtCore.QObject):
-    PARTS = (('model_layout_grid', True, '#768ea7', .48, 1.1),
-             ('model_layout_grid_minor', False, '#8296ac', .27, 1.0))
+    PARTS = (('model_layout_grid', True, '#768ea7', '#9eb6cd', .48, 1.1),
+             ('model_layout_grid_minor', False, '#8296ac', '#8ca7c2', .27, 1.0))
 
     def __init__(self, owner, state):
         super().__init__(owner.window)
         self.owner = owner
         self.state = state
         self.last = None
+        self.dark_canvas = None
         self.pending = QtCore.QTimer(self)
         self.pending.setSingleShot(True)
         self.pending.setInterval(25)
@@ -63,7 +64,10 @@ class LayoutGridOverlay(QtCore.QObject):
                 plan = plan_grid(state.layout_grid, camera.GetFocalPoint()[:2], (half * aspect, half),
                                  height, unit_scale=unit)
         changed = False
-        for name, major, color, opacity, weight in self.PARTS:
+        background = plotter.renderer.GetBackground() if plan is not None else (1., 1., 1.)
+        dark = sum(weight * component for weight, component in zip((.2126, .7152, .0722), background)) < .45
+        for name, major, light_color, dark_color, opacity, weight in self.PARTS:
+            color = dark_color if dark else light_color
             actor = plotter.actors.get(name)
             if plan is None:
                 if actor is not None and actor.GetVisibility():
@@ -82,11 +86,15 @@ class LayoutGridOverlay(QtCore.QObject):
                                          lighting=False, pickable=False, reset_camera=False, render=False)
                 actor.UseBoundsOff()
                 changed = True
+            elif dark != self.dark_canvas:
+                actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
+                changed = True
             if not actor.GetVisibility():
                 actor.SetVisibility(True)
                 changed = True
         if plan is not None:
             self.last = plan
+            self.dark_canvas = dark
         return changed
 
 

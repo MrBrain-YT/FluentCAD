@@ -151,6 +151,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'view_menu'), ('Origin', 'plane'),
               ('Bodies', 'box'), ('Sketches', 'folder'), ('Construction planes', 'folder'), ('Selection Sets', 'folder'))
     OBJECT_ROLE = QtCore.Qt.UserRole + 2
+    body_visibility_changed = QtCore.Signal()
     APPEARANCE_ROLE = QtCore.Qt.UserRole + 3
     OPACITY_ROLE = QtCore.Qt.UserRole + 4
 
@@ -324,6 +325,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             for group in groups.values():
                 if group is not None:
                     self._sync_group_visibility(group)
+        if bodies_changed:
+            self.body_visibility_changed.emit()
         self.manager.plotter.render()
         self.sync_scene_selection()
 
@@ -739,6 +742,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self.hidden_body_refs = [describe_body(bodies[i]) for i in settings['hidden_bodies'] if i < len(bodies)]
         self._resolve_hidden_bodies()
         self._apply_body_visibility()
+        self.body_visibility_changed.emit()
         for i, plane in enumerate(manager.construction_planes):
             actor = manager.plotter.actors.get(plane['name'])
             if actor is not None:
@@ -784,16 +788,22 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             return
         visible = item.checkState(0) == QtCore.Qt.Checked
         target_state = QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked
+        bodies_changed = False
         with QtCore.QSignalBlocker(self):
             if item.parent() is self.document:
                 for child in self._visibility_children(item):
                     if child.checkState(0) != target_state:
                         child.setCheckState(0, target_state)
-                        self._set_geometry_visibility(child, visible)
+                        if self._set_geometry_visibility(child, visible, apply_body=False):
+                            bodies_changed = True
                 self._sync_group_visibility(item)
             else:
-                self._set_geometry_visibility(item, visible)
+                bodies_changed = self._set_geometry_visibility(item, visible, apply_body=False)
                 self._sync_group_visibility(item.parent())
+            if bodies_changed:
+                self._apply_body_visibility()
+        if bodies_changed:
+            self.body_visibility_changed.emit()
         self.manager.plotter.render()
         self.sync_scene_selection()
 

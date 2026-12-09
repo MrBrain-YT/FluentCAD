@@ -2,16 +2,19 @@
 from PySide6 import QtCore, QtGui, QtWidgets
 from copy import deepcopy
 
+from UI.main.canvas_environment import EnvironmentControls
+from UI.main.display_edge_overlay import DisplayEdgeOverlay, WIREFRAME_PICK_OPACITY
+from UI.main.graphics_menu import GraphicsMenu
+from UI.main.hybrid_projection import HybridProjection
+from UI.main.hidden_edge_dialog import HiddenEdgeDialog
+from UI.main.icons import tool_icon
 from UI.main.layout_grid import LayoutGridDialog, LayoutGridOverlay, SnapIncrementDialog
 from UI.main.named_views_dialog import NamedViewsDialog
 from UI.model.document_view import validate_document_view
+from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, DISPLAY_STYLES, validate_hidden_edges
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
 from UI.model.named_views import NamedViewDraft
 from UI.model.view_projection import project_camera
-
-
-DISPLAY_LABELS = {'shaded': 'Shaded', 'edges': 'Shaded with edges',
-                  'wireframe': 'Wireframe', 'hidden': 'Hidden line removal', 'xray': 'Transparent'}
 
 
 class ViewControls:
@@ -19,10 +22,16 @@ class ViewControls:
         self.owner = owner
         self.named = {}
         self.display = 'shaded'
+        self.edge_dimming_preview = None
+        self.edge_style_preview = None
         self.grid = False
         self.layout_grid = validate_layout_grid(None)
         self.sketch_snap_mm = None
         self.grid_overlay = LayoutGridOverlay(owner, self)
+        self.edge_overlay = DisplayEdgeOverlay(owner.plotter.renderer)
+        self.hybrid_projection = HybridProjection(owner, self.camera, self.sync_projection,
+                                                 self._camera_commands_allowed)
+        owner.model_browser.body_visibility_changed.connect(self.refresh_model_style)
         self.menu = owner.view_menu
         first = self.menu.actions()[0] if self.menu.actions() else None
         self.projection_menu = QtWidgets.QMenu('Camera Projection', self.menu)
@@ -35,6 +44,11 @@ class ViewControls:
             group.addAction(action)
             action.triggered.connect(lambda _checked=False, parallel=parallel: self.set_projection(parallel))
             self.projection_options[parallel] = action
+        hybrid_action = self.projection_menu.addAction('Perspective with Ortho Faces')
+        hybrid_action.setCheckable(True)
+        group.addAction(hybrid_action)
+        hybrid_action.triggered.connect(self.enable_hybrid_projection)
+        self.projection_options['orthofaces'] = hybrid_action
         self.projection_menu.aboutToShow.connect(self.sync_projection)
 
         self.style_menu = QtWidgets.QMenu('Visual Style', self.menu)
@@ -42,11 +56,20 @@ class ViewControls:
         self.style_actions = {}
         style_group = QtGui.QActionGroup(self.style_menu)
         for key, title in DISPLAY_LABELS.items():
-            action = self.style_menu.addAction(title)
+            if key == 'wireframe' or key == 'xray':
+                self.style_menu.addSeparator()
+            action = self.style_menu.addAction(tool_icon(f'style_{key}'), title)
             action.setCheckable(True)
             style_group.addAction(action)
             action.triggered.connect(lambda _checked=False, key=key: self.set_display(key))
             self.style_actions[key] = action
+        self.style_menu.addSeparator()
+        self.dim_edges_action = self.style_menu.addAction('Hidden Edge Dimming…', self.edit_hidden_edges)
+        self.style_menu.aboutToShow.connect(
+            lambda: self.dim_edges_action.setEnabled(self._camera_commands_allowed()))
+        self.environment = EnvironmentControls(owner, self.menu, first, self._environment_changed)
+        self.environment.menu.aboutToShow.connect(self._sync_environment_commands)
+        self.graphics = GraphicsMenu(owner, self.menu, first)
 
         self.grid_action = QtGui.QAction('Layout Grid', self.menu)
         self.grid_action.setCheckable(True)
@@ -76,10 +99,22 @@ class ViewControls:
                     or manager.selecting_sketch_plane or getattr(panel, 'active_dialog', None) is not None)
 
     def sync_projection(self):
-        parallel = bool(self.camera.camera.GetParallelProjection())
-        for is_parallel, action in self.projection_options.items():
-            action.setChecked(parallel == is_parallel)
+        self.edge_overlay.sync_camera()
+        current = 'orthofaces' if self.hybrid_projection.enabled else bool(self.camera.camera.GetParallelProjection())
+        for choice, action in self.projection_options.items():
+            action.setChecked(current == choice)
             action.setEnabled(self._camera_commands_allowed())
+
+    def enable_hybrid_projection(self):
+        if not self._camera_commands_allowed():
+            self.owner.report_status('Finish the active operation before switching projection.')
+            self.sync_projection()
+            return False
+        self.hybrid_projection.set_enabled(True)
+        self.sync_projection()
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+        return True
 
     def toggle_projection(self):
         return self.set_projection(not self.camera.camera.GetParallelProjection())
@@ -90,6 +125,7 @@ class ViewControls:
             self.sync_projection()
             return False
         before = self.camera.snapshot()
+        after = None
         if before['parallel'] != parallel:
             width, height = self.owner.plotter.renderer.GetSize()
             try:
@@ -99,9 +135,13 @@ class ViewControls:
                 self.owner.report_status(str(exc))
                 self.sync_projection()
                 return False
+        self.hybrid_projection.set_enabled(False)
+        if after is not None:
             self.camera.restore(after)
             self.owner.report_status('Orthographic view' if parallel else 'Perspective view')
         self.sync_projection()
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
         return True
 
     def set_display(self, style):
@@ -111,22 +151,82 @@ class ViewControls:
                 action.setChecked(key == style)
         self.refresh_display()
 
-    def refresh_display(self):
+    def _hidden_edge_dimming(self):
+        if self.edge_dimming_preview is not None:
+            return self.edge_dimming_preview
+        return getattr(self.owner, 'preferences', {}).get('hidden_edge_dimming', DEFAULT_EDGE_STRENGTH)
+
+    def edit_hidden_edges(self):
+        if not self._camera_commands_allowed():
+            return False
+        owner = self.owner
+        dialog = HiddenEdgeDialog(self._hidden_edge_dimming(), owner.window)
+        initial = self.display
+        temporary = {'hidden': 'wireframe_hidden', 'wireframe': 'wireframe_hidden'}.get(initial, 'shaded_hidden')
+
+        def preview(value):
+            self.edge_dimming_preview = validate_hidden_edges(value)
+            self.edge_style_preview = None if DISPLAY_STYLES[initial].hidden_edges else temporary
+            self.refresh_display()
+
+        dialog.preview.connect(preview)
+        try:
+            preview(dialog.value)
+            if owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+                return False
+            owner.preferences['hidden_edge_dimming'] = dialog.value
+            owner.settings.setValue('preferences/hidden_edge_dimming', dialog.value)
+            return True
+        finally:
+            self.edge_dimming_preview = None
+            self.edge_style_preview = None
+            self.refresh_display()
+            dialog.deleteLater()
+
+    def refresh_model_style(self):
         plotter = self.owner.plotter
         actor = plotter.actors.get('main_part')
+        browser = self.owner.model_browser
+        mode = self.edge_style_preview or self.display
+        style = DISPLAY_STYLES[mode]
+        high_contrast = getattr(self.owner, 'theme_mode', None) == 'contrast'
+        linework = self.edge_overlay.show(mode, self.owner.action_manager.current_part, actor,
+                                          browser.hidden_bodies, high_contrast=high_contrast,
+                                          hidden_dimming=self._hidden_edge_dimming())
         if actor is not None:
             prop = actor.GetProperty()
-            prop.SetEdgeVisibility(self.display == 'edges')
-            prop.SetOpacity(.28 if self.display == 'xray' else 1.)
-            if self.display in ('wireframe', 'hidden'):
+            prop.SetEdgeVisibility(style.faces and style.visible_edges and not linework)
+            opacity = .28 if style.translucent else 1.
+            if not style.faces and not style.depth_mask and linework:
+                opacity = WIREFRAME_PICK_OPACITY
+            prop.SetOpacity(opacity)
+            if not style.faces and (style.depth_mask or not linework):
                 prop.SetRepresentationToWireframe()
             else:
                 prop.SetRepresentationToSurface()
-        self.owner.model_browser.set_appearance_display(self.display not in ('wireframe', 'hidden'))
+        browser.set_appearance_display(style.faces)
         if hasattr(plotter.renderer, 'SetUseHiddenLineRemoval'):
-            plotter.renderer.SetUseHiddenLineRemoval(self.display == 'hidden')
+            plotter.renderer.SetUseHiddenLineRemoval(style.depth_mask)
+
+    def refresh_display(self):
+        self.hybrid_projection.queue()
+        self.refresh_model_style()
         self.refresh_grid()
-        plotter.render()
+        self.owner.plotter.render()
+
+    def _sync_environment_commands(self):
+        enabled = self._camera_commands_allowed()
+        for action in self.environment.actions.values():
+            action.setEnabled(enabled)
+
+    def _environment_changed(self):
+        self.refresh_display()
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+
+    def set_theme_background(self, bottom, top):
+        self.environment.set_theme(bottom, top)
+        self.refresh_display()
 
     def set_grid(self, visible):
         self.grid = visible
@@ -293,6 +393,10 @@ class ViewControls:
                 'layout_grid': self.layout_grid.copy(),
                 'timeline_groups': deepcopy(self.owner.timeline_groups), 'axes': self.axes_action.isChecked(),
                 'sets': deepcopy(self.owner.selection_sets.sets)}
+        if self.environment.current != 'theme':
+            result['environment'] = self.environment.current
+        if self.hybrid_projection.enabled:
+            result['projection'] = 'orthofaces'
         if appearances := self.owner.model_browser.body_appearance_snapshot():
             result['body_appearances'] = appearances
         if palette := self.owner.model_browser.appearance_palette_snapshot():
@@ -303,6 +407,7 @@ class ViewControls:
 
     def restore(self, data, *, restore_camera=True):
         settings = validate_document_view(data)
+        self.hybrid_projection.set_enabled(False)
         self.named = settings.get('named', {})
         self.owner.timeline_groups = settings.get('timeline_groups', [])
         self.owner.selection_sets.sets = settings.get('sets', {})
@@ -314,10 +419,13 @@ class ViewControls:
         self.owner.model_browser.set_appearance_palette(settings.get('appearance_palette', []))
         self.layout_grid = settings.get('layout_grid', validate_layout_grid(None))
         self.apply_sketch_increment(settings.get('sketch_snap_mm'))
+        self.environment.set(settings.get('environment', 'theme'), notify=False)
         self.set_display(settings.get('display', self.owner.default_display_style()))
         self.grid_action.setChecked(settings.get('grid', False))
         self.refresh_grid()
         self.axes_action.setChecked(settings.get('axes', True))
         if restore_camera and 'camera' in settings:
             self.camera.restore(settings['camera'])
+        self.hybrid_projection.set_enabled(settings.get('projection') == 'orthofaces')
+        self.sync_projection()
         self.owner.apply_timeline_groups()

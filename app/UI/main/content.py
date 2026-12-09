@@ -307,11 +307,11 @@ class LayoutManager:
         navigation.touchpad_gestures = settings['touchpad']
         self.camera_transition.animations_enabled = settings['animate']
         self.navigation_cube.set_cube_size(settings['cube_size'])
-        renderer = self.plotter.renderer
-        renderer.SetUseFXAA(settings['edges'] and settings['quality'] != 'Performance')
-        renderer.SetMaximumNumberOfPeels({'Performance': 4, 'Balanced': 8, 'Quality': 24}[settings['quality']])
+        self.view_controls.graphics.apply_preferences()
         if manager.current_part is None and manager.parametric_graph is None:
             self.view_controls.set_display(self.default_display_style())
+        else:
+            self.view_controls.refresh_display()
         self.recovery.timer.setInterval(settings['recovery_interval'] * 1000)
         self.recovery.directory = Path(settings['recovery_folder']) if settings['recovery_folder'] else self.default_recovery_directory
         self.recovery.limit = settings['recovery_limit']
@@ -333,8 +333,8 @@ class LayoutManager:
         self.update_tool_state()
 
     def default_display_style(self):
-        from UI.main.view_controls import DISPLAY_LABELS
-        return next(key for key, label in DISPLAY_LABELS.items() if label == self.preferences['display'])
+        from UI.model.display_styles import style_key
+        return style_key(self.preferences['display'])
 
     def report_status(self, message):
         self.update_tool_state()
@@ -3078,7 +3078,10 @@ class LayoutManager:
         self.refresh_history_icons()
         self.navigation.reposition()
         colors = DARK if dark else LIGHT
-        self.plotter.set_background(colors['canvas'], top=colors['canvas_top'])
+        if (controls := getattr(self, 'view_controls', None)) is not None:
+            controls.set_theme_background(colors['canvas'], colors['canvas_top'])
+        else:
+            self.plotter.set_background(colors['canvas'], top=colors['canvas_top'])
         self.navigation_cube.reposition()
         self.browser_panel.reposition()
 

@@ -797,7 +797,7 @@ class ActionManager():
         showable = None
         if not self.selection_through:
             from UI.model.visible_selection import visible_cells
-            showable = visible_cells(self.plotter.renderer, start, end)
+            showable = visible_cells(self.plotter.renderer, start, end, self.plotter.actors.get('main_part'))
 
         def actor_matches(actor):
             return (actor.GetVisibility() and actor.GetPickable() and (showable is None or actor in showable)

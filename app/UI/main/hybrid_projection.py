@@ -1,0 +1,75 @@
+"""Use an orthographic camera for standard faces, perspective when orbiting."""
+import weakref
+
+from PySide6 import QtCore
+
+from UI.model.view_projection import is_standard_face_view, project_camera
+
+
+class HybridProjection(QtCore.QObject):
+    def __init__(self, owner, transition, changed, allowed):
+        super().__init__(owner.window)
+        self.camera = transition.camera
+        self.transition = transition
+        self.renderer = owner.plotter.renderer
+        self.changed = changed
+        self.allowed = allowed
+        self.enabled = False
+        self.applying = False
+        self.timer = QtCore.QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.refresh)
+        ref = weakref.ref(self)
+
+        def changed_camera(*_):
+            if (controller := ref()) is not None:
+                controller.queue()
+
+        camera = self.camera
+        observer = camera.AddObserver('ModifiedEvent', changed_camera)
+        self.destroyed.connect(lambda: camera.RemoveObserver(observer))
+        transition.animation.stateChanged.connect(self._animation_changed)
+
+    def set_enabled(self, enabled, *, update=True):
+        self.enabled = bool(enabled)
+        if not self.enabled:
+            self.timer.stop()
+        elif update:
+            self.refresh()
+
+    def queue(self):
+        if self.enabled and not self.applying and not self.timer.isActive():
+            # A CAD navigation gesture commonly sets position, focal point
+            # and up independently. Wait until all three form one pose.
+            self.timer.start(0)
+
+    def _animation_changed(self, current, previous):
+        if current == QtCore.QAbstractAnimation.Stopped and previous != current:
+            self.queue()
+
+    def refresh(self):
+        transition = self.transition
+        camera = self.camera
+        if (not self.enabled or self.applying or not self.allowed()
+                or transition.animation.state() != QtCore.QAbstractAnimation.Stopped):
+            return False
+        # The slightly wider exit band avoids flickering while unaligned
+        # input touches the edge of a mathematically exact face orientation.
+        current = bool(camera.GetParallelProjection())
+        use_parallel = is_standard_face_view(camera.GetDirectionOfProjection(),
+                                             tolerance=.24 if current else .12)
+        if current == use_parallel:
+            return False
+        width, height = self.renderer.GetSize()
+        try:
+            after = project_camera(transition.snapshot(), use_parallel, aspect=max(width, 1) / max(height, 1),
+                                   horizontal_angle=bool(camera.GetUseHorizontalViewAngle()))
+        except ValueError:
+            return False
+        self.applying = True
+        try:
+            transition.restore(after)
+        finally:
+            self.applying = False
+        self.changed()
+        return True

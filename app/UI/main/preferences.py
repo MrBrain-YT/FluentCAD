@@ -5,6 +5,8 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
+from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, display_label
+from UI.model.graphics_options import GRAPHICS_PRESET_NAMES
 
 
 PREFERENCES = {
@@ -27,9 +29,11 @@ PREFERENCES = {
         ('touchpad', 'Touchpad pan and pinch gestures', False, None),
     ),
     'graphics': (
-        ('quality', 'Graphics preset', 'Balanced', ('Balanced', 'Performance', 'Quality')),
+        ('quality', 'Graphics preset', 'Balanced', GRAPHICS_PRESET_NAMES),
         ('edges', 'Smooth edges (FXAA)', True, None),
-        ('display', 'Default visual style', 'Shaded', ('Shaded', 'Shaded with edges', 'Wireframe', 'Hidden line removal', 'Transparent')),
+        ('advanced_transparency', 'Advanced Transparency', True, None),
+        ('display', 'Default visual style', 'Shaded', tuple(DISPLAY_LABELS.values())),
+        ('hidden_edge_dimming', 'Hidden edge dimming (%)', DEFAULT_EDGE_STRENGTH, (0, 100)),
         ('outline_style', 'Selection highlights', 'Standard', ('Standard', 'High contrast')),
     ),
     'modeling': (
@@ -58,6 +62,8 @@ def preference_values(settings):
             value = settings.value(f'preferences/{key}', default, type=type(default))
             if key == 'theme':
                 value = settings.value('appearance/theme', default, type=str)
+            if key == 'display':
+                value = display_label(value)
             if options is not None:
                 if isinstance(default, (int, float)):
                     value = min(options[1], max(options[0], value))
