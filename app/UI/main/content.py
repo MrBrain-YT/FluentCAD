@@ -127,6 +127,7 @@ class LayoutManager:
         construction.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
         self.sketch_shortcuts.append(construction)
         self.register_design_shortcuts()
+        self.register_visibility_shortcut()
         self.update_tool_state()
         for name, key, callback in [('Undo', 'Ctrl+Z', self.action_manager.undo_solid),
                                     ('Redo', 'Ctrl+Y', self.action_manager.redo_solid),
@@ -174,6 +175,17 @@ class LayoutManager:
             shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
             self.shortcuts.append(shortcut)
 
+    def register_visibility_shortcut(self):
+        canvas = self.register_shortcut('Toggle Visibility', 'V', self.toggle_selected_visibility,
+                                        parent=self.plotter)
+        canvas.setContext(QtCore.Qt.WidgetShortcut)
+        browser = QtGui.QShortcut(canvas.key(), self.model_browser)
+        browser.setContext(QtCore.Qt.WidgetShortcut)
+        browser.setAutoRepeat(False)
+        browser.activated.connect(lambda: self.toggle_selected_visibility(from_browser=True))
+        self.browser_visibility_shortcut = browser
+        self.shortcuts.extend((canvas, browser))
+
     def toggle_view_cube(self):
         self.navigation_cube.setVisible(self.navigation_cube.isHidden())
         self.operation_panel.queue_reposition()
@@ -200,6 +212,8 @@ class LayoutManager:
         for name, key in keys.items():
             shortcut, _ = self.shortcut_registry[name]
             shortcut.setKey(QtGui.QKeySequence.fromString(key, QtGui.QKeySequence.PortableText))
+            if name == 'Toggle Visibility':
+                self.browser_visibility_shortcut.setKey(shortcut.key())
             if name.startswith('Sketch: '):
                 title = name[8:]
                 for action in self.sketch_actions.values():
@@ -2333,6 +2347,31 @@ class LayoutManager:
 
     def set_objects_visible(self, keys, visible):
         self.model_browser.set_object_visibility({key: visible for key in keys})
+
+    def toggle_selected_visibility(self, *, from_browser=False):
+        manager = self.action_manager
+        if (manager.sketch_editing or manager.pending_sketch or not manager.scene_selection_enabled()
+                or self.panel_inputs.active_dialog is not None):
+            return
+        browser = self.model_browser
+        keys = browser.selected_object_keys() if from_browser else manager.project_selection.keys()
+        values = {key: item.checkState(0) != QtCore.Qt.Checked for key in keys
+                  if (item := browser.object_rows.get(key)) is not None
+                  and item.data(0, QtCore.Qt.CheckStateRole) is not None}
+        if not values:
+            return
+
+        # Do not leave a highlight over newly hidden geometry. The Browser can
+        # keep its own selected rows so one more V can show those objects.
+        manager.clear_scene_selection(render=False)
+        browser.set_object_visibility(values)
+        if from_browser:
+            with QtCore.QSignalBlocker(browser):
+                for key in keys:
+                    if (item := browser.object_rows.get(key)) is not None:
+                        item.setSelected(True)
+        if (documents := getattr(self, 'documents', None)) is not None:
+            documents.refresh()
 
     def show_all_geometry(self):
         self.end_isolation()

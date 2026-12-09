@@ -233,6 +233,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def set_object_visibility(self, values):
         groups = {}
+        bodies_changed = False
         with QtCore.QSignalBlocker(self):
             for key, visible in values.items():
                 item = self.object_rows.get(key)
@@ -240,9 +241,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 if item is None or item.data(0, QtCore.Qt.CheckStateRole) is None or item.checkState(0) == state:
                     continue
                 item.setCheckState(0, state)
-                self._set_geometry_visibility(item, visible)
+                if self._set_geometry_visibility(item, visible, apply_body=False):
+                    bodies_changed = True
                 parent = item.parent()
                 groups[id(parent)] = parent
+            if bodies_changed:
+                self._apply_body_visibility()
             for group in groups.values():
                 if group is not None:
                     self._sync_group_visibility(group)
@@ -391,10 +395,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 group.setExpanded(True)
         self.tree_changed.emit()
 
+    def selected_object_keys(self):
+        return [tuple(key) for item in self.selectedItems()
+                if (key := item.data(0, self.OBJECT_ROLE)) is not None]
+
     def _select_in_scene(self):
-        items = self.selectedItems()
-        keys = [tuple(key) for item in items if (key := item.data(0, self.OBJECT_ROLE)) is not None]
-        if (keys or not items) and self.manager is not None:
+        keys = self.selected_object_keys()
+        if (keys or not self.selectedItems()) and self.manager is not None:
             self.manager.project_selection.select(keys)
             self.sync_scene_selection()
 
@@ -692,7 +699,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         else:
             group.setData(0, QtCore.Qt.CheckStateRole, None)
 
-    def _set_geometry_visibility(self, item, visible):
+    def _set_geometry_visibility(self, item, visible, *, apply_body=True):
         data = item.data(0, QtCore.Qt.UserRole)
         if not visible and data[0] in ('actors', 'origin', 'datum', 'sketch', 'legacy_sketch'):
             self.manager.clear_scene_hover(render=False)
@@ -748,7 +755,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         return
                     self.hidden_body_refs.append(reference)
                 self.hidden_bodies.add(data[1])
-            self._apply_body_visibility()
+            if apply_body:
+                self._apply_body_visibility()
+            return True
+        return False
 
     @staticmethod
     def _reference_matches_index(reference, bodies, index):
