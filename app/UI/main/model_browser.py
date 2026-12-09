@@ -157,6 +157,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     OPACITY_ROLE = QtCore.Qt.UserRole + 4
     SECTION_ROLE = QtCore.Qt.UserRole + 5
     MASS_ROLE = QtCore.Qt.UserRole + 6
+    SURFACE_ROLE = QtCore.Qt.UserRole + 7
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -187,6 +188,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.groups['Selection Sets'].setHidden(True)
         self._section_rows = {}
         self._mass_rows = {}
+        self._surface_rows = {}
         self.groups['Analysis'].setHidden(True)
         self.document.setExpanded(True)
         self.manager = None
@@ -289,7 +291,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if item is None:
             return None
         if item is self.groups['Analysis']:
-            actions = [('New Section Analysis…', 'new_section'), ('New Center of Mass…', 'new_mass')]
+            actions = [('New Section Analysis…', 'new_section'), ('New Center of Mass…', 'new_mass'),
+                       ('New Draft Analysis…', 'new_draft'), ('New Zebra Analysis…', 'new_zebra')]
         elif key := item.data(0, self.SECTION_ROLE):
             shown = item.checkState(0) == QtCore.Qt.Checked
             actions = [('Hide' if shown else 'Show', 'section_toggle:' + key),
@@ -300,6 +303,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             actions = [('Hide' if shown else 'Show', 'mass_toggle:' + mass_key),
                        ('Edit…', 'mass_edit:' + mass_key), ('Rename…', 'mass_rename:' + mass_key),
                        ('Delete…', 'mass_remove:' + mass_key)]
+        elif surface_key := item.data(0, self.SURFACE_ROLE):
+            shown = item.checkState(0) == QtCore.Qt.Checked
+            actions = [('Hide' if shown else 'Show', 'surface_toggle:' + surface_key),
+                       ('Edit…', 'surface_edit:' + surface_key), ('Rename…', 'surface_rename:' + surface_key),
+                       ('Delete…', 'surface_remove:' + surface_key)]
         else:
             return None
         menu = QtWidgets.QMenu(self)
@@ -353,6 +361,31 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 font.setItalic(bool(status))
                 item.setFont(0, font)
                 item.setCheckState(0, QtCore.Qt.Checked if entry.visible else QtCore.Qt.Unchecked)
+            if was_empty and group.childCount():
+                group.setExpanded(True)
+        self.filter_objects(self.query)
+
+    def set_surface_analyses(self, book, statuses):
+        group = self.groups['Analysis']
+        known = {entry.identity for entry in book.entries}
+        with QtCore.QSignalBlocker(self):
+            was_empty = group.childCount() == 0
+            for identity in self._surface_rows.keys() - known:
+                group.removeChild(self._surface_rows.pop(identity))
+            for entry in book.entries:
+                item = self._surface_rows.get(entry.identity)
+                if item is None:
+                    item = self._add_item(group, entry.name, entry.kind + '_analysis')
+                    self._surface_rows[entry.identity] = item
+                    item.setData(0, self.SURFACE_ROLE, entry.identity)
+                    item.setData(0, QtCore.Qt.UserRole + 1, 'surface_edit:' + entry.identity)
+                item.setText(0, entry.name)
+                status = statuses.get(entry.identity, '')
+                item.setToolTip(0, status)
+                font = item.font(0)
+                font.setItalic(bool(status))
+                item.setFont(0, font)
+                item.setCheckState(0, QtCore.Qt.Checked if entry.identity == book.active else QtCore.Qt.Unchecked)
             if was_empty and group.childCount():
                 group.setExpanded(True)
         self.filter_objects(self.query)
@@ -865,6 +898,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             item.setCheckState(0, QtCore.Qt.Checked if any(self.manager.object_visibility.intent(actor) for actor in actors) else QtCore.Qt.Unchecked)
 
     def _visibility_changed(self, item, column):
+        if (surface := item.data(0, self.SURFACE_ROLE)) is not None:
+            verb = 'show' if item.checkState(0) == QtCore.Qt.Checked else 'hide'
+            self.command_requested.emit(f'surface_{verb}:{surface}')
+            return
         if (mass := item.data(0, self.MASS_ROLE)) is not None:
             verb = 'show' if item.checkState(0) == QtCore.Qt.Checked else 'hide'
             self.command_requested.emit(f'mass_{verb}:{mass}')

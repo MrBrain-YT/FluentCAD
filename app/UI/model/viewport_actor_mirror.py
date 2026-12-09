@@ -85,6 +85,11 @@ class ViewportActorMirror:
             prop.SetMapper(entry.local_mapper)
         else:
             prop.SetMapper(mapper)
+        shader = source.GetShaderProperty()
+        if prop.GetShaderProperty() != shader:
+            # The program itself is shared, but VTK evaluates camera matrices
+            # against the renderer currently drawing this actor.
+            prop.SetShaderProperty(shader)
         prop.SetVisibility(source.GetVisibility())
         prop.SetPickable(source.GetPickable())
         prop.SetUseBounds(source.GetUseBounds())

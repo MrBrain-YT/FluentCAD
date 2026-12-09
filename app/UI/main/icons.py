@@ -468,6 +468,15 @@ def _utility(g, key):
         g.line((22, 8), (12, 16), (22, 24))
         if key in ('timeline_first', 'timeline_last'):
             g.line((7, 8), (7, 24))
+    elif key == 'draft_analysis':
+        g.polygon((8, 24), (12, 9), (24, 9), (28, 24), fill=LIGHT)
+        g.line((8, 24), (12, 9), color=ACCENT, width=2.6)
+        g.arrow((18, 19), (18, 3), TEAL)
+    elif key == 'zebra_analysis':
+        g.oval(16, 16, 11., fill=LIGHT)
+        g.curve((8, 11), (11, 12), (15, 20), (12, 25), color=SHADE, width=2.1)
+        g.curve((14, 5), (15, 11), (23, 16), (19, 26), color=INK, width=2.1)
+        g.curve((21, 7), (22, 10), (27, 16), (25, 21), color=SHADE, width=2.1)
     elif key == 'center_of_mass':
         g.oval(16, 16, 8, fill=LIGHT)
         g.line((16, 3), (16, 29), color=TEAL)

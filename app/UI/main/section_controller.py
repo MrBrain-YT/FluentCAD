@@ -292,5 +292,7 @@ class SectionController:
                 changed = overlay.set_section_plane(self.visual.plane) or changed
             changed = self.visual.refresh(main, self._visible_bodies(main), settings.orient(plane), settings,
                                           extra_mappers=tuple(self._linework()), render=False) or changed
+        if changed and (surface := getattr(self.owner, 'surface_analysis', None)) is not None:
+            surface.refresh(render=False)
         if render and changed and actors is not None:
             self.plotter.render()

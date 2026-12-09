@@ -44,6 +44,8 @@ from UI.main.document_recovery import DocumentRecovery
 from UI.main.interference_dialog import InterferenceDialog
 from UI.main.mass_controller import MassController
 from UI.main.mass_dialog import MassDialog
+from UI.main.surface_controller import SurfaceController
+from UI.main.surface_dialog import SurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
 from UI.main.press_pull_picker import PressPullPicker
 from UI.main.appearance_dialog import AppearanceDialog
@@ -116,6 +118,7 @@ class LayoutManager:
         self.view_controls = ViewControls(self)
         self.section_analysis = SectionController(self)
         self.mass_analysis = MassController(self)
+        self.surface_analysis = SurfaceController(self)
         self.action_manager.section_obscures_pick = self.section_analysis.visual.obscures_pick
         grid_menu = self.navigation_grid_menu
         grid_menu.addAction(self.view_controls.grid_action)
@@ -398,6 +401,8 @@ class LayoutManager:
             sections.refresh()
         if (mass := getattr(self, 'mass_analysis', None)) is not None:
             mass.refresh()
+        if (surface := getattr(self, 'surface_analysis', None)) is not None:
+            surface.refresh()
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
         self.update_timeline_controls()
@@ -809,6 +814,8 @@ class LayoutManager:
             sections.refresh()
         if (mass := getattr(self, 'mass_analysis', None)) is not None:
             mass.refresh()
+        if (surface := getattr(self, 'surface_analysis', None)) is not None:
+            surface.refresh()
         for widget in (self.tool_tabs, self.model_commands, self.model_browser):
             widget.setEnabled(not checked)
         for shortcut in self.shortcuts:
@@ -1679,12 +1686,14 @@ class LayoutManager:
 
     def restore_document_state(self, state, path):
         operation = getattr(self, 'active_operation_dialog', None)
-        if isinstance(operation, (MeasureDialog, SectionDialog, InterferenceDialog, MassDialog)):
+        if isinstance(operation, (MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog)):
             operation.reject()
         if (sections := getattr(self, 'section_analysis', None)) is not None:
             sections.restore(None)
         if (mass := getattr(self, 'mass_analysis', None)) is not None:
             mass.restore(None)
+        if (surface := getattr(self, 'surface_analysis', None)) is not None:
+            surface.restore(None)
         manager = self.action_manager
         state = state or {}
         self.history_preview_action.setChecked(False)
@@ -1815,6 +1824,8 @@ class LayoutManager:
             return self.section_analysis.open()
         if mode == 'mass':
             return self.mass_analysis.open()
+        if mode in ('draft', 'zebra'):
+            return self.surface_analysis.open(mode)
         if mode != 'interference':
             return False
         manager = self.action_manager
@@ -2030,7 +2041,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
-                                              MeasureDialog, SectionDialog, InterferenceDialog, MassDialog))
+                                              MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog))
         scene_pick = scene_pick or isinstance(dialog, ReferenceRepairDialog)
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
@@ -2596,6 +2607,16 @@ class LayoutManager:
             self.sketch_palette = SketchPalette(self)
 
     def run_browser_command(self, command):
+        if command in ('new_draft', 'new_zebra'):
+            return self.surface_analysis.open(command.removeprefix('new_'))
+        if command.startswith('surface_') and ':' in command:
+            verb, identity = command.split(':', 1)
+            methods = {'surface_edit': self.surface_analysis.edit, 'surface_toggle': self.surface_analysis.toggle,
+                       'surface_show': lambda key: self.surface_analysis.toggle(key, True),
+                       'surface_hide': lambda key: self.surface_analysis.toggle(key, False),
+                       'surface_rename': self.surface_analysis.rename, 'surface_remove': self.surface_analysis.remove}
+            if verb in methods:
+                return methods[verb](identity)
         if command == 'new_mass':
             return self.mass_analysis.open()
         if command.startswith('mass_') and ':' in command:
@@ -4011,6 +4032,8 @@ class LayoutManager:
             ("section_analysis", "Section Analysis", lambda: self.inspect_solid_analysis('section')),
             ("interference", "Interference", lambda: self.inspect_solid_analysis('interference')),
             ("center_of_mass", "Center of Mass", lambda: self.inspect_solid_analysis('mass')),
+            ("draft_analysis", "Draft Analysis", lambda: self.inspect_solid_analysis('draft')),
+            ("zebra_analysis", "Zebra Analysis", lambda: self.inspect_solid_analysis('zebra')),
         ], {"inspect"})
 
         self.ribbon_group(top_layout, 'select', "Select", [

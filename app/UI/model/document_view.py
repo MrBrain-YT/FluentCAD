@@ -10,6 +10,7 @@ from UI.model.object_visibility import validate_hidden_categories
 from UI.model.incremental_move import DEFAULT_MOVE_INCREMENTS, validate_move_increments
 from UI.model.section_analysis import SectionBook
 from UI.model.mass_analysis import MassBook
+from UI.model.surface_analysis import SurfaceBook
 
 
 def validate_camera(data):
@@ -38,7 +39,7 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     for key in ('camera', 'home'):
@@ -76,6 +77,10 @@ def validate_document_view(value):
         mass_analyses = MassBook.load(value['mass_analyses'])
         if mass_analyses.entries:
             result['mass_analyses'] = mass_analyses.serialize()
+    if 'surface_analyses' in value:
+        surfaces = SurfaceBook.load(value['surface_analyses'])
+        if surfaces.entries:
+            result['surface_analyses'] = surfaces.serialize()
     expanded = value.get('expanded', [])
     if not isinstance(expanded, list) or any(not isinstance(name, str) or len(name) > 80 for name in expanded):
         raise ValueError('Invalid project tree state.')

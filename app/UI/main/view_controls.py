@@ -744,6 +744,8 @@ class ViewControls:
             result['section_analyses'] = saved
         if (mass := getattr(self.owner, 'mass_analysis', None)) is not None and (saved := mass.snapshot()):
             result['mass_analyses'] = saved
+        if (surface := getattr(self.owner, 'surface_analysis', None)) is not None and (saved := surface.snapshot()):
+            result['surface_analyses'] = saved
         if palette := self.owner.model_browser.appearance_palette_snapshot():
             result['appearance_palette'] = palette
         if (increment := self.owner.action_manager.move_increments) != DEFAULT_MOVE_INCREMENTS:
@@ -797,4 +799,6 @@ class ViewControls:
             sections.restore(settings.get('section_analyses'))
         if (mass := getattr(self.owner, 'mass_analysis', None)) is not None:
             mass.restore(settings.get('mass_analyses'))
+        if (surface := getattr(self.owner, 'surface_analysis', None)) is not None:
+            surface.restore(settings.get('surface_analyses'))
         self.owner.apply_timeline_groups()
