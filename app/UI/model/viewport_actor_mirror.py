@@ -17,6 +17,7 @@ class _Mirror:
     prop: object
     transform: object
     timestamp: tuple | None = None
+    local_mapper: object | None = None
 
 
 class ViewportActorMirror:
@@ -26,8 +27,11 @@ class ViewportActorMirror:
     and camera-dependent silhouettes belong to the owning pane, not this map.
     """
 
-    def __init__(self, renderer):
+    def __init__(self, renderer, *, independent_mappers=()):
         self.renderer = renderer
+        # Only actors whose display differs need a local mapper. Shallow
+        # copies retain the owning VTK data/pipeline, not a second mesh.
+        self.independent_mappers = frozenset(independent_mappers)
         self._mirrors = {}
         self._sources_by_prop = {}
         self._picker = vtk.vtkCellPicker()
@@ -56,18 +60,31 @@ class ViewportActorMirror:
                 entry = self._mirrors[name] = _Mirror(source, prop, transform)
                 self._sources_by_prop[prop] = name
                 self.renderer.AddActor(prop)
-            changed = self._copy_changes(entry) or changed
+            changed = self._copy_changes(entry, independent=name in self.independent_mappers) or changed
         return changed
 
     @staticmethod
-    def _copy_changes(entry):
+    def _copy_changes(entry, *, independent):
         source, prop = entry.source, entry.prop
         mapper = source.GetMapper()
         mesh = mapper.GetInputDataObject(0, 0)
         version = source.GetMTime(), mapper.GetMTime(), mesh.GetMTime() if mesh is not None else -1
         if version == entry.timestamp:
             return False
-        prop.SetMapper(mapper)
+        if independent:
+            if entry.local_mapper is None or entry.local_mapper.GetClassName() != mapper.GetClassName():
+                entry.local_mapper = mapper.NewInstance()
+            entry.local_mapper.ShallowCopy(mapper)
+            # vtkDataSetMapper does not copy input connections in all VTK
+            # builds. Share the original pipeline explicitly when available.
+            connection = mapper.GetInputConnection(0, 0)
+            if connection is not None:
+                entry.local_mapper.SetInputConnection(0, connection)
+            elif mesh is not None:
+                entry.local_mapper.SetInputDataObject(0, mesh)
+            prop.SetMapper(entry.local_mapper)
+        else:
+            prop.SetMapper(mapper)
         prop.SetVisibility(source.GetVisibility())
         prop.SetPickable(source.GetPickable())
         prop.SetUseBounds(source.GetUseBounds())

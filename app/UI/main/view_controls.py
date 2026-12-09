@@ -1,17 +1,24 @@
 """Document-specific camera, bookmarks and display controls."""
 from PySide6 import QtCore, QtGui, QtWidgets
 from copy import deepcopy
+from vtkmodules.vtkRenderingAnnotation import vtkAxesActor
 
 from UI.main.canvas_environment import EnvironmentControls
 from UI.main.canvas_full_screen import CanvasFullScreen
-from UI.main.display_edge_overlay import DisplayEdgeOverlay, WIREFRAME_PICK_OPACITY
+from UI.main.display_edge_overlay import DisplayEdgeOverlay
 from UI.main.graphics_menu import GraphicsMenu
 from UI.main.hybrid_projection import HybridProjection
 from UI.main.hidden_edge_dialog import HiddenEdgeDialog
 from UI.main.icons import tool_icon
-from UI.main.layout_grid import LayoutGridDialog, LayoutGridOverlay, SnapIncrementDialog
+from UI.main.layout_grid import (LayoutGridDialog, LayoutGridOverlay, SecondaryLayoutGrid,
+                                 SnapIncrementDialog, layout_grid_plan)
+from UI.main.move_increment_dialog import MoveIncrementDialog
 from UI.main.named_views_dialog import NamedViewsDialog
 from UI.main.viewport_focus import ViewportFocus
+from UI.main.viewport_origin import ViewportOriginOutlines
+from UI.main.viewport_surface_style import apply_viewport_surface_style
+from UI.model.viewport_display_state import ViewportDisplayState
+from UI.model.incremental_move import DEFAULT_MOVE_INCREMENTS, validate_move_increments
 from UI.model.multi_view_scene import MultiViewScene
 from UI.model.document_view import validate_document_view
 from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, DISPLAY_STYLES, validate_hidden_edges
@@ -31,11 +38,15 @@ class ViewControls:
         self.grid = False
         self.layout_grid = validate_layout_grid(None)
         self.sketch_snap_mm = None
+        self.grid_lock_mm = None
         self.grid_overlay = LayoutGridOverlay(owner, self)
         self.edge_overlay = DisplayEdgeOverlay(owner.plotter.renderer)
         self.viewport_scene = None
         self.viewport_focus = None
         self.secondary_overlays = {}
+        self.secondary_origins = {}
+        self.secondary_grids = {}
+        self.viewport_display = ViewportDisplayState()
         self.hybrid_projection = HybridProjection(owner, self.camera, self.sync_projection,
                                                  self._camera_commands_allowed)
         owner.model_browser.body_visibility_changed.connect(self.refresh_model_style)
@@ -126,6 +137,17 @@ class ViewControls:
         self.sync_viewports_action = self.viewport_menu.addAction('Synchronize Views')
         self.sync_viewports_action.setCheckable(True)
         self.sync_viewports_action.triggered.connect(self.synchronize_viewports)
+        self.viewport_menu.addSeparator()
+        self.active_style_menu = self.viewport_menu.addMenu('Active View: Visual Style')
+        self.active_style_menu.addActions(self.style_menu.actions())
+        self.active_camera_menu = self.viewport_menu.addMenu('Active View: Camera')
+        self.active_camera_menu.addActions(self.projection_menu.actions())
+        self.active_camera_menu.aboutToShow.connect(self.sync_projection)
+        self.active_style_menu.aboutToShow.connect(
+            lambda: self.dim_edges_action.setEnabled(self._camera_commands_allowed()))
+        self.copy_viewport_style_action = self.viewport_menu.addAction('Apply Style to All Views',
+                                                                       self.copy_active_style)
+
         self.viewport_menu.aboutToShow.connect(self.sync_viewport_menu)
         self.sync_viewport_menu()
         self.set_display(self.display)
@@ -145,7 +167,11 @@ class ViewControls:
             return
         owner = self.owner
         self.viewport_scene = MultiViewScene(owner.plotter, before_activate=self.camera.stop,
-                                             after_activate=self.refresh_viewport_layout)
+                                             after_activate=self.refresh_viewport_layout,
+                                             after_mirror_sync=self._sync_mirror_surface,
+                                             extra_geometry=owner.action_manager.shared_selection_geometry,
+                                             after_camera_sync=self._sync_secondary_grid,
+                                             excluded_geometry=[part[0] for part in LayoutGridOverlay.PARTS])
         # Installed last so press/wheel reaches the existing gesture and CAD
         # input handlers only after the pane has its proper canonical renderer.
         self.viewport_focus = ViewportFocus(owner.plotter, self.viewport_scene, self._camera_commands_allowed)
@@ -158,6 +184,12 @@ class ViewControls:
         for overlay in self.secondary_overlays.values():
             overlay.close()
         self.secondary_overlays.clear()
+        for overlay in self.secondary_origins.values():
+            overlay.close()
+        self.secondary_origins.clear()
+        for grid in self.secondary_grids.values():
+            grid.close()
+        self.secondary_grids.clear()
         if self.viewport_scene is not None:
             self.viewport_scene.close()
 
@@ -171,12 +203,22 @@ class ViewControls:
         self.reset_viewports_action.setEnabled(bool(allowed and layout == 'quad'))
         self.sync_viewports_action.setEnabled(bool(allowed and layout == 'quad'))
         self.sync_viewports_action.setChecked(bool(scene and scene.synchronized))
+        self.copy_viewport_style_action.setEnabled(bool(allowed and layout == 'quad'))
+        self.active_style_menu.menuAction().setVisible(layout == 'quad')
+        self.active_camera_menu.menuAction().setVisible(layout == 'quad')
+        self.active_style_menu.setEnabled(allowed)
+        self.active_camera_menu.setEnabled(allowed)
+
 
     def set_viewport_layout(self, layout):
         if self.viewport_scene is None or not self._camera_commands_allowed():
             self.sync_viewport_menu()
             return False
-        changed = self.viewport_scene.set_layout(layout)
+        scene = self.viewport_scene
+        if layout == 'quad' and scene.layout == 'single':
+            self.viewport_display.initialize(self.display, self.hybrid_projection.enabled)
+            self.viewport_display.set(scene.active, self.display, self.hybrid_projection.enabled)
+        changed = scene.set_layout(layout)
         if changed and (documents := getattr(self.owner, 'documents', None)) is not None:
             documents.refresh()
         return changed
@@ -197,30 +239,145 @@ class ViewControls:
             return False
         return self.viewport_scene.reset_from_current()
 
+    def _active_display_pane(self):
+        scene = self.viewport_scene
+        return scene.active if scene is not None and scene.layout == 'quad' else None
+
+    def _remember_active_display(self):
+        if (key := self._active_display_pane()) is not None:
+            self.viewport_display.set(key, self.display, self.hybrid_projection.enabled)
+
+    def copy_active_style(self):
+        scene = self.viewport_scene
+        if self._active_display_pane() is None or not self._camera_commands_allowed():
+            return False
+        for key in scene.cameras:
+            self.viewport_display.set(key, self.display, self.viewport_display.uses_hybrid(key))
+        self.refresh_display()
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+        return True
+
     def refresh_viewport_layout(self):
+        if (key := self._active_display_pane()) is not None:
+            self.display = self.viewport_display.style(key, self.display)
+            self.hybrid_projection.set_enabled(self.viewport_display.uses_hybrid(key))
+        self.sync_display_actions()
         self.refresh_display()
         self.sync_projection()
         self.sync_viewport_menu()
         if self.viewport_focus is not None:
             self.viewport_focus.refresh()
 
-    def _render_secondary_styles(self, mode, high_contrast):
+    def _sync_mirror_surface(self, renderer, mirror):
+        if (scene := self.viewport_scene) is None:
+            return
+        key = next((key for key, pane in scene.secondary.items() if pane.renderer == renderer), None)
+        if key is None:
+            return
+        mode = self.viewport_display.style(key, self.display)
+        overlay = self.secondary_overlays.get(renderer)
+        apply_viewport_surface_style(mirror.actor('main_part'), mode, linework=bool(overlay and overlay.installed))
+        renderer.SetUseHiddenLineRemoval(DISPLAY_STYLES[mode].depth_mask)
+        self._sync_secondary_origin(renderer, mirror)
+
+    def _sync_secondary_origin(self, renderer, mirror):
+        names = self.owner.action_manager.start_helper_planes
+        origin_props = {name: actor for name in names if (actor := mirror.actor(name)) is not None}
+        if origin_props:
+            if renderer not in self.secondary_origins:
+                self.secondary_origins[renderer] = ViewportOriginOutlines(renderer)
+            self.secondary_origins[renderer].sync(origin_props)
+        elif renderer in self.secondary_origins:
+            self.secondary_origins.pop(renderer).close()
+
+    def _sync_secondary_grid(self, renderer):
+        if self.grid or renderer in self.secondary_grids:
+            if renderer not in self.secondary_grids:
+                self.secondary_grids[renderer] = SecondaryLayoutGrid(renderer)
+            self.secondary_grids[renderer].refresh(self, self.owner.action_manager)
+
+    def _render_secondary_styles(self, high_contrast):
         scene = self.viewport_scene
         if scene is None:
             return
-        panes = {pane.renderer: pane.mirror.actor('main_part') for pane in scene.secondary.values()}
-        for renderer in tuple(self.secondary_overlays):
-            if renderer not in panes:
-                self.secondary_overlays.pop(renderer).close()
+        panes = {pane.renderer: (key, pane.mirror.actor('main_part')) for key, pane in scene.secondary.items()}
+        for overlays in (self.secondary_overlays, self.secondary_origins, self.secondary_grids):
+            for renderer in tuple(overlays):
+                if renderer not in panes:
+                    overlays.pop(renderer).close()
         browser = self.owner.model_browser
         part = self.owner.action_manager.current_part
-        for renderer, actor in panes.items():
+        for renderer, (key, actor) in panes.items():
+            self._sync_secondary_origin(renderer, scene.secondary[key].mirror)
+            axes = self.owner.model_origin_axes
+            # The non-pickable world-axis prop is renderer-agnostic and
+            # already shares visibility with the Origins category checkbox.
+            if isinstance(axes, vtkAxesActor) and not renderer.HasViewProp(axes):
+                renderer.AddViewProp(axes)
             overlay = self.secondary_overlays.get(renderer)
             if overlay is None:
                 overlay = self.secondary_overlays[renderer] = DisplayEdgeOverlay(
                     renderer, shared_geometry=self.edge_overlay)
-            overlay.show(mode, part, actor, browser.hidden_bodies, high_contrast=high_contrast,
-                         hidden_dimming=self._hidden_edge_dimming())
+            mode = self.viewport_display.style(key, self.display)
+            linework = overlay.show(mode, part, actor, browser.hidden_bodies, high_contrast=high_contrast,
+                                    hidden_dimming=self._hidden_edge_dimming(), manage_depth_mask=False)
+            apply_viewport_surface_style(actor, mode, linework=linework)
+            renderer.SetUseHiddenLineRemoval(DISPLAY_STYLES[mode].depth_mask)
+
+    def sync_grid_lock_menu(self):
+        if (action := getattr(self, 'grid_lock_action', None)) is not None:
+            action.setChecked(self.grid_lock_mm is not None)
+        if (action := getattr(self, 'sketch_increment_action', None)) is not None:
+            action.setEnabled(self.grid_lock_mm is None)
+
+    def set_grid_lock(self, enabled):
+        owner = self.owner
+        if enabled and self.grid_lock_mm is None:
+            if owner.action_manager.sketch_editing:
+                # The design grid is not on screen during an edit; use its
+                # last visible spacing rather than the sketch camera.
+                plan = self.grid_overlay.last
+            else:
+                plan = layout_grid_plan(owner.plotter.renderer, self, owner.action_manager, include_hidden=True)
+            step = plan.step if plan is not None else self.layout_grid['major_mm'] / self.layout_grid['subdivisions']
+            try:
+                self.grid_lock_mm = validate_snap_increment(step)
+            except ValueError as exc:
+                owner.report_status(str(exc))
+                self.sync_grid_lock_menu()
+                return False
+        elif not enabled:
+            self.grid_lock_mm = None
+        self.apply_sketch_increment(self.sketch_snap_mm)
+        self.sync_grid_lock_menu()
+        self.refresh_grid()
+        owner.plotter.render()
+        if (documents := getattr(owner, 'documents', None)) is not None:
+            documents.refresh()
+        return True
+
+    def sync_move_increment_action(self):
+        if (action := getattr(self, 'incremental_move_action', None)) is not None:
+            action.setChecked(self.owner.action_manager.move_increments['enabled'])
+
+    def set_incremental_move(self, enabled):
+        manager = self.owner.action_manager
+        manager.move_increments = {**manager.move_increments, 'enabled': bool(enabled)}
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+
+    def edit_move_increments(self):
+        owner = self.owner
+        manager = owner.action_manager
+        dialog = MoveIncrementDialog(manager.move_increments, manager.document_units, owner.window)
+        if owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+            return False
+        manager.move_increments = dialog.settings()
+        self.sync_move_increment_action()
+        if (documents := getattr(owner, 'documents', None)) is not None:
+            documents.refresh()
+        return True
 
     def set_origin_axes(self, visible):
         self.owner.action_manager.object_visibility.set(self.owner.model_origin_axes, 'origin', visible)
@@ -267,6 +424,7 @@ class ViewControls:
             self.sync_projection()
             return False
         self.hybrid_projection.set_enabled(True)
+        self._remember_active_display()
         self.sync_projection()
         if (documents := getattr(self.owner, 'documents', None)) is not None:
             documents.refresh()
@@ -295,17 +453,25 @@ class ViewControls:
         if after is not None:
             self.camera.restore(after)
             self.owner.report_status('Orthographic view' if parallel else 'Perspective view')
+        self._remember_active_display()
         self.sync_projection()
         if (documents := getattr(self.owner, 'documents', None)) is not None:
             documents.refresh()
         return True
 
-    def set_display(self, style):
-        self.display = style
+    def sync_display_actions(self):
         for key, action in self.style_actions.items():
             with QtCore.QSignalBlocker(action):
-                action.setChecked(key == style)
+                action.setChecked(key == self.display)
+
+    def set_display(self, style, *, remember=True):
+        self.display = style
+        if remember:
+            self._remember_active_display()
+        self.sync_display_actions()
         self.refresh_display()
+        if remember and (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
 
     def _hidden_edge_dimming(self):
         if self.edge_dimming_preview is not None:
@@ -346,26 +512,25 @@ class ViewControls:
         mode = self.edge_style_preview or self.display
         style = DISPLAY_STYLES[mode]
         high_contrast = getattr(self.owner, 'theme_mode', None) == 'contrast'
+        scene = self.viewport_scene
+        quad = scene is not None and scene.layout == 'quad'
+        if quad:
+            # One owner manages triangle edge flags on the shared picker mesh.
+            any_depth_mask = style.depth_mask or any(
+                DISPLAY_STYLES[self.viewport_display.style(key, self.display)].depth_mask
+                for key in scene.secondary)
+            self.edge_overlay.configure_depth_mask(actor, any_depth_mask)
         linework = self.edge_overlay.show(mode, self.owner.action_manager.current_part, actor,
                                           browser.hidden_bodies, high_contrast=high_contrast,
-                                          hidden_dimming=self._hidden_edge_dimming())
-        if actor is not None:
-            prop = actor.GetProperty()
-            prop.SetEdgeVisibility(style.faces and style.visible_edges and not linework)
-            opacity = .28 if style.translucent else 1.
-            if not style.faces and not style.depth_mask and linework:
-                opacity = WIREFRAME_PICK_OPACITY
-            prop.SetOpacity(opacity)
-            if not style.faces and (style.depth_mask or not linework):
-                prop.SetRepresentationToWireframe()
-            else:
-                prop.SetRepresentationToSurface()
+                                          hidden_dimming=self._hidden_edge_dimming(),
+                                          manage_depth_mask=not quad)
+        apply_viewport_surface_style(actor, mode, linework=linework)
         browser.set_appearance_display(style.faces)
         if hasattr(plotter.renderer, 'SetUseHiddenLineRemoval'):
             plotter.renderer.SetUseHiddenLineRemoval(style.depth_mask)
-        if self.viewport_scene is not None and self.viewport_scene.secondary:
-            self.viewport_scene.sync()
-        self._render_secondary_styles(mode, high_contrast)
+        if quad:
+            scene.sync()
+        self._render_secondary_styles(high_contrast)
 
     def refresh_display(self):
         self.hybrid_projection.queue()
@@ -414,12 +579,13 @@ class ViewControls:
     def apply_sketch_increment(self, value):
         self.sketch_snap_mm = validate_snap_increment(value)
         chosen = self.default_sketch_increment() if value is None else self.sketch_snap_mm
-        self.owner.action_manager.set_grid_step(chosen)
+        self.owner.action_manager.set_grid_step(self.grid_lock_mm if self.grid_lock_mm is not None else chosen)
 
     def edit_sketch_increment(self):
         owner = self.owner
         manager = owner.action_manager
-        if manager.interaction_locked or manager.selecting_sketch_plane or owner.panel_inputs.active_dialog is not None:
+        if (self.grid_lock_mm is not None or manager.interaction_locked or manager.selecting_sketch_plane
+                or owner.panel_inputs.active_dialog is not None):
             return False
         dialog = SnapIncrementDialog(self.sketch_snap_mm, self.default_sketch_increment(), manager.document_units, owner.window)
         if owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
@@ -557,13 +723,17 @@ class ViewControls:
         if self.environment.current != 'theme':
             result['environment'] = self.environment.current
         if self.viewport_scene is not None and (views := self.viewport_scene.snapshot()):
-            result['viewports'] = views
+            result['viewports'] = {**views, **self.viewport_display.snapshot()}
         if self.hybrid_projection.enabled:
             result['projection'] = 'orthofaces'
         if appearances := self.owner.model_browser.body_appearance_snapshot():
             result['body_appearances'] = appearances
         if palette := self.owner.model_browser.appearance_palette_snapshot():
             result['appearance_palette'] = palette
+        if (increment := self.owner.action_manager.move_increments) != DEFAULT_MOVE_INCREMENTS:
+            result['move_increments'] = increment.copy()
+        if self.grid_lock_mm is not None:
+            result['grid_lock_mm'] = self.grid_lock_mm
         if self.sketch_snap_mm is not None:
             result['sketch_snap_mm'] = self.sketch_snap_mm
         return result
@@ -581,9 +751,13 @@ class ViewControls:
         self.owner.model_browser.set_body_appearances(settings.get('body_appearances', []))
         self.owner.model_browser.set_appearance_palette(settings.get('appearance_palette', []))
         self.layout_grid = settings.get('layout_grid', validate_layout_grid(None))
+        self.grid_lock_mm = settings.get('grid_lock_mm')
         self.apply_sketch_increment(settings.get('sketch_snap_mm'))
+        self.sync_grid_lock_menu()
+        self.owner.action_manager.move_increments = validate_move_increments(settings.get('move_increments'))
+        self.sync_move_increment_action()
         self.environment.set(settings.get('environment', 'theme'), notify=False)
-        self.set_display(settings.get('display', self.owner.default_display_style()))
+        self.set_display(settings.get('display', self.owner.default_display_style()), remember=False)
         self.grid_action.setChecked(settings.get('grid', False))
         self.refresh_grid()
         self.axes_action.setChecked(settings.get('axes', True))
@@ -592,8 +766,15 @@ class ViewControls:
         self.owner.plotter.render()
         if restore_camera and 'camera' in settings:
             self.camera.restore(settings['camera'])
-        if self.viewport_scene is not None and (self.viewport_scene.layout != 'single' or 'viewports' in settings):
-            self.viewport_scene.restore(settings.get('viewports', {}), restore_camera=restore_camera)
-        self.hybrid_projection.set_enabled(settings.get('projection') == 'orthofaces')
+        saved_viewports = settings.get('viewports', {})
+        use_hybrid = settings.get('projection') == 'orthofaces'
+        if saved_viewports:
+            self.viewport_display.restore(saved_viewports, self.display, use_hybrid)
+        else:
+            self.viewport_display.clear()
+        if self.viewport_scene is not None and (self.viewport_scene.layout != 'single' or saved_viewports):
+            self.viewport_scene.restore(saved_viewports, restore_camera=restore_camera)
+        if not saved_viewports or self.viewport_scene is None:
+            self.hybrid_projection.set_enabled(use_hybrid)
         self.sync_projection()
         self.owner.apply_timeline_groups()

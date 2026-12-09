@@ -57,6 +57,7 @@ class DisplayEdgeOverlay:
         self.silhouette.SetBorderEdges(False)
         self.silhouette_mapper.SetInputConnection(self.silhouette.GetOutputPort())
         self._surface = None
+        self._prepared_mesh = None
         self._welded_surface = None
         self._source_observer = None
         self._part_to_world = None
@@ -144,6 +145,7 @@ class DisplayEdgeOverlay:
             self.curves = None
             self.visible = None
             self._surface = None
+            self._prepared_mesh = None
             self._welded_surface = None
             self.mask_cache.clear()
             self.line_mapper.SetInputData(vtk.vtkPolyData())
@@ -161,15 +163,12 @@ class DisplayEdgeOverlay:
         self.mask_cache.move_to_end(hidden)
         return self.mask_cache[hidden]
 
-    def _sync_surface(self, source):
-        data = source.GetMapper().GetInput()
-        if data == self._surface:
-            return
-        self._surface = data
-        if self.shared_geometry is not None and data == self.shared_geometry._surface:
-            self._welded_surface = self.shared_geometry._welded_surface
-            self.silhouette.SetInputData(self._welded_surface)
-            return
+    def _geometry_surface(self, data):
+        if self.shared_geometry is not None:
+            return self.shared_geometry._geometry_surface(data)
+        if data == self._prepared_mesh:
+            return self._welded_surface
+        self._prepared_mesh = data
         # The silhouette needs shared vertices across face boundaries. Do not
         # weld or otherwise replace the picker's indexed mesh: read only its
         # topology, deliberately excluding data arrays changed by Appearance.
@@ -183,7 +182,13 @@ class DisplayEdgeOverlay:
         weld.ConvertStripsToPolysOff()
         weld.Update()
         self._welded_surface = weld.GetOutput()
-        self.silhouette.SetInputData(self._welded_surface)
+        return self._welded_surface
+
+    def _sync_surface(self, source):
+        data = source.GetMapper().GetInput()
+        if data != self._surface:
+            self._surface = data
+            self.silhouette.SetInputData(self._geometry_surface(data))
 
     def _sync_camera(self, source):
         camera = self.renderer.GetActiveCamera()
@@ -277,25 +282,34 @@ class DisplayEdgeOverlay:
         self._restore_triangle_wire()
         self._set_part(None)
 
-    def show(self, mode, part, source, hidden=(), *, high_contrast=False, hidden_dimming=DEFAULT_EDGE_STRENGTH):
+    def configure_depth_mask(self, source, required):
+        if self.shared_geometry is not None:
+            return
+        mesh = source.GetMapper().GetInput() if source is not None and source.GetMapper() is not None else None
+        if required and isinstance(mesh, vtk.vtkPolyData) and mesh.GetNumberOfPolys():
+            self._disable_triangle_wire(mesh)
+        else:
+            self._restore_triangle_wire()
+
+    def show(self, mode, part, source, hidden=(), *, high_contrast=False, hidden_dimming=DEFAULT_EDGE_STRENGTH,
+             manage_depth_mask=True):
         self._set_part(part)
         style = DISPLAY_STYLES[mode]
         if not style.visible_edges or part is None or source is None:
             self._detach()
-            self._restore_triangle_wire()
+            if manage_depth_mask:
+                self._restore_triangle_wire()
             return False
         mesh = source.GetMapper().GetInput()
         if not isinstance(mesh, vtk.vtkPolyData) or mesh.GetNumberOfPolys() == 0:
             self._detach()
-            self._restore_triangle_wire()
+            if manage_depth_mask:
+                self._restore_triangle_wire()
             return False
         needs_depth = style.depth_mask
         # Only the canonical overlay owns flags on the shared mapper input.
-        if self.shared_geometry is None:
-            if needs_depth:
-                self._disable_triangle_wire(mesh)
-            else:
-                self._restore_triangle_wire()
+        if manage_depth_mask:
+            self.configure_depth_mask(source, needs_depth)
         for overlay in (self.line_actor, self.silhouette_actor):
             if needs_depth:
                 overlay.GetProperty().SetRepresentationToWireframe()

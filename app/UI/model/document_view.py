@@ -7,6 +7,7 @@ from UI.model.display_styles import DISPLAY_MODES
 from UI.model.canvas_environment import validate_canvas_environment
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
 from UI.model.object_visibility import validate_hidden_categories
+from UI.model.incremental_move import DEFAULT_MOVE_INCREMENTS, validate_move_increments
 
 
 def validate_camera(data):
@@ -35,7 +36,7 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     for key in ('camera', 'home'):
@@ -75,6 +76,14 @@ def validate_document_view(value):
     result['grid'] = grid
     if 'layout_grid' in value:
         result['layout_grid'] = validate_layout_grid(value['layout_grid'])
+    if 'move_increments' in value:
+        move_increments = validate_move_increments(value['move_increments'])
+        if move_increments != DEFAULT_MOVE_INCREMENTS:
+            result['move_increments'] = move_increments
+    if 'grid_lock_mm' in value:
+        locked = validate_snap_increment(value['grid_lock_mm'])
+        if locked is not None:
+            result['grid_lock_mm'] = locked
     if 'sketch_snap_mm' in value:
         increment = validate_snap_increment(value['sketch_snap_mm'])
         if increment is not None:

@@ -14,6 +14,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from UI.main.camera_transition import CameraTransition
+from UI.main.layout_grid import LayoutGridOverlay
 from UI.main.model_browser import ModelBrowser
 from UI.main.timeline_preview import TimelinePreview
 from UI.main.view_controls import ViewControls
@@ -58,7 +59,11 @@ class RenderedMultiViewTest(unittest.TestCase):
         self.controls = ViewControls(owner)
         self.controls.viewport_scene = self.scene = MultiViewScene(
             plotter, before_activate=owner.camera_transition.stop,
-            after_activate=self.controls.refresh_viewport_layout)
+            after_activate=self.controls.refresh_viewport_layout,
+            after_mirror_sync=self.controls._sync_mirror_surface,
+            extra_geometry=self.manager.shared_selection_geometry,
+            after_camera_sync=self.controls._sync_secondary_grid,
+            excluded_geometry=[part[0] for part in LayoutGridOverlay.PARTS])
         self.addCleanup(self.close_viewports)
         self.controls.sync_viewport_menu()
         self.plotter.set_background('#273544')
@@ -72,9 +77,7 @@ class RenderedMultiViewTest(unittest.TestCase):
         plotter.reset_camera_clipping_range()
 
     def close_viewports(self):
-        self.scene.close()
-        for overlay in self.controls.secondary_overlays.values():
-            overlay.close()
+        self.controls.close_viewport_layout()
 
     def display_pixel(self, renderer, point):
         renderer.SetWorldPoint(*point, 1.)
@@ -106,6 +109,7 @@ class RenderedMultiViewTest(unittest.TestCase):
         self.controls.set_viewport_layout('quad')
         with patch.object(module, 'build_display_curves', wraps=module.build_display_curves) as build:
             self.controls.set_display('wireframe_hidden')
+            self.controls.copy_active_style()
             self.assertEqual(build.call_count, 1)
         self.plotter.show(auto_close=False)
         main = self.controls.edge_overlay
@@ -125,7 +129,45 @@ class RenderedMultiViewTest(unittest.TestCase):
             self.assertGreater(np.count_nonzero(np.max(np.abs(subimage[..., :3].astype(int) - background), axis=2) > 24),
                                30)
         self.controls.set_display('shaded')
+        self.controls.copy_active_style()
         self.assertFalse(any(o.installed for o in self.controls.secondary_overlays.values()))
+
+    def test_active_style_and_projection_are_local_and_shared_depth_mask_survives_focus(self):
+        from UI.main.display_edge_overlay import NO_TRIANGLE_WIRE
+        self.controls.set_viewport_layout('quad')
+        self.controls.set_display('edges')
+        self.controls.enable_hybrid_projection()
+        self.scene.activate('top')
+        self.assertEqual(self.controls.display, 'shaded')
+        self.assertFalse(self.controls.hybrid_projection.enabled)
+        self.controls.style_actions['wireframe_hidden'].trigger()
+        self.controls.set_projection(False)
+        top_camera = self.scene.primary_camera
+        self.assertFalse(top_camera.GetParallelProjection())
+        self.scene.activate('right')
+        self.controls.style_actions['xray'].trigger()
+        self.scene.activate('model')
+        self.assertEqual(self.controls.display, 'edges')
+        self.assertTrue(self.controls.hybrid_projection.enabled)
+        self.assertTrue(self.controls.style_actions['edges'].isChecked())
+        root = self.plotter.actors['main_part']
+        top = self.scene.secondary['top']
+        right = self.scene.secondary['right']
+        a, b = top.mirror.actor('main_part'), right.mirror.actor('main_part')
+        self.assertEqual(a.GetMapper().GetInput(), root.GetMapper().GetInput())
+        self.assertNotEqual(a.GetMapper().GetAddressAsString(''), root.GetMapper().GetAddressAsString(''))
+        self.assertTrue(top.renderer.GetUseHiddenLineRemoval())
+        self.assertFalse(self.plotter.renderer.GetUseHiddenLineRemoval())
+        self.assertFalse(right.renderer.GetUseHiddenLineRemoval())
+        self.assertAlmostEqual(b.GetProperty().GetOpacity(), .28)
+        self.assertIsNotNone(root.GetMapper().GetInput().GetPointData().GetArray(NO_TRIANGLE_WIRE))
+        self.assertFalse(top.renderer.GetActiveCamera().GetParallelProjection())
+        self.plotter.show(auto_close=False)
+        self.scene.activate('top')
+        self.assertEqual(self.controls.display, 'wireframe_hidden')
+        self.assertFalse(self.controls.hybrid_projection.enabled)
+        self.controls.set_display('shaded')
+        self.assertIsNone(root.GetMapper().GetInput().GetPointData().GetArray(NO_TRIANGLE_WIRE))
 
     def test_history_preview_and_visibility_categories_reach_all_real_panes(self):
         self.manager.set_datum_plane_visible(self.datum, True)
@@ -146,9 +188,57 @@ class RenderedMultiViewTest(unittest.TestCase):
         self.assertTrue(all(pane.mirror.actor('main_part').GetVisibility()
                             for pane in self.scene.secondary.values()))
 
+    def test_actual_selection_and_origin_outlines_follow_visibility_in_all_panes(self):
+        manager = self.manager
+        self.controls.set_viewport_layout('quad')
+        manager.selected_face_ids.add(0)
+        manager._highlight_selected_faces(0, render=False)
+        manager.show_origin_planes(render=False)
+        self.controls.refresh_model_style()
+        self.scene.sync()
+        for pane in self.scene.secondary.values():
+            face = pane.mirror.actor(('selection', 'face'))
+            self.assertIsNotNone(face)
+            self.assertTrue(face.GetVisibility())
+            self.assertFalse(face.GetPickable())
+            self.assertTrue(pane.renderer.HasViewProp(self.owner.model_origin_axes))
+            outline = self.controls.secondary_origins[pane.renderer].entries['helper_XY'].outline
+            self.assertTrue(outline.GetVisibility())
+            self.assertFalse(outline.GetPickable())
+        self.controls.set_object_category('origin', False)
+        manager.clear_scene_selection(render=False)
+        self.scene.sync()
+        for pane in self.scene.secondary.values():
+            self.assertIsNone(pane.mirror.actor(('selection', 'face')))
+            outline = self.controls.secondary_origins[pane.renderer].entries['helper_XY'].outline
+            self.assertFalse(outline.GetVisibility())
+
+    def test_adaptive_grids_use_each_panes_camera_and_never_enter_model_picking(self):
+        self.controls.set_viewport_layout('quad')
+        self.controls.set_grid(True)
+        self.scene.activate('top')
+        self.scene.primary_camera.SetParallelScale(20.)
+        self.scene.activate('model')
+        self.controls.refresh_grid()
+        self.scene.sync()
+        zoomed = self.scene.secondary['top']
+        other = self.scene.secondary['front']
+        a = self.controls.secondary_grids[zoomed.renderer]
+        b = self.controls.secondary_grids[other.renderer]
+        self.assertNotEqual(a.last, b.last)
+        for name in ('model_layout_grid', 'model_layout_grid_minor'):
+            self.assertIsNone(zoomed.mirror.actor(name))
+        major = a.actors['model_layout_grid']
+        self.assertTrue(major.GetVisibility())
+        self.assertFalse(major.GetPickable())
+        self.controls.set_grid(False)
+        self.scene.sync()
+        self.assertFalse(major.GetVisibility())
+
     def test_quad_document_round_trip_then_unrelated_document_returns_to_one_view(self):
         self.controls.set_viewport_layout('quad')
         self.scene.activate('right')
+        self.controls.set_display('xray')
         self.scene.primary_camera.SetParallelScale(8.5)
         expected = self.controls.snapshot()['viewports']
         with tempfile.TemporaryDirectory() as directory:

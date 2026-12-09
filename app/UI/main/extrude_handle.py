@@ -3,7 +3,37 @@ import math
 import numpy as np
 import pyvista as pv
 import vtk
-from PySide6 import QtCore
+from PySide6 import QtCore, QtWidgets
+
+from UI.model.incremental_move import incremented_value
+
+
+def apply_handle_drag(handle, field, initial, delta, *, angular=False, dimensionless=False):
+    manager = getattr(getattr(handle, 'dialog', None), 'manager', None)
+    settings = None if dimensionless else getattr(manager, 'move_increments', None)
+    if not isinstance(settings, dict):
+        settings = None
+    target = incremented_value(initial, delta, settings, angular=angular)
+    if not math.isfinite(target):
+        return False
+    if isinstance(field, QtWidgets.QDoubleSpinBox):
+        target = min(field.maximum(), max(field.minimum(), target))
+    # In a snapped drag many mouse-move events land on the same step. Keep
+    # the current value and avoid requesting redundant preview geometry.
+    precision = getattr(field, 'decimals', None)
+    precision = precision() if callable(precision) else None
+    tolerance = .5 * 10. ** -precision if type(precision) is int else 0.
+    current = getattr(field, 'value', None)
+    current = current() if callable(current) else None
+    if isinstance(current, (int, float)) and math.isclose(current, target, rel_tol=0., abs_tol=tolerance):
+        return False
+    handle.updating = True
+    try:
+        field.setValue(target)
+    finally:
+        handle.updating = False
+    schedule_handle_sync(handle)
+    return True
 
 
 def world_per_pixel(camera, height, point=None):
@@ -313,14 +343,9 @@ class ExtrudeHandle:
             return
         _, cursor, initial, (a, b, length) = self.drag_start
         position = getattr(self, '_pointer_position', None)
-        value = initial + projected_axis_delta(cursor, position if position is not None else cursor_position(self), a, b, length)
+        delta = projected_axis_delta(cursor, position if position is not None else cursor_position(self), a, b, length)
         field = self.dialog.second_distance if key == 'opposite' and self.dialog.direction.currentData() == 'two' else self.dialog.distance
-        self.updating = True
-        try:
-            field.setValue(value)
-        finally:
-            self.updating = False
-        schedule_handle_sync(self)
+        apply_handle_drag(self, field, initial, delta)
 
     def end_drag(self, *args):
         self.drag_start = None
@@ -404,13 +429,8 @@ class MoveAxisHandles:
         if self.drag_start is None or self.drag_start[0] != axis:
             return
         _, start, initial, (a,b,length) = self.drag_start
-        value = initial + projected_axis_delta(start, cursor_position(self), a, b, length)
-        self.updating = True
-        try:
-            self.dialog.controls['d' + axis].setValue(value)
-        finally:
-            self.updating = False
-        schedule_handle_sync(self)
+        delta = projected_axis_delta(start, cursor_position(self), a, b, length)
+        apply_handle_drag(self, self.dialog.controls['d' + axis], initial, delta)
 
     def end_drag(self):
         self.drag_start = None
@@ -522,16 +542,12 @@ class ParameterHandles:
         field = self.dialog.controls['r' + key] if self.mode == 'rotate' else self.dialog.controls['factor']
         current_angle = self.cursor_ring_angle(key) if self.mode == 'rotate' else None
         if self.mode == 'rotate':
-            value = initial + ring_drag_delta(self, start_angle, current_angle, start, cursor)
+            delta = ring_drag_delta(self, start_angle, current_angle, start, cursor)
         else:
             a, b, projected_length = projection
-            value = initial + projected_axis_delta(start, cursor_position(self), a, b, projected_length) / length
-        self.updating = True
-        try:
-            field.setValue(value)
-        finally:
-            self.updating = False
-        schedule_handle_sync(self)
+            delta = projected_axis_delta(start, cursor_position(self), a, b, projected_length) / length
+        apply_handle_drag(self, field, initial, delta, angular=self.mode == 'rotate',
+                          dimensionless=self.mode != 'rotate')
 
     def end_drag(self):
         self.drag_start = None
@@ -708,16 +724,11 @@ class OperationHandle:
         cursor = tuple(cursor_position(self))
         current = self.cursor_angle() if self.angle else None
         if self.angle:
-            value = initial + ring_drag_delta(self, start_angle, current, start, cursor)
+            delta = ring_drag_delta(self, start_angle, current, start, cursor)
         else:
             a, b, length = projection
-            value = initial + projected_axis_delta(start, cursor_position(self), a, b, length)
-        self.updating = True
-        try:
-            self.field.setValue(value)
-        finally:
-            self.updating = False
-        schedule_handle_sync(self)
+            delta = projected_axis_delta(start, cursor_position(self), a, b, length)
+        apply_handle_drag(self, self.field, initial, delta, angular=self.angle)
 
     def end_drag(self, *args):
         self.drag_start = None

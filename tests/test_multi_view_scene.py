@@ -87,7 +87,8 @@ class MultiViewSceneTest(unittest.TestCase):
         for pane in self.scene.secondary.values():
             actor = pane.mirror.actor('main_part')
             self.assertFalse(actor.GetVisibility())
-            self.assertEqual(actor.GetMapper(), body.GetMapper())
+            self.assertNotEqual(actor.GetMapper(), body.GetMapper())
+            self.assertEqual(actor.GetMapper().GetInput(), body.GetMapper().GetInput())
         self.plotter.actors.clear()
         self.scene.sync()
         self.assertTrue(all(pane.mirror.actor('main_part') is None for pane in self.scene.secondary.values()))

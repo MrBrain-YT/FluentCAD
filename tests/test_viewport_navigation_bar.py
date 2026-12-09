@@ -120,7 +120,7 @@ class ViewportNavigationBarTest(unittest.TestCase):
         owner.update_tool_state = Mock()
         owner.add_navigation_snap_actions()
         owner.navigation_grid_menu.aboutToShow.emit()
-        snap = next(a for a in owner.navigation_grid_menu.actions() if a.text() == 'Snap to grid')
+        snap = next(a for a in owner.navigation_grid_menu.actions() if a.text() == 'Snap to Grid')
         self.assertEqual(snap.isChecked(), owner.action_manager.snap_to_grid)
         snap.trigger()
         self.assertEqual(snap.isChecked(), owner.action_manager.snap_to_grid)

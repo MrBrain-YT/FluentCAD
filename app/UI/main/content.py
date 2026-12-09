@@ -102,11 +102,24 @@ class LayoutManager:
         self.setup_cad_viewport()
         self.selection_sets = SelectionSets(self)
         self.view_controls = ViewControls(self)
-        self.navigation_grid_menu.addAction(self.view_controls.grid_action)
-        self.navigation_grid_menu.addAction(self.view_controls.axes_action)
-        self.navigation_grid_menu.addAction('Grid Settings…', self.view_controls.edit_grid_settings)
-        self.navigation_grid_menu.addAction('Sketch Snap Increment…', self.view_controls.edit_sketch_increment)
+        grid_menu = self.navigation_grid_menu
+        grid_menu.addAction(self.view_controls.grid_action)
+        self.view_controls.grid_lock_action = grid_menu.addAction('Layout Grid Lock')
+        self.view_controls.grid_lock_action.setCheckable(True)
+        self.view_controls.grid_lock_action.triggered.connect(self.view_controls.set_grid_lock)
+        grid_menu.aboutToShow.connect(self.view_controls.sync_grid_lock_menu)
         self.add_navigation_snap_actions()
+        self.view_controls.incremental_move_action = grid_menu.addAction('Incremental Move')
+        self.view_controls.incremental_move_action.setCheckable(True)
+        self.view_controls.incremental_move_action.triggered.connect(self.view_controls.set_incremental_move)
+        grid_menu.aboutToShow.connect(self.view_controls.sync_move_increment_action)
+        grid_menu.addSeparator()
+        grid_menu.addAction('Grid Settings…', self.view_controls.edit_grid_settings)
+        grid_menu.addAction('Set Increments…', self.view_controls.edit_move_increments)
+        self.view_controls.sketch_increment_action = grid_menu.addAction('Sketch Snap Increment…',
+                                                                        self.view_controls.edit_sketch_increment)
+        grid_menu.addSeparator()
+        grid_menu.addAction(self.view_controls.axes_action)
         self.add_style()
         QtGui.QGuiApplication.styleHints().colorSchemeChanged.connect(self.system_theme_changed)
         self.action_manager.update_plotter(self.plotter)
@@ -1478,7 +1491,7 @@ class LayoutManager:
         view.pop('expanded', None)
         if 'viewports' in view:
             view['viewports'] = {key: value for key, value in view['viewports'].items()
-                                 if key in ('layout', 'synchronized')}
+                                 if key in ('layout', 'synchronized', 'styles', 'hybrid')}
         return (manager.current_part, manager.parametric_graph, len(manager.undo_stack), len(manager.redo_stack),
                 len(manager.graph_undo), len(manager.graph_redo),
                 manager.document_units, draft,
@@ -2827,9 +2840,8 @@ class LayoutManager:
 
     def add_navigation_snap_actions(self):
         menu = self.navigation_grid_menu
-        menu.addSeparator()
         manager = self.action_manager
-        bindings = [('Snap to grid', 'snap_to_grid'), ('Snap to points and intersections', 'snap_to_points')]
+        bindings = [('Snap to Grid', 'snap_to_grid'), ('Snap to points and intersections', 'snap_to_points')]
         actions = []
         for label, attribute in bindings:
             action = menu.addAction(label)

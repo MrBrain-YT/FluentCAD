@@ -96,6 +96,27 @@ class DisplayAndNamedViewsTest(unittest.TestCase):
         self.assertFalse(controls.set_projection(False))
         self.assertTrue(owner.plotter.camera.GetParallelProjection())
 
+    def test_grid_lock_preserves_lattice_during_zoom_and_restores_manual_sketch_step(self):
+        owner, controls = self.layout()
+        controls.apply_sketch_increment(.125)
+        self.assertAlmostEqual(owner.action_manager.grid_step, .125)
+        self.assertTrue(controls.set_grid_lock(True))
+        locked = controls.grid_lock_mm
+        self.assertGreater(locked, 0)
+        self.assertAlmostEqual(owner.action_manager.grid_step, locked)
+        owner.plotter.camera.SetParallelScale(20.)
+        controls.refresh_grid()
+        self.assertAlmostEqual(owner.action_manager.grid_step, locked)
+        state = controls.snapshot()
+        self.assertEqual(state['grid_lock_mm'], locked)
+        self.assertFalse(controls.edit_sketch_increment())
+        controls.set_grid_lock(False)
+        self.assertAlmostEqual(owner.action_manager.grid_step, .125)
+        controls.restore(state)
+        self.assertAlmostEqual(owner.action_manager.grid_step, locked)
+        controls.restore({})
+        self.assertIsNone(controls.grid_lock_mm)
+
     def test_browser_and_display_menu_share_names_and_pose_survives_restore(self):
         owner, controls = self.layout()
         owner.panel_inputs.getText.return_value = ('Left & upper', True)

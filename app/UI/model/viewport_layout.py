@@ -80,7 +80,9 @@ def viewport_camera_defaults(layout, model_camera, *, aspect=1., horizontal_angl
 def validate_viewport_settings(settings):
     if settings is None or settings == {}:
         return {}
-    if (not isinstance(settings, dict) or set(settings) not in ({'layout', 'active', 'poses'}, {'layout', 'active', 'poses', 'synchronized'})
+    required = {'layout', 'active', 'poses'}
+    if (not isinstance(settings, dict) or required - set(settings)
+            or set(settings) - (required | {'synchronized', 'styles', 'hybrid'})
             or settings['layout'] != 'quad'):
         raise ValueError('Invalid multi-viewport settings.')
     keys = [pane.key for pane in _QUAD]
@@ -94,4 +96,11 @@ def validate_viewport_settings(settings):
              'poses': {key: validate_camera(settings['poses'][key]) for key in keys}}
     if synchronized:
         value['synchronized'] = True
+    if 'styles' in settings or 'hybrid' in settings:
+        from UI.model.viewport_display_state import validate_pane_display
+        styles, hybrid = validate_pane_display(settings.get('styles', {}), settings.get('hybrid', []))
+        if 'styles' in settings:
+            value['styles'] = styles
+        if 'hybrid' in settings:
+            value['hybrid'] = hybrid
     return value

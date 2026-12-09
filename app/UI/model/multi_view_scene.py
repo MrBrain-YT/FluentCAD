@@ -52,13 +52,18 @@ class MultiViewScene:
     a separate camera and scene actor props backed by the existing CAD mappers.
     """
 
-    def __init__(self, plotter, *, before_activate=None, after_activate=None):
+    def __init__(self, plotter, *, before_activate=None, after_activate=None, after_mirror_sync=None,
+                 extra_geometry=None, after_camera_sync=None, excluded_geometry=()):
         self.plotter = plotter
         self.window = plotter.ren_win
         self.primary = plotter.renderer
         self.primary_camera = self.primary.GetActiveCamera()
         self.before_activate = before_activate or (lambda: None)
         self.after_activate = after_activate or (lambda: None)
+        self.after_mirror_sync = after_mirror_sync or (lambda _renderer, _mirror: None)
+        self.extra_geometry = extra_geometry or dict
+        self.after_camera_sync = after_camera_sync or (lambda _renderer: None)
+        self.excluded_geometry = frozenset(excluded_geometry)
         self.layout = 'single'
         self.active = 'model'
         self.cameras = {}
@@ -125,7 +130,8 @@ class MultiViewScene:
             if entry is None:
                 renderer = vtk.vtkRenderer()
                 renderer.SetInteractive(False)
-                entry = self.secondary[key] = _Secondary(renderer, ViewportActorMirror(renderer))
+                entry = self.secondary[key] = _Secondary(
+                    renderer, ViewportActorMirror(renderer, independent_mappers={'main_part'}))
                 self.window.AddRenderer(renderer)
             entry.renderer.SetViewport(*pane.bounds)
             entry.renderer.SetActiveCamera(self.cameras[key])
@@ -181,7 +187,6 @@ class MultiViewScene:
         target.SetUseDepthPeeling(source.GetUseDepthPeeling())
         target.SetMaximumNumberOfPeels(source.GetMaximumNumberOfPeels())
         target.SetOcclusionRatio(source.GetOcclusionRatio())
-        target.SetUseHiddenLineRemoval(source.GetUseHiddenLineRemoval())
 
     def _aspect(self, renderer):
         width, height = renderer.GetSize()
@@ -225,14 +230,19 @@ class MultiViewScene:
         if not self.secondary:
             return
         self._sync_camera_centers()
-        actors = self.plotter.actors
+        actors = {key: actor for key, actor in self.plotter.actors.items()
+                  if key not in self.excluded_geometry}
+        actors.update(self.extra_geometry())
         for pane in self.secondary.values():
             self._settings_for(pane.renderer)
             changed = pane.mirror.sync(actors)
+            if changed:
+                self.after_mirror_sync(pane.renderer, pane.mirror)
             camera = pane.renderer.GetActiveCamera()
             if changed or camera.GetMTime() != pane.camera_stamp:
                 pane.renderer.ResetCameraClippingRange()
                 pane.camera_stamp = camera.GetMTime()
+            self.after_camera_sync(pane.renderer)
 
     def reset_from_current(self):
         if self.layout != 'quad':

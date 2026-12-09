@@ -5,10 +5,86 @@ import weakref
 import numpy as np
 import pyvista as pv
 from PySide6 import QtCore, QtWidgets
+import vtk
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.layout_grid import (MAJOR_MAX, MAJOR_MIN, SNAP_MAX, SNAP_MIN, plan_grid,
                                  validate_layout_grid, validate_snap_increment)
+
+
+def layout_grid_plan(renderer, state, manager, *, include_hidden=False):
+    if (not state.grid and not include_hidden) or manager.sketch_editing:
+        return None
+    width, height = renderer.GetSize()
+    if width <= 0 or height <= 0:
+        return None
+    camera = renderer.GetActiveCamera()
+    aspect = width / height
+    half = (camera.GetParallelScale() if camera.GetParallelProjection() else
+            camera.GetDistance() * math.tan(math.radians(camera.GetViewAngle()) / 2))
+    if not camera.GetParallelProjection() and camera.GetUseHorizontalViewAngle():
+        half /= aspect
+    unit = LENGTH_UNITS.get(manager.document_units, 1.)
+    settings = state.layout_grid
+    if (locked := getattr(state, 'grid_lock_mm', None)) is not None:
+        count = settings['subdivisions']
+        settings = {'mode': 'fixed', 'major_mm': locked * count, 'subdivisions': count}
+    return plan_grid(settings, camera.GetFocalPoint()[:2], (half * aspect, half),
+                     height, unit_scale=unit)
+
+
+def _dark(renderer):
+    return sum(weight * component for weight, component in zip((.2126, .7152, .0722),
+                                                                renderer.GetBackground())) < .45
+
+
+def _line_mesh(plan, major):
+    points = [point for start, end, is_major in plan.segments() if is_major == major for point in (start, end)]
+    return pv.line_segments_from_points(np.asarray(points))
+
+
+class SecondaryLayoutGrid:
+    """A pane's grid uses that pane's camera and never enters the pick mesh."""
+
+    def __init__(self, renderer):
+        self.renderer = renderer
+        self.last = None
+        self.dark = None
+        self.actors = {}
+
+    def refresh(self, state, manager):
+        plan = layout_grid_plan(self.renderer, state, manager)
+        dark = _dark(self.renderer)
+        if plan == self.last and dark == self.dark:
+            return False
+        for name, major, light, evening, opacity, weight in LayoutGridOverlay.PARTS:
+            actor = self.actors.get(name)
+            if plan is None or not major and plan.major_every == 1:
+                if actor is not None:
+                    actor.VisibilityOff()
+                continue
+            if actor is None:
+                actor = self.actors[name] = vtk.vtkActor()
+                actor.SetMapper(vtk.vtkPolyDataMapper())
+                actor.PickableOff()
+                actor.UseBoundsOff()
+                style = actor.GetProperty()
+                style.LightingOff()
+                style.SetOpacity(opacity)
+                style.SetLineWidth(weight)
+                self.renderer.AddActor(actor)
+            if plan != self.last:
+                actor.GetMapper().SetInputData(_line_mesh(plan, major))
+            actor.GetProperty().SetColor(*pv.Color(evening if dark else light).float_rgb)
+            actor.VisibilityOn()
+        self.last, self.dark = plan, dark
+        return True
+
+    def close(self):
+        for actor in self.actors.values():
+            self.renderer.RemoveActor(actor)
+        self.actors.clear()
+        self.last = self.dark = None
 
 
 class LayoutGridOverlay(QtCore.QObject):
@@ -50,22 +126,9 @@ class LayoutGridOverlay(QtCore.QObject):
     def refresh(self):
         owner, state = self.owner, self.state
         plotter = owner.plotter
-        camera = plotter.camera
-        plan = None
-        if state.grid and not owner.action_manager.sketch_editing:
-            width, height = plotter.renderer.GetSize()
-            if width > 0 and height > 0:
-                aspect = width / height
-                half = (camera.GetParallelScale() if camera.GetParallelProjection() else
-                        camera.GetDistance() * math.tan(math.radians(camera.GetViewAngle()) / 2))
-                if not camera.GetParallelProjection() and camera.GetUseHorizontalViewAngle():
-                    half /= aspect
-                unit = LENGTH_UNITS.get(owner.action_manager.document_units, 1.)
-                plan = plan_grid(state.layout_grid, camera.GetFocalPoint()[:2], (half * aspect, half),
-                                 height, unit_scale=unit)
+        plan = layout_grid_plan(plotter.renderer, state, owner.action_manager)
         changed = False
-        background = plotter.renderer.GetBackground() if plan is not None else (1., 1., 1.)
-        dark = sum(weight * component for weight, component in zip((.2126, .7152, .0722), background)) < .45
+        dark = _dark(plotter.renderer) if plan is not None else False
         for name, major, light_color, dark_color, opacity, weight in self.PARTS:
             color = dark_color if dark else light_color
             actor = plotter.actors.get(name)
@@ -80,8 +143,7 @@ class LayoutGridOverlay(QtCore.QObject):
                     changed = True
                 continue
             if plan != self.last or actor is None:
-                points = [point for start, end, is_major in plan.segments() if is_major == major for point in (start, end)]
-                line_mesh = pv.line_segments_from_points(np.asarray(points))
+                line_mesh = _line_mesh(plan, major)
                 actor = plotter.add_mesh(line_mesh, name=name, color=color, opacity=opacity, line_width=weight,
                                          lighting=False, pickable=False, reset_camera=False, render=False)
                 actor.UseBoundsOff()

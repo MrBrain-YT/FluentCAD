@@ -31,6 +31,7 @@ from UI.model.selection_window import LassoWindow, SelectionWindow
 from UI.model.project_selection import ProjectSelection
 from UI.model.object_visibility import OBJECT_CATEGORIES, ObjectVisibility
 from UI.model.look_at import LookTarget
+from UI.model.incremental_move import validate_move_increments
 from UI.model.sketch_constraints import (
     add_automatic_coincidences, arc_placement_constraints, line_placement_constraints, line_points, segment_reference,
 )
@@ -62,6 +63,7 @@ class ActionManager():
         self.scene_priority = 'auto'
         self.selection_color = SELECTION_COLOR
         self.object_visibility = ObjectVisibility()
+        self.move_increments = validate_move_increments(None)
         self._temporary_origin_planes = False
         self.start_helper_planes = []
         self.origin_plane_outlines = {}
@@ -1095,6 +1097,18 @@ class ActionManager():
             if distance < best:
                 nearest, best = point, distance
         return nearest
+
+    def shared_selection_geometry(self):
+        """Stable non-pickable highlights for inactive model views.
+
+        The pointer hover and in-progress paint preview belong to the active
+        interaction only. Persistent selection is a property of the document.
+        """
+        actors = [('face', self.highlight_actor)]
+        actors.extend((('edge', index), value) for index, value in enumerate(self.edge_selection_actors))
+        actors.extend((('vertex', key), value) for key, value in self.selected_vertices.items())
+        actors.extend((('outline', key), value) for key, value in self.project_selection.outlines.items())
+        return {('selection', key): actor for key, actor in actors if actor is not None}
 
     def clear_scene_selection(self, render=True):
         self.project_selection.clear()
