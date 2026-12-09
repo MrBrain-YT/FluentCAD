@@ -90,6 +90,36 @@ class FusionShortcutsTest(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(screen.contains(popup.geometry()))
 
+    def test_inspect_tools_are_searchable_in_russian_and_explain_missing_geometry(self):
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.action_manager = Mock(current_part=None, selected_edge_indices=set(),
+                                    selected_face_id=-1, selected_profile_index=None)
+        entries = {
+            'curvature_analysis': QtGui.QAction('Curvature Map Analysis', self.window),
+            'comb_analysis': QtGui.QAction('Curvature Comb Analysis', self.window),
+            'interference': QtGui.QAction('Interference', self.window),
+            'inspect_face': QtGui.QAction('Measure selected face or profile', self.window),
+        }
+        popup = CommandPalette(self.window, entries, self.settings, 'solid', owner.command_unavailable)
+        self.addCleanup(popup.close)
+        popup.query.setText('карта кривизны')
+        self.assertEqual(popup.results.count(), 1)
+        self.assertEqual(popup.results.currentItem().data(QtCore.Qt.UserRole), 'curvature_analysis')
+        self.assertEqual(popup.details.text(), 'Create or open a solid body first.')
+        popup.confirm()
+        self.assertIsNone(popup.action)
+        popup.query.setText('пересечения')
+        self.assertEqual(popup.results.currentItem().data(QtCore.Qt.UserRole), 'interference')
+        owner.action_manager.current_part = object()
+        popup.refresh()
+        self.assertNotEqual(popup.details.text(), 'Create or open a solid body first.')
+        popup.query.setText('гребёнка')
+        self.assertEqual(popup.results.currentItem().data(QtCore.Qt.UserRole), 'comb_analysis')
+        self.assertEqual(owner.command_unavailable('inspect_face', entries['inspect_face']),
+                         'Select a face or a sketch profile.')
+        owner.action_manager.selected_profile_index = 0
+        self.assertEqual(owner.command_unavailable('inspect_face', entries['inspect_face']), '')
+
     def test_s_binding_does_not_consume_text_outside_canvas(self):
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = self.window

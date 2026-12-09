@@ -2323,14 +2323,22 @@ class LayoutManager:
 
     def command_unavailable(self, key, action):
         manager = self.action_manager
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         if not action.isEnabled():
-            return 'Finish the active command first.'
-        needs_body = {'appearance', 'inspect_model', 'inspect_body', 'shell', 'hole', 'fillet_all', 'fillet_selected', 'chamfer_all',
-                      'thread', 'draft', 'split_face', 'split_body', 'combine'}
+            return translate('Finish the active command first.')
+        needs_body = {'appearance', 'inspect', 'inspect_model', 'inspect_body', 'inspect_edges',
+                      'section_analysis', 'interference', 'center_of_mass', 'draft_analysis', 'zebra_analysis',
+                      'curvature_analysis', 'comb_analysis', 'shell', 'hole', 'fillet_all',
+                      'fillet_selected', 'chamfer_all', 'thread', 'draft', 'split_face', 'split_body', 'combine'}
         if key in needs_body and manager.current_part is None:
-            return 'Create or open a solid body first.'
+            return translate('Create or open a solid body first.')
         if key == 'inspect_edges' and not manager.selected_edge_indices:
-            return 'Select one or more edges.'
+            return translate('Select one or more edges.')
+        if key == 'inspect_face' and (getattr(manager, 'selected_face_id', -1) < 0
+                                      and getattr(manager, 'selected_profile_index', None) is None):
+            return translate('Select a face or a sketch profile.')
+        if key == 'inspect_body' and manager.selected_body_index() is None:
+            return translate('Select a body by clicking one of its faces.')
         return ''
 
     def add_timeline(self):
