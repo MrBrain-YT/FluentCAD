@@ -2,6 +2,7 @@
 import weakref
 
 from PySide6 import QtCore
+from shiboken6 import isValid
 
 from UI.model.view_projection import is_standard_face_view, project_camera
 
@@ -22,13 +23,13 @@ class HybridProjection(QtCore.QObject):
         ref = weakref.ref(self)
 
         def changed_camera(*_):
-            if (controller := ref()) is not None:
+            if (controller := ref()) is not None and isValid(controller):
                 controller.queue()
 
         camera = self.camera
         observer = camera.AddObserver('ModifiedEvent', changed_camera)
         self.destroyed.connect(lambda: camera.RemoveObserver(observer))
-        transition.animation.stateChanged.connect(self._animation_changed)
+        transition.animation.finished.connect(self.queue)
 
     def set_enabled(self, enabled, *, update=True):
         self.enabled = bool(enabled)
@@ -42,10 +43,6 @@ class HybridProjection(QtCore.QObject):
             # A CAD navigation gesture commonly sets position, focal point
             # and up independently. Wait until all three form one pose.
             self.timer.start(0)
-
-    def _animation_changed(self, current, previous):
-        if current == QtCore.QAbstractAnimation.Stopped and previous != current:
-            self.queue()
 
     def refresh(self):
         transition = self.transition
@@ -68,8 +65,15 @@ class HybridProjection(QtCore.QObject):
             return False
         self.applying = True
         try:
-            transition.restore(after)
+            # Projection changes never need to stop or reconstruct an
+            # orientation animation. The pose has already landed; keep its
+            # focal point and up vector, changing only scale or distance.
+            camera.SetParallelScale(after['scale'])
+            camera.SetPosition(*after['position'])
+            camera.SetParallelProjection(after['parallel'])
+            transition.manager.refresh_camera_clipping()
+            self.changed()
+            transition.plotter.render()
         finally:
             self.applying = False
-        self.changed()
         return True

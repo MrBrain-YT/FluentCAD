@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import vtk
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
@@ -180,6 +180,13 @@ class VisualStylesSettingsTest(unittest.TestCase):
         self.assertIsNone(self.settings.value('preferences/quality'))
         self.assertEqual(owner.preferences['quality'], 'Balanced')
 
+    @staticmethod
+    def _flush_projection(controller):
+        # Drain only the projection's queued work. Do not process unrelated
+        # pending events from the full CAD/Qt test process.
+        controller.timer.stop()
+        return controller.refresh()
+
     def test_hybrid_projection_keeps_scale_and_recognizes_standard_faces(self):
         from UI.model.view_projection import is_standard_face_view
 
@@ -196,11 +203,11 @@ class VisualStylesSettingsTest(unittest.TestCase):
         self.assertAlmostEqual(camera.GetParallelScale(), span)
         self.assertEqual(controls.snapshot()['projection'], 'orthofaces')
         owner.camera_transition.orient((1., 1., 1.))
-        QtTest.QTest.qWait(8)
+        self._flush_projection(controls.hybrid_projection)
         self.assertFalse(camera.GetParallelProjection())
         self.assertAlmostEqual(camera.GetDistance() * math.tan(math.radians(camera.GetViewAngle() / 2)), span)
         owner.camera_transition.orient((0., 0., 1.))
-        QtTest.QTest.qWait(8)
+        self._flush_projection(controls.hybrid_projection)
         self.assertTrue(camera.GetParallelProjection())
         self.assertAlmostEqual(camera.GetParallelScale(), span)
         self.assertTrue(controls.projection_options['orthofaces'].isChecked())
@@ -208,7 +215,7 @@ class VisualStylesSettingsTest(unittest.TestCase):
         self.assertTrue(controls.set_projection(True))
         self.assertNotIn('projection', controls.snapshot())
         owner.camera_transition.orient((1., 1., 1.))
-        QtTest.QTest.qWait(8)
+        self._flush_projection(controls.hybrid_projection)
         self.assertTrue(camera.GetParallelProjection())
 
     def test_hybrid_reopens_without_leaking_into_other_documents_or_active_commands(self):
@@ -227,26 +234,36 @@ class VisualStylesSettingsTest(unittest.TestCase):
         self.assertTrue(owner.plotter.camera.GetParallelProjection())
         owner.action_manager.interaction_locked = True
         owner.camera_transition.orient((1., 1., 1.))
-        QtTest.QTest.qWait(8)
+        self._flush_projection(controls.hybrid_projection)
         self.assertTrue(owner.plotter.camera.GetParallelProjection())
         owner.action_manager.interaction_locked = False
         controls.refresh_display()
-        QtTest.QTest.qWait(8)
+        self._flush_projection(controls.hybrid_projection)
         self.assertFalse(owner.plotter.camera.GetParallelProjection())
 
     def test_hybrid_does_not_interrupt_camera_animation(self):
         owner, controls = self._layout()
         self.assertTrue(controls.enable_hybrid_projection())
         owner.camera_transition.animations_enabled = True
-        owner.camera_transition.animation.setDuration(75)
+        animation = owner.camera_transition.animation
+        animation.setDuration(75)
         owner.camera_transition.orient((1., 0., 0.))
-        QtTest.QTest.qWait(110)
+        self.assertEqual(animation.state(), QtCore.QAbstractAnimation.Running)
+        animation.setCurrentTime(30)
+        self.assertFalse(self._flush_projection(controls.hybrid_projection))
+        self.assertEqual(animation.state(), QtCore.QAbstractAnimation.Running)
+        animation.setCurrentTime(animation.duration())
+        self.assertTrue(controls.hybrid_projection.timer.isActive())
+        self._flush_projection(controls.hybrid_projection)
         self.assertTrue(owner.plotter.camera.GetParallelProjection())
         forward = owner.plotter.camera.GetDirectionOfProjection()
         self.assertAlmostEqual(forward[0], -1.)
         self.assertAlmostEqual(forward[1], 0.)
         owner.camera_transition.orient((1., 1., 1.))
-        QtTest.QTest.qWait(110)
+        self.assertEqual(animation.state(), QtCore.QAbstractAnimation.Running)
+        animation.setCurrentTime(animation.duration())
+        self.assertTrue(controls.hybrid_projection.timer.isActive())
+        self._flush_projection(controls.hybrid_projection)
         self.assertFalse(owner.plotter.camera.GetParallelProjection())
 
     def test_slider_default_action_restores_50_and_uses_one_preview_event_per_change(self):
