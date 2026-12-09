@@ -82,37 +82,101 @@ class FusionViewportGesturesTest(unittest.TestCase):
         self.assertFalse(enclose.matching_cells(crossing).any())
         self.assertTrue(enclose.matching_cells(contained).all())
 
-    def test_paint_samples_between_mouse_moves_without_replaying_click(self):
+    def test_paint_previews_incrementally_and_commits_on_release(self):
         viewport = self.viewport()
         viewport.mousePressEvent = Mock()
         manager = SimpleNamespace(scene_selection_enabled=lambda: True, clear_scene_hover=Mock(),
                                   selection_shape='paint', sketch_point_drag_at=Mock(return_value=True),
-                                  select_scene_paint=Mock())
-        gesture = SceneSelectionGesture(viewport, manager)
-        self.assertIsNotNone(gesture)
-        self.drag(viewport, [(40, 100), (80, 100)], QtCore.Qt.ControlModifier)
+                                  clear_scene_paint_preview=Mock(), preview_scene_paint_targets=Mock(),
+                                  select_scene_paint_targets=Mock(),
+                                  pick_scene_paint_targets=Mock(side_effect=lambda samples: {
+                                      ('face', int(x >= 75)): None for x, _ in samples}))
+        SceneSelectionGesture(viewport, manager)
+        ctrl = QtCore.Qt.ControlModifier
+        self.send(viewport, QtCore.QEvent.MouseButtonPress, (40, 100), ctrl)
+        self.send(viewport, QtCore.QEvent.MouseMove, (70, 100), ctrl)
+        manager.preview_scene_paint_targets.assert_called_once_with({('face', 0): None})
+        manager.select_scene_paint_targets.assert_not_called()
+        self.send(viewport, QtCore.QEvent.MouseMove, (80, 100), ctrl)
+        self.send(viewport, QtCore.QEvent.MouseMove, (70, 100), ctrl)
+        self.send(viewport, QtCore.QEvent.MouseButtonRelease, (82, 100), ctrl)
         manager.sketch_point_drag_at.assert_not_called()
         viewport.mousePressEvent.assert_not_called()
-        samples, = manager.select_scene_paint.call_args.args
-        self.assertEqual(samples[0], (40., 199.))
-        self.assertEqual(samples[-1], (80., 199.))
-        self.assertGreater(len(samples), 10)
-        self.assertEqual(manager.select_scene_paint.call_args.kwargs, {'extend': True, 'toggle': True})
+        all_samples = [point for call in manager.pick_scene_paint_targets.call_args_list for point in call.args[0]]
+        self.assertEqual(len(all_samples), len(set(all_samples)))
+        self.assertEqual(all_samples[0], (40, 199))
+        self.assertEqual(all_samples[-1], (82, 199))
+        self.assertGreater(len(all_samples), 10)
+        self.assertEqual(manager.preview_scene_paint_targets.call_count, 2)
+        manager.clear_scene_paint_preview.assert_called_once_with(render=False)
+        manager.select_scene_paint_targets.assert_called_once_with(
+            (('face', 0), ('face', 1)), extend=True, toggle=True)
+
+    def test_paint_cancel_discards_preview_without_committing(self):
+        viewport = self.viewport()
+        manager = SimpleNamespace(scene_selection_enabled=lambda: True, clear_scene_hover=Mock(),
+                                  selection_shape='paint', clear_scene_paint_preview=Mock(),
+                                  preview_scene_paint_targets=Mock(), select_scene_paint_targets=Mock(),
+                                  pick_scene_paint_targets=Mock(return_value={('face', 6): None}))
+        gesture = SceneSelectionGesture(viewport, manager)
+        self.send(viewport, QtCore.QEvent.MouseButtonPress, (40, 100))
+        self.send(viewport, QtCore.QEvent.MouseMove, (80, 100))
+        manager.preview_scene_paint_targets.assert_called_once()
+        self.assertTrue(gesture.cancel())
+        self.send(viewport, QtCore.QEvent.MouseButtonRelease, (80, 100))
+        manager.clear_scene_paint_preview.assert_called_once_with(render=True)
+        manager.select_scene_paint_targets.assert_not_called()
 
     def test_painted_targets_toggle_once_and_restore_pointer(self):
         manager = ActionManager(None)
         interactor = vtk.vtkRenderWindowInteractor()
         interactor.SetEventPosition(95, 92)
         manager.plotter = SimpleNamespace(iren=SimpleNamespace(interactor=interactor), render=Mock())
+        manager.highlight_renderer = vtk.vtkRenderer()
         manager._pick_scene_target = lambda: ('face', 1 if interactor.GetEventPosition()[0] < 20 else 2)
+        manager._face_mesh = Mock(return_value=pv.Sphere())
         manager._refresh_profile_selection = Mock()
         manager._highlight_selected_faces = Mock()
         manager.redraw_selected_edges = Mock()
         manager.selected_face_ids = {1, 3}
-        manager.select_scene_paint([(10, 0), (11, 0), (21, 0), (22, 0)], extend=True, toggle=True)
-        self.assertEqual(manager.selected_face_ids, {2, 3})
+        targets = manager.pick_scene_paint_targets([(10, 0), (11, 0), (21, 0), (22, 0)])
         self.assertEqual(interactor.GetEventPosition(), (95, 92))
-        manager.plotter.render.assert_called_once()
+        manager.preview_scene_paint_targets(targets)
+        self.assertEqual(manager.selected_face_ids, {1, 3})
+        self.assertEqual(manager.highlight_renderer.GetActors().GetNumberOfItems(), 1)
+        manager._face_mesh.assert_called_once_with({1, 2})
+        manager.preview_scene_paint_targets([('face', 2)])
+        self.assertEqual(manager.highlight_renderer.GetActors().GetNumberOfItems(), 1)
+        manager.clear_scene_paint_preview(render=False)
+        self.assertEqual(manager.highlight_renderer.GetActors().GetNumberOfItems(), 0)
+        manager.select_scene_paint_targets(targets, extend=True, toggle=True)
+        self.assertEqual(manager.selected_face_ids, {2, 3})
+        self.assertEqual(manager.plotter.render.call_count, 2)
+
+    def test_paint_sketch_link_previews_without_modifying_selection(self):
+        manager = ActionManager(None)
+        interactor = vtk.vtkRenderWindowInteractor()
+        manager.plotter = SimpleNamespace(iren=SimpleNamespace(interactor=interactor), render=Mock())
+        manager.highlight_renderer = vtk.vtkRenderer()
+        manager.sketch_editing = True
+        manager.history_edit_id = 'active-sketch'
+        manager._prepare_sketch_selection = Mock(return_value=True)
+        mapper = vtk.vtkPolyDataMapper()
+        mapper.SetInputData(pv.Line((0, 0, 0), (1, 0, 0)))
+        actor = vtk.vtkActor()
+        actor.SetMapper(mapper)
+        manager.history_link_actors[actor] = ('linked-edge', (1., 1., 1.))
+        manager._pick_history_selection = Mock(return_value=('reference', actor))
+        manager._apply_history_selection_hits = Mock()
+        targets = manager.pick_scene_paint_targets([(30, 30)])
+        self.assertEqual(set(targets), {('link', 'linked-edge')})
+        self.assertTrue(manager._pick_history_selection.call_args.kwargs['filtered'])
+        manager.preview_scene_paint_targets(targets)
+        self.assertEqual(manager.highlight_renderer.GetActors().GetNumberOfItems(), 1)
+        manager._apply_history_selection_hits.assert_not_called()
+        manager.clear_scene_paint_preview(render=False)
+        manager.select_scene_paint_targets(targets, extend=True)
+        manager._apply_history_selection_hits.assert_called_once_with(targets, True, toggle=False)
 
     def test_middle_drag_zoom_and_custom_orbit_stay_on_the_picked_pivot(self):
         viewport = self.viewport()

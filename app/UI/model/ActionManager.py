@@ -147,6 +147,8 @@ class ActionManager():
         self.cell_picker.PickFromListOn()
         self.hover_target = None
         self.hover_actor = None
+        self.paint_preview_actors = []
+        self.paint_preview_faces = set()
         self._pick_part = None
         self.selected_id = -1
         
@@ -649,20 +651,21 @@ class ActionManager():
             if render:
                 self.plotter.render()
 
-    def _draw_scene_hover(self, kind, value):
+    def _draw_scene_hover(self, kind, value, *, force=False):
         if kind in ('face', 'body'):
-            if value not in self.selected_face_ids:
+            if force or value not in self.selected_face_ids:
                 ids = self._solid_face_indices(value) if kind == 'body' else {value}
                 return self._highlight_geometry(self._face_mesh(ids), HOVER_COLOR, opacity=.75)
         elif kind == 'edge':
-            if value not in self.selected_edge_indices:
+            if force or value not in self.selected_edge_indices:
                 return self._highlight_geometry(self._edge_mesh(value), HOVER_COLOR, width=4)
         elif kind == 'vertex':
-            if value not in self.selected_vertices:
+            if force or value not in self.selected_vertices:
                 return self._highlight_geometry(pv.PolyData(np.asarray([value])), HOVER_COLOR, size=10)
         else:
             source = (self.plotter.actors[self.profiles[value]['name']] if kind == 'profile' else value)
-            if (kind != 'profile' or value not in self.selected_profile_indices) and source not in self.selected_scene_actors:
+            unselected_profile = kind != 'profile' or value not in self.selected_profile_indices
+            if force or (unselected_profile and source not in self.selected_scene_actors):
                 prop = source.GetProperty()
                 actor = self._highlight_geometry(source.GetMapper().GetInput(), HOVER_COLOR,
                                                  opacity=min(.85, prop.GetOpacity() + .22),
@@ -822,7 +825,8 @@ class ActionManager():
         self.plotter.render()
         self.project_selection.changed()
 
-    def select_scene_paint(self, samples, extend=False, *, toggle=False):
+    def pick_scene_paint_targets(self, samples):
+        """Pick filtered targets without committing a selection."""
         if not self.scene_selection_enabled():
             return
         sketch = self.sketch_editing
@@ -847,8 +851,46 @@ class ActionManager():
         finally:
             interactor.SetEventPosition(*previous)
 
-        if sketch:
-            self._apply_history_selection_hits(picked, extend or toggle, toggle=toggle)
+        return picked
+
+    def preview_scene_paint_targets(self, targets):
+        """Append non-pickable overlays for targets newly reached by the brush."""
+        actors = []
+        faces = set()
+        for kind, value in targets:
+            if self.sketch_editing:
+                actor = self._draw_history_hover(kind, value, force=True)
+            elif kind in ('face', 'body'):
+                faces.update(self._solid_face_indices(value) if kind == 'body' else {value})
+                continue
+            else:
+                actor = self._draw_scene_hover(kind, value, force=True)
+            if actor is not None:
+                actors.append(actor)
+        faces.difference_update(self.paint_preview_faces)
+        if faces:
+            actors.append(self._highlight_geometry(self._face_mesh(faces), HOVER_COLOR, opacity=.75))
+            self.paint_preview_faces.update(faces)
+        if actors:
+            self.paint_preview_actors.extend(actors)
+            self.plotter.render()
+
+    def clear_scene_paint_preview(self, *, render=True):
+        if self.paint_preview_actors:
+            for actor in self.paint_preview_actors:
+                self.highlight_renderer.RemoveActor(actor)
+            self.paint_preview_actors.clear()
+            if render:
+                self.plotter.render()
+        self.paint_preview_faces.clear()
+
+    def select_scene_paint_targets(self, targets, extend=False, *, toggle=False):
+        if not self.scene_selection_enabled():
+            return
+        picked = dict.fromkeys(targets)
+        if self.sketch_editing:
+            if self.history_edit_id is not None:
+                self._apply_history_selection_hits(picked, extend or toggle, toggle=toggle)
             return
         if not (extend or toggle):
             self.clear_scene_selection(render=False)
@@ -1647,20 +1689,26 @@ class ActionManager():
             return 'reference', actor
         return None
 
-    def _draw_history_hover(self, kind, value):
+    def _draw_history_hover(self, kind, value, *, force=False):
         selection = self.sketch_modifier.selected if self._selecting_for_sketch_move() else self.history_selection_items
-        if (kind, value) in selection:
+        if not force and (kind, value) in selection:
             return None
-        if kind == 'reference' and value in self.history_link_actors:
+        if not force and kind == 'reference' and value in self.history_link_actors:
             if ('link', self.history_link_actors[value][0]) in selection:
                 return None
         if kind == 'segment':
-            if value in self._history_segment_selection():
+            if not force and value in self._history_segment_selection():
                 return None
             actor = next(actor for actor, item in self.history_segment_actors.items() if item[:2] == value)
             mesh = actor.GetMapper().GetInput()
         elif kind == 'entity':
             meshes = [actor.GetMapper().GetInput() for actor, index in self.history_entity_actors.items() if index == value]
+            mesh = meshes[0] if len(meshes) == 1 else pv.merge(meshes, merge_points=False)
+        elif kind == 'link':
+            meshes = [actor.GetMapper().GetInput() for actor, (link_id, _) in self.history_link_actors.items()
+                      if link_id == value and actor.GetVisibility()]
+            if not meshes:
+                return None
             mesh = meshes[0] if len(meshes) == 1 else pv.merge(meshes, merge_points=False)
         else:
             actor = value if kind == 'reference' else self.history_point_actors[value]
