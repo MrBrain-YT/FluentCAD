@@ -16,6 +16,8 @@ _RU = {
     'Roll History Marker Here': 'Переместить маркер истории сюда', 'Return to current model': 'Вернуться к текущей модели',
     'Edit Profile Sketch': 'Редактировать эскиз профиля', 'Rename': 'Переименовать', 'Delete': 'Удалить',
     'Suppress': 'Подавить операцию', 'Unsuppress': 'Восстановить операцию',
+    'Suppress Selected': 'Подавить выбранные операции', 'Unsuppress Selected': 'Восстановить выбранные операции',
+    'Suppress Group': 'Подавить группу', 'Unsuppress Group': 'Восстановить группу',
     'Find in Browser': 'Найти в дереве', 'Find in Window': 'Найти в окне',
     'Create Selection Set': 'Создать набор выделения',
     'Geometry': 'Геометрия', 'Display': 'Отображение',

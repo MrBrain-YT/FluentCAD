@@ -27,7 +27,7 @@ from UI.main.ribbon_overflow import RibbonOverflow
 from UI.main.view_controls import ViewControls
 from UI.main.sketch_palette import SketchPalette
 from UI.main.feature_editor import FeatureEditor
-from UI.main.timeline_widget import GROUP_ROLE, WARNING_ROLE, TimelineList
+from UI.main.timeline_widget import GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE, TimelineList
 from UI.main.document_tabs import Documents
 from UI.main.preferences import PreferencesDialog, preference_values
 from UI.main.shell_language import ShellLanguage
@@ -530,7 +530,7 @@ class LayoutManager:
                 item.setData(QtCore.Qt.UserRole + 1, feature.name)
                 if feature.id in graph.blocked:
                     item.setForeground(self.timeline_widget.palette().color(QtGui.QPalette.PlaceholderText))
-                    item.setData(WARNING_ROLE, True)
+                    item.setData(INACTIVE_ROLE, True)
                     item.setToolTip(f'{feature.name}\n{graph.blocked[feature.id]}')
                 elif issues := graph.link_issues.get(feature.id):
                     item.setData(WARNING_ROLE, True)
@@ -801,6 +801,44 @@ class LayoutManager:
     def execute_timeline_menu(self, menu, position):
         return menu.exec(self.timeline_widget.viewport().mapToGlobal(position))
 
+    def timeline_suppression_selection(self, feature, graph, group):
+        selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()}
+        selected.discard(None)
+        index = next(i for i, current in enumerate(graph.features, 1) if current.id == feature.id)
+        item = self.timeline_widget.item(index)
+        use_group = (group is not None and (feature.id not in selected or selected == {feature.id})
+                     and item is not None and item.data(GROUP_ROLE) == 'collapsed')
+        if use_group:
+            selected = set(group['features'])
+        elif feature.id not in selected:
+            selected = {feature.id}
+        return selected, use_group
+
+    def apply_timeline_suppression(self, graph, feature_ids, suppressed):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.parametric_graph is not graph:
+            return False
+        candidate = graph.with_suppression(feature_ids, suppressed)
+        if candidate is graph:
+            return False
+        manager.install_parametric_graph(candidate, allow_empty=True)
+        widget = self.timeline_widget
+        selection = QtCore.QItemSelection()
+        indices = []
+        for row in range(1, widget.count()):
+            item = widget.item(row)
+            if not item.isHidden() and item.data(QtCore.Qt.UserRole) in feature_ids:
+                index = widget.indexFromItem(item)
+                selection.select(index, index)
+                indices.append(index)
+        with QtCore.QSignalBlocker(widget):
+            model = widget.selectionModel()
+            if indices:
+                model.setCurrentIndex(indices[0], QtCore.QItemSelectionModel.NoUpdate)
+            model.select(selection, QtCore.QItemSelectionModel.ClearAndSelect)
+        self.update_timeline_controls()
+        return True
+
     def parametric_context_menu(self, index, position):
         graph = self.action_manager.parametric_graph
         feature = graph.features[index]
@@ -841,7 +879,17 @@ class LayoutManager:
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = menu.addAction('Edit parameters (JSON)')
         rename_action = menu.addAction('Rename')
-        suppress_action = menu.addAction('Unsuppress' if feature.suppressed else 'Suppress')
+        selected, use_group = self.timeline_suppression_selection(feature, graph, group)
+        state_labels = (('Suppress Group', 'Unsuppress Group') if use_group
+                        else ('Suppress Selected', 'Unsuppress Selected') if len(selected) > 1
+                        else ('Suppress', 'Unsuppress'))
+        roots = {item.suppressed for item in graph.features if item.id in selected}
+        suppression_actions = {}
+        for active_state, label in zip((False, True), state_labels):
+            if active_state in roots:
+                action = menu.addAction(label)
+                action.setObjectName('timelineSuppress' if not active_state else 'timelineUnsuppress')
+                suppression_actions[action] = not active_state
         left_action = menu.addAction('Move earlier')
         right_action = menu.addAction('Move later')
         profile_source = next((item for item in graph.features if item.id == feature.input_id
@@ -863,7 +911,7 @@ class LayoutManager:
             edits[0].setText('Edit Feature')
             edits[0].setIcon(tool_icon(feature.kind))
         groups = [[selection_set] if selection_set is not None else [], edits + [rename_action, delete],
-                  [show_result, suppress_action],
+                  [show_result, *suppression_actions],
                   [action for action in (find_browser, find_window) if action is not None]]
         advanced = QtWidgets.QMenu('More Timeline Actions', menu)
         for action in (grouping.menuAction(), relink_action, fallback_action, profiles_action,
@@ -871,7 +919,7 @@ class LayoutManager:
             if action is not None:
                 menu.removeAction(action)
                 advanced.addAction(action)
-        for action in (selection_set, *edits, rename_action, delete, show_result, suppress_action, find_browser, find_window):
+        for action in (selection_set, *edits, rename_action, delete, show_result, *suppression_actions, find_browser, find_window):
             if action is not None:
                 menu.removeAction(action)
         for actions in (group for group in groups if group):
@@ -885,6 +933,9 @@ class LayoutManager:
         if chosen is None:
             return
         try:
+            if chosen in suppression_actions:
+                self.apply_timeline_suppression(graph, selected, suppression_actions[chosen])
+                return
             if feature_action is not None and chosen == feature_action:
                 self.edit_feature_settings(feature)
                 return
@@ -983,11 +1034,9 @@ class LayoutManager:
                     if saved and 'fallback' in saved and link == {key: data for key, data in saved.items() if key != 'fallback'}:
                         link['fallback'] = saved['fallback']
                 candidate.edit(feature.id, parameters=value)
-            elif chosen == suppress_action:
-                candidate.edit(feature.id, suppressed=not feature.suppressed)
             elif chosen in (left_action, right_action):
                 candidate.reorder(feature.id, index + (-1 if chosen == left_action else 1))
-            self.action_manager.install_parametric_graph(candidate, allow_empty=(chosen == suppress_action))
+            self.action_manager.install_parametric_graph(candidate)
         except Exception as exc:
             if not self.offer_reference_repair(exc):
                 QtWidgets.QMessageBox.warning(self.window, 'Parametric rebuild', str(exc))

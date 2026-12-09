@@ -4,6 +4,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 GROUP_ROLE = QtCore.Qt.UserRole + 2
 WARNING_ROLE = QtCore.Qt.UserRole + 3
+INACTIVE_ROLE = QtCore.Qt.UserRole + 4
 
 
 class FeatureIconDelegate(QtWidgets.QStyledItemDelegate):
@@ -20,7 +21,7 @@ class FeatureIconDelegate(QtWidgets.QStyledItemDelegate):
         icon_option.decorationAlignment = QtCore.Qt.AlignHCenter | QtCore.Qt.AlignVCenter
         icon_option.rect.adjust(0, 0, 0, -4)
         timeline = self.parent()
-        if 0 <= timeline.marker_row < index.row():
+        if index.data(INACTIVE_ROLE) or 0 <= timeline.marker_row < index.row():
             icon_option.state &= ~QtWidgets.QStyle.State_Enabled
         style = option.widget.style() if option.widget else QtWidgets.QApplication.style()
         style.drawControl(QtWidgets.QStyle.CE_ItemViewItem, icon_option, painter, option.widget)
@@ -123,6 +124,13 @@ class TimelineList(QtWidgets.QListWidget):
             event.accept()
         else:
             super().wheelEvent(event)
+
+    def selectionCommand(self, index, event=None):
+        selection = self.selectionModel()
+        if (isinstance(event, QtGui.QMouseEvent) and event.button() == QtCore.Qt.RightButton
+                and selection is not None and selection.isSelected(index)):
+            return QtCore.QItemSelectionModel.NoUpdate
+        return super().selectionCommand(index, event)
 
     def mousePressEvent(self, event):
         x = self._marker_x(self.marker_row)

@@ -686,6 +686,13 @@ class FeatureGraph:
                                 continue
                         target = None
                         if selection := args.get('depth_target'):
+                            target_id = selection.get('feature_id')
+                            if target_id is not None:
+                                if target_id == feature.id or target_id not in seen:
+                                    raise ValueError('The hole depth limit is missing or comes later in the timeline.')
+                                if target_id in blocked:
+                                    blocked[feature.id] = f'Hole depth limit {target_id} is suppressed or blocked.'
+                                    continue
                             target = extrusion_target(selection, full_source, feature.input_id,
                                                       body_names.get(feature.input_id), results)
                         result = hole_at_face_center(source, indices[0], number(args['diameter']), number(args['depth']),
@@ -842,6 +849,20 @@ class FeatureGraph:
             self._features = features
         else:
             self._commit(features, self.parameters)
+
+    def with_suppression(self, feature_ids, suppressed):
+        """Return one rebuilt graph, changing only the explicitly selected flags."""
+        if type(suppressed) is not bool:
+            raise ValueError('Suppression requires a boolean state.')
+        ids = set(feature_ids)
+        if not ids.issubset({feature.id for feature in self._features}):
+            raise ValueError('A selected feature no longer exists.')
+        features = tuple(replace(feature, suppressed=suppressed)
+                         if feature.id in ids and feature.suppressed != suppressed else feature
+                         for feature in self._features)
+        if features == self._features:
+            return self
+        return FeatureGraph(features, self._parameters, previous=self)
 
     def deletion_order(self, feature_id):
         """Return the target and all features that depend on it, in timeline order."""
