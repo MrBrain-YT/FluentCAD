@@ -164,6 +164,7 @@ class LayoutManager:
         bindings = [('Extrude', 'E', self.command_actions['extrude'].trigger),
                     ('Hole', 'H', self.command_actions['hole'].trigger),
                     ('Press Pull', 'Q', self.command_actions['press_pull'].trigger),
+                    ('Fillet', 'F', self.open_model_fillet),
                     ('Measure', 'I', self.command_actions['inspect'].trigger),
                     ('Fit', 'F6', self.command_actions['fit'].trigger),
                     ('Find a command', 'S', self.show_command_search),
@@ -174,6 +175,14 @@ class LayoutManager:
             shortcut = self.register_shortcut(name, key, callback, parent=self.plotter)
             shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
             self.shortcuts.append(shortcut)
+            if name == 'Fillet' and (action := self.command_actions.get('fillet_selected')) is not None:
+                action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+
+    def open_model_fillet(self):
+        manager = self.action_manager
+        if not (manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
+                or manager.selecting_sketch_plane):
+            self.command_actions['fillet_selected'].trigger()
 
     def register_visibility_shortcut(self):
         canvas = self.register_shortcut('Toggle Visibility', 'V', self.toggle_selected_visibility,
@@ -214,6 +223,8 @@ class LayoutManager:
             shortcut.setKey(QtGui.QKeySequence.fromString(key, QtGui.QKeySequence.PortableText))
             if name == 'Toggle Visibility':
                 self.browser_visibility_shortcut.setKey(shortcut.key())
+            if name == 'Fillet' and (action := self.command_actions.get('fillet_selected')) is not None:
+                action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name.startswith('Sketch: '):
                 title = name[8:]
                 for action in self.sketch_actions.values():
@@ -1675,7 +1686,7 @@ class LayoutManager:
         manager.interaction_locked = True
         scene_pick = type(dialog) is ExtrudeDialog or isinstance(dialog, (RevolveDialog, SweepDialog, LoftDialog,
                                                                            CombineDialog, SplitBodyDialog, SplitFaceDialog))
-        scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole')
+        scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
         scene_pick = scene_pick or isinstance(dialog, SolidDetailDialog)
         scene_pick = scene_pick or isinstance(dialog, ReferenceRepairDialog)
@@ -1961,7 +1972,7 @@ class LayoutManager:
         manager = self.action_manager
         if not action.isEnabled():
             return 'Finish the active command first.'
-        needs_body = {'inspect_model', 'inspect_body', 'shell', 'hole', 'fillet_all', 'chamfer_all',
+        needs_body = {'inspect_model', 'inspect_body', 'shell', 'hole', 'fillet_all', 'fillet_selected', 'chamfer_all',
                       'thread', 'press_pull', 'draft', 'split_face', 'split_body', 'combine'}
         if key in needs_body and manager.current_part is None:
             return 'Create or open a solid body first.'
@@ -3030,9 +3041,9 @@ class LayoutManager:
                 QtWidgets.QMessageBox.information(self.window, "Modify", "Finish the current sketch and solid operation first.")
                 return
             if manager.current_part is None:
-                QtWidgets.QMessageBox.information(self.window, "Modify", "Create or import a solid body first.")
+                self.report_status("Create or import a solid body first.")
                 return
-            if kind in ("fillet_selected", "chamfer_selected") and not manager.selected_edge_indices:
+            if kind == "chamfer_selected" and not manager.selected_edge_indices:
                 QtWidgets.QMessageBox.information(self.window, "Modify", "Select one or more edges first.")
                 return
             dialog = SolidFeatureDialog(manager, kind, self.window)
@@ -3126,7 +3137,7 @@ class LayoutManager:
             ("circular_pattern", "Circular pattern", lambda: transform_model("circular")),
             ("feature_pattern", "Pattern Features", self.open_feature_pattern),
             ("face_pattern", "Pattern Selected Faces", lambda: self.open_feature_pattern(from_faces=True)),
-            ("fillet_selected", "Fillet selected edges", lambda: solid_feature("fillet_selected")),
+            ("fillet_selected", "Fillet", lambda: solid_feature("fillet_selected")),
             ("chamfer_selected", "Chamfer selected edges", lambda: solid_feature("chamfer_selected")),
             ("fillet_all", "Fillet all edges", lambda: solid_feature("fillet")),
             ("chamfer_all", "Chamfer all edges", lambda: solid_feature("chamfer")),

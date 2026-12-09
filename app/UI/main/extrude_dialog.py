@@ -2,6 +2,7 @@
 from PySide6 import QtCore, QtWidgets
 import build123d as cad
 import numpy as np
+import pyvista as pv
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.extrude_handle import ExtrudeHandle, MoveAxisHandles, ParameterHandles, CompositeHandles, create_operation_handles
@@ -520,12 +521,12 @@ class ExtrudeDialog(QtWidgets.QDialog):
                                           reset_camera=False, render=False)
         return True
 
-    def _update_common_preview(self):
+    def _update_common_preview(self, *, live_geometry=False):
         self.result_shape = None
         body = self.preview_body()
         if body is not None and not hasattr(self, '_body_original_visibility'):
             self._body_original_visibility = bool(body.GetVisibility())
-        if getattr(self, 'picking_geometry', False):
+        if getattr(self, 'picking_geometry', False) and not live_geometry:
             if hasattr(self, 'show_changes'):
                 self._clear_material_preview()
             self.manager.plotter.remove_actor('extrude_preview', render=False)
@@ -546,14 +547,24 @@ class ExtrudeDialog(QtWidgets.QDialog):
                                               opacity=0.84, culling='back', smooth_shading=True,
                                               pickable=False, reset_camera=False, render=False)
                 if body is not None:
-                    body.SetVisibility(False)
+                    if live_geometry:
+                        prop = body.GetProperty()
+                        if not hasattr(self, '_body_original_opacity'):
+                            self._body_original_opacity = prop.GetOpacity()
+                        prop.SetOpacity(min(.22, self._body_original_opacity))
+                        body.SetVisibility(self._body_original_visibility)
+                    else:
+                        body.SetVisibility(False)
             self.result_shape = shape
             if hasattr(self.manager, 'refresh_camera_clipping'): self.manager.refresh_camera_clipping()
             self.message.clear()
         except Exception as exc:
             self.message.setText(str(exc))
             if body is not None and 'extrude_preview' not in self.manager.plotter.actors and not getattr(self, '_opacities', {}):
-                body.SetVisibility(True)
+                if live_geometry:
+                    body.SetVisibility(self._body_original_visibility)
+                else:
+                    body.SetVisibility(True)
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.result_shape is not None)
 
     def _finish_preview(self):
@@ -1083,14 +1094,20 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.face_indices.add(self.face_index)
         self.selected_body = manager.selected_body_index()
         self.edge_indices = sorted(manager.selected_edge_indices)
+        self._original_edge_highlights = []
+        if kind == 'fillet_selected':
+            self._original_edge_highlights = [(actor, actor.GetVisibility())
+                                              for actor in manager.edge_selection_actors]
+            for actor, _ in self._original_edge_highlights:
+                actor.SetVisibility(False)
         self.setWindowTitle({'fillet': 'Fillet all edges', 'chamfer': 'Chamfer all edges',
-                             'fillet_selected': 'Fillet selected edges', 'chamfer_selected': 'Chamfer selected edges',
+                             'fillet_selected': 'Fillet', 'chamfer_selected': 'Chamfer selected edges',
                              'shell': 'Shell', 'offset': 'Offset solid', 'hole': 'Hole'}[kind])
         self.setMinimumWidth(300)
         layout = QtWidgets.QVBoxLayout(self)
         if kind in ('fillet', 'chamfer'):
             note = 'This operation applies to every edge of the model.'
-        elif kind in ('fillet_selected', 'chamfer_selected'):
+        elif kind == 'chamfer_selected':
             note = f'Applies to {len(self.edge_indices)} selected edge(s).'
         elif kind == 'offset':
             note = 'Select a face to target one body in a multi-body model.'
@@ -1104,7 +1121,7 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.form = form
         self.controls = {}
         self.scope = None
-        self.picking_geometry = kind in ('shell', 'hole') and self.face_index < 0
+        self.picking_geometry = kind == 'fillet_selected' or kind in ('shell', 'hole') and self.face_index < 0
         self.picking_centers = False
         self.picking_depth = False
         self.depth_target = None
@@ -1134,6 +1151,11 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.face_button = QtWidgets.QPushButton()
             self.face_button.clicked.connect(self.toggle_face_pick)
             form.addRow('Opening faces' if kind == 'shell' else 'Placement face', self.face_button)
+        if kind == 'fillet_selected':
+            self.edge_button = QtWidgets.QPushButton()
+            self.edge_button.clicked.connect(self.toggle_edge_pick)
+            allow_clear(self.edge_button, self.clear_edge_pick)
+            form.addRow('Edges', self.edge_button)
         if kind in ('fillet', 'fillet_selected'):
             number('value', 'Radius', 1., 0.)
             if kind == 'fillet_selected':
@@ -1211,6 +1233,26 @@ class SolidFeatureDialog(ExtrudeDialog):
         except (AttributeError, RuntimeError, ValueError):
             self.handle = None
 
+    def toggle_edge_pick(self):
+        self.picking_geometry = not self.picking_geometry
+        self.update_preview()
+
+    def clear_edge_pick(self):
+        self.edge_indices.clear()
+        self.picking_geometry = True
+        self.update_preview()
+
+    def clear_preview(self, *args):
+        if self.kind == 'fillet_selected':
+            self.manager.plotter.remove_actor('fillet_input_edges', render=False)
+            body = self.preview_body()
+            if body is not None and hasattr(self, '_body_original_opacity'):
+                body.GetProperty().SetOpacity(self._body_original_opacity)
+            for actor, was_visible in self._original_edge_highlights:
+                actor.SetVisibility(was_visible)
+            self._original_edge_highlights.clear()
+        super().clear_preview(*args)
+
     def toggle_face_pick(self):
         self.picking_centers = False
         self.picking_depth = False
@@ -1231,6 +1273,19 @@ class SolidFeatureDialog(ExtrudeDialog):
         return 'Click the planar placement face in the scene.'
 
     def scene_click(self):
+        if self.kind == 'fillet_selected':
+            if not self.picking_geometry:
+                return
+            index = self.manager._edge_at_cursor()
+            if index is None:
+                return
+            if index in self.edge_indices:
+                self.edge_indices.remove(index)
+            else:
+                self.edge_indices.append(index)
+                self.edge_indices.sort()
+            self.update_preview()
+            return
         if self.picking_depth:
             index, _ = self.manager._get_face_under_mouse()
             shape = self.manager.current_part
@@ -1347,6 +1402,8 @@ class SolidFeatureDialog(ExtrudeDialog):
         if self.kind == 'chamfer':
             return op.chamfer_all(shape, c['value'].value())
         if self.kind == 'fillet_selected':
+            if not self.edge_indices:
+                raise ValueError('Select one or more edges in the canvas.')
             end = c['end_radius'].value() if c['variable'].isChecked() else None
             return op.fillet_edges(shape, self.edge_indices, c['value'].value(), end)
         if self.kind == 'chamfer_selected':
@@ -1408,10 +1465,24 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.form.setRowVisible(self.controls['outside'], self.controls['direction'].currentData() == 'both')
         elif self.kind == 'fillet_selected':
             self.form.setRowVisible(self.controls['end_radius'], self.controls['variable'].isChecked())
+            label = f'{len(self.edge_indices)} selected' if self.edge_indices else 'Select edges'
+            self.edge_button.setText(f'Done · {label}' if self.picking_geometry else label)
+            self.manager.plotter.remove_actor('extrude_preview', render=False)
+            self.manager.plotter.remove_actor('fillet_input_edges', render=False)
+            body = self.preview_body()
+            if body is not None and hasattr(self, '_body_original_opacity'):
+                body.GetProperty().SetOpacity(self._body_original_opacity)
+                body.SetVisibility(self._body_original_visibility)
+            if self.picking_geometry and self.edge_indices:
+                self.manager._cache_body_topology()
+                edges = [self.manager._edge_mesh(index) for index in self.edge_indices]
+                self.manager.plotter.add_mesh(pv.merge(edges, merge_points=False), name='fillet_input_edges',
+                                              color=self.manager.selection_color, line_width=4, pickable=False,
+                                              reset_camera=False, render=False)
         if self.kind in ('hole', 'shell'):
             label = f'{len(self.face_indices)} selected' if self.face_indices else 'Select in scene'
             self.face_button.setText(f'Done · {label}' if self.picking_geometry else label)
-        self._update_common_preview()
+        self._update_common_preview(live_geometry=self.kind == 'fillet_selected' and self.picking_geometry)
         if self.picking_centers and (self.result_shape is not None or not self.center_names):
             self.message.setText('Click visible sketch points on the placement face. Click Done to finish.')
         self._finish_preview()

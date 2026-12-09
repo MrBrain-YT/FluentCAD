@@ -7,7 +7,8 @@ from UI.main.workspace_controls import chrome_button
 ALIASES = {
     'sketch': 'эскиз чертить', 'extrude': 'вытянуть выдавить', 'revolve': 'вращение вращать',
     'sweep': 'вытянуть вдоль траектории', 'loft': 'лофт сечения', 'shell': 'оболочка',
-    'hole': 'отверстие сверление', 'thread': 'резьба', 'fillet_all': 'скругление галтель',
+    'hole': 'отверстие сверление', 'thread': 'резьба', 'fillet_all': 'скругление всех рёбер',
+    'fillet_selected': 'скругление галтель',
     'chamfer_all': 'фаска', 'move': 'перемещение копировать', 'trim': 'обрезать',
     'extend': 'продлить', 'offset': 'смещение', 'scale': 'масштаб', 'mirror': 'отразить зеркало',
     'line': 'линия отрезок', 'rectangle': 'прямоугольник', 'circle': 'окружность круг',
@@ -17,7 +18,7 @@ ALIASES = {
 
 
 DEFAULT_PINS = {
-    'solid': ('sketch', 'extrude', 'revolve', 'hole', 'fillet_all', 'inspect'),
+    'solid': ('sketch', 'extrude', 'revolve', 'hole', 'fillet_selected', 'inspect'),
     'sketch': ('line', 'rectangle', 'circle', 'trim', 'offset', 'dimension'),
 }
 
