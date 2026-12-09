@@ -26,8 +26,9 @@ class MeasureTarget:
 class MeasureSelection:
     """Hold canonical CAD geometry for the life of one Measure panel."""
 
-    def __init__(self, manager):
+    def __init__(self, manager, *, point_picker=None):
         self.manager = manager
+        self.point_picker = point_picker
         self.source = manager.current_part
         self._geometry = {}
         self._face_bodies = None
@@ -160,6 +161,9 @@ class MeasureSelection:
         renderer, interactor = getattr(plotter, 'renderer', None), getattr(plotter, 'iren', None)
         if renderer is not None and interactor is not None and not renderer.IsInViewport(*interactor.get_event_position()):
             return None
+        if ('vertex' in _MODES[mode] and self.point_picker is not None
+                and (point := self.point_picker()) is not None):
+            return self._index('vertex', point)
         face, _ = manager._get_face_under_mouse(actor)
         if face < 0:
             return None

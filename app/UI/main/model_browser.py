@@ -156,6 +156,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     APPEARANCE_ROLE = QtCore.Qt.UserRole + 3
     OPACITY_ROLE = QtCore.Qt.UserRole + 4
     SECTION_ROLE = QtCore.Qt.UserRole + 5
+    MASS_ROLE = QtCore.Qt.UserRole + 6
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -185,6 +186,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._add_command('Named Views', name, name.lower(), 'view_menu')
         self.groups['Selection Sets'].setHidden(True)
         self._section_rows = {}
+        self._mass_rows = {}
         self.groups['Analysis'].setHidden(True)
         self.document.setExpanded(True)
         self.manager = None
@@ -287,12 +289,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if item is None:
             return None
         if item is self.groups['Analysis']:
-            actions = [('New Section Analysis…', 'new_section')]
+            actions = [('New Section Analysis…', 'new_section'), ('New Center of Mass…', 'new_mass')]
         elif key := item.data(0, self.SECTION_ROLE):
             shown = item.checkState(0) == QtCore.Qt.Checked
             actions = [('Hide' if shown else 'Show', 'section_toggle:' + key),
                        ('Edit…', 'section_edit:' + key), ('Rename…', 'section_rename:' + key),
                        ('Delete…', 'section_remove:' + key)]
+        elif mass_key := item.data(0, self.MASS_ROLE):
+            shown = item.checkState(0) == QtCore.Qt.Checked
+            actions = [('Hide' if shown else 'Show', 'mass_toggle:' + mass_key),
+                       ('Edit…', 'mass_edit:' + mass_key), ('Rename…', 'mass_rename:' + mass_key),
+                       ('Delete…', 'mass_remove:' + mass_key)]
         else:
             return None
         menu = QtWidgets.QMenu(self)
@@ -322,6 +329,31 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 item.setText(0, entry.name)
                 item.setCheckState(0, QtCore.Qt.Checked if book.active == entry.identity else QtCore.Qt.Unchecked)
             if book.active and group.childCount() == 1:
+                group.setExpanded(True)
+        self.filter_objects(self.query)
+
+    def set_mass_analyses(self, book, statuses):
+        group = self.groups['Analysis']
+        known = {entry.identity for entry in book.entries}
+        with QtCore.QSignalBlocker(self):
+            was_empty = group.childCount() == 0
+            for identity in self._mass_rows.keys() - known:
+                group.removeChild(self._mass_rows.pop(identity))
+            for entry in book.entries:
+                item = self._mass_rows.get(entry.identity)
+                if item is None:
+                    item = self._add_item(group, entry.name, 'center_of_mass')
+                    self._mass_rows[entry.identity] = item
+                    item.setData(0, self.MASS_ROLE, entry.identity)
+                    item.setData(0, QtCore.Qt.UserRole + 1, 'mass_edit:' + entry.identity)
+                item.setText(0, entry.name)
+                status = statuses.get(entry.identity, '')
+                item.setToolTip(0, status)
+                font = item.font(0)
+                font.setItalic(bool(status))
+                item.setFont(0, font)
+                item.setCheckState(0, QtCore.Qt.Checked if entry.visible else QtCore.Qt.Unchecked)
+            if was_empty and group.childCount():
                 group.setExpanded(True)
         self.filter_objects(self.query)
 
@@ -833,6 +865,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             item.setCheckState(0, QtCore.Qt.Checked if any(self.manager.object_visibility.intent(actor) for actor in actors) else QtCore.Qt.Unchecked)
 
     def _visibility_changed(self, item, column):
+        if (mass := item.data(0, self.MASS_ROLE)) is not None:
+            verb = 'show' if item.checkState(0) == QtCore.Qt.Checked else 'hide'
+            self.command_requested.emit(f'mass_{verb}:{mass}')
+            return
         if (section := item.data(0, self.SECTION_ROLE)) is not None:
             verb = 'show' if item.checkState(0) == QtCore.Qt.Checked else 'hide'
             self.command_requested.emit(f'section_{verb}:{section}')

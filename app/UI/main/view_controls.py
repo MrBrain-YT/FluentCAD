@@ -742,6 +742,8 @@ class ViewControls:
             result['body_appearances'] = appearances
         if (sections := getattr(self.owner, 'section_analysis', None)) is not None and (saved := sections.snapshot()):
             result['section_analyses'] = saved
+        if (mass := getattr(self.owner, 'mass_analysis', None)) is not None and (saved := mass.snapshot()):
+            result['mass_analyses'] = saved
         if palette := self.owner.model_browser.appearance_palette_snapshot():
             result['appearance_palette'] = palette
         if (increment := self.owner.action_manager.move_increments) != DEFAULT_MOVE_INCREMENTS:
@@ -793,4 +795,6 @@ class ViewControls:
         self.sync_projection()
         if (sections := getattr(self.owner, 'section_analysis', None)) is not None:
             sections.restore(settings.get('section_analyses'))
+        if (mass := getattr(self.owner, 'mass_analysis', None)) is not None:
+            mass.restore(settings.get('mass_analyses'))
         self.owner.apply_timeline_groups()

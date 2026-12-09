@@ -21,10 +21,10 @@ class MeasureDialog(QtWidgets.QDialog):
     kind = 'inspect'
     measure_read_only = True
 
-    def __init__(self, manager, parent=None, *, display=None, translate=None):
+    def __init__(self, manager, parent=None, *, display=None, translate=None, point_picker=None):
         super().__init__(parent)
         self.manager = manager
-        self.selection = MeasureSelection(manager)
+        self.selection = MeasureSelection(manager, point_picker=point_picker)
         self.result_shape = None
         self._text = translate or (lambda value: value)
         self.setWindowTitle(self._text('Measure'))

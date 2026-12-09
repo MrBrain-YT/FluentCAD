@@ -42,6 +42,8 @@ from UI.main.selection_sets import SelectionSets
 from UI.main.workspace_controls import ViewportNavigation, chrome_button
 from UI.main.document_recovery import DocumentRecovery
 from UI.main.interference_dialog import InterferenceDialog
+from UI.main.mass_controller import MassController
+from UI.main.mass_dialog import MassDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
 from UI.main.press_pull_picker import PressPullPicker
 from UI.main.appearance_dialog import AppearanceDialog
@@ -113,6 +115,7 @@ class LayoutManager:
         self.selection_sets = SelectionSets(self)
         self.view_controls = ViewControls(self)
         self.section_analysis = SectionController(self)
+        self.mass_analysis = MassController(self)
         self.action_manager.section_obscures_pick = self.section_analysis.visual.obscures_pick
         grid_menu = self.navigation_grid_menu
         grid_menu.addAction(self.view_controls.grid_action)
@@ -393,6 +396,8 @@ class LayoutManager:
             controls.refresh_grid()
         if (sections := getattr(self, 'section_analysis', None)) is not None:
             sections.refresh()
+        if (mass := getattr(self, 'mass_analysis', None)) is not None:
+            mass.refresh()
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
         self.update_timeline_controls()
@@ -802,6 +807,8 @@ class LayoutManager:
         manager.interaction_locked = checked
         if (sections := getattr(self, 'section_analysis', None)) is not None:
             sections.refresh()
+        if (mass := getattr(self, 'mass_analysis', None)) is not None:
+            mass.refresh()
         for widget in (self.tool_tabs, self.model_commands, self.model_browser):
             widget.setEnabled(not checked)
         for shortcut in self.shortcuts:
@@ -1672,10 +1679,12 @@ class LayoutManager:
 
     def restore_document_state(self, state, path):
         operation = getattr(self, 'active_operation_dialog', None)
-        if isinstance(operation, (MeasureDialog, SectionDialog, InterferenceDialog)):
+        if isinstance(operation, (MeasureDialog, SectionDialog, InterferenceDialog, MassDialog)):
             operation.reject()
         if (sections := getattr(self, 'section_analysis', None)) is not None:
             sections.restore(None)
+        if (mass := getattr(self, 'mass_analysis', None)) is not None:
+            mass.restore(None)
         manager = self.action_manager
         state = state or {}
         self.history_preview_action.setChecked(False)
@@ -1804,6 +1813,8 @@ class LayoutManager:
     def inspect_solid_analysis(self, mode):
         if mode == 'section':
             return self.section_analysis.open()
+        if mode == 'mass':
+            return self.mass_analysis.open()
         if mode != 'interference':
             return False
         manager = self.action_manager
@@ -2019,7 +2030,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
-                                              MeasureDialog, SectionDialog, InterferenceDialog))
+                                              MeasureDialog, SectionDialog, InterferenceDialog, MassDialog))
         scene_pick = scene_pick or isinstance(dialog, ReferenceRepairDialog)
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
@@ -2585,6 +2596,16 @@ class LayoutManager:
             self.sketch_palette = SketchPalette(self)
 
     def run_browser_command(self, command):
+        if command == 'new_mass':
+            return self.mass_analysis.open()
+        if command.startswith('mass_') and ':' in command:
+            verb, identity = command.split(':', 1)
+            methods = {'mass_edit': self.mass_analysis.open, 'mass_toggle': self.mass_analysis.toggle,
+                       'mass_show': lambda key: self.mass_analysis.toggle(key, True),
+                       'mass_hide': lambda key: self.mass_analysis.toggle(key, False),
+                       'mass_rename': self.mass_analysis.rename, 'mass_remove': self.mass_analysis.remove}
+            if verb in methods:
+                return methods[verb](identity)
         if command == 'new_section':
             return self.section_analysis.open()
         if command.startswith('section_') and ':' in command:
@@ -3455,7 +3476,9 @@ class LayoutManager:
                    'xyz_delta': self.settings.value('measure/xyz_delta', True, type=bool)}
         if getattr(manager, 'viewport_navigation_mode', None):
             self.set_navigation_mode(None)
-        dialog = MeasureDialog(manager, self.window, display=display, translate=language)
+        mass = getattr(self, 'mass_analysis', None)
+        dialog = MeasureDialog(manager, self.window, display=display, translate=language,
+                               point_picker=mass.pick if mass is not None else None)
         overlay = MeasureOverlay(manager.plotter, geometry_for=dialog.selection.display_geometry)
         manager.clear_scene_hover(render=False)
         manager.operation_scene_hover = dialog.scene_hover
@@ -3987,6 +4010,7 @@ class LayoutManager:
             ("inspect_body", "Measure selected body", inspect_selected_body),
             ("section_analysis", "Section Analysis", lambda: self.inspect_solid_analysis('section')),
             ("interference", "Interference", lambda: self.inspect_solid_analysis('interference')),
+            ("center_of_mass", "Center of Mass", lambda: self.inspect_solid_analysis('mass')),
         ], {"inspect"})
 
         self.ribbon_group(top_layout, 'select', "Select", [

@@ -468,6 +468,11 @@ def _utility(g, key):
         g.line((22, 8), (12, 16), (22, 24))
         if key in ('timeline_first', 'timeline_last'):
             g.line((7, 8), (7, 24))
+    elif key == 'center_of_mass':
+        g.oval(16, 16, 8, fill=LIGHT)
+        g.line((16, 3), (16, 29), color=TEAL)
+        g.line((3, 16), (29, 16), color=TEAL)
+        g.dot(16, 16, color=INK)
     elif key.startswith('inspect'):
         g.oval(13, 13, 8, fill=LIGHT)
         g.line((19, 19), (27, 27), width=2.8)
