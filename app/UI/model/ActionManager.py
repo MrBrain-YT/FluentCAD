@@ -9,6 +9,9 @@ import vtk
 
 from utils.utils import Picking
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.cad_face_cells import CADFaceCache
+from UI.model.cad_pick_locator import CADPickLocators
+from UI.main.body_coloring import BodyTopology
 from UI.model.body_appearance import DEFAULT_BODY_COLOR
 from utils.utils import is_contour_closed_by_angles
 from UI.model.tools.Line import Line
@@ -154,6 +157,13 @@ class ActionManager():
         self.cell_picker = vtk.vtkCellPicker()
         self.cell_picker.SetTolerance(0.0005)
         self.cell_picker.PickFromListOn()
+        self._hover_cell_picker = vtk.vtkCellPicker()
+        self._hover_cell_picker.SetTolerance(0.)
+        self._hover_cell_picker.PickFromListOn()
+        self._hover_locators = CADPickLocators(capacity=2)
+        self._face_cache = CADFaceCache()
+        self._selection_body_groups = None
+        self._canonical_body_mesh = None
         self.hover_target = None
         self.hover_actor = None
         self.paint_preview_actors = []
@@ -528,6 +538,36 @@ class ActionManager():
 
         return face_arr.GetValue(cell_id), mesh
 
+    def _face_for_hover(self, actor):
+        """Fast exact interior face classification for single-face CAD meshes.
+
+        Do not use the accelerated triangle ID or point for a modeling action.
+        On other geometry, a miss, or while clipped, keep the tolerant picker.
+        """
+        if actor is not None and actor.GetVisibility() and actor.GetPickable():
+            mapper = actor.GetMapper()
+            mesh = mapper.GetInputDataObject(0, 0)
+            renderer = self.plotter.renderer
+            point = self.plotter.iren.get_event_position()
+            if isinstance(mesh, vtk.vtkPolyData) and not mapper.GetNumberOfClippingPlanes() and renderer.IsInViewport(*point):
+                if (mesh.GetNumberOfCells() >= self._hover_locators.minimum_cells and
+                        self._face_cache.has_single_face(mesh)):
+                    locator = self._hover_locators.locator(mesh)
+                    if locator is not None:
+                        picker = self._hover_cell_picker
+                        picker.InitializePickList()
+                        picker.AddPickList(actor)
+                        picker.RemoveAllLocators()
+                        picker.AddLocator(locator)
+                        picker.Pick(*point, 0., renderer)
+                        index = picker.GetCellId()
+                        if 0 <= index < mesh.GetNumberOfCells() and not (
+                            self.section_obscures_pick is not None and
+                            self.section_obscures_pick(renderer, point, picker.GetPickPosition())
+                        ):
+                            return mesh.GetCellData().GetArray('face_id').GetValue(index)
+        return self._get_face_under_mouse(actor)[0]
+
     def update_plotter(self, plotter):
         self.plotter: Union[QtInteractor, pv.Plotter] = plotter
         # Qt handles camera gestures. VTK still supplies selection and drawing events.
@@ -654,7 +694,7 @@ class ActionManager():
                      if ('point' if actor in self.sketch_point_actors else 'curve') in self.scene_filters)
         return profiles, [actor for actor in other if actor is not None]
 
-    def _pick_scene_target(self, whole_body=False):
+    def _pick_scene_target(self, whole_body=False, *, hover=False):
         profiles, other = self._scene_actors()
         body = self.plotter.actors.get('main_part')
         if profiles or other:
@@ -672,7 +712,7 @@ class ActionManager():
                         break
                 if actor != body:
                     return ('profile', profiles[actor]) if actor in profiles else ('actor', actor)
-        face_id, _ = self._get_face_under_mouse()
+        face_id = self._face_for_hover(body) if hover and not profiles and not other else self._get_face_under_mouse()[0]
         if face_id < 0:
             return None
         if self.scene_priority == 'body' or 'body' in self.scene_filters and 'face' not in self.scene_filters:
@@ -769,7 +809,7 @@ class ActionManager():
             target = (self._pick_history_selection(include_references=True, by_segment=self.sketch_modifier is None, filtered=True)
                       if self._prepare_sketch_selection() else None)
         else:
-            target = self._pick_scene_target()
+            target = self._pick_scene_target(hover=True)
         if target == self.hover_target:
             return
         self.clear_scene_hover(render=False)
@@ -867,18 +907,49 @@ class ActionManager():
             self._highlight_selected_faces(value)
         self.project_selection.changed()
 
+    def _cached_solid_topology(self):
+        part = self.current_part
+        if part is None:
+            return None
+        if self._selection_body_groups is None or self._selection_body_groups[0] is not part:
+            solids = list(part.solids())
+            topology = BodyTopology.from_part(part, solids)
+            groups = [set() for _ in solids]
+            for index, owner in enumerate(topology.owners):
+                if owner >= 0:
+                    groups[owner].add(index)
+            # A shared face is never used to infer body ownership, but still
+            # belongs to the highlight of each independently identified body.
+            for index, owners in topology.shared.items():
+                for owner in owners:
+                    groups[owner].add(index)
+            last_owner = topology.owners.copy()
+            for index, owners in topology.shared.items():
+                last_owner[index] = owners[-1]
+            self._selection_body_groups = part, topology.owners, tuple(map(frozenset, groups)), last_owner
+        return self._selection_body_groups
+
     def _solid_face_indices(self, face_index):
-        body = body_index_for_face(self.current_part, face_index) if self.current_part is not None else None
-        if body is None:
+        topology = self._cached_solid_topology()
+        if topology is None or type(face_index) is not int:
             return {face_index}
-        members = set(self.current_part.solids()[body].faces())
-        return {i for i, face in enumerate(self.current_part.faces()) if face in members}
+        _source, owners, groups, _last = topology
+        if not 0 <= face_index < len(owners) or owners[face_index] < 0:
+            return {face_index}
+        return groups[owners[face_index]]
+
+    def solid_body_face_ids(self, index):
+        topology = self._cached_solid_topology()
+        return topology[2][index] if topology is not None and 0 <= index < len(topology[2]) else frozenset()
+
+    def canonical_body_subset(self, face_ids):
+        mesh = self._canonical_body_mesh
+        return self._face_cache.extract(mesh, face_ids) if mesh is not None else None
 
     def _face_mesh(self, face_ids, actor=None):
         actor = self.plotter.actors['main_part'] if actor is None else actor
         mesh = actor.mapper.dataset
-        mask = np.isin(mesh.cell_data['face_id'], list(face_ids))
-        return mesh.extract_cells(np.flatnonzero(mask)).extract_surface(algorithm='dataset_surface')
+        return self._face_cache.extract(mesh, face_ids)
 
     def _highlight_selected_faces(self, face_id=-1, render=True):
         self.selected_face_id = face_id if face_id in self.selected_face_ids else next(iter(self.selected_face_ids), -1)
@@ -939,12 +1010,14 @@ class ActionManager():
             visible_faces = set(np.unique(face_ids)) if showable is None else {face_ids[i] for i in showable.get(body, ())
                                                                           if 0 <= i < len(face_ids)}
             if 'body' in self.scene_filters or self.scene_priority == 'body':
-                faces = list(self.current_part.faces())
-                owner = {face: i for i, solid in enumerate(self.current_part.solids()) for face in solid.faces()}
-                groups = np.array([owner.get(faces[int(i)], -1) for i in face_ids])
-                visible_groups = {owner.get(faces[int(i)], -1) for i in visible_faces}
+                # Keep the existing area-select policy for multiply owned
+                # faces, but vectorize lookup over the displayed triangles.
+                _part, _unique, _grouped, last_owner = self._cached_solid_topology()
+                cell_faces = np.asarray(face_ids, dtype=np.intp)
+                groups = last_owner[cell_faces]
+                visible_groups = set(last_owner[list(visible_faces)])
                 matches = (window.matching_groups(mesh, groups) & visible_groups) - {-1}
-                update_selection(self.selected_face_ids, {int(i) for i, face in enumerate(faces) if owner.get(face) in matches})
+                update_selection(self.selected_face_ids, set(map(int, np.flatnonzero(np.isin(last_owner, list(matches))))))
             elif 'face' in self.scene_filters and self.scene_priority in ('auto', 'face'):
                 update_selection(self.selected_face_ids, window.matching_groups(mesh, face_ids) & visible_faces)
             geometry = [self._body_face_geometry(int(index)) for index in visible_faces]
@@ -3431,11 +3504,20 @@ class ActionManager():
         self.timeline.append(record['title'], record['parameters'])
         self.timeline_callback()
 
+    def _clear_cad_pick_caches(self):
+        self._face_cache.clear()
+        self._hover_locators.clear()
+        self._hover_cell_picker.InitializePickList()
+        self._hover_cell_picker.RemoveAllLocators()
+        self._selection_body_groups = None
+        self._canonical_body_mesh = None
+
     def _restore_result(self, part):
         if part is not None:
             self.display_result(part)
         else:
             self.clear_scene_selection(render=False)
+            self._clear_cad_pick_caches()
             self.current_part = None
             self.plotter.remove_actor("main_part")
             self.plotter.render()
@@ -3545,6 +3627,7 @@ class ActionManager():
     def display_result(self, part, *, fit_camera=True):
         # Prepare the display mesh before committing or removing the existing scene.
         pv_mesh = b123d_to_pro_mesh(part, 0.001, 0.05, capture_parameters=True)
+        self._clear_cad_pick_caches()
         self._clear_sketch_spatial_actors()
         self.clear_scene_selection(render=False)
         self.current_part = part
@@ -3580,6 +3663,8 @@ class ActionManager():
             reset_camera=False,
         )
         
+        self._canonical_body_mesh = pv.wrap(actor.GetMapper().GetInput())
+
         # ФИКС КРАСНОЙ ГРАНИ: три строки которые решают всё
         actor.GetProperty().SetBackfaceCulling(False)
         actor.SetBackfaceProperty(None)

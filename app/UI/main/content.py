@@ -32,7 +32,7 @@ from UI.main.ribbon_overflow import RibbonOverflow
 from UI.main.view_controls import ViewControls
 from UI.main.sketch_palette import SketchPalette
 from UI.main.feature_editor import FeatureEditor
-from UI.main.timeline_widget import (ERROR_ROLE, GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE,
+from UI.main.timeline_widget import (ERROR_ROLE, GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE, TimelineScrollRail,
                                      TimelineList, timeline_control_icon)
 from UI.main.document_tabs import Documents
 from UI.main.project_data_panel import ProjectDataPanel
@@ -1129,7 +1129,7 @@ class LayoutManager:
         selected, use_group = self.timeline_suppression_selection(feature, graph, group)
         state_labels = (('Suppress Group', 'Unsuppress Group') if use_group
                         else ('Suppress Selected', 'Unsuppress Selected') if len(selected) > 1
-                        else ('Suppress', 'Unsuppress'))
+                        else ('Suppress Features', 'Unsuppress Features'))
         roots = {item.suppressed for item in graph.features if item.id in selected}
         suppression_actions = {}
         for active_state, label in zip((False, True), state_labels):
@@ -2431,6 +2431,7 @@ class LayoutManager:
         self.history_speed.currentIndexChanged.connect(
             lambda _index: self.history_playback_timer.setInterval(self.history_speed.currentData()))
         self.history_playback_timer.timeout.connect(self.advance_history_playback)
+        self.timeline_scroll_rail = TimelineScrollRail(self.timeline_widget, strip)
         getattr(self, 'modeling_layout', self.main_layout).addWidget(strip)
 
     def update_timeline_controls(self):

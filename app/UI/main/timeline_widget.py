@@ -44,6 +44,59 @@ def timeline_control_icon(direction, foreground):
     return icon
 
 
+class TimelineScrollRail(QtWidgets.QScrollBar):
+    """A thin track above the feature strip, independent of the history marker."""
+
+    def __init__(self, timeline, strip):
+        super().__init__(QtCore.Qt.Horizontal, strip)
+        self.master = timeline.horizontalScrollBar()
+        self.setObjectName('timelineScrollRail')
+        self.setAccessibleName('Scroll timeline features')
+        self.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.setToolTip('Scroll timeline features without moving the history marker.')
+        self.setCursor(QtCore.Qt.OpenHandCursor)
+        self.setStyleSheet("""
+            QScrollBar#timelineScrollRail:horizontal {
+                background: palette(alternate-base); height: 4px; margin: 0px;
+            }
+            QScrollBar#timelineScrollRail::handle:horizontal {
+                background: palette(mid); min-width: 24px; border-radius: 2px;
+            }
+            QScrollBar#timelineScrollRail::handle:horizontal:hover { background: palette(highlight); }
+            QScrollBar#timelineScrollRail::add-line:horizontal,
+            QScrollBar#timelineScrollRail::sub-line:horizontal { width: 0px; }
+            QScrollBar#timelineScrollRail::add-page:horizontal,
+            QScrollBar#timelineScrollRail::sub-page:horizontal { background: transparent; }
+        """)
+        strip.installEventFilter(self)
+        self.master.rangeChanged.connect(self.sync)
+        self.master.valueChanged.connect(self.sync)
+        self.valueChanged.connect(self.master.setValue)
+        self.sliderPressed.connect(lambda: self.setCursor(QtCore.Qt.ClosedHandCursor))
+        self.sliderReleased.connect(lambda: self.setCursor(QtCore.Qt.OpenHandCursor))
+        self.sync()
+
+    def sync(self, *_):
+        master = self.master
+        with QtCore.QSignalBlocker(self):
+            self.setRange(master.minimum(), master.maximum())
+            self.setPageStep(master.pageStep())
+            self.setSingleStep(master.singleStep())
+            self.setValue(master.value())
+        visible = self.maximum() > self.minimum()
+        strip = self.parentWidget()
+        strip.layout().setContentsMargins(4, 5 if visible else 1, 5, 1)
+        self.setVisible(visible)
+        self.setGeometry(4, 1, max(0, strip.width() - 9), 4)
+        if visible:
+            self.raise_()
+
+    def eventFilter(self, watched, event):
+        if watched is self.parentWidget() and event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
+            self.sync()
+        return False
+
+
 class FeatureIconDelegate(QtWidgets.QStyledItemDelegate):
     def sizeHint(self, option, index):
         width = max(22, option.decorationSize.width() + 5)

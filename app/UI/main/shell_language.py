@@ -52,6 +52,9 @@ _RU = {
 
     'Roll History Marker Here': 'Переместить маркер истории сюда', 'Return to current model': 'Вернуться к текущей модели',
     'Edit Profile Sketch': 'Редактировать эскиз профиля', 'Rename': 'Переименовать', 'Delete': 'Удалить',
+    'Suppress Features': 'Подавить операции', 'Unsuppress Features': 'Восстановить операции',
+    'Scroll timeline features': 'Прокрутить ленту операций',
+    'Scroll timeline features without moving the history marker.': 'Прокрутить ленту, не перемещая маркер истории.',
     'Suppress': 'Подавить операцию', 'Unsuppress': 'Восстановить операцию',
     'Suppress Selected': 'Подавить выбранные операции', 'Unsuppress Selected': 'Восстановить выбранные операции',
     'Suppress Group': 'Подавить группу', 'Unsuppress Group': 'Восстановить группу',

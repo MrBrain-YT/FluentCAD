@@ -1092,13 +1092,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         else:
             bodies = list(self.manager.current_part.solids())
             shown = self.body_topology(bodies).shown_faces(len(bodies), self.hidden_bodies)
-            face_ids = self._body_mesh.cell_data['face_id']
-            mask = shown[face_ids]
-            if not np.any(mask):
+            if not np.any(shown):
                 self._body_actor.SetVisibility(False)
             else:
-                mesh = self._body_mesh.extract_cells(np.flatnonzero(mask)).extract_surface(algorithm='dataset_surface')
-                self._body_actor.mapper.SetInputData(mesh)
-                self._body_actor.SetVisibility(True)
+                mesh = self.manager._face_cache.extract(self._body_mesh, np.flatnonzero(shown))
+                if mesh.n_cells:
+                    self._body_actor.mapper.SetInputData(mesh)
+                self._body_actor.SetVisibility(bool(mesh.n_cells))
         self._update_body_coloring()
         self.manager.clear_body_selection(render=False)
