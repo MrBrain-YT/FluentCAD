@@ -427,6 +427,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
             return False
         manager.clear_temporary_face_profile()
         manager.show_parametric_profiles(feature_id, append=True)
+        self._revealed_sketch = manager.show_profile_selection_geometry(feature_id, 'extrude')
         manager.selected_profile_indices = [i for i, profile in enumerate(manager.profiles)
                                             if profile.get('sketch_id') == feature_id]
         manager._refresh_profile_selection()
@@ -637,6 +638,9 @@ class ExtrudeDialog(QtWidgets.QDialog):
         return options
 
     def clear_preview(self, *args):
+        if getattr(self, '_revealed_sketch', False):
+            self.manager.finish_profile_visibility('extrude')
+            self._revealed_sketch = False
         timer = getattr(self, '_preview_timer', None)
         if timer is not None:
             timer.stop()

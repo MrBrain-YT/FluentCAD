@@ -160,6 +160,7 @@ class LayoutManager:
                               ('Toggle Data Panel', 'Ctrl+Alt+P', self.data_panel_toggle.toggle),
                               ('Toggle ViewCube', 'Ctrl+Alt+V', self.toggle_view_cube),
                               ('Toggle navigation', 'Ctrl+Alt+N', self.toggle_navigation),
+                              ('Full Screen', 'F11', self.view_controls.full_screen.toggle),
                               ('Reset layout', 'Ctrl+Alt+R', self.reset_workspace_layout)):
             shortcut = self.register_shortcut(name, key, callback)
             self.shortcuts.append(shortcut)
@@ -304,6 +305,7 @@ class LayoutManager:
         navigation.invert_zoom = settings['invert_zoom']
         navigation.zoom_base = settings['zoom_speed'] / 100.
         navigation.constrain_orbit = settings['constrain_orbit']
+        self.sync_orbit_presentation()
         navigation.touchpad_gestures = settings['touchpad']
         self.camera_transition.animations_enabled = settings['animate']
         self.navigation_cube.set_cube_size(settings['cube_size'])
@@ -487,6 +489,8 @@ class LayoutManager:
                 return
             if manager.cancel_history_sketch():
                 self.leave_sketch_workspace()
+        elif not cancelled and (controls := getattr(self, 'view_controls', None)) is not None:
+            controls.full_screen.exit()
 
     def set_standard_view(self, name):
         if self.action_manager.sketch_editing:
@@ -505,37 +509,74 @@ class LayoutManager:
         else:
             raise ValueError("Unknown standard view.")
 
-    def look_at_selection(self):
+    def _look_at_allowed(self):
         manager = self.action_manager
-        if manager.sketch_editing:
-            manager.status_callback("Finish the sketch before changing the viewing direction.")
+        if (manager.sketch_editing or manager.selecting_sketch_plane or manager.pending_sketch
+                or manager.interaction_locked or manager.profile_selection_callback is not None):
+            manager.status_callback('Finish the active operation before using Look At.')
             return False
-        face = None
-        if manager.selected_profile_index is not None and manager.selected_profile_index < len(manager.profiles):
-            face = manager.profiles[manager.selected_profile_index]["face"]
-        elif manager.current_part is not None and manager.selected_face_id >= 0:
-            faces = list(manager.current_part.faces())
-            if manager.selected_face_id < len(faces):
-                face = faces[manager.selected_face_id]
-        if face is None or face.geom_type.name != "PLANE":
-            manager.status_callback("Select a planar face or profile first.")
-            return False
-        center = np.asarray(tuple(face.center()), dtype=float)
-        normal = np.asarray(tuple(face.normal_at()), dtype=float)
-        normal /= np.linalg.norm(normal)
+        return True
+
+    def _apply_look_at(self, target):
         camera = self.plotter.camera
-        distance = np.linalg.norm(np.asarray(camera.position) - np.asarray(camera.focal_point))
+        try:
+            normal, up = target.camera_axes()
+        except ValueError as exc:
+            self.action_manager.status_callback(str(exc))
+            return False
+        distance = np.linalg.norm(np.asarray(camera.GetPosition()) - np.asarray(camera.GetFocalPoint()))
         if distance < 1e-9:
             distance = 100.0
-        up = np.array([0., 0., 1.]) if abs(normal[2]) < 0.9 else np.array([0., 1., 0.])
-        up = up - np.dot(up, normal) * normal
-        up /= np.linalg.norm(up)
-        camera.focal_point = tuple(center)
-        camera.position = tuple(center + normal * distance)
-        camera.up = tuple(up)
+        # Avoid letting a residual ViewCube animation overwrite the chosen view.
+        if (transition := getattr(self, 'camera_transition', None)) is not None:
+            transition.stop()
+        camera.SetFocalPoint(*target.center)
+        camera.SetPosition(*(np.asarray(target.center) + normal * distance))
+        camera.SetViewUp(*up)
         self.plotter.enable_parallel_projection()
-        self.plotter.render()
+        if (controller := getattr(self, 'view_controls', None)) is not None:
+            controller.refresh_display()
+        else:
+            self.plotter.render()
         return True
+
+    def look_at_selection(self):
+        if not self._look_at_allowed():
+            return False
+        manager = self.action_manager
+        camera = self.plotter.camera
+        target = manager.look_at_selection_target(np.subtract(camera.GetPosition(), camera.GetFocalPoint()))
+        if target is None:
+            manager.status_callback('Select a planar face, construction plane, profile, or straight edge first.')
+            return False
+        return self._apply_look_at(target)
+
+    def toggle_look_at(self, checked):
+        if not checked:
+            self.set_navigation_mode(None)
+            return
+        if not self._look_at_allowed():
+            self.sync_navigation_mode(None)
+            return
+        camera = self.plotter.camera
+        target = self.action_manager.look_at_selection_target(np.subtract(camera.GetPosition(), camera.GetFocalPoint()))
+        if target is not None:
+            self.set_navigation_mode(None)
+            self._apply_look_at(target)
+            return
+        self.mouse_navigation.look_at_click = self.look_at_canvas
+        self.set_navigation_mode('look_at')
+        self.plotter.setFocus()
+        self.report_status('Click a planar face, construction plane, profile, or straight edge. Press Escape to cancel.')
+
+    def look_at_canvas(self, pixel):
+        if not self._look_at_allowed():
+            return False
+        target = self.action_manager.look_at_target_at_pixel(pixel)
+        if target is None:
+            self.report_status('Choose a visible planar object. Press Escape to cancel.')
+            return False
+        return self._apply_look_at(target)
 
     @staticmethod
     def operation_parameters(dialog):
@@ -584,6 +625,7 @@ class LayoutManager:
         if getattr(self, 'timeline_preview', None) is not None:
             self.history_preview_action.setChecked(False)
         timeline = self.action_manager.timeline
+        self.action_manager.object_visibility.refresh()
         graph = self.action_manager.parametric_graph
         if hasattr(self, 'model_browser'):
             self.model_browser.refresh(self.action_manager)
@@ -1285,6 +1327,7 @@ class LayoutManager:
         sketch_id = feature.input_id
         profiles = manager.show_parametric_profiles(sketch_id)
         if not profiles: raise ValueError('The sketch has no closed profiles.')
+        manager.show_profile_selection_geometry(sketch_id, 'reselect')
         def selected(index):
             try:
                 current = manager.parametric_graph
@@ -1484,6 +1527,7 @@ class LayoutManager:
         manager.profiles.clear()
         manager.sketchs_data = state.get('legacy_sketches', {}).copy()
         manager.activated_sketch_id = None
+        manager._clear_origin_planes()
         manager.clear_construction_planes()
         for plane in state.get('planes', []):
             manager.create_offset_plane(plane['base'], plane['offset'], plane.get('origin'), plane.get('normal'),
@@ -2746,15 +2790,30 @@ class LayoutManager:
         self.orbit_set_action = self.orbit_menu.addAction('Set Orbit Center', lambda: self.set_navigation_mode('orbit_center'))
         self.orbit_reset_action = self.orbit_menu.addAction('Reset Orbit Center',
                                                            lambda: self.mouse_navigation.set_orbit_center())
-        for mode, icon, title in (('orbit', 'nav_orbit', 'Orbit'), ('pan', 'nav_pan', 'Pan'), ('zoom', 'nav_zoom', 'Zoom'),
-                                  ('zoom_window', 'nav_window', 'Zoom Window')):
-            tooltip = ('Drag a rectangle to zoom into the selected area' if mode == 'zoom_window'
-                       else f'{title} with left mouse button')
+        self.navigation_modes['orbit'] = navigation.add_control(
+            'orbit', 'nav_orbit', 'Orbit', checkable=True, menu=self.orbit_menu,
+            callback=lambda checked: self.set_navigation_mode('orbit' if checked else None))
+        self.navigation_modes['look_at'] = navigation.add_control(
+            'look_at', 'nav_look', 'Look At', checkable=True,
+            callback=self.toggle_look_at, tooltip='View a planar object straight on')
+        for mode, icon, title in (('pan', 'nav_pan', 'Pan'), ('zoom', 'nav_zoom', 'Zoom')):
             self.navigation_modes[mode] = navigation.add_control(
-                mode, icon, title, checkable=True, menu=self.orbit_menu if mode == 'orbit' else None,
-                tooltip=tooltip, callback=lambda checked, mode=mode: self.set_navigation_mode(mode if checked else None))
-        action = self.command_actions['fit']
-        navigation.add_control('fit', 'fit', 'Fit', callback=action.trigger, tooltip='Zoom to fit (F6)')
+                mode, icon, title, checkable=True, tooltip=f'{title} with left mouse button',
+                callback=lambda checked, mode=mode: self.set_navigation_mode(mode if checked else None))
+        self.fit_option = 'fit'
+        self.fit_menu = QtWidgets.QMenu('Fit / Zoom Window', navigation)
+        self.fit_menu.aboutToShow.connect(self.refresh_fit_menu)
+        self.fit_options = {}
+        fit_group = QtGui.QActionGroup(self.fit_menu)
+        for option, icon, label in (('fit', 'fit', 'Fit'), ('zoom_window', 'nav_window', 'Zoom Window')):
+            action = self.fit_menu.addAction(tool_icon(icon), label)
+            action.setCheckable(True)
+            fit_group.addAction(action)
+            action.triggered.connect(lambda _checked=False, key=option: self.run_fit_option(key))
+            self.fit_options[option] = action
+        self.fit_button = navigation.add_control('fit', 'fit', 'Fit', menu=self.fit_menu,
+                                                callback=self.run_recent_fit_option)
+        self.refresh_fit_menu()
         navigation.add_control('display', 'nav_display', 'Display Settings', menu=self.view_menu, section=True)
         self.navigation_grid_menu = QtWidgets.QMenu('Grid and Snaps', navigation)
         navigation.add_control('grid', 'grid', 'Grid and Snaps', menu=self.navigation_grid_menu)
@@ -2791,17 +2850,64 @@ class LayoutManager:
         setattr(self.action_manager, attribute, value)
         self.update_tool_state()
 
+    def run_recent_fit_option(self):
+        if self.fit_option == 'zoom_window' and self.mouse_navigation.mode == 'zoom_window':
+            self.set_navigation_mode(None)
+        else:
+            self.run_fit_option(self.fit_option)
+
+    def run_fit_option(self, option):
+        self.fit_option = option
+        if option == 'zoom_window':
+            self.set_navigation_mode('zoom_window')
+        else:
+            self.set_navigation_mode(None)
+            self.command_actions['fit'].trigger()
+        self.refresh_fit_menu()
+
+    def refresh_fit_menu(self):
+        for option, action in self.fit_options.items():
+            action.setChecked(self.fit_option == option)
+        action = self.fit_button.defaultAction()
+        if self.fit_option == 'fit':
+            label, tip, icon = 'Fit', 'Zoom to fit (F6)', 'fit'
+        else:
+            label, tip, icon = 'Zoom Window', 'Drag a rectangle in the canvas to zoom', 'nav_window'
+        self._set_navigation_presentation(self.fit_button, action, label, tip)
+        action.setIcon(tool_icon(icon))
+        active = getattr(getattr(self, 'mouse_navigation', None), 'mode', None) == 'zoom_window'
+        if self.fit_button.property('navigationActive') != active:
+            self.fit_button.setProperty('navigationActive', active)
+            self.fit_button.style().unpolish(self.fit_button)
+            self.fit_button.style().polish(self.fit_button)
+
+    def _set_navigation_presentation(self, button, action, name, tooltip):
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        label = translate(name)
+        action.setText(label)
+        action.setProperty('shellOriginal', name)
+        action.setProperty('shellDisplay', label)
+        action.setToolTip(translate(tooltip))
+        button.setAccessibleName(label)
+
     def refresh_orbit_menu(self):
         mouse = self.mouse_navigation
         for constrained, action in self.orbit_options.items():
             action.setChecked(mouse.constrain_orbit == constrained)
         self.orbit_set_action.setEnabled(not self.action_manager.sketch_editing)
         self.orbit_reset_action.setEnabled(mouse.orbit_center is not None)
+        self.sync_orbit_presentation()
+
+    def sync_orbit_presentation(self):
+        style = 'Constrained Orbit' if self.mouse_navigation.constrain_orbit else 'Free Orbit'
+        button = self.navigation_modes['orbit']
+        self._set_navigation_presentation(button, button.defaultAction(), style, 'Drag to orbit the model')
 
     def change_orbit_style(self, constrained):
         self.mouse_navigation.constrain_orbit = constrained
         self.preferences['constrain_orbit'] = constrained
         self.settings.setValue('preferences/constrain_orbit', constrained)
+        self.sync_orbit_presentation()
         self.report_status('Constrained Orbit' if constrained else 'Free Orbit')
 
     def reset_workspace_layout(self):
@@ -2838,6 +2944,8 @@ class LayoutManager:
                 action.setChecked(mode == key)
             else:
                 button.setChecked(mode == key)
+        if hasattr(self, 'fit_button'):
+            self.refresh_fit_menu()
 
     def toggle_navigation(self):
         self.navigation.setVisible(self.navigation.isHidden())

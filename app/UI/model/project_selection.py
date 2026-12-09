@@ -4,6 +4,7 @@ import pyvista as pv
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.profiles import sketch_edges
+from UI.model.object_visibility import OBJECT_CATEGORIES
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
@@ -58,6 +59,8 @@ class ProjectSelection:
         manager.clear_scene_selection(render=False)
         for key in keys:
             kind, identity = key
+            if not manager.object_visibility.visible(OBJECT_CATEGORIES.get(kind)):
+                continue
             if kind == 'body':
                 self._select_body(identity)
             elif kind in ('sketch', 'legacy_sketch'):

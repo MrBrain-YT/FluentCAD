@@ -6,6 +6,7 @@ from UI.model.body_appearance import validate_body_appearances
 from UI.model.display_styles import DISPLAY_MODES
 from UI.model.canvas_environment import validate_canvas_environment
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
+from UI.model.object_visibility import validate_hidden_categories
 
 
 def validate_camera(data):
@@ -34,7 +35,7 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     for key in ('camera', 'home'):
@@ -57,6 +58,9 @@ def validate_document_view(value):
         if value['projection'] != 'orthofaces':
             raise ValueError('Invalid hybrid camera projection mode.')
         result['projection'] = 'orthofaces'
+    hidden = validate_hidden_categories(value.get('hidden_categories', []))
+    if hidden:
+        result['hidden_categories'] = hidden
     expanded = value.get('expanded', [])
     if not isinstance(expanded, list) or any(not isinstance(name, str) or len(name) > 80 for name in expanded):
         raise ValueError('Invalid project tree state.')

@@ -124,6 +124,9 @@ def apply_theme(window, dark, high_contrast=False):
         QFrame#viewportNavigation QToolButton[chrome="true"] {{
             border-radius: 2px; padding: 1px; min-width: 0; min-height: 0;
         }}
+        QFrame#viewportNavigation QToolButton[navigationActive="true"] {{
+            border: 1px solid {c['tool_border']}; background: {c['hover']};
+        }}
         QFrame[role="navigationSeparator"] {{ background: {c['border']}; }}
         QRubberBand#zoomWindowBand {{ border: 1px solid {c['tool_border']}; background: transparent; }}
         #sketchPrecisionEditor QLabel {{ color: {c['text']}; }}

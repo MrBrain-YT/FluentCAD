@@ -29,6 +29,8 @@ from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.edge_selection import nearest_screen_edge, nearest_screen_polyline
 from UI.model.selection_window import LassoWindow, SelectionWindow
 from UI.model.project_selection import ProjectSelection
+from UI.model.object_visibility import OBJECT_CATEGORIES, ObjectVisibility
+from UI.model.look_at import LookTarget
 from UI.model.sketch_constraints import (
     add_automatic_coincidences, arc_placement_constraints, line_placement_constraints, line_points, segment_reference,
 )
@@ -59,6 +61,8 @@ class ActionManager():
         self.selection_shape = 'window'
         self.scene_priority = 'auto'
         self.selection_color = SELECTION_COLOR
+        self.object_visibility = ObjectVisibility()
+        self._temporary_origin_planes = False
         self.start_helper_planes = []
         self.origin_plane_outlines = {}
         self.origin_outline_observer = None
@@ -159,17 +163,12 @@ class ActionManager():
         
     def activate_sketch_mode(self):
         self.sketch_link_preselection = self._capture_sketch_link_selection()
-        self._clear_sketch_spatial_actors()
         self.sketch_plane_support = None
         self.clear_scene_selection(render=False)
         self.profile_selection_callback = None
         self.selecting_multiple_profiles = False
         self.selecting_sketch_plane = True
-        for profile in self.profiles:
-            self.plotter.remove_actor(profile["name"])
-        self.profiles = []
-        self.show_origin_planes()
-        self.set_construction_planes_visible(True)
+        self._begin_sketch_plane_visibility()
         self.timeline_callback()
         self.status_callback("Select an origin plane, construction plane, or planar face.")
 
@@ -177,8 +176,7 @@ class ActionManager():
         if self.selecting_sketch_plane:
             self.selecting_sketch_plane = False
             self.sketch_link_preselection.clear()
-            self._clear_origin_planes()
-            self.set_construction_planes_visible(False)
+            self._end_sketch_plane_visibility()
             self.plotter.render()
             self.timeline_callback()
             self.status_callback("Plane selection cancelled.")
@@ -186,6 +184,7 @@ class ActionManager():
         if self.profile_selection_callback is not None:
             self.profile_selection_callback = None
             self.selecting_multiple_profiles = False
+            self.finish_profile_visibility('reselect', render=True)
             self.status_callback("Profile selection cancelled.")
             return True
         if self.sketch_editing and self.history_selection_items and self.scene_selection_enabled():
@@ -197,6 +196,23 @@ class ActionManager():
             self.clear_scene_selection()
             return True
         return False
+
+    def show_profile_selection_geometry(self, feature_id, reason):
+        if self.object_visibility.visible('sketch'):
+            return False
+        actors = self.plotter.actors
+        self.object_visibility.reveal(reason, [
+            *(actors.get(entry['name']) for entry in self.profiles if entry.get('sketch_id') == feature_id),
+            *self.sketch_spatial_by_feature.get(feature_id, ()),
+        ])
+        self.refresh_camera_clipping()
+        self.plotter.render()
+        return True
+
+    def finish_profile_visibility(self, reason, *, render=False):
+        if self.object_visibility.reveal(reason) and render:
+            self.refresh_camera_clipping()
+            self.plotter.render()
 
     def request_profile_selection(self, callback, multiple=False):
         self.profile_selection_callback = callback
@@ -212,7 +228,10 @@ class ActionManager():
             return True
         callback, self.profile_selection_callback = self.profile_selection_callback, None
         self.selecting_multiple_profiles = False
-        callback(tuple(self.selected_profile_indices))
+        try:
+            callback(tuple(self.selected_profile_indices))
+        finally:
+            self.finish_profile_visibility('reselect', render=True)
         return True
 
     def _pick_actor(self, actors, tolerance=0.0005):
@@ -227,6 +246,79 @@ class ActionManager():
         x, y = self.plotter.iren.get_event_position()
         picker.Pick(x, y, 0, self.plotter.renderer)
         return picker if picker.GetCellId() >= 0 else None
+
+    def _look_at_plane(self, key):
+        kind, identity = key
+        if kind == 'origin':
+            return LookTarget((0., 0., 0.), ORIGIN_NORMALS[identity])
+        if kind == 'datum' and self.parametric_graph is not None:
+            geometry = self.parametric_graph.results.get(identity)
+            if isinstance(geometry, cad_core.Plane):
+                return LookTarget(tuple(geometry.origin), tuple(geometry.z_dir))
+        if kind == 'construction':
+            plane = next((plane for plane in self.construction_planes if plane['name'] == identity), None)
+            if plane is not None:
+                normal = np.asarray(plane['normal'] if plane['base'] == 'face' else
+                                    ORIGIN_NORMALS[plane['base']], dtype=float)
+                center = np.asarray(plane.get('origin', (0., 0., 0.))) + normal * plane['offset']
+                return LookTarget(tuple(center), tuple(normal))
+        return None
+
+    def look_at_selection_target(self, view_normal):
+        if self.selected_profile_index is not None and 0 <= self.selected_profile_index < len(self.profiles):
+            return LookTarget.from_face(self.profiles[self.selected_profile_index]['face'])
+        if self.current_part is not None:
+            if self.selected_face_id >= 0:
+                faces = self.current_part.faces()
+                if self.selected_face_id < len(faces):
+                    return LookTarget.from_face(faces[self.selected_face_id])
+            if len(self.selected_edge_indices) == 1:
+                edges = self.current_part.edges()
+                index, = self.selected_edge_indices
+                if 0 <= index < len(edges) and edges[index].geom_type.name == 'LINE':
+                    edge = edges[index]
+                    return LookTarget.from_line(tuple(edge.center()), tuple(edge.position_at(0)),
+                                                tuple(edge.position_at(1)), view_normal)
+        if self.plotter is not None:
+            actors = self.plotter.actors
+            selected = set(self.project_selection.outlines)
+            selected.update(key for key, name in self.project_plane_names().items()
+                            if (actor := actors.get(name)) is not None and actor in self.selected_scene_actors)
+            if len(selected) == 1:
+                key, = selected
+                if self.object_visibility.visible(OBJECT_CATEGORIES.get(key[0])):
+                    return self._look_at_plane(key)
+        return None
+
+    def look_at_target_at_pixel(self, pixel):
+        actors = self.plotter.actors
+        planes = {actor: key for key, name in self.project_plane_names().items()
+                  if (actor := actors.get(name)) is not None and self._look_at_plane(key) is not None}
+        profiles = {actor: entry['face'] for entry in self.profiles if not entry.get('temporary')
+                    and (actor := actors.get(entry['name'])) is not None}
+        body = actors.get('main_part')
+        picker = vtk.vtkCellPicker()
+        picker.SetTolerance(.004)
+        picker.PickFromListOn()
+        for actor in (*planes, *profiles, body):
+            if actor is not None and actor.GetVisibility() and actor.GetPickable():
+                picker.AddPickList(actor)
+        if not picker.Pick(*pixel, 0, self.plotter.renderer):
+            return None
+        actor = picker.GetActor()
+        if actor in planes:
+            return self._look_at_plane(planes[actor])
+        if actor in profiles:
+            return LookTarget.from_face(profiles[actor])
+        if actor == body and self.current_part is not None:
+            data = actor.GetMapper().GetInput().GetCellData().GetArray('face_id')
+            index = picker.GetCellId()
+            if data is not None and 0 <= index < data.GetNumberOfTuples():
+                face_index = data.GetValue(index)
+                faces = self.current_part.faces()
+                if 0 <= face_index < len(faces):
+                    return LookTarget.from_face(faces[face_index])
+        return None
 
     def press_pull_target(self):
         """Pick only visible profiles and solid geometry, independent of global selection mode."""
@@ -256,6 +348,10 @@ class ActionManager():
     def _select_sketch_plane(self):
         actors = [self.plotter.actors.get(name) for name in self.start_helper_planes]
         actors += [self.plotter.actors.get(plane["name"]) for plane in self.construction_planes]
+        if self.parametric_graph is not None:
+            actors.extend(self.plotter.actors.get(self.datum_actor_name(key))
+                          for key in self.visible_datum_planes
+                          if isinstance(self.parametric_graph.results.get(key), cad_core.Plane))
         body_actor = self.plotter.actors.get("main_part")
         picker = self._pick_actor(actors + [body_actor])
         if picker is None:
@@ -322,7 +418,10 @@ class ActionManager():
         callback = self.profile_selection_callback
         if callback is not None and not self.selecting_multiple_profiles:
             self.profile_selection_callback = None
-            callback(index)
+            try:
+                callback(index)
+            finally:
+                self.finish_profile_visibility('reselect', render=True)
         return True
 
     def _refresh_profile_selection(self, command=False):
@@ -2209,7 +2308,7 @@ class ActionManager():
                         for profile in self.profiles if profile.get('sketch_id') == feature_id}
             for actor in (*existing.values(), *self.sketch_spatial_by_feature.get(feature_id, ())):
                 if actor is not None:
-                    actor.SetVisibility(True)
+                    self.object_visibility.set(actor, "sketch", True)
         self.active_normal = np.asarray(tuple(sketch.plane.z_dir), dtype=float)
         self.active_center = np.asarray(tuple(sketch.plane.origin), dtype=float)
         self.u_axis = np.asarray(tuple(sketch.plane.x_dir), dtype=float)
@@ -2220,8 +2319,9 @@ class ActionManager():
                 continue
             name = f'parametric_profile_{feature_id}_{index}'
             actor = self.plotter.add_mesh(b123d_to_pro_mesh(face), color='#3498db', opacity=.45,
-                                          name=name, pickable=True, reset_camera=False)
+                                          name=name, pickable=True, reset_camera=False, render=False)
             actor.SetPosition(*(self.active_normal * 1e-4))
+            self.object_visibility.set(actor, "sketch", True)
             self.profiles.append({'name':name, 'face':face, 'sketch_id':feature_id, 'profile_index':index})
         if feature_id not in self.sketch_spatial_by_feature:
             self._show_sketch_spatial_geometry(feature_id, sketch)
@@ -2267,6 +2367,8 @@ class ActionManager():
                 pickable=True, reset_camera=False, render=False)
             actors.append(actor)
             self.sketch_point_actors.append(actor)
+        for actor in actors:
+            self.object_visibility.set(actor, "sketch", True)
         self.sketch_spatial_by_feature[feature_id] = actors
         self.sketch_spatial_actors.extend(actors)
 
@@ -2286,12 +2388,12 @@ class ActionManager():
                 self.sketch_spatial_by_feature[identity] = actors
                 self.sketch_spatial_actors.extend(actors)
         for actor in self.sketch_spatial_by_feature.get(identity, ()):
-            actor.SetVisibility(True)
+            self.object_visibility.set(actor, "sketch", True)
         for profile in self.profiles:
             if legacy and profile.get('legacy_sketch_id') == identity:
                 actor = self.plotter.actors.get(profile['name'])
                 if actor is not None:
-                    actor.SetVisibility(True)
+                    self.object_visibility.set(actor, "sketch", True)
         self.refresh_camera_clipping()
 
     def selected_sketch_operation_inputs(self):
@@ -2336,9 +2438,8 @@ class ActionManager():
         mesh = self._datum_mesh(center, normal)
         actor = self.plotter.add_mesh(mesh, color="#d8a24a", opacity=0.3, name=name,
                                       pickable=True, reset_camera=False, render=False)
-        if ('construction', name) in self.removed_project_objects:
-            actor.SetVisibility(False)
-            actor.SetPickable(False)
+        live = ('construction', name) not in self.removed_project_objects
+        self.set_construction_actor_visible(actor, live)
         plane = {"name": name, "id": identity, "base": base, "offset": float(offset)}
         if label is not None:
             plane['label'] = label
@@ -2362,6 +2463,68 @@ class ActionManager():
             raise ValueError("Select a planar face; curved faces are not supported.")
         return self.create_offset_plane("face", offset, tuple(face.center()), tuple(face.normal_at()))
 
+    def set_construction_actor_visible(self, actor, visible):
+        self.object_visibility.set(actor, 'construction', visible)
+        actor.SetPickable(visible)
+
+    def _begin_sketch_plane_visibility(self):
+        # Don't turn temporary planes into persistent Browser eyes.
+        self._temporary_origin_planes = not self.start_helper_planes
+        if self._temporary_origin_planes:
+            self.show_origin_planes(visible=False, render=False)
+        actors = self.plotter.actors
+        planes = [actors.get(name) for name in self.start_helper_planes]
+        planes.extend(actors.get(plane['name']) for plane in self.construction_planes
+                      if ('construction', plane['name']) not in self.removed_project_objects)
+        if self.parametric_graph is not None:
+            planes.extend(actors.get(self.datum_actor_name(key)) for key in self.visible_datum_planes
+                          if isinstance(self.parametric_graph.results.get(key), cad_core.Plane))
+        for actor in planes:
+            if actor is not None:
+                actor.SetPickable(True)
+        self.object_visibility.reveal('plane-selection', planes)
+        self.refresh_camera_clipping()
+        self.plotter.render()
+
+    def _end_sketch_plane_visibility(self):
+        self.object_visibility.reveal('plane-selection')
+        if self._temporary_origin_planes:
+            self._clear_origin_planes()
+            self._temporary_origin_planes = False
+        for plane in self.construction_planes:
+            actor = self.plotter.actors.get(plane['name'])
+            if actor is not None:
+                actor.SetPickable(self.object_visibility.intent(actor))
+        self.clear_scene_hover(render=False)
+        self.refresh_camera_clipping()
+
+    def set_hidden_object_categories(self, hidden):
+        changed = self.object_visibility.set_hidden(hidden)
+        if not changed or self.plotter is None:
+            return
+        suppressed = changed & self.object_visibility.hidden
+        if suppressed:
+            self.clear_scene_hover(render=False)
+            selection = self.project_selection
+            for key, outline in list(selection.outlines.items()):
+                if OBJECT_CATEGORIES.get(key[0]) in suppressed:
+                    self.highlight_renderer.RemoveActor(outline)
+                    del selection.outlines[key]
+            for actor, color in list(self.selected_scene_actors.items()):
+                if self.object_visibility.category_of(actor) in suppressed and not actor.GetVisibility():
+                    actor.GetProperty().SetColor(*color)
+                    del self.selected_scene_actors[actor]
+            if 'sketch' in suppressed and self.selected_profile_indices:
+                actors = self.plotter.actors
+                self.selected_profile_indices = [
+                    value for value in self.selected_profile_indices
+                    if (actor := actors.get(self.profiles[value]['name'])) is not None
+                    and actor.GetVisibility()
+                ]
+                self._refresh_profile_selection()
+            selection.changed()
+        self.refresh_camera_clipping()
+
     def set_construction_planes_visible(self, visible):
         if not visible:
             self.clear_scene_hover(render=False)
@@ -2369,8 +2532,7 @@ class ActionManager():
             actor = self.plotter.actors.get(plane["name"])
             if actor is not None:
                 shown = visible and ('construction', plane['name']) not in self.removed_project_objects
-                actor.SetVisibility(shown)
-                actor.SetPickable(shown)
+                self.set_construction_actor_visible(actor, shown)
 
     @staticmethod
     def _removed_snapshot_object(entry):
@@ -2396,19 +2558,18 @@ class ActionManager():
             if kind == 'construction':
                 actor = self.plotter.actors.get(identity)
                 if actor is not None:
-                    actor.SetVisibility(visible)
-                    actor.SetPickable(visible)
+                    self.set_construction_actor_visible(actor, visible)
             elif identity in self.sketchs_data:
                 if visible:
                     self.show_browser_sketch(identity, legacy=True)
                 else:
                     for actor in self.sketch_spatial_by_feature.get(identity, ()):
-                        actor.SetVisibility(False)
+                        self.object_visibility.set(actor, "sketch", False)
                     for profile in self.profiles:
                         if profile.get('legacy_sketch_id') == identity:
                             actor = self.plotter.actors.get(profile['name'])
                             if actor is not None:
-                                actor.SetVisibility(False)
+                                self.object_visibility.set(actor, "sketch", False)
         changed = self.removed_project_objects != removed
         self.removed_project_objects = removed
         return changed
@@ -2490,9 +2651,10 @@ class ActionManager():
             mesh = self.project_plane_mesh(('datum', feature_id))
             if mesh is not None:
                 geometry = self.parametric_graph.results.get(feature_id)
-                self.plotter.add_mesh(mesh, color='#d8a24a', opacity=.3 if isinstance(geometry, cad_core.Plane) else 1.,
-                                      line_width=3, point_size=10, name=name, pickable=True,
-                                      reset_camera=False, render=False)
+                actor = self.plotter.add_mesh(mesh, color='#d8a24a', opacity=.3 if isinstance(geometry, cad_core.Plane) else 1.,
+                                              line_width=3, point_size=10, name=name, pickable=True,
+                                              reset_camera=False, render=False)
+                self.object_visibility.set(actor, 'construction', True)
                 self.visible_datum_planes.add(feature_id)
 
     def show_origin_planes(self, *, visible=True, render=True):
@@ -2540,7 +2702,7 @@ class ActionManager():
             self.origin_plane_outlines[actor_name] = outline
             fill.AddObserver('ModifiedEvent', lambda actor, _event, outline=outline:
                              outline.SetVisibility(actor.GetVisibility()))
-            fill.SetVisibility(visible)
+            self.object_visibility.set(fill, "origin", visible)
         self.refresh_camera_clipping()
         if render:
             self.plotter.render()
@@ -2571,8 +2733,13 @@ class ActionManager():
     def _start_sketch(self, normal, center):
         self.selecting_sketch_plane = False
         self.plotter.disable_picking()
-        self._clear_origin_planes()
-        self.set_construction_planes_visible(False)
+        self._end_sketch_plane_visibility()
+        self._clear_sketch_spatial_actors()
+        for profile in self.profiles:
+            self.plotter.remove_actor(profile['name'], render=False)
+        self.profiles.clear()
+        self.selected_profile_index = None
+        self.selected_profile_indices.clear()
         self._clear_highlight()
         self.active_center = np.asarray(center, dtype=float)
         self.align_camera_to_normal(normal)
@@ -2842,7 +3009,8 @@ class ActionManager():
             name = f"sketch_profile_{self.activated_sketch_id}_{index}"
             mesh = b123d_to_pro_mesh(face)
             actor = self.plotter.add_mesh(mesh, color="#3498db", opacity=0.45,
-                                          name=name, pickable=True, reset_camera=False)
+                                          name=name, pickable=True, reset_camera=False, render=False)
+            self.object_visibility.set(actor, "sketch", True)
             # Avoid z-fighting when the sketch lies on a solid face.
             actor.SetPosition(*(np.asarray(self.active_normal) * 1e-4))
             self.profiles.append({"name": name, "face": face, "legacy_sketch_id": self.activated_sketch_id})
@@ -3181,7 +3349,7 @@ class ActionManager():
                 self.set_datum_plane_visible(feature_id, False)
         if not reset_history and not self.sketch_editing:
             visible_spatial = [feature_id for feature_id, actors in self.sketch_spatial_by_feature.items()
-                               if any(actor.GetVisibility() for actor in actors)]
+                               if any(self.object_visibility.intent(actor) for actor in actors)]
         if solid is not None:
             if preserve_camera:
                 self.display_result(solid, fit_camera=False)

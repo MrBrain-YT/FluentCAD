@@ -14,6 +14,8 @@ class MouseNavigation(QtCore.QObject):
         self.previous = None
         self.active_button = None
         self.mode = None
+        self.look_at_click = lambda _pixel: False
+        self.look_at_origin = None
         self.window_origin = None
         self.window_band = QtWidgets.QRubberBand(QtWidgets.QRubberBand.Rectangle, viewport)
         self.window_band.setObjectName('zoomWindowBand')
@@ -38,6 +40,8 @@ class MouseNavigation(QtCore.QObject):
             return False
         kind = event.type()
         if self.mode == 'zoom_window' and self.window_event(event):
+            return True
+        if self.mode == 'look_at' and self.look_at_event(event):
             return True
         if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
             if self.mode == 'orbit_center' and event.button() == QtCore.Qt.LeftButton:
@@ -119,12 +123,31 @@ class MouseNavigation(QtCore.QObject):
     def set_mode(self, mode):
         changed = mode != self.mode
         self.mode = mode
+        self.look_at_origin = None
         self.previous = self.active_button = None
         self.clear_zoom_window()
         self.pivot_marker.hide()
         self.manager.viewport_navigation_mode = mode
         if changed:
             self.mode_changed.emit(mode)
+
+    def look_at_event(self, event):
+        kind = event.type()
+        if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
+            if event.button() == QtCore.Qt.LeftButton:
+                self.look_at_origin = event.position()
+                return True
+        elif kind == QtCore.QEvent.MouseMove and self.look_at_origin is not None:
+            return True
+        elif kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
+            origin, self.look_at_origin = self.look_at_origin, None
+            if (origin is not None and (event.position() - origin).manhattanLength() <=
+                    QtWidgets.QApplication.startDragDistance() and self.look_at_click(self._pixel(event.position()))):
+                self.set_mode(None)
+            return True
+        elif kind in (QtCore.QEvent.Hide, QtCore.QEvent.UngrabMouse, QtCore.QEvent.WindowDeactivate):
+            self.look_at_origin = None
+        return False
 
     def clear_zoom_window(self):
         self.window_origin = None

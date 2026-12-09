@@ -81,7 +81,7 @@ class DisplayAndNamedViewsTest(unittest.TestCase):
 
     def test_display_menu_toggle_respects_sketch_and_does_not_change_style(self):
         owner, controls = self.layout()
-        self.assertEqual([a.text() for a in owner.view_menu.actions()][:2], ['Camera Projection', 'Visual Style'])
+        self.assertEqual([a.text() for a in owner.view_menu.actions()][:6], ['Visual Style', 'Environment', 'Graphics Preset', 'Effects', 'Object Visibility', 'Camera'])
         controls.style_actions['edges'].trigger()
         controls.projection_menu.aboutToShow.emit()
         self.assertTrue(controls.projection_options[False].isChecked())

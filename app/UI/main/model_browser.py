@@ -5,6 +5,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from UI.main.body_coloring import BodyTopology, configure_body_coloring, set_body_coloring_enabled
 from UI.main.icons import tool_icon
 from UI.model.appearance_palette import validate_appearance_palette
+from UI.model.object_visibility import OBJECT_CATEGORIES
 from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, edit_body_appearances,
                                      resolve_body_styles, validate_body_appearances)
 from UI.model.body_visibility import describe_body, resolve_body_reference
@@ -483,7 +484,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             return
         if (keys or not self.selectedItems()) and self.manager is not None:
             self.manager.project_selection.select(keys)
-            self.sync_scene_selection()
+            visibility = self.manager.object_visibility
+            gated = [key for key in keys if not visibility.visible(OBJECT_CATEGORIES.get(key[0]))]
+            self.sync_scene_selection(preserve=gated)
 
     def show_appearance_targets(self, targets):
         with QtCore.QSignalBlocker(self):
@@ -492,10 +495,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 if (item := self.object_rows.get(('body', index))) is not None:
                     item.setSelected(True)
 
-    def sync_scene_selection(self):
+    def sync_scene_selection(self, *, preserve=()):
         if self.appearance_target_picker is not None:
             return
-        keys = self.manager.project_selection.keys()
+        keys = self.manager.project_selection.keys() | set(preserve)
         self.scene_selection_changed.emit()
         rows = [item for key, item in self.object_rows.items() if key in keys]
         if set(rows) == set(self.selectedItems()) and all(
@@ -571,7 +574,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._register_object(item, ('origin', name))
             actor = manager.plotter.actors.get(f'helper_{name}')
             item.setData(0, QtCore.Qt.UserRole, ('origin', name))
-            item.setCheckState(0, QtCore.Qt.Checked if actor is not None and actor.GetVisibility() else QtCore.Qt.Unchecked)
+            item.setCheckState(0, QtCore.Qt.Checked if manager.object_visibility.intent(actor) else QtCore.Qt.Unchecked)
         if manager.current_part is not None:
             actor = manager.plotter.actors.get('main_part')
             if actor is not self._body_actor:
@@ -605,7 +608,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch') and feature.id in graph.results:
                         actors = self._sketch_actors(manager, feature.id)
                         item.setData(0, QtCore.Qt.UserRole, ('sketch', feature.id))
-                        item.setCheckState(0, QtCore.Qt.Checked if any(actor is not None and actor.GetVisibility() for actor in actors) else QtCore.Qt.Unchecked)
+                        item.setCheckState(0, QtCore.Qt.Checked if any(manager.object_visibility.intent(actor) for actor in actors) else QtCore.Qt.Unchecked)
                 elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
                     icon = {'datum_plane': 'plane', 'datum_axis': 'line', 'datum_point': 'point'}[feature.kind]
                     item = self._add_item(groups['Construction planes'], feature.name, icon)
@@ -620,7 +623,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 item = self._add_item(groups['Sketches'], sketch.get('label', f'Sketch {index}'), 'sketch')
                 self._register_object(item, ('legacy_sketch', identity))
                 item.setData(0, QtCore.Qt.UserRole, ('legacy_sketch', identity))
-                item.setCheckState(0, QtCore.Qt.Checked if any(actor.GetVisibility() for actor in self._sketch_actors(manager, identity, legacy=True)) else QtCore.Qt.Unchecked)
+                item.setCheckState(0, QtCore.Qt.Checked if any(manager.object_visibility.intent(actor) for actor in self._sketch_actors(manager, identity, legacy=True)) else QtCore.Qt.Unchecked)
         for index, plane in enumerate(manager.construction_planes, 1):
             if ('construction', plane['name']) in manager.removed_project_objects:
                 continue
@@ -646,11 +649,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def export_visibility(self):
         manager = self.manager
         planes = [i for i, plane in enumerate(manager.construction_planes)
-                  if (actor := manager.plotter.actors.get(plane['name'])) is not None and actor.GetVisibility()]
+                  if (actor := manager.plotter.actors.get(plane['name'])) is not None and manager.object_visibility.intent(actor)]
         sketch_ids = dict.fromkeys([*(p['sketch_id'] for p in manager.profiles if p.get('sketch_id')),
                                     *getattr(manager, 'sketch_spatial_by_feature', {})])
         visible = [feature_id for feature_id in sketch_ids
-                   if isinstance(feature_id, str) and any(actor.GetVisibility() for actor in self._sketch_actors(manager, feature_id))]
+                   if isinstance(feature_id, str) and any(manager.object_visibility.intent(actor) for actor in self._sketch_actors(manager, feature_id))]
         settings = {'hidden_bodies': [], 'hidden_body_refs': list(self.hidden_body_refs), 'hidden_body_ids': list(self.hidden_body_ids),
                     'visible_planes': planes, 'visible_sketch': visible[0] if visible else None}
         if len(visible) > 1:
@@ -662,7 +665,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if manager.visible_datum_planes:
             settings['visible_datum_planes'] = sorted(manager.visible_datum_planes)
         axes = [axis for axis in ('XY', 'XZ', 'YZ')
-                if (actor := manager.plotter.actors.get(f'helper_{axis}')) is not None and actor.GetVisibility()]
+                if (actor := manager.plotter.actors.get(f'helper_{axis}')) is not None and manager.object_visibility.intent(actor)]
         if axes:
             settings['visible_origin_planes'] = axes
         return settings
@@ -746,12 +749,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         for i, plane in enumerate(manager.construction_planes):
             actor = manager.plotter.actors.get(plane['name'])
             if actor is not None:
-                actor.SetVisibility(i in settings['visible_planes'])
+                shown = i in settings['visible_planes'] and ('construction', plane['name']) not in manager.removed_project_objects
+                manager.set_construction_actor_visible(actor, shown)
         ids = settings.get('visible_sketches', [settings['visible_sketch']])
         for key in self.object_rows:
             if key[0] == 'sketch' and key[1] not in ids:
                 for actor in self._sketch_actors(manager, key[1]):
-                    actor.SetVisibility(False)
+                    manager.object_visibility.set(actor, 'sketch', False)
         for feature_id in ids:
             if not feature_id or manager.parametric_graph is None or feature_id not in manager.parametric_graph.results:
                 continue
@@ -765,7 +769,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         for axis in ('XY', 'XZ', 'YZ'):
             actor = manager.plotter.actors.get(f'helper_{axis}')
             if actor is not None:
-                actor.SetVisibility(axis in axes)
+                manager.object_visibility.set(actor, 'origin', axis in axes)
         datum_ids = set(settings.get('visible_datum_planes', ()))
         for feature_id in manager.visible_datum_planes - datum_ids:
             manager.set_datum_plane_visible(feature_id, False)
@@ -781,7 +785,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         actors = [actor for actor in actors if actor is not None]
         if actors:
             item.setData(0, QtCore.Qt.UserRole, ('actors', names))
-            item.setCheckState(0, QtCore.Qt.Checked if any(actor.GetVisibility() for actor in actors) else QtCore.Qt.Unchecked)
+            item.setCheckState(0, QtCore.Qt.Checked if any(self.manager.object_visibility.intent(actor) for actor in actors) else QtCore.Qt.Unchecked)
 
     def _visibility_changed(self, item, column):
         if self.manager is None or item.data(0, QtCore.Qt.CheckStateRole) is None:
@@ -831,7 +835,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 self.manager.show_origin_planes(visible=False, render=False)
                 actor = self.manager.plotter.actors.get(name)
             if actor is not None:
-                actor.SetVisibility(visible)
+                self.manager.object_visibility.set(actor, 'origin', visible)
                 self.manager.refresh_camera_clipping()
         elif data[0] == 'datum':
             self.manager.set_datum_plane_visible(data[1], visible)
@@ -839,7 +843,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         elif data[0] == 'actors':
             for name in data[1]:
                 actor = self.manager.plotter.actors.get(name)
-                if actor is not None: actor.SetVisibility(visible)
+                if actor is not None:
+                    self.manager.set_construction_actor_visible(actor, visible)
         elif data[0] in ('sketch', 'legacy_sketch'):
             legacy = data[0] == 'legacy_sketch'
             if not self.manager.sketch_editing:
@@ -850,8 +855,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         self.manager.status_callback(str(exc))
                 else:
                     for actor in self._sketch_actors(self.manager, data[1], legacy=legacy):
-                        actor.SetVisibility(False)
-            shown = any(actor.GetVisibility() for actor in self._sketch_actors(self.manager, data[1], legacy=legacy))
+                        self.manager.object_visibility.set(actor, 'sketch', False)
+            shown = any(self.manager.object_visibility.intent(actor) for actor in self._sketch_actors(self.manager, data[1], legacy=legacy))
             item.setCheckState(0, QtCore.Qt.Checked if shown else QtCore.Qt.Unchecked)
         elif data[0] == 'body':
             bodies = list(self.manager.current_part.solids())

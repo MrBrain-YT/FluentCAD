@@ -577,6 +577,7 @@ class ConstructionPlaneTest(unittest.TestCase):
             def __init__(self, mesh):
                 self.mesh, self.visible, self.pickable = mesh, True, True
             def SetVisibility(self, value): self.visible = value
+            def GetVisibility(self): return self.visible
             def SetPickable(self, value): self.pickable = value
             def GetMapper(self): return SimpleNamespace(GetInput=lambda: self.mesh)
         class Plotter:
@@ -660,7 +661,8 @@ class ConstructionPlaneTest(unittest.TestCase):
         self.assertTrue(manager.cancel_pending_selection())
         self.assertFalse(manager.selecting_sketch_plane)
         actor = manager.plotter.actors[manager.construction_planes[0]['name']]
-        self.assertFalse(actor.pickable)
+        self.assertTrue(actor.pickable)
+        self.assertTrue(actor.visible)
         manager.plotter.render.assert_called_once()
 
 
@@ -855,16 +857,18 @@ class MorePrimitivesAndViewsTest(unittest.TestCase):
         manager.current_part = Rot(25, 35, 10) * Box(4, 6, 8)
         manager.selected_face_id = 0
         face = list(manager.current_part.faces())[0]
-        camera = SimpleNamespace(position=(10., 10., 10.), focal_point=(0., 0., 0.), up=(0., 0., 1.))
+        from vtk import vtkCamera
+        camera = vtkCamera()
+        camera.SetPosition(10., 10., 10.)
         plotter = SimpleNamespace(camera=camera, enable_parallel_projection=Mock(), render=Mock())
         ui = LayoutManager.__new__(LayoutManager)
         ui.action_manager, ui.plotter = manager, plotter
         self.assertTrue(ui.look_at_selection())
-        np.testing.assert_allclose(camera.focal_point, tuple(face.center()), atol=1e-7)
-        direction = np.asarray(camera.position) - np.asarray(camera.focal_point)
+        np.testing.assert_allclose(camera.GetFocalPoint(), tuple(face.center()), atol=1e-7)
+        direction = np.asarray(camera.GetPosition()) - np.asarray(camera.GetFocalPoint())
         direction /= np.linalg.norm(direction)
         np.testing.assert_allclose(direction, tuple(face.normal_at()), atol=1e-7)
-        self.assertAlmostEqual(np.dot(camera.up, direction), 0, places=7)
+        self.assertAlmostEqual(np.dot(camera.GetViewUp(), direction), 0, places=7)
         manager.current_part = Cylinder(2, 4)
         manager.selected_face_id = next(i for i, f in enumerate(manager.current_part.faces()) if f.geom_type.name != 'PLANE')
         self.assertFalse(ui.look_at_selection())

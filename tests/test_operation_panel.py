@@ -1327,7 +1327,9 @@ class OperationPanelTest(unittest.TestCase):
         self.assertFalse(plane.GetVisibility() or outline.GetVisibility())
         origin_xy.setCheckState(0, QtCore.Qt.Checked)
         self.assertTrue(plane.GetVisibility() and outline.GetVisibility())
-        manager.selecting_sketch_plane = True
+        manager._clear_origin_planes()
+        manager.activate_sketch_mode()
+        outline = manager.origin_plane_outlines[name]
         self.assertTrue(manager.cancel_pending_selection())
         self.assertNotIn(name, plotter.actors)
         self.assertFalse(overlay.HasViewProp(outline))

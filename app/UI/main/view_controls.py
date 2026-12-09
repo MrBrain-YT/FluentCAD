@@ -3,6 +3,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from copy import deepcopy
 
 from UI.main.canvas_environment import EnvironmentControls
+from UI.main.canvas_full_screen import CanvasFullScreen
 from UI.main.display_edge_overlay import DisplayEdgeOverlay, WIREFRAME_PICK_OPACITY
 from UI.main.graphics_menu import GraphicsMenu
 from UI.main.hybrid_projection import HybridProjection
@@ -14,6 +15,7 @@ from UI.model.document_view import validate_document_view
 from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, DISPLAY_STYLES, validate_hidden_edges
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
 from UI.model.named_views import NamedViewDraft
+from UI.model.object_visibility import CATEGORY_LABELS
 from UI.model.view_projection import project_camera
 
 
@@ -34,8 +36,7 @@ class ViewControls:
         owner.model_browser.body_visibility_changed.connect(self.refresh_model_style)
         self.menu = owner.view_menu
         first = self.menu.actions()[0] if self.menu.actions() else None
-        self.projection_menu = QtWidgets.QMenu('Camera Projection', self.menu)
-        self.menu.insertMenu(first, self.projection_menu)
+        self.projection_menu = QtWidgets.QMenu('Camera', self.menu)
         self.projection_options = {}
         group = QtGui.QActionGroup(self.projection_menu)
         for parallel, label in ((True, 'Orthographic'), (False, 'Perspective')):
@@ -70,6 +71,18 @@ class ViewControls:
         self.environment = EnvironmentControls(owner, self.menu, first, self._environment_changed)
         self.environment.menu.aboutToShow.connect(self._sync_environment_commands)
         self.graphics = GraphicsMenu(owner, self.menu, first)
+        self.visibility_menu = QtWidgets.QMenu('Object Visibility', self.menu)
+        self.menu.insertMenu(first, self.visibility_menu)
+        self.visibility_actions = {}
+        for category, label in CATEGORY_LABELS.items():
+            action = self.visibility_menu.addAction(label)
+            action.setCheckable(True)
+            action.setToolTip('Show or hide this category without changing individual Browser visibility')
+            action.triggered.connect(lambda checked, key=category: self.set_object_category(key, checked))
+            self.visibility_actions[category] = action
+        self.visibility_menu.aboutToShow.connect(self.sync_object_visibility)
+        self.sync_object_visibility()
+        self.menu.insertMenu(first, self.projection_menu)
 
         self.grid_action = QtGui.QAction('Layout Grid', self.menu)
         self.grid_action.setCheckable(True)
@@ -77,7 +90,8 @@ class ViewControls:
         self.axes_action = QtGui.QAction('Show origin axes', self.menu)
         self.axes_action.setCheckable(True)
         self.axes_action.setChecked(True)
-        self.axes_action.toggled.connect(owner.model_origin_axes.SetVisibility)
+        self.axes_action.toggled.connect(lambda visible: self.set_origin_axes(visible))
+        self.set_origin_axes(True)
         self.axes_action.toggled.connect(owner.plotter.render)
 
         self.named_menu = self.menu.addMenu('Named Views')
@@ -86,6 +100,11 @@ class ViewControls:
         home.addAction('Set current view as Home', self.set_home)
         home.addAction('Reset Home view', self.reset_home)
         self.menu.addAction('Orbit around selection', self.center_on_selection)
+        self.menu.addSeparator()
+        self.full_screen = CanvasFullScreen(
+            owner.window, lambda title: owner.shell_language.text(title) if hasattr(owner, 'shell_language') else title)
+        self.menu.addAction(self.full_screen.command)
+        self.menu.aboutToShow.connect(self.full_screen.sync)
         self.set_display(self.display)
 
     @property
@@ -97,6 +116,38 @@ class ViewControls:
         panel = getattr(self.owner, 'panel_inputs', None)
         return not (manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
                     or manager.selecting_sketch_plane or getattr(panel, 'active_dialog', None) is not None)
+
+    def set_origin_axes(self, visible):
+        self.owner.action_manager.object_visibility.set(self.owner.model_origin_axes, 'origin', visible)
+
+    def _visibility_commands_allowed(self):
+        manager = self.owner.action_manager
+        panel = getattr(self.owner, 'panel_inputs', None)
+        return not (manager.interaction_locked or manager.selecting_sketch_plane
+                    or manager.profile_selection_callback is not None
+                    or getattr(panel, 'active_dialog', None) is not None)
+
+    def sync_object_visibility(self):
+        state = self.owner.action_manager.object_visibility
+        allowed = self._visibility_commands_allowed()
+        for category, action in self.visibility_actions.items():
+            with QtCore.QSignalBlocker(action):
+                action.setChecked(state.visible(category))
+                action.setEnabled(allowed)
+
+    def set_object_category(self, category, visible):
+        if not self._visibility_commands_allowed():
+            self.sync_object_visibility()
+            return False
+        state = self.owner.action_manager.object_visibility
+        hidden = state.hidden - {category} if visible else state.hidden | {category}
+        if hidden != state.hidden:
+            self.owner.action_manager.set_hidden_object_categories(hidden)
+            self.owner.plotter.render()
+            if (documents := getattr(self.owner, 'documents', None)) is not None:
+                documents.refresh()
+        self.sync_object_visibility()
+        return True
 
     def sync_projection(self):
         self.edge_overlay.sync_camera()
@@ -393,6 +444,8 @@ class ViewControls:
                 'layout_grid': self.layout_grid.copy(),
                 'timeline_groups': deepcopy(self.owner.timeline_groups), 'axes': self.axes_action.isChecked(),
                 'sets': deepcopy(self.owner.selection_sets.sets)}
+        if hidden := self.owner.action_manager.object_visibility.hidden:
+            result['hidden_categories'] = [key for key in CATEGORY_LABELS if key in hidden]
         if self.environment.current != 'theme':
             result['environment'] = self.environment.current
         if self.hybrid_projection.enabled:
@@ -424,6 +477,9 @@ class ViewControls:
         self.grid_action.setChecked(settings.get('grid', False))
         self.refresh_grid()
         self.axes_action.setChecked(settings.get('axes', True))
+        self.owner.action_manager.set_hidden_object_categories(settings.get('hidden_categories', []))
+        self.sync_object_visibility()
+        self.owner.plotter.render()
         if restore_camera and 'camera' in settings:
             self.camera.restore(settings['camera'])
         self.hybrid_projection.set_enabled(settings.get('projection') == 'orthofaces')

@@ -484,6 +484,10 @@ def _utility(g, key):
         g.oval(16, 16, 8, 8, fill=LIGHT)
         g.arc(4, 10, 24, 12, 210, 305)
         g.head((27, 16), (22, 21), color=INK)
+    elif key == 'nav_look':
+        g.polygon((4, 20), (17, 15), (28, 20), (15, 26), fill=LIGHT)
+        g.line((16, 5), (16, 17), color=TEAL)
+        g.head((16, 10), (16, 17), color=TEAL)
     elif key == 'nav_pan':
         g.polygon((8, 16), (10, 15), (13, 18), (13, 7), (15, 5), (17, 7),
                   (17, 13), (19, 10), (22, 13), (24, 13), (26, 16), (24, 23),
