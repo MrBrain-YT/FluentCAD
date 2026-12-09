@@ -27,7 +27,8 @@ from UI.main.ribbon_overflow import RibbonOverflow
 from UI.main.view_controls import ViewControls
 from UI.main.sketch_palette import SketchPalette
 from UI.main.feature_editor import FeatureEditor
-from UI.main.timeline_widget import ERROR_ROLE, GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE, TimelineList
+from UI.main.timeline_widget import (ERROR_ROLE, GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE,
+                                     TimelineList, timeline_control_icon)
 from UI.main.document_tabs import Documents
 from UI.main.project_data_panel import ProjectDataPanel
 from UI.main.preferences import PreferencesDialog, preference_values
@@ -2082,16 +2083,13 @@ class LayoutManager:
         strip.setObjectName('timelineBar')
         strip.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         layout = QtWidgets.QHBoxLayout(strip)
-        layout.setContentsMargins(5, 1, 6, 1)
-        layout.setSpacing(2)
+        layout.setContentsMargins(4, 1, 5, 1)
+        layout.setSpacing(1)
         strip.setAccessibleName('Timeline')
         self.timeline_controls = []
-        for icon, title, step in (
-                ('timeline_first', 'First timeline entry', 'first'),
-                ('timeline_prev', 'Previous timeline entry', -1),
-                ('timeline_next', 'Next timeline entry', 1),
-                ('timeline_last', 'Last timeline entry', 'last')):
-            button = chrome_button(icon, title, lambda _checked=False, step=step: self.step_timeline(step))
+        for title, step in (('First timeline entry', 'first'), ('Previous timeline entry', -1),
+                            ('Next timeline entry', 1), ('Last timeline entry', 'last')):
+            button = chrome_button('timeline_first', title, lambda _checked=False, step=step: self.step_timeline(step))
             button.setIconSize(QtCore.QSize(16, 16))
             self.timeline_controls.append(button)
             layout.addWidget(button)
@@ -2103,12 +2101,13 @@ class LayoutManager:
         self.timeline_widget.can_move_marker = self.can_move_history_marker
         self.timeline_widget.marker_requested.connect(self.move_history_marker)
         self.timeline_widget.setObjectName("solidTimeline")
+        self.timeline_widget.setFrameShape(QtWidgets.QFrame.NoFrame)
         self.timeline_widget.setAccessibleName('Model timeline')
-        self.timeline_widget.setIconSize(QtCore.QSize(18, 18))
+        self.timeline_widget.setIconSize(QtCore.QSize(17, 17))
         self.timeline_widget.setFlow(QtWidgets.QListView.LeftToRight)
         self.timeline_widget.setWrapping(False)
         self.timeline_widget.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.timeline_widget.setFixedHeight(32)
+        self.timeline_widget.setFixedHeight(30)
         self.timeline_widget.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
         self.timeline_widget.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.timeline_widget.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
@@ -2122,7 +2121,7 @@ class LayoutManager:
                                                  self.toggle_history_playback)
         self.history_play_button.setIconSize(QtCore.QSize(16, 16))
         self.history_play_button.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
-        self.set_history_play_icon(False)
+        self.refresh_history_icons()
         layout.insertWidget(2, self.history_play_button)
 
         self.history_options = chrome_button('view_options', 'Timeline settings')
@@ -2239,8 +2238,15 @@ class LayoutManager:
         button.setText(label)
         button.setAccessibleName(label)
         button.setToolTip(label + ' history preview')
-        icon = QtWidgets.QStyle.SP_MediaPause if playing else QtWidgets.QStyle.SP_MediaPlay
-        button.setIcon(button.style().standardIcon(icon))
+        color = QtWidgets.QApplication.palette().color(QtGui.QPalette.ButtonText).name()
+        button.setIcon(timeline_control_icon('pause' if playing else 'play', color))
+
+    def refresh_history_icons(self):
+        color = QtWidgets.QApplication.palette().color(QtGui.QPalette.ButtonText).name()
+        for button, key in zip(self.timeline_controls, ('first', 'previous', 'next', 'last')):
+            button.setIcon(timeline_control_icon(key, color))
+        timer = getattr(self, 'history_playback_timer', None)
+        self.set_history_play_icon(timer is not None and timer.isActive())
 
     def start_history_playback(self):
         self.history_playback_timer.start()
@@ -2946,6 +2952,7 @@ class LayoutManager:
         system_dark = QtGui.QGuiApplication.styleHints().colorScheme() == QtCore.Qt.ColorScheme.Dark
         dark = self.theme_mode in ('dark', 'contrast') or self.theme_mode == 'system' and system_dark
         apply_theme(self.window, dark, self.theme_mode == 'contrast')
+        self.refresh_history_icons()
         colors = DARK if dark else LIGHT
         self.plotter.set_background(colors['canvas'], top=colors['canvas_top'])
         self.navigation_cube.reposition()

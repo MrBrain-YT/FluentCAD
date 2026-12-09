@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.icons import tool_icon
-from UI.main.timeline_widget import GROUP_ROLE, TimelineList
+from UI.main.timeline_widget import GROUP_ROLE, TimelineList, timeline_control_icon
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
 
@@ -29,7 +29,7 @@ class TimelineReferenceTest(unittest.TestCase):
             timeline.addItem(QtWidgets.QListWidgetItem(tool_icon('extrude'), title))
         timeline.show()
         self.app.processEvents()
-        self.assertEqual(timeline.sizeHintForColumn(0), 26)
+        self.assertEqual(timeline.sizeHintForColumn(0), 23)
         self.assertEqual(timeline.item(1).text(), 'A very long feature name that must fit in one icon cell')
 
     def test_dragging_marker_uses_boundary_not_feature_reorder(self):
@@ -51,10 +51,53 @@ class TimelineReferenceTest(unittest.TestCase):
         target = QtCore.QPoint(timeline._marker_x(1) - 2, 9)
         QtTest.QTest.mousePress(timeline.viewport(), QtCore.Qt.LeftButton, pos=start)
         QtTest.QTest.mouseMove(timeline.viewport(), target)
+        self.assertEqual(timeline.track_row(), 1)
+        self.assertEqual(timeline.marker_row, 3)
         self.assertEqual(requests, [])
         QtTest.QTest.mouseRelease(timeline.viewport(), QtCore.Qt.LeftButton, pos=target)
         self.assertEqual(requests, [1])
         self.assertEqual(timeline.currentRow(), current)
+
+    def test_history_controls_use_themes_and_have_distinct_step_and_jump_icons(self):
+        for text in ('#232b33', '#f1f4f7'):
+            icon = timeline_control_icon('play', text)
+            pixmap = icon.pixmap(16, 16)
+            self.assertEqual(pixmap.toImage().pixelColor(6, 8).name(), text)
+            self.assertNotEqual(timeline_control_icon('first', text).pixmap(16, 16).toImage(),
+                                timeline_control_icon('previous', text).pixmap(16, 16).toImage())
+
+    def test_track_changes_after_marker_without_depending_on_theme(self):
+        from UI.main.theme import DARK, LIGHT, theme_palette
+
+        timeline = TimelineList()
+        self.addCleanup(timeline.close)
+        timeline.resize(250, 36)
+        timeline.setIconSize(QtCore.QSize(17, 17))
+        timeline.setFlow(QtWidgets.QListView.LeftToRight)
+        timeline.setWrapping(False)
+        for title in ('Start', 'Profile', 'Extrude', 'Fillet', 'Hole', 'Pattern', 'Draft'):
+            timeline.addItem(QtWidgets.QListWidgetItem(tool_icon('extrude'), title))
+        timeline.show()
+        self.app.processEvents()
+
+        def sample(row):
+            pixmap = timeline.viewport().grab()
+            image = pixmap.toImage()
+            scale = pixmap.devicePixelRatioF()
+            rect = timeline.visualItemRect(timeline.item(row))
+            # The track is one logical pixel tall. Include rounding on fractional displays.
+            x = round((rect.center().x() + 4) * scale)
+            y = int((rect.bottom() - 2) * scale)
+            return tuple(image.pixel(x, i) for i in range(y - 1, y + 3))
+
+        for colors in (LIGHT, DARK):
+            with self.subTest(colors=colors['panel']):
+                timeline.setPalette(theme_palette(colors))
+                timeline.set_marker_row(6)
+                past, future = sample(1), sample(4)
+                timeline.set_marker_row(2)
+                self.assertEqual(sample(1), past)
+                self.assertNotEqual(sample(4), future)
 
     def test_collapsed_group_trailing_boundary_represents_hidden_members(self):
         timeline = TimelineList()

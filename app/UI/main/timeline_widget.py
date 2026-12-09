@@ -1,4 +1,6 @@
-"""Reorder timeline features through the same dependency validation as the menu."""
+"""A compact feature strip with a draggable history boundary."""
+from functools import lru_cache
+
 from PySide6 import QtCore, QtGui, QtWidgets
 
 
@@ -8,10 +10,45 @@ INACTIVE_ROLE = QtCore.Qt.UserRole + 4
 ERROR_ROLE = QtCore.Qt.UserRole + 5
 
 
+@lru_cache(maxsize=32)
+def timeline_control_icon(direction, foreground):
+    """Use the toolbar text color so playback controls survive dark themes."""
+    icon = QtGui.QIcon()
+    for size in (16, 24, 32):
+        for mode, opacity in ((QtGui.QIcon.Normal, 255), (QtGui.QIcon.Disabled, 92)):
+            pixmap = QtGui.QPixmap(size, size)
+            pixmap.fill(QtCore.Qt.transparent)
+            with QtGui.QPainter(pixmap) as painter:
+                painter.setRenderHint(QtGui.QPainter.Antialiasing)
+                painter.scale(size / 16., size / 16.)
+                color = QtGui.QColor(foreground)
+                color.setAlpha(opacity)
+                painter.setPen(QtCore.Qt.NoPen)
+                painter.setBrush(color)
+                if direction == 'pause':
+                    painter.drawRect(QtCore.QRectF(4, 3, 2.8, 10))
+                    painter.drawRect(QtCore.QRectF(9.2, 3, 2.8, 10))
+                else:
+                    if direction in ('first', 'previous'):
+                        painter.translate(16, 0)
+                        painter.scale(-1, 1)
+                    points = [(4, 2), (14, 8), (4, 14)]
+                    if direction in ('first', 'last'):
+                        points = [(3, 3), (11, 8), (3, 13)]
+                        painter.drawRect(QtCore.QRectF(12, 3, 1.6, 10))
+                    elif direction in ('previous', 'next'):
+                        points = [(6, 3), (14, 8), (6, 13)]
+                        painter.drawRect(QtCore.QRectF(3.2, 3, 1.6, 10))
+                    painter.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in points]))
+            icon.addPixmap(pixmap, mode)
+    return icon
+
+
 class FeatureIconDelegate(QtWidgets.QStyledItemDelegate):
     def sizeHint(self, option, index):
-        side = max(25, option.decorationSize.width() + 8)
-        return QtCore.QSize(side, side)
+        width = max(22, option.decorationSize.width() + 5)
+        height = max(26, option.decorationSize.height() + 9)
+        return QtCore.QSize(width, height)
 
     def paint(self, painter, option, index):
         icon_option = QtWidgets.QStyleOptionViewItem(option)
@@ -22,16 +59,18 @@ class FeatureIconDelegate(QtWidgets.QStyledItemDelegate):
         icon_option.decorationAlignment = QtCore.Qt.AlignHCenter | QtCore.Qt.AlignVCenter
         icon_option.rect.adjust(0, 0, 0, -4)
         timeline = self.parent()
-        if index.data(INACTIVE_ROLE) or 0 <= timeline.marker_row < index.row():
+        if index.data(INACTIVE_ROLE) or 0 <= timeline.track_row() < index.row():
             icon_option.state &= ~QtWidgets.QStyle.State_Enabled
         style = option.widget.style() if option.widget else QtWidgets.QApplication.style()
         style.drawControl(QtWidgets.QStyle.CE_ItemViewItem, icon_option, painter, option.widget)
         painter.save()
-        painter.setPen(option.palette.color(QtGui.QPalette.Mid))
+        muted = 0 <= timeline.track_row() < index.row()
+        painter.setPen(timeline.track_color(option.palette, muted=muted))
         y = option.rect.bottom() - 2
         x = option.rect.center().x()
-        painter.drawLine(x, y - 4, x, y)
+        painter.drawLine(x, y - 5, x, y)
         if index.data(GROUP_ROLE):
+            painter.setPen(QtCore.Qt.NoPen)
             painter.setBrush(option.palette.color(QtGui.QPalette.Text))
             points = ([(x - 3, y - 9), (x + 2, y - 6), (x - 3, y - 3)] if index.data(GROUP_ROLE) == 'collapsed'
                       else [(x - 3, y - 9), (x + 3, y - 9), (x, y - 4)])
@@ -85,6 +124,16 @@ class TimelineList(QtWidgets.QListWidget):
         bounds = self.visualItemRect(item)
         return bounds.right() if bounds.isValid() else None
 
+    def track_row(self):
+        return self.marker_row if self._marker_drag_row is None else self._marker_drag_row
+
+    @staticmethod
+    def track_color(palette, *, muted=False):
+        color = palette.color(QtGui.QPalette.Mid)
+        if muted:
+            color.setAlpha(100)
+        return color
+
     def _marker_target(self, point):
         item = self.itemAt(point)
         if item is not None:
@@ -104,13 +153,21 @@ class TimelineList(QtWidgets.QListWidget):
         if not self.count():
             return
         painter = QtGui.QPainter(self.viewport())
-        y = self.visualItemRect(self.item(0)).bottom() - 2
-        last = self._marker_x(self.count() - 1)
-        if last is not None:
-            painter.setPen(self.palette().color(QtGui.QPalette.Mid))
-            painter.drawLine(0, y, last, y)
-        row = self.marker_row if self._marker_drag_row is None else self._marker_drag_row
-        x = self._marker_x(row)
+        first = self.visualItemRect(self.item(0))
+        last = self.visualItemRect(self.marker_item(self.count() - 1))
+        y = first.bottom() - 2
+        x = self._marker_x(self.track_row())
+        if self.count() > 1 and first.isValid() and last.isValid():
+            start, end = first.center().x(), last.center().x()
+            # Draw in viewport coordinates so the active segment stays correct
+            # even when either end or the marker has been scrolled offscreen.
+            limit = end if x is None else max(start, min(x, end))
+            if limit > start:
+                painter.setPen(self.track_color(self.palette()))
+                painter.drawLine(start, y, limit, y)
+            if limit < end:
+                painter.setPen(self.track_color(self.palette(), muted=True))
+                painter.drawLine(limit, y, end, y)
         if x is not None:
             color = self.palette().color(QtGui.QPalette.Text)
             painter.setPen(QtGui.QPen(color, 2))
