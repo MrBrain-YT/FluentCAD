@@ -10,7 +10,7 @@ LIGHT = {
     'text': '#1d2b39', 'muted': '#536473', 'border': '#bec9d3', 'accent': '#8b4418',
     'selection': '#245980', 'hover': '#e1edf6', 'error': '#962d29',
     'tool_selection': '#d4eafa', 'tool_border': '#397aa6',
-    'finish_text': '#246447', 'finish_background': '#e6f4ec',
+    'finish_text': '#ffffff', 'finish_background': '#175a90',
     'canvas': '#c4cdd9', 'canvas_top': '#e4ebf1',
 }
 DARK = {
@@ -18,7 +18,7 @@ DARK = {
     'text': '#f1f4f7', 'muted': '#b9c8d7', 'border': '#546881', 'accent': '#ffc789',
     'selection': '#2b5c82', 'hover': '#3a4c62', 'error': '#ffaaa1',
     'tool_selection': '#2a4d6c', 'tool_border': '#77b9e8',
-    'finish_text': '#b1e7cd', 'finish_background': '#274338',
+    'finish_text': '#ffffff', 'finish_background': '#245d88',
     'canvas': '#253345', 'canvas_top': '#42566b',
 }
 
@@ -71,6 +71,13 @@ def apply_theme(window, dark, high_contrast=False):
         QTabBar::tab {{ color: {c['muted']}; background: {c['window']}; padding: 6px 18px; border: 0; }}
         QTabBar::tab:selected {{ color: {c['accent']}; background: {c['panel']}; border-bottom: 2px solid {c['accent']};
             font-weight: 600; }}
+        QTabBar#workspaceTabs::tab:selected {{
+            color: {c['text']}; background: {c['tool_selection']}; border-bottom: 2px solid {c['tool_border']};
+        }}
+        QLabel#workspaceName {{
+            color: {c['text']}; background: {c['well']}; border-right: 1px solid {c['border']};
+            padding: 3px 14px; font-weight: 600;
+        }}
         QScrollArea#ribbonScroll {{ background: {c['panel']}; }}
         QFrame#ribbon {{ background: {c['panel']}; border-bottom: 1px solid {c['border']}; }}
         QToolButton[ribbon="true"] {{ border: 1px solid transparent; border-radius: 3px; padding: 3px; background: transparent; }}
@@ -84,8 +91,10 @@ def apply_theme(window, dark, high_contrast=False):
         }}
         QFrame#ribbonDropIndicator {{ background: {c['tool_border']}; border-radius: 1px; }}
         QToolButton#finishSketch {{ color: {c['finish_text']}; background: {c['finish_background']};
-            border: 1px solid {c['border']}; padding: 3px; border-radius: 3px; }}
-        QToolButton#finishSketch:hover {{ background: {c['hover']}; }}
+            border: 1px solid {c['tool_border']}; padding: 3px 8px; border-radius: 3px; margin-right: 5px;
+            font-weight: 600; }}
+        QToolButton#finishSketch:hover {{ background: {c['selection']}; }}
+        QToolButton#finishSketch:focus {{ border: 1px solid {c['finish_text']}; }}
         QMenu, QComboBox QAbstractItemView {{ background: {c['field']}; color: {c['text']}; border: 1px solid {c['border']}; }}
         QMenu {{ padding: 4px; }}
         QMenu::item {{ padding: 6px 24px 6px 10px; }}
@@ -107,7 +116,7 @@ def apply_theme(window, dark, high_contrast=False):
             background: {c['panel']}; color: {c['accent']}; border: 1px solid {c['border']};
             border-radius: 4px; padding: 3px 6px; font-weight: 600;
         }}
-        QToolButton#operationTitle {{ background: {c['well']}; color: {c['text']}; border: 0;
+        QToolButton#operationTitle, QToolButton#sketchPaletteTitle {{ background: {c['well']}; color: {c['text']}; border: 0;
             border-bottom: 1px solid {c['border']}; text-align: left; padding: 3px 5px; font-weight: bold; }}
         QWidget#operationContent, #operationPanel QScrollArea, #operationPanel QDialog {{ background: {c['panel']}; }}
         QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit {{

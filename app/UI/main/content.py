@@ -240,6 +240,14 @@ class LayoutManager:
             summary.refresh()
         if (palette := getattr(self, 'sketch_palette', None)) is not None:
             palette.refresh()
+        if (finish := getattr(self, 'finish_sketch_button', None)) is not None:
+            sketch = self.tool_tabs_widgets.get('sketch')
+            if manager.sketch_editing and sketch is not None:
+                index = self.tool_tabs.indexOf(sketch)
+                if index >= 0 and not self.tool_tabs.isTabVisible(index):
+                    self.tool_tabs.setTabVisible(index, True)
+                    self.tool_tabs.setCurrentIndex(index)
+            finish.setVisible(manager.sketch_editing)
         if (controls := getattr(self, 'view_controls', None)) is not None:
             controls.refresh_grid()
         if (documents := getattr(self, 'documents', None)) is not None:
@@ -1506,7 +1514,15 @@ class LayoutManager:
         self.add_application_bar()
         self.tool_tabs = QtWidgets.QTabWidget()
         self.tool_tabs.setDocumentMode(True)
+        self.tool_tabs.tabBar().setObjectName('workspaceTabs')
         self.tool_tabs.setFixedHeight(116)
+        workspace = QtWidgets.QLabel('Design')
+        workspace.setObjectName('workspaceName')
+        workspace.setAlignment(QtCore.Qt.AlignCenter)
+        workspace.setAccessibleName('Design workspace')
+        self.tool_tabs.setCornerWidget(workspace, QtCore.Qt.TopLeftCorner)
+        self.finish_sketch_button = self.create_finish_sketch_button()
+        self.tool_tabs.setCornerWidget(self.finish_sketch_button, QtCore.Qt.TopRightCorner)
         for key, title, ribbon in (('solid', 'Solid', self.create_solid_tab()),
                                    ('sketch', 'Sketch', self.create_scetch_tab())):
             scroll = QtWidgets.QScrollArea()
@@ -1592,9 +1608,6 @@ class LayoutManager:
         layout.addWidget(self.document_tabs, 1)
         layout.addWidget(chrome_button('document', 'New project (Ctrl+N)', lambda: self.documents.new()))
         layout.addWidget(chrome_button('view_options', 'Preferences', self.open_preferences))
-        workspace = QtWidgets.QLabel('Design')
-        workspace.setProperty('role', 'sectionTitle')
-        layout.addWidget(workspace)
         self.main_layout.addWidget(bar)
 
     def set_document_path(self, path):
@@ -2486,8 +2499,10 @@ class LayoutManager:
         tool_bar, top_layout = self.ribbon_layout()
         
         def open_sketch():
-            self.action_manager.activate_sketch_mode()
-            self.action_manager_ui.activate_scetch_mode(self.tool_tabs, "sketch")
+            if self.action_manager.sketch_editing:
+                self.action_manager_ui.activate_scetch_mode(self.tool_tabs, 'sketch')
+            elif not self.action_manager.selecting_sketch_plane:
+                self.action_manager.activate_sketch_mode()
             
         def extrude():
             manager = self.action_manager
@@ -2532,6 +2547,7 @@ class LayoutManager:
                 except Exception as exc:
                     QtWidgets.QMessageBox.warning(self.window, 'Sketch', str(exc))
                     return
+                self.leave_sketch_workspace()
             if not manager.profiles:
                 try:
                     if not manager.prepare_selected_face_profile():
@@ -2566,6 +2582,7 @@ class LayoutManager:
                 if manager.sketch_editing:
                     self.disable_active_tool()
                     manager.exit_sketch_mode()
+                    self.leave_sketch_workspace()
                 if manager.parametric_graph is None or manager.selecting_sketch_plane:
                     raise ValueError(f'Finish the parametric sketches before starting {title}.')
                 self.show_scene_operation(dialog_type(manager, self.window), title)
@@ -2990,6 +3007,33 @@ class LayoutManager:
         self.tool_tabs_widgets["solid"] = tool_bar
         return tool_bar
     
+    def create_finish_sketch_button(self):
+        finish = QtWidgets.QToolButton()
+        finish.setObjectName('finishSketch')
+        finish.setIcon(tool_icon('finish'))
+        finish.setIconSize(QtCore.QSize(18, 18))
+        finish.setText('Finish Sketch')
+        finish.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        finish.setAccessibleName('Finish Sketch')
+        finish.setToolTip('Finish the current sketch and find its profiles')
+        finish.clicked.connect(self.finish_current_sketch)
+        return finish
+
+    def finish_current_sketch(self):
+        manager = self.action_manager
+        if not manager.sketch_editing:
+            return
+        self.disable_active_tool()
+        try:
+            manager.exit_sketch_mode()
+        except Exception as exc:
+            if not manager.history_edit_id or not self.offer_reference_repair(exc, finish_sketch=True):
+                QtWidgets.QMessageBox.warning(self.window, 'Sketch', str(exc))
+            return
+        self.leave_sketch_workspace()
+        if not manager.profiles and not manager.sketch_spatial_actors:
+            manager.status_callback('Sketch finished. Connect the endpoints to create a closed profile.')
+
     def create_scetch_tab(self):
         tool_bar, top_layout = self.ribbon_layout()
         self.sketch_actions = {}
@@ -3033,18 +3077,6 @@ class LayoutManager:
             except Exception as exc:
                 QtWidgets.QMessageBox.warning(self.window, 'Slot', str(exc))
             
-        def exit_sketch():
-            self.disable_active_tool()
-            try:
-                self.action_manager.exit_sketch_mode()
-            except Exception as exc:
-                if not self.action_manager.history_edit_id or not self.offer_reference_repair(exc, finish_sketch=True):
-                    QtWidgets.QMessageBox.warning(self.window, 'Sketch', str(exc))
-                return
-            self.leave_sketch_workspace()
-            if not self.action_manager.profiles and not self.action_manager.sketch_spatial_actors:
-                self.action_manager.status_callback('Sketch finished. Connect the endpoints to create a closed profile.')
-
         def start_shape(kind):
             if not self.action_manager.sketch_editing:
                 QtWidgets.QMessageBox.information(self.window, "Sketch", "Select a sketch plane first.")
@@ -3248,7 +3280,7 @@ class LayoutManager:
         ] + [
             ('constraint', 'More constraints…', open_constraints),
             ('constraint_remove', 'Remove constraint…', remove_constraint),
-        ], set())
+        ], {'constraint_coincident', 'constraint_horizontal', 'constraint_vertical', 'constraint_perpendicular'})
         nurbs_parameters = QtWidgets.QToolButton()
         nurbs_parameters.setProperty('ribbon', True)
         nurbs_parameters.setText('NURBS parameters')
@@ -3309,18 +3341,6 @@ class LayoutManager:
         construction.toggled.connect(toggle_construction)
         self.sketch_construction_toggle = construction
         top_layout.addWidget(construction)
-        finish = QtWidgets.QToolButton()
-        finish.setObjectName("finishSketch")
-        finish.setIcon(tool_icon("finish"))
-        finish.setIconSize(QtCore.QSize(22, 22))
-        finish.setText("Finish sketch")
-        finish.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
-        finish.setAccessibleName("Finish sketch")
-        finish.setToolTip("Finish the current sketch and find its profiles")
-        finish.clicked.connect(exit_sketch)
-        self.finish_sketch_button = finish
-        top_layout.addWidget(finish)
-
         top_layout.addStretch() 
         self.tool_tabs_widgets["sketch"] = tool_bar
         return tool_bar

@@ -16,7 +16,7 @@ class SketchPalette(QtWidgets.QFrame):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(5, 5, 5, 5)
         self.title = QtWidgets.QToolButton()
-        self.title.setProperty('groupLabel', True)
+        self.title.setObjectName('sketchPaletteTitle')
         self.title.setText('Sketch Palette')
         self.title.setCheckable(True)
         self.title.setChecked(True)
@@ -24,11 +24,22 @@ class SketchPalette(QtWidgets.QFrame):
         self.options = QtWidgets.QWidget()
         layout.addWidget(self.options)
         form = QtWidgets.QVBoxLayout(self.options)
-        form.setContentsMargins(3, 0, 3, 2)
+        form.setContentsMargins(5, 2, 5, 3)
         form.setSpacing(3)
-        align = QtWidgets.QPushButton('Look at sketch plane')
-        align.clicked.connect(lambda: self.manager.align_camera_to_normal(self.manager.active_normal))
-        form.addWidget(align)
+
+        def section(title):
+            label = QtWidgets.QLabel(title)
+            label.setProperty('role', 'sectionTitle')
+            form.addWidget(label)
+
+        section('Geometry')
+        self.linetype = QtWidgets.QComboBox()
+        self.linetype.setAccessibleName('Sketch line type')
+        for title, key in (('Standard geometry', 'standard'), ('Construction geometry', 'construction'),
+                           ('Centerline', 'centerline')):
+            self.linetype.addItem(title, key)
+        self.linetype.currentIndexChanged.connect(self.change_linetype)
+        form.addWidget(self.linetype)
         self.flags = {}
 
         def toggle(key, label, callback):
@@ -37,16 +48,13 @@ class SketchPalette(QtWidgets.QFrame):
             self.flags[key] = control
             form.addWidget(control)
 
+        section('Display')
+        align = QtWidgets.QPushButton('Look at sketch plane')
+        align.clicked.connect(lambda: self.manager.align_camera_to_normal(self.manager.active_normal))
+        form.addWidget(align)
         toggle('grid_visible', 'Sketch grid', self.manager.set_grid_visible)
         toggle('snap_to_grid', 'Snap to grid', lambda value: setattr(self.manager, 'snap_to_grid', value))
         toggle('snap_to_points', 'Snap to points and intersections', lambda value: setattr(self.manager, 'snap_to_points', value))
-        self.linetype = QtWidgets.QComboBox()
-        self.linetype.setAccessibleName('Sketch line type')
-        for title, key in (('Standard geometry', 'standard'), ('Construction geometry', 'construction'),
-                           ('Centerline', 'centerline')):
-            self.linetype.addItem(title, key)
-        self.linetype.currentIndexChanged.connect(self.change_linetype)
-        form.addWidget(self.linetype)
         self.grid_spacing = QtWidgets.QDoubleSpinBox()
         self.grid_spacing.setRange(.001, 1.e6)
         self.grid_spacing.setDecimals(4)
