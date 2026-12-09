@@ -159,6 +159,10 @@ def apply_theme(window, dark, high_contrast=False):
         QTreeWidget#modelBrowser::indicator {{ width: 18px; height: 18px; border: 0; background: transparent; }}
         QHeaderView::section {{ background: {c['well']}; color: {c['text']}; border: 0; padding: 8px; font-weight: 600; }}
         QFrame#timelineBar {{ background: {c['panel']}; border-top: 1px solid {c['border']}; }}
+        QDialog#commandPalette {{ background: {c['panel']}; border: 1px solid {c['border']}; }}
+        QLabel#commandPaletteHeading {{ font-weight: 600; }}
+        QListWidget#commandPaletteResults {{ background: {c['panel']}; border: 1px solid {c['border']}; }}
+        QListWidget#commandPaletteResults::item {{ min-height: 23px; padding: 1px 5px; }}
         QListWidget#solidTimeline {{ background: {c['panel']}; color: {c['text']}; border-left: 1px solid {c['border']}; }}
         QListWidget#solidTimeline::item {{ padding: 0; border: 0; border-radius: 2px; }}
         QListWidget#solidTimeline::item:hover:!selected {{ background: {c['hover']}; }}

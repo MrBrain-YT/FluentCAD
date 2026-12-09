@@ -146,8 +146,7 @@ class LayoutManager:
                               ('Toggle browser', 'Ctrl+Alt+B', self.browser_toggle.toggle),
                               ('Toggle ViewCube', 'Ctrl+Alt+V', self.toggle_view_cube),
                               ('Toggle navigation', 'Ctrl+Alt+N', self.toggle_navigation),
-                              ('Reset layout', 'Ctrl+Alt+R', self.reset_workspace_layout),
-                              ('Find a command', 'S', self.show_command_search)):
+                              ('Reset layout', 'Ctrl+Alt+R', self.reset_workspace_layout)):
             shortcut = self.register_shortcut(name, key, callback)
             self.shortcuts.append(shortcut)
         self.recovery = DocumentRecovery(window, self.document_fingerprint, self.write_document_snapshot,
@@ -164,6 +163,7 @@ class LayoutManager:
                     ('Press Pull', 'Q', self.command_actions['press_pull'].trigger),
                     ('Measure', 'I', self.command_actions['inspect'].trigger),
                     ('Fit', 'F6', self.command_actions['fit'].trigger),
+                    ('Find a command', 'S', self.show_command_search),
                     ('Window Selection', '1', lambda: self.use_selection_shape('window')),
                     ('Freeform Selection', '2', lambda: self.use_selection_shape('lasso')),
                     ('Paint Selection', '3', lambda: self.use_selection_shape('paint'))]
@@ -1897,7 +1897,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked:
             return
-        tab = self.tool_tabs.currentWidget()
+        workspace = 'sketch' if manager.sketch_editing else 'solid'
+        tab = self.tool_tabs_widgets[workspace] if manager.sketch_editing else self.tool_tabs.currentWidget()
         actions = [*tab.findChildren(QtGui.QAction), *self.global_actions]
         entries = {}
         for action in actions:
@@ -1905,8 +1906,11 @@ class LayoutManager:
                 continue
             key = action.property('commandId') or action.text()
             entries.setdefault(key, action)
-        workspace = 'sketch' if manager.sketch_editing else 'solid'
         palette = CommandPalette(self.window, entries, self.settings, workspace, self.command_unavailable)
+        cursor = QtGui.QCursor.pos()
+        anchor = (cursor if self.plotter.rect().contains(self.plotter.mapFromGlobal(cursor))
+                  else self.plotter.mapToGlobal(self.plotter.rect().center()))
+        palette.open_at(anchor + QtCore.QPoint(8, 8))
         if palette.exec() == QtWidgets.QDialog.Accepted and palette.action is not None:
             palette.action.trigger()
         palette.deleteLater()

@@ -16,77 +16,169 @@ ALIASES = {
 }
 
 
+DEFAULT_PINS = {
+    'solid': ('sketch', 'extrude', 'revolve', 'hole', 'fillet_all', 'inspect'),
+    'sketch': ('line', 'rectangle', 'circle', 'trim', 'offset', 'dimension'),
+}
+
+
 class CommandPalette(QtWidgets.QDialog):
     def __init__(self, parent, entries, settings, workspace, available):
-        super().__init__(parent)
+        super().__init__(parent, QtCore.Qt.Popup | QtCore.Qt.FramelessWindowHint)
         self.settings = settings
         self.workspace = f'commands/{workspace}'
         self.available = available
         self.entries = entries
         self.action = None
-        self.pinned = self.read_order('pinned')
+        self.anchor = None
+        self.pinned = self.read_order('pinned', list(DEFAULT_PINS.get(workspace, ())))
         self.recent = self.read_order('recent')
-        self.setWindowTitle('Find a command')
-        self.resize(490, 360)
+        self.setObjectName('commandPalette')
+        self.setWindowTitle('Shortcuts')
+        self.setAccessibleName('Command shortcuts')
+        self.setMinimumWidth(328)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
         layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(8, 6, 8, 8)
+        layout.setSpacing(5)
+        self.heading = QtWidgets.QLabel('Sketch Shortcuts' if workspace == 'sketch' else 'Design Shortcuts')
+        self.heading.setObjectName('commandPaletteHeading')
+        layout.addWidget(self.heading)
         self.query = QtWidgets.QLineEdit()
         self.query.setPlaceholderText('Search commands')
         self.query.setAccessibleName('Search commands')
+        self.query.setClearButtonEnabled(True)
         self.query.textChanged.connect(self.refresh)
         self.query.returnPressed.connect(self.confirm)
         layout.addWidget(self.query)
+        self.favorites = QtWidgets.QWidget()
+        self.favorites.setAccessibleName('Pinned command shortcuts')
+        self.grid = QtWidgets.QGridLayout(self.favorites)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(2)
+        layout.addWidget(self.favorites)
         self.results = QtWidgets.QListWidget()
         self.results.setAccessibleName('Matching commands')
+        self.results.setObjectName('commandPaletteResults')
+        self.results.setUniformItemSizes(True)
+        self.results.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.results.itemClicked.connect(lambda _item: self.confirm())
         self.results.itemActivated.connect(lambda _item: self.confirm())
         self.results.currentItemChanged.connect(self.update_footer)
         layout.addWidget(self.results)
-        row = QtWidgets.QHBoxLayout()
+        self.footer = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(self.footer)
+        row.setContentsMargins(0, 0, 0, 0)
         self.details = QtWidgets.QLabel()
         self.details.setWordWrap(True)
         row.addWidget(self.details, 1)
-        self.pin = chrome_button('pin', 'Pin or unpin command', self.toggle_pin)
+        self.pin = chrome_button('pin', 'Add to Shortcuts', self.toggle_pin)
         self.pin.setCheckable(True)
         row.addWidget(self.pin)
-        layout.addLayout(row)
+        layout.addWidget(self.footer)
+        layout.setSizeConstraint(QtWidgets.QLayout.SetFixedSize)
         for key, step in (('Up', -1), ('Down', 1)):
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), self.query)
             shortcut.setContext(QtCore.Qt.WidgetShortcut)
             shortcut.activated.connect(lambda offset=step: self.move_selection(offset))
+        self.rebuild_favorites()
         self.refresh()
         self.query.setFocus()
 
-    def read_order(self, key):
-        saved = self.settings.value(f'{self.workspace}/{key}', [])
+    def open_at(self, anchor):
+        self.anchor = QtCore.QPoint(anchor)
+        self.ensurePolished()
+        self.adjustSize()
+        self.clamp_to_screen()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.clamp_to_screen()
+
+    def clamp_to_screen(self):
+        anchor = self.anchor
+        if anchor is None:
+            return
+        screen = QtGui.QGuiApplication.screenAt(anchor) or self.parentWidget().screen()
+        bounds = screen.availableGeometry()
+        self.move(max(bounds.left(), min(anchor.x(), bounds.right() + 1 - self.width())),
+                  max(bounds.top(), min(anchor.y(), bounds.bottom() + 1 - self.height())))
+
+    def read_order(self, key, default=None):
+        saved = self.settings.value(f'{self.workspace}/{key}', [] if default is None else default)
         return saved if isinstance(saved, list) else [saved] if isinstance(saved, str) else []
+
+    def rebuild_favorites(self):
+        while self.grid.count():
+            button = self.grid.takeAt(0).widget()
+            button.hide()
+            button.deleteLater()
+        shown = [key for key in dict.fromkeys(self.pinned) if key in self.entries]
+        for index, key in enumerate(shown):
+            action = self.entries[key]
+            title = action.text().replace('&', '')
+            button = chrome_button(key, title, lambda _checked=False, command=key: self.run(command))
+            button.setIcon(action.icon())
+            button.setFixedSize(32, 30)
+            reason = self.available(key, action)
+            button.setToolTip(reason or f'{title} · Right-click to remove from Shortcuts')
+            button.setEnabled(not reason)
+            # The search row also permits unpinning commands that are currently unavailable.
+            button.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+            button.customContextMenuRequested.connect(
+                lambda _position, command=key: self.change_pin(command, focus_search=True))
+            self.grid.addWidget(button, index // 9, index % 9)
+        for column in range(10):
+            self.grid.setColumnStretch(column, int(column == 9))
 
     def refresh(self):
         current = self.results.currentItem()
         prior = current.data(QtCore.Qt.UserRole) if current is not None else None
         self.results.clear()
         query = self.query.text().casefold().split()
+        matches = []
+        phrase = ' '.join(query)
         order = list(dict.fromkeys([*self.pinned, *self.recent, *self.entries]))
-        for key in order:
+        for key in order if query else ():
             action = self.entries.get(key)
             if action is None:
                 continue
             title = action.text().replace('&', '')
-            terms = f'{title.casefold()} {key.replace("_", " ")} {ALIASES.get(key, "")}'
+            folded = title.casefold()
+            terms = f'{folded} {key.replace("_", " ")} {ALIASES.get(key, "")}'
             if not all(word in terms for word in query):
                 continue
+            reason = self.available(key, action)
             shortcut = action.property('shortcutLabel')
             label = title + (f'    {shortcut}' if shortcut else '')
             if key in self.pinned:
                 label += '   ★'
             item = QtWidgets.QListWidgetItem(action.icon(), label)
             item.setData(QtCore.Qt.UserRole, key)
-            if self.available(key, action):
-                item.setToolTip(self.available(key, action))
+            if reason:
+                item.setToolTip(reason)
                 item.setForeground(self.palette().brush(QtGui.QPalette.PlaceholderText))
+            if folded == phrase:
+                score = 0
+            elif folded.startswith(phrase):
+                score = 1
+            elif all(word in folded for word in query):
+                score = 2
+            else:
+                score = 3
+            matches.append(((bool(reason), score), item))
+        for _, item in sorted(matches, key=lambda match: match[0]):
             self.results.addItem(item)
-            if key == prior:
+            if item.data(QtCore.Qt.UserRole) == prior:
                 self.results.setCurrentItem(item)
         if self.results.currentRow() < 0 and self.results.count():
             self.results.setCurrentRow(0)
+        self.favorites.setVisible(not query)
+        self.results.setVisible(bool(query) and bool(matches))
+        self.footer.setVisible(bool(query) or not any(key in self.entries for key in self.pinned))
+        if matches:
+            row_height = max(self.results.fontMetrics().height() + 6, self.results.sizeHintForRow(0))
+            self.results.setFixedHeight(min(len(matches), 8) * row_height + 2 * self.results.frameWidth())
         self.update_footer()
 
     def move_selection(self, step):
@@ -96,24 +188,37 @@ class CommandPalette(QtWidgets.QDialog):
     def update_footer(self, *_):
         item = self.results.currentItem()
         key = item.data(QtCore.Qt.UserRole) if item is not None else None
-        self.pin.setEnabled(key is not None)
+        self.pin.setVisible(key is not None)
         self.pin.setChecked(key in self.pinned)
-        self.details.setText(item.toolTip() or 'Enter to run' if item is not None else 'No matching commands')
+        label = 'Remove from Shortcuts' if key in self.pinned else 'Add to Shortcuts'
+        self.pin.setToolTip(label)
+        self.pin.setAccessibleName(label)
+        message = 'Search to add shortcuts' if not self.query.text().strip() else 'No matching commands'
+        if item is not None:
+            message = item.toolTip() or 'Enter to run'
+        self.details.setText(message)
+
+    def change_pin(self, key, *, focus_search=False):
+        if key in self.pinned:
+            self.pinned.remove(key)
+        else:
+            self.pinned.append(key)
+        self.settings.setValue(f'{self.workspace}/pinned', self.pinned)
+        self.rebuild_favorites()
+        self.refresh()
+        if focus_search:
+            self.query.setFocus()
 
     def toggle_pin(self):
         if (item := self.results.currentItem()) is not None:
-            key = item.data(QtCore.Qt.UserRole)
-            if key in self.pinned:
-                self.pinned.remove(key)
-            else:
-                self.pinned.insert(0, key)
-            self.settings.setValue(f'{self.workspace}/pinned', self.pinned)
-            self.refresh()
+            self.change_pin(item.data(QtCore.Qt.UserRole))
+            self.query.setFocus()
 
     def confirm(self):
-        if (item := self.results.currentItem()) is None:
-            return
-        key = item.data(QtCore.Qt.UserRole)
+        if (item := self.results.currentItem()) is not None:
+            self.run(item.data(QtCore.Qt.UserRole))
+
+    def run(self, key):
         chosen = self.entries[key]
         if self.available(key, chosen):
             return
