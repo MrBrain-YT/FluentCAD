@@ -113,8 +113,11 @@ class RenderedMultiViewTest(unittest.TestCase):
             self.assertTrue(overlay.installed and overlay.line_actor.GetVisibility())
             self.assertEqual(overlay.line_mapper.GetInput(), main.line_mapper.GetInput())
             self.assertEqual(overlay.silhouette.GetInput(), main.silhouette.GetInput())
-            self.assertEqual(overlay.silhouette.GetCamera(), renderer.GetActiveCamera())
-            self.assertNotEqual(overlay.silhouette.GetCamera(), main.silhouette.GetCamera())
+            # The native vtkCamera and PyVista Camera wrappers have different
+            # Python equality semantics. Compare the VTK object identity.
+            camera_id = overlay.silhouette.GetCamera().GetAddressAsString('')
+            self.assertEqual(camera_id, renderer.GetActiveCamera().GetAddressAsString(''))
+            self.assertNotEqual(camera_id, main.silhouette.GetCamera().GetAddressAsString(''))
             self.assertIsNone(overlay._flagged)
         image = self.plotter.screenshot(return_img=True)
         background = image[4, 4, :3].astype(int)
