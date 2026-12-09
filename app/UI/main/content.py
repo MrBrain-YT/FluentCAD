@@ -165,6 +165,7 @@ class LayoutManager:
                     ('Hole', 'H', self.command_actions['hole'].trigger),
                     ('Press Pull', 'Q', self.command_actions['press_pull'].trigger),
                     ('Fillet', 'F', self.open_model_fillet),
+                    ('Move / Copy', 'M', self.open_move_copy),
                     ('Measure', 'I', self.command_actions['inspect'].trigger),
                     ('Fit', 'F6', self.command_actions['fit'].trigger),
                     ('Find a command', 'S', self.show_command_search),
@@ -177,6 +178,29 @@ class LayoutManager:
             self.shortcuts.append(shortcut)
             if name == 'Fillet' and (action := self.command_actions.get('fillet_selected')) is not None:
                 action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+            if name == 'Move / Copy':
+                for action in self.move_commands():
+                    action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+
+    def move_commands(self):
+        if (solid := self.command_actions.get('move')) is not None:
+            yield solid
+        tab = getattr(self, 'tool_tabs_widgets', {}).get('sketch')
+        if tab is not None:
+            yield from (action for action in tab.findChildren(QtGui.QAction)
+                        if action.property('commandId') == 'move')
+
+    def open_move_copy(self):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.selecting_sketch_plane:
+            return
+        if manager.sketch_editing:
+            solid = self.command_actions.get('move')
+            sketch = next((action for action in self.move_commands() if action is not solid), None)
+            if sketch is not None:
+                sketch.trigger()
+        elif not manager.pending_sketch:
+            self.command_actions['move'].trigger()
 
     def open_model_fillet(self):
         manager = self.action_manager
@@ -225,6 +249,9 @@ class LayoutManager:
                 self.browser_visibility_shortcut.setKey(shortcut.key())
             if name == 'Fillet' and (action := self.command_actions.get('fillet_selected')) is not None:
                 action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+            if name == 'Move / Copy':
+                for action in self.move_commands():
+                    action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name.startswith('Sketch: '):
                 title = name[8:]
                 for action in self.sketch_actions.values():
@@ -1686,6 +1713,7 @@ class LayoutManager:
         manager.interaction_locked = True
         scene_pick = type(dialog) is ExtrudeDialog or isinstance(dialog, (RevolveDialog, SweepDialog, LoftDialog,
                                                                            CombineDialog, SplitBodyDialog, SplitFaceDialog))
+        scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind == 'move'
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
         scene_pick = scene_pick or isinstance(dialog, SolidDetailDialog)

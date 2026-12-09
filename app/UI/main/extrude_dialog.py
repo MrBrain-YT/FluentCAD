@@ -966,19 +966,37 @@ class TransformDialog(ExtrudeDialog):
                              'rectangular': 'Rectangular pattern', 'circular': 'Circular pattern'}[kind])
         self.setMinimumWidth(300)
         layout = QtWidgets.QVBoxLayout(self)
-        description = QtWidgets.QLabel('Select a face before opening this dialog to target its body.')
-        description.setWordWrap(True)
-        layout.addWidget(description)
+        if kind != 'move':
+            description = QtWidgets.QLabel('Select a face before opening this dialog to target its body.')
+            description.setWordWrap(True)
+            layout.addWidget(description)
         form = QtWidgets.QFormLayout()
         self.controls = {}
         self.selected_body = manager.selected_body_index()
+        self.picking_geometry = False
         self.scope = QtWidgets.QComboBox()
-        self.scope.addItem('All bodies', 'all')
-        if self.selected_body is not None:
-            self.scope.addItem('Selected body', 'selected')
-            self.scope.setCurrentIndex(1)
-        self.scope.currentIndexChanged.connect(self.request_preview)
+        if kind == 'move':
+            self.target_face_index = manager.selected_face_id
+            self._move_handle_attempted = False
+            if len(manager.current_part.solids()) == 1:
+                self.selected_body = 0
+            self.scope.addItem('One body', 'selected')
+            self.scope.addItem('All bodies', 'all')
+            self.picking_geometry = self.selected_body is None
+            self.scope.currentIndexChanged.connect(self.change_move_scope)
+        else:
+            self.scope.addItem('All bodies', 'all')
+            if self.selected_body is not None:
+                self.scope.addItem('Selected body', 'selected')
+                self.scope.setCurrentIndex(1)
+            self.scope.currentIndexChanged.connect(self.request_preview)
         form.addRow('Target', self.scope)
+        if kind == 'move':
+            self.body_button = QtWidgets.QPushButton()
+            self.body_button.clicked.connect(self.toggle_move_pick)
+            allow_clear(self.body_button, self.clear_move_target)
+            form.addRow('Body', self.body_button)
+            self.form = form
         def number(key, label, value=0., minimum=-1000000., maximum=1000000.):
             widget = self.number(value, minimum, maximum)
             widget.valueChanged.connect(self.request_preview)
@@ -998,7 +1016,7 @@ class TransformDialog(ExtrudeDialog):
             self.controls[key] = widget
             form.addRow(label, widget)
         def copy_option(default=False):
-            widget = QtWidgets.QCheckBox('Keep original bodies')
+            widget = QtWidgets.QCheckBox('Create Copy' if kind == 'move' else 'Keep original bodies')
             widget.setChecked(default)
             widget.toggled.connect(self.request_preview)
             self.controls['copy'] = widget
@@ -1037,15 +1055,10 @@ class TransformDialog(ExtrudeDialog):
         layout.addWidget(self.buttons)
         self.finished.connect(self.clear_preview)
         self.update_preview()
+        if self.kind == 'move':
+            return  # Move handles are created by update_preview when the target is ready.
         try:
-            if self.kind == 'move':
-                move = MoveAxisHandles(self)
-                try:
-                    self.handle = CompositeHandles(move, ParameterHandles(self, 'rotate'))
-                except Exception:
-                    move.close()
-                    raise
-            elif self.kind == 'scale':
+            if self.kind == 'scale':
                 self.handle = ParameterHandles(self, 'scale')
             elif self.kind == 'mirror':
                 self.handle = create_operation_handles(self, [(self.controls['offset'], 'mirror', False)])
@@ -1056,6 +1069,54 @@ class TransformDialog(ExtrudeDialog):
         except (AttributeError, RuntimeError, ValueError):
             self.handle = None
 
+    def _sync_move_handles(self):
+        ready = not self.picking_geometry and (self.scope.currentData() == 'all' or self.selected_body is not None)
+        if not ready:
+            if self.handle is not None:
+                self.handle.close()
+                self.handle = None
+            self._move_handle_attempted = False
+        elif self.handle is None and not self._move_handle_attempted:
+            self._move_handle_attempted = True
+            try:
+                move = MoveAxisHandles(self)
+                try:
+                    self.handle = CompositeHandles(move, ParameterHandles(self, 'rotate'))
+                except Exception:
+                    move.close()
+                    raise
+            except (AttributeError, RuntimeError, ValueError):
+                self.handle = None
+
+    def change_move_scope(self):
+        self.picking_geometry = self.scope.currentData() == 'selected' and self.selected_body is None
+        self.update_preview()
+
+    def toggle_move_pick(self):
+        self.picking_geometry = not self.picking_geometry
+        self.update_preview()
+
+    def clear_move_target(self):
+        self.target_face_index = -1
+        self.selected_body = None
+        self.picking_geometry = True
+        self.update_preview()
+
+    def pick_instruction(self):
+        return 'Click a body to move or copy.'
+
+    def scene_click(self):
+        if self.kind != 'move' or self.scope.currentData() != 'selected' or not self.picking_geometry:
+            return
+        from UI.model.transforms import body_index_for_face
+        face, _ = self.manager._get_face_under_mouse()
+        body = body_index_for_face(self.manager.current_part, face)
+        if body is None:
+            return
+        self.selected_body, self.target_face_index = body, face
+        self.picking_geometry = False
+        self.update_preview()
+
     def build_shape(self):
         c = self.controls
         value = lambda name: c[name].value()
@@ -1063,7 +1124,11 @@ class TransformDialog(ExtrudeDialog):
         shape, functions = self.manager.current_part, self.transforms
         def transform(target):
             if self.kind == 'move':
-                return functions.move_copy(target, point('d'), point('r'), point('p'), c['copy'].isChecked())
+                translation, rotation = point('d'), point('r')
+                copying = c['copy'].isChecked()
+                if not copying and not any(translation + rotation):
+                    raise ValueError('Enter an offset or angle, or choose Create Copy.')
+                return functions.move_copy(target, translation, rotation, point('p'), copying)
             if self.kind == 'scale':
                 return functions.scale_model(target, value('factor'), point('p'), c['copy'].isChecked())
             if self.kind == 'mirror':
@@ -1072,11 +1137,24 @@ class TransformDialog(ExtrudeDialog):
                 return functions.rectangular_pattern(target, value('nx'), value('ny'), value('dx'), value('dy'))
             return functions.circular_pattern(target, value('count'), value('angle'), c['axis'].currentText(), point('p'))
         if self.scope.currentData() == 'selected':
+            if self.selected_body is None:
+                raise ValueError('Select a body in the canvas.')
             return functions.apply_to_body(shape, self.selected_body, transform)
         return transform(shape)
 
     def update_preview(self, *args):
+        if self.kind == 'move':
+            self.form.setRowVisible(self.body_button, self.scope.currentData() == 'selected')
+            label = (f'Body {self.selected_body + 1} · Change' if self.selected_body is not None
+                     else 'Select body')
+            self.body_button.setText('Cancel selection' if self.picking_geometry else label)
+            self.manager.plotter.remove_actor('extrude_preview', render=False)
+            self._sync_move_handles()
         self._update_common_preview()
+        if self.kind == 'move' and self.result_shape is None:
+            body = self.preview_body()
+            if body is not None:
+                body.SetVisibility(self._body_original_visibility)
         self._finish_preview()
 
 

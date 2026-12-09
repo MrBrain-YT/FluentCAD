@@ -1,4 +1,4 @@
-"""Command-first solid edge rounding through the Design ribbon and F shortcut."""
+"""Command-first Modify operations through their actual Design shortcuts."""
 import os
 from pathlib import Path
 import sys
@@ -8,14 +8,15 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 import pyvista as pv
 from UI.main.content import LayoutManager
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.transforms import body_index_for_face
 
 
-class FusionFilletFlowTest(unittest.TestCase):
+class FusionModifyFlowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -62,6 +63,10 @@ class FusionFilletFlowTest(unittest.TestCase):
         handles = patch('UI.main.extrude_dialog.create_operation_handles', return_value=None)
         handles.start()
         self.addCleanup(handles.stop)
+        for part in ('MoveAxisHandles', 'ParameterHandles'):
+            handle = patch(f'UI.main.extrude_dialog.{part}')
+            handle.start()
+            self.addCleanup(handle.stop)
         self.addCleanup(self.close_dialog)
         owner.window.resize(1000, 620)
         owner.window.show()
@@ -151,6 +156,118 @@ class FusionFilletFlowTest(unittest.TestCase):
         self.owner.action_manager.sketch_editing = True
         self.press_f(self.owner.plotter)
         self.assertIsNone(self.owner.active_operation_dialog)
+
+    def setup_two_bodies(self):
+        manager = self.owner.action_manager
+        first = manager.parametric_graph.features[0]
+        second = Feature.create('Second', 'primitive', {
+            'type': 'box', 'dimensions': [3, 3, 3], 'position': [20, 0, 0],
+        }, first.id)
+        manager.install_parametric_graph(FeatureGraph([first, second]), reset_history=True)
+        return manager
+
+    def press_m(self, target):
+        target.setFocus()
+        self.app.processEvents()
+        QtTest.QTest.keyClick(target, QtCore.Qt.Key_M)
+
+    def test_move_after_open_applies_to_one_body_and_undoes(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.current_part
+        xs = [body.center().X for body in original.solids()]
+        moving = xs.index(max(xs))
+        face = next(i for i, _ in enumerate(original.faces()) if body_index_for_face(original, i) == moving)
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.kind, 'move')
+        self.assertEqual(dialog.scope.currentData(), 'selected')
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertFalse(ok.isEnabled())
+        self.assertIsNone(dialog.selected_body)
+        dialog.controls['dX'].setValue(5)
+        dialog.flush_preview()
+        self.assertFalse(ok.isEnabled())
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        manager._get_face_under_mouse = Mock(return_value=(face, None))
+        manager._on_click()
+        self.assertEqual(dialog.selected_body, moving)
+        self.assertTrue(ok.isEnabled())
+        self.assertEqual(manager.selected_face_id, -1)
+        self.assertEqual(sorted(round(body.center().X, 4) for body in dialog.result_shape.solids()),
+                         sorted([round(min(xs), 4), round(max(xs) + 5, 4)]))
+        self.assertIs(manager.current_part, original)
+
+        field = dialog.controls['dX']
+        field.lineEdit().setText('oops')
+        dialog.accept()
+        self.assertIs(owner.active_operation_dialog, dialog)
+        self.assertFalse(manager.graph_undo)
+        field.lineEdit().setText('5')
+        dialog.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertEqual(len(manager.graph_undo), 1)
+        move = manager.parametric_graph.features[-1]
+        self.assertEqual(move.kind, 'move')
+        self.assertIn('body_face', move.parameters)
+        self.assertEqual(sorted(round(body.center().X, 4) for body in manager.current_part.solids()),
+                         sorted([round(min(xs), 4), round(max(xs) + 5, 4)]))
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(sorted(round(body.center().X, 4) for body in manager.current_part.solids()),
+                         sorted(round(x, 4) for x in xs))
+
+    def test_move_all_is_explicit_and_abort_does_not_change_model(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.current_part
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.scope.setCurrentIndex(dialog.scope.findData('all'))
+        self.assertFalse(dialog.picking_geometry)
+        self.assertIsNone(dialog.result_shape)  # No-op move does not create an operation.
+        dialog.controls['dY'].setValue(4)
+        dialog.flush_preview()
+        for body in dialog.result_shape.solids():
+            self.assertAlmostEqual(body.center().Y, 4)
+        dialog.scope.setCurrentIndex(dialog.scope.findData('selected'))
+        self.assertTrue(dialog.picking_geometry)
+        self.assertIsNone(dialog.result_shape)
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        dialog.reject()
+        self.assertIs(manager.current_part, original)
+        self.assertFalse(manager.graph_undo)
+        self.assertIsNone(manager.operation_scene_click)
+
+    def test_move_copy_retains_one_original_and_copies_only_selected_body(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        original_x = sorted(round(body.center().X, 4) for body in manager.current_part.solids())
+        faces = manager.current_part.faces()
+        manager.selected_face_id = next(i for i, face in enumerate(faces) if face.center().X > 15)
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertFalse(dialog.picking_geometry)
+        dialog.controls['dX'].setValue(8)
+        dialog.controls['copy'].setChecked(True)
+        dialog.flush_preview()
+        self.assertEqual(len(dialog.result_shape.solids()), 3)
+        dialog.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertEqual(sorted(round(body.center().X, 4) for body in manager.current_part.solids()),
+                         original_x + [original_x[-1] + 8])
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 2)
+
+    def test_move_uses_sketch_action_and_leaves_text_input_alone(self):
+        owner = self.owner
+        self.press_m(self.search)
+        self.assertEqual(self.search.text(), 'm')
+        self.assertIsNone(owner.active_operation_dialog)
+        owner.action_manager.sketch_editing = True
+        action = next(a for a in owner.move_commands() if a is not owner.command_actions['move'])
+        self.assertIsInstance(action, QtGui.QAction)
+        owner.sketch_tools.start = Mock()
+        self.press_m(owner.plotter)
+        owner.sketch_tools.start.assert_called_once_with('move')
+        self.assertIsNone(owner.active_operation_dialog)
 
 
 if __name__ == '__main__':

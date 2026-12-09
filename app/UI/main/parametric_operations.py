@@ -61,7 +61,8 @@ def commit_parametric_operation(manager, dialog):
     if selected_body:
         if kind not in ('move', 'scale', 'mirror', 'rectangular_pattern', 'circular_pattern', 'offset', 'shell', 'hole'):
             raise ValueError('This operation cannot yet target a single body in parametric history.')
-        params['body_face'] = make_reference(source.id, shape, 'face', manager.selected_face_id, body_names)
+        selected_face = getattr(dialog, 'target_face_index', manager.selected_face_id)
+        params['body_face'] = make_reference(source.id, shape, 'face', selected_face, body_names)
     feature = Feature.create(dialog.windowTitle(), kind, params, source.id)
     data = graph.to_data()
     data['features'].append({'id': feature.id, 'name': feature.name, 'kind': feature.kind,
