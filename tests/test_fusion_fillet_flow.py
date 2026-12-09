@@ -1,4 +1,5 @@
 """Command-first Modify operations through their actual Design shortcuts."""
+import math
 import os
 from pathlib import Path
 import sys
@@ -268,6 +269,140 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.press_m(owner.plotter)
         owner.sketch_tools.start.assert_called_once_with('move')
         self.assertIsNone(owner.active_operation_dialog)
+
+    def press_q(self, target):
+        target.setFocus()
+        self.app.processEvents()
+        QtTest.QTest.keyClick(target, QtCore.Qt.Key_Q)
+
+    def test_press_pull_picks_face_offsets_and_undoes(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_q(owner.plotter)
+        picker = owner.active_operation_dialog
+        self.assertEqual(picker.windowTitle(), 'Press Pull')
+        self.assertTrue(manager.interaction_locked)
+        with patch.object(manager, 'press_pull_target', return_value=None):
+            manager._on_click()
+        self.assertIs(owner.active_operation_dialog, picker)
+        face = max(enumerate(original.faces()), key=lambda pair: pair[1].center().Z)[0]
+        with patch.object(manager, 'press_pull_target', return_value=('face', face, None)):
+            manager._on_click()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.windowTitle(), 'Offset Face')
+        self.assertEqual(dialog.indices, [face])
+        self.assertEqual(manager.selected_face_id, -1)
+        self.assertIs(manager.current_part, original)
+        self.assertFalse(manager.graph_undo)
+        self.assertGreater(dialog.result_shape.volume, original.volume)
+        dialog.controls['distance'].setValue(0)
+        dialog.flush_preview()
+        self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        dialog.controls['distance'].setValue(-1.5)
+        dialog.flush_preview()
+        self.assertLess(dialog.result_shape.volume, original.volume)
+        dialog.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertEqual(manager.parametric_graph.features[-1].kind, 'press_pull')
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_press_pull_edge_routes_and_cancel_restores_original(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_q(owner.plotter)
+        with patch.object(manager, 'press_pull_target', return_value=('edge', 0, None)):
+            manager._on_click()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.kind, 'fillet_selected')
+        self.assertEqual(dialog.edge_indices, [0])
+        self.assertFalse(manager.selected_edge_indices)
+        self.assertLess(dialog.result_shape.volume, original.volume)
+        dialog.reject()
+        self.assertFalse(manager.interaction_locked)
+        self.assertIsNone(manager.operation_scene_click)
+        self.assertIs(manager.current_part, original)
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        self.assertFalse(manager.graph_undo)
+
+    def test_press_pull_extrudes_a_profile_without_an_existing_body(self):
+        owner, manager = self.owner, self.owner.action_manager
+        datum = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch',
+                                {'entities': [{'type': 'circle', 'center': [0, 0], 'radius': 2}]}, datum.id)
+        manager.install_parametric_graph(FeatureGraph([datum, sketch]), allow_empty=True, reset_history=True)
+        manager.show_parametric_profiles(sketch.id)
+        profile = manager.profiles[0]
+        actor = manager.plotter.actors[profile['name']]
+        self.assertIsNone(manager.current_part)
+        self.press_q(owner.plotter)
+        picker = Mock()
+        picker.GetActor.return_value = actor
+        picker.GetPickPosition.return_value = (0., 0., 0.)
+        with patch.object(manager, '_pick_actor', return_value=picker) as pick:
+            manager._on_click()
+        pick.assert_called_once_with([actor])
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.windowTitle(), 'Extrude')
+        self.assertEqual(dialog.indices, (0,))
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        dialog.reject()
+        self.assertFalse(manager.selected_profile_indices)
+        self.assertNotIn('pick_point', profile)
+
+        self.press_q(owner.plotter)
+        with patch.object(manager, '_pick_actor', return_value=picker):
+            manager._on_click()
+        dialog = owner.active_operation_dialog
+        dialog.accept()
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertAlmostEqual(manager.current_part.volume, 40 * math.pi)
+        self.assertTrue(manager.undo_solid())
+        self.assertIsNone(manager.current_part)
+
+    def test_press_pull_respects_text_focus_and_existing_operations(self):
+        owner, manager = self.owner, self.owner.action_manager
+        self.press_q(self.search)
+        self.assertEqual(self.search.text(), 'q')
+        self.assertIsNone(owner.active_operation_dialog)
+        manager.sketch_editing = True
+        self.press_q(owner.plotter)
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertTrue(manager.sketch_editing)
+        manager.sketch_editing = False
+        manager.selected_edge_indices = {0}
+        self.press_q(owner.plotter)
+        fillet = owner.active_operation_dialog
+        self.assertEqual(fillet.edge_indices, [0])
+        owner.open_press_pull()
+        self.assertIs(owner.active_operation_dialog, fillet)
+        fillet.reject()
+
+        manager.selected_edge_indices.clear()
+        self.press_q(owner.plotter)
+        owner.cancel_selection()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertIsNone(manager.operation_scene_click)
+        self.assertFalse(manager.graph_undo)
+
+    def test_press_pull_distinguishes_edge_and_face_and_skips_hidden_body(self):
+        manager = self.owner.action_manager
+        actor = manager.plotter.actors['main_part']
+        picker = Mock()
+        picker.GetActor.return_value = actor
+        picker.GetCellId.return_value = 0
+        face_id = int(actor.mapper.dataset.cell_data['face_id'][0])
+        with patch.object(manager, '_pick_actor', return_value=picker), patch.object(manager, '_edge_on_face') as edge:
+            edge.return_value = 0
+            self.assertEqual(manager.press_pull_target(), ('edge', 0, None))
+            edge.assert_called_once_with(face_id, tolerance=8.)
+            edge.return_value = None
+            self.assertEqual(manager.press_pull_target(), ('face', face_id, None))
+        actor.SetVisibility(False)
+        with patch.object(manager, '_pick_actor', return_value=None) as pick:
+            self.assertIsNone(manager.press_pull_target())
+        pick.assert_called_once_with([])
 
 
 if __name__ == '__main__':

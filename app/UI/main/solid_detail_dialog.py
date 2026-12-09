@@ -19,7 +19,7 @@ TITLES = {'press_pull': 'Press Pull', 'draft': 'Draft', 'thread': 'Thread', 'emb
 
 
 class SolidDetailDialog(ExtrudeDialog):
-    def __init__(self, manager, kind, parent=None, *, editing=None):
+    def __init__(self, manager, kind, parent=None, *, editing=None, face_indices=None):
         QtWidgets.QDialog.__init__(self, parent)
         self.manager, self.kind = manager, kind
         self.graph = manager.parametric_graph
@@ -40,11 +40,13 @@ class SolidDetailDialog(ExtrudeDialog):
                             for ref in editing.parameters['faces']]
         else:
             self.source = manager.current_part
-            self.indices = sorted(manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else set()))
+            selected = manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else set())
+            self.indices = sorted(selected if face_indices is None else face_indices)
         self.picking_geometry = not self.indices and kind not in ('rib', 'web')
         self.profiles, self.curves = manager.selected_sketch_operation_inputs() if self.graph and kind in ('rib', 'web', 'emboss') else ([], [])
         self.feature = editing or Feature.create(TITLES[kind], kind, {}, self.graph.latest_solid_id if self.graph else None)
-        self.setWindowTitle(f'Edit {TITLES[kind]}' if editing is not None else TITLES[kind])
+        self.setWindowTitle(f'Edit {TITLES[kind]}' if editing is not None else
+                            'Offset Face' if kind == 'press_pull' else TITLES[kind])
         self.controls = {}
         self.length_fields = []
         self.original_values = {}
@@ -333,7 +335,7 @@ class SolidDetailDialog(ExtrudeDialog):
             features = [*features, feature]
         else:
             features = [feature if item.id == feature.id else item for item in features]
-        self.candidate = FeatureGraph(features, self.graph.parameters)
+        self.candidate = FeatureGraph(features, self.graph.parameters, previous=self.graph)
         return self.candidate.results[feature.id]
 
     def update_preview(self):

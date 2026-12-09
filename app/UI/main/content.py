@@ -37,6 +37,7 @@ from UI.main.workspace_controls import ViewportNavigation, chrome_button
 from UI.main.document_recovery import DocumentRecovery
 from UI.main.solid_analysis_dialog import SolidAnalysisDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
+from UI.main.press_pull_picker import PressPullPicker
 from UI.main.sketch_text_dialog import SketchTextDialog
 from UI.main.spatial_sketch_dialog import SpatialSketchDialog
 from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_selections, reference_slots
@@ -183,7 +184,8 @@ class LayoutManager:
             shortcut = self.register_shortcut(name, key, callback, parent=self.plotter)
             shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
             self.shortcuts.append(shortcut)
-            if name == 'Fillet' and (action := self.command_actions.get('fillet_selected')) is not None:
+            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull'}.get(name)
+            if action_key is not None and (action := self.command_actions.get(action_key)) is not None:
                 action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name == 'Move / Copy':
                 for action in self.move_commands():
@@ -254,7 +256,8 @@ class LayoutManager:
             shortcut.setKey(QtGui.QKeySequence.fromString(key, QtGui.QKeySequence.PortableText))
             if name == 'Toggle Visibility':
                 self.browser_visibility_shortcut.setKey(shortcut.key())
-            if name == 'Fillet' and (action := self.command_actions.get('fillet_selected')) is not None:
+            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull'}.get(name)
+            if action_key is not None and (action := self.command_actions.get(action_key)) is not None:
                 action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name == 'Move / Copy':
                 for action in self.move_commands():
@@ -1782,7 +1785,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind == 'move'
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
-        scene_pick = scene_pick or isinstance(dialog, SolidDetailDialog)
+        scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker))
         scene_pick = scene_pick or isinstance(dialog, ReferenceRepairDialog)
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
@@ -2067,7 +2070,7 @@ class LayoutManager:
         if not action.isEnabled():
             return 'Finish the active command first.'
         needs_body = {'inspect_model', 'inspect_body', 'shell', 'hole', 'fillet_all', 'fillet_selected', 'chamfer_all',
-                      'thread', 'press_pull', 'draft', 'split_face', 'split_body', 'combine'}
+                      'thread', 'draft', 'split_face', 'split_body', 'combine'}
         if key in needs_body and manager.current_part is None:
             return 'Create or open a solid body first.'
         if key == 'inspect_edges' and not manager.selected_edge_indices:
@@ -3010,6 +3013,58 @@ class LayoutManager:
         if type(dialog) is ExtrudeDialog and (identity := item.data(QtCore.Qt.UserRole)):
             dialog.choose_sketch(identity)
 
+    def open_press_pull(self):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.profile_selection_callback is not None:
+            return
+        if manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
+            self.report_status('Finish the active sketch before starting Press Pull.')
+            return
+        profiles = manager.extrusion_profile_indices()
+        if profiles and all(not manager.profiles[index].get('temporary') for index in profiles):
+            self.open_extrude_command()
+        elif manager.current_part is not None and manager.selected_edge_indices:
+            self.show_scene_operation(SolidFeatureDialog(manager, 'fillet_selected', self.window), 'Fillet')
+        elif manager.current_part is not None and (manager.selected_face_id >= 0 or manager.selected_face_ids):
+            self.show_scene_operation(SolidDetailDialog(manager, 'press_pull', self.window), 'Offset Face')
+        else:
+            picker = PressPullPicker(manager, self.window)
+            picker.picked.connect(self.route_press_pull)
+            self.show_scene_operation(picker, 'Press Pull')
+            self.plotter.setFocus()
+
+    def route_press_pull(self, kind, index, anchor):
+        manager = self.action_manager
+        if kind == 'profile':
+            # Leave Extrude's existing multi-select workflow in charge after the first pick.
+            profile = manager.profiles[index]
+            marker = object()
+            saved_point = profile.get('pick_point', marker)
+            selected = manager.selected_profile_indices[:]
+            profile['pick_point'] = anchor
+            manager.selected_profile_indices = [index]
+            manager._refresh_profile_selection()
+            dialog = ExtrudeDialog(manager, (index,), self.window)
+
+            def restore_profile():
+                if saved_point is marker:
+                    profile.pop('pick_point', None)
+                else:
+                    profile['pick_point'] = saved_point
+                if any(item is profile for item in manager.profiles):
+                    manager.selected_profile_indices = selected
+                    manager._refresh_profile_selection()
+                    manager.plotter.render()
+
+            dialog.rejected.connect(restore_profile)
+            self.show_scene_operation(dialog, 'Extrude')
+        elif kind == 'edge':
+            dialog = SolidFeatureDialog(manager, 'fillet_selected', self.window, edge_indices=(index,))
+            self.show_scene_operation(dialog, 'Fillet')
+        elif kind == 'face':
+            dialog = SolidDetailDialog(manager, 'press_pull', self.window, face_indices=(index,))
+            self.show_scene_operation(dialog, 'Offset Face')
+
     def open_extrude_command(self):
         """Show the command first; the user can then pick its profiles in the canvas."""
         manager = self.action_manager
@@ -3148,12 +3203,6 @@ class LayoutManager:
             if manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
                 self.report_status('Finish the active sketch before modifying the solid.')
                 return
-            if kind == 'press_pull' and manager.extrusion_profile_indices():
-                extrude()
-                return
-            if kind == 'press_pull' and manager.selected_edge_indices:
-                solid_feature('fillet_selected')
-                return
             if manager.current_part is None:
                 self.report_status('Create a solid body first.')
                 return
@@ -3237,7 +3286,7 @@ class LayoutManager:
             ("chamfer_all", "Chamfer all edges", lambda: solid_feature("chamfer")),
             ("shell", "Shell", lambda: solid_feature("shell")),
             ("offset_solid", "Offset solid", lambda: solid_feature("offset")),
-            ("press_pull", "Press Pull", lambda: solid_detail('press_pull')),
+            ("press_pull", "Press Pull", self.open_press_pull),
             ("draft", "Draft", lambda: solid_detail('draft')),
             ("thread", "Thread", lambda: solid_detail('thread')),
             ("emboss", "Emboss", lambda: solid_detail('emboss')),

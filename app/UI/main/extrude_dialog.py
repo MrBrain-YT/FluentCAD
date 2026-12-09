@@ -1160,7 +1160,7 @@ class TransformDialog(ExtrudeDialog):
 
 class SolidFeatureDialog(ExtrudeDialog):
     """Preview solid modifications on the selected geometry."""
-    def __init__(self, manager, kind, parent=None):
+    def __init__(self, manager, kind, parent=None, *, edge_indices=None):
         from UI.model import surface_operations
         QtWidgets.QDialog.__init__(self, parent)
         self.manager, self.kind, self.operations = manager, kind, surface_operations
@@ -1171,7 +1171,7 @@ class SolidFeatureDialog(ExtrudeDialog):
         if self.face_index >= 0:
             self.face_indices.add(self.face_index)
         self.selected_body = manager.selected_body_index()
-        self.edge_indices = sorted(manager.selected_edge_indices)
+        self.edge_indices = sorted(manager.selected_edge_indices if edge_indices is None else edge_indices)
         self._original_edge_highlights = []
         if kind == 'fillet_selected':
             self._original_edge_highlights = [(actor, actor.GetVisibility())

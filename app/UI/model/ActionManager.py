@@ -227,6 +227,31 @@ class ActionManager():
         picker.Pick(x, y, 0, self.plotter.renderer)
         return picker if picker.GetCellId() >= 0 else None
 
+    def press_pull_target(self):
+        """Pick only visible profiles and solid geometry, independent of global selection mode."""
+        actors = self.plotter.actors
+        body = actors.get('main_part') if self.current_part is not None else None
+        profiles = {actor: index for index, profile in enumerate(self.profiles)
+                    if not profile.get('temporary') and (actor := actors.get(profile['name'])) is not None
+                    and actor.GetVisibility()}
+        choices = list(profiles)
+        if body is not None and body.GetVisibility():
+            choices.append(body)
+        picker = self._pick_actor(choices)
+        if picker is None:
+            return None
+        actor = picker.GetActor()
+        if actor in profiles:
+            return 'profile', profiles[actor], tuple(picker.GetPickPosition())
+        if body is None or actor != body:
+            return None
+        data = body.GetMapper().GetInput().GetCellData().GetArray('face_id')
+        if data is None:
+            return None
+        face = data.GetValue(picker.GetCellId())
+        edge = self._edge_on_face(face, tolerance=8.)
+        return ('edge', edge, None) if edge is not None else ('face', face, None)
+
     def _select_sketch_plane(self):
         actors = [self.plotter.actors.get(name) for name in self.start_helper_planes]
         actors += [self.plotter.actors.get(plane["name"]) for plane in self.construction_planes]
