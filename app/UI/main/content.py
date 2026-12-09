@@ -662,10 +662,7 @@ class LayoutManager:
             return
         index = self.timeline_widget.row(item) - 1
         if self.timeline_preview is not None:
-            menu = QtWidgets.QMenu(self.timeline_widget)
-            menu.addAction('Roll History Marker Here', lambda: self.move_history_marker(index + 1))
-            menu.addAction('Return to current model', lambda: self.history_preview_button.setChecked(False))
-            menu.exec(self.timeline_widget.viewport().mapToGlobal(position))
+            self.history_preview_context_menu(item, position)
             return
         if self.action_manager.interaction_locked:
             return
@@ -686,7 +683,84 @@ class LayoutManager:
             except ValueError as exc:
                 QtWidgets.QMessageBox.warning(self.window, 'Rename operation', str(exc))
 
+    def timeline_feature_editor(self, feature, graph, *, from_preview=False):
+        if feature.id not in graph.results:
+            return None
+        if feature.kind == 'loft':
+            return lambda: self.edit_loft(feature.id)
+        if SplitFaceDialog.can_edit(graph, feature):
+            return lambda: self.edit_split_face(feature.id)
+        if SolidDetailDialog.can_edit_thread(graph, feature):
+            return lambda: self.edit_thread(feature.id)
+        if feature.kind in ('extrude', 'revolve', 'sweep'):
+            return lambda: self.edit_profile_operation(feature)
+        if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch'):
+            return None if from_preview else lambda: self.edit_project_sketch(feature)
+        if self.can_edit_feature(feature):
+            return lambda: self.edit_feature_settings(feature)
+        return None
+
+    def preview_edit_target(self, item):
+        if self.timeline_preview is None:
+            return None
+        graph = self.action_manager.parametric_graph
+        feature_id = item.data(QtCore.Qt.UserRole)
+        if (graph is None or not feature_id
+                or not 0 < self.timeline_widget.row(item) <= self.timeline_widget.marker_row):
+            return None
+        feature = next((feature for feature in graph.features if feature.id == feature_id), None)
+        if feature is None:
+            return None
+        return self.timeline_feature_editor(feature, graph, from_preview=True)
+
+    def history_preview_context_menu(self, item, position):
+        row = self.timeline_widget.row(item)
+        menu = QtWidgets.QMenu(self.timeline_widget)
+        if self.preview_edit_target(item) is not None:
+            edit = menu.addAction('Edit Feature')
+            edit.setObjectName('timelineEditFeature')
+            edit.triggered.connect(lambda: self.edit_from_history_preview(item))
+            menu.addSeparator()
+        menu.addAction('Roll History Marker Here', lambda: self.move_history_marker(row))
+        menu.addAction('Return to current model', lambda: self.history_preview_button.setChecked(False))
+        self.execute_timeline_menu(menu, position)
+
+    def edit_from_history_preview(self, item):
+        edit = self.preview_edit_target(item)
+        if edit is None:
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        previous_row = self.timeline_widget.marker_row
+
+        def restore_preview():
+            if (manager.parametric_graph is graph and self.timeline_preview is None
+                    and self.can_move_history_marker()):
+                self.move_history_marker(previous_row)
+
+        self.history_preview_button.setChecked(False)
+        try:
+            edit()
+        except (ValueError, RuntimeError) as exc:
+            restore_preview()
+            manager.status_callback(str(exc))
+            return False
+        dialog = getattr(self, 'active_operation_dialog', None)
+        if dialog is None:
+            restore_preview()
+            return False
+        # The operation's own completion handler runs first, applying a rebuild or
+        # unlocking the scene. Restore the marker only if the graph was not replaced.
+        def finished(_result):
+            if not getattr(dialog, 'reselecting_geometry', False):
+                restore_preview()
+        dialog.finished.connect(finished)
+        return True
+
     def inspect_timeline_entry(self, item):
+        if self.timeline_preview is not None:
+            self.edit_from_history_preview(item)
+            return
         if self.action_manager.interaction_locked:
             return
         index = self.timeline_widget.row(item) - 1
@@ -694,22 +768,10 @@ class LayoutManager:
         if graph is not None:
             if 0 <= index < len(graph.features):
                 feature = graph.features[index]
-                edit = None
-                if feature.kind == 'loft' and feature.id in graph.results:
-                    edit = self.edit_loft
-                elif SplitFaceDialog.can_edit(graph, feature):
-                    edit = self.edit_split_face
-                elif SolidDetailDialog.can_edit_thread(graph, feature):
-                    edit = self.edit_thread
-                elif feature.kind in ('extrude', 'revolve', 'sweep') and feature.id in graph.results:
-                    edit = lambda _feature_id: self.edit_profile_operation(feature)
-                elif feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch') and feature.id in graph.results:
-                    edit = lambda _feature_id: self.edit_project_sketch(feature)
-                elif self.can_edit_feature(feature):
-                    edit = lambda _feature_id: self.edit_feature_settings(feature)
+                edit = self.timeline_feature_editor(feature, graph)
                 if edit is not None:
                     try:
-                        edit(feature.id)
+                        edit()
                     except ValueError as exc:
                         self.action_manager.status_callback(str(exc))
                     return
@@ -795,6 +857,8 @@ class LayoutManager:
         find_window = menu.addAction(tool_icon('fit'), 'Find in Window') if shape is not None else None
         edits = [action for action in (operation_action, loft_action, split_face_action, combine_action, thread_action,
                                        pattern_action, sketch_action, feature_action, edit_profile) if action is not None]
+        if edits:
+            edits[0].setObjectName('timelineEditFeature')
         if edits and edits[0] in (operation_action, loft_action, split_face_action, combine_action, pattern_action):
             edits[0].setText('Edit Feature')
             edits[0].setIcon(tool_icon(feature.kind))

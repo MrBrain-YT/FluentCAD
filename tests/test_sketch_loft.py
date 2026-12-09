@@ -403,7 +403,7 @@ class SketchLoftTest(unittest.TestCase):
 
         class EditLoftMenu(QtWidgets.QMenu):
             def exec(self, _position):
-                return next(action for action in self.actions() if action.text() == 'Edit Loft')
+                return next(action for action in self.actions() if action.objectName() == 'timelineEditFeature')
 
         def open_edit():
             with (patch.object(QtWidgets, 'QMenu', EditLoftMenu),
