@@ -31,7 +31,8 @@ DRAWING_STEPS = {
     'edge_polygon': ('Click the first endpoint of a side.', 'Click the second endpoint.'),
 }
 SPLINE_TOOLS = {'spline', 'fit_spline', 'nurbs', 'periodic_nurbs'}
-SKETCH_SHORTCUTS = {'line': 'L', 'rectangle': 'R', 'circle': 'C', 'dimension': 'D'}
+SKETCH_SHORTCUTS = {'line': 'L', 'rectangle': 'R', 'circle_center_diameter': 'C',
+                    'dimension': 'D', 'trim': 'T', 'offset': 'O', 'project': 'P'}
 
 
 def finishable_drawing(tool):

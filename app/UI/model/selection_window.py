@@ -61,7 +61,7 @@ class SelectionWindow:
 
 
 class LassoWindow(SelectionWindow):
-    def __init__(self, renderer, points):
+    def __init__(self, renderer, points, crossing=True):
         size = np.asarray(renderer.GetSize(), dtype=float)
         origin = np.asarray(renderer.GetOrigin(), dtype=float)
         camera = renderer.GetActiveCamera()
@@ -69,7 +69,7 @@ class LassoWindow(SelectionWindow):
         self.matrix = np.array([[matrix.GetElement(i, j) for j in range(4)] for i in range(4)])
         self.size = size
         self.origin = origin
-        self.crossing = True
+        self.crossing = crossing
         self.path = QtGui.QPainterPath()
         self.path.addPolygon(QtGui.QPolygonF([QtCore.QPointF(*point) for point in points]))
         self.path.closeSubpath()
@@ -88,6 +88,17 @@ class LassoWindow(SelectionWindow):
         return np.fromiter((inside and self.path.contains(QtCore.QPointF(*point)) for inside, point in zip(valid, xy)),
                            dtype=bool, count=len(xy))
 
+    def matches_actor(self, actor):
+        if self.crossing:
+            return super().matches_actor(actor)
+        mesh = pv.wrap(actor.GetMapper().GetInput())
+        if not mesh.n_cells:
+            return False
+        matrix = actor.GetMatrix()
+        if not matrix.IsIdentity():
+            mesh = mesh.transform(pv.array_from_vtkmatrix(matrix), inplace=False)
+        return bool(self.matching_cells(mesh).all())
+
     def matching_cells(self, mesh):
         xy, valid = self._project(mesh.points)
         if not len(xy):
@@ -104,14 +115,15 @@ class LassoWindow(SelectionWindow):
             for start, end in zip(offsets[:-1], offsets[1:]):
                 points = ids[start:end]
                 projected = [QtCore.QPointF(*xy[index]) for index in points if valid[index]]
-                if not projected:
+                contains = [self.path.contains(point) for point in projected]
+                if not projected or (not self.crossing and (len(projected) != len(points) or not all(contains))):
                     checks.append(False)
                     continue
-                if any(self.path.contains(point) for point in projected):
+                if self.crossing and any(contains):
                     checks.append(True)
                     continue
                 if len(projected) == 1:
-                    checks.append(False)
+                    checks.append(not self.crossing)
                     continue
                 shape = QtGui.QPainterPath(projected[0])
                 for point in projected[1:]:
@@ -121,5 +133,6 @@ class LassoWindow(SelectionWindow):
                 else:
                     shape = stroke.createStroke(shape)
                 bounds = shape.boundingRect().adjusted(-1, -1, 1, 1)
-                checks.append(lasso_bounds.intersects(bounds) and self.path.intersects(shape))
+                checks.append(lasso_bounds.intersects(bounds) and self.path.intersects(shape)
+                              if self.crossing else self.path.contains(shape))
         return np.asarray(checks, dtype=bool)

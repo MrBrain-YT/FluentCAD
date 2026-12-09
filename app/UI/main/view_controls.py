@@ -99,10 +99,8 @@ class ViewControls:
         elif shape is not None and manager.selected_face_id >= 0:
             target = tuple(shape.faces()[manager.selected_face_id].center())
         if target is not None:
-            record = self.camera.snapshot()
-            record['focal'] = list(target)
-            if record['position'] != record['focal']:
-                self.camera.restore(record, animated=True)
+            self.owner.mouse_navigation.set_orbit_center(target)
+            self.owner.report_status('Orbit center set. Hold Shift and drag with the middle button.')
         else:
             self.owner.report_status('Select a vertex or face to set the orbit center.')
 

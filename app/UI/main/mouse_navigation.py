@@ -1,6 +1,6 @@
 """Mouse gestures for the CAD viewport, including cursor-anchored zoom."""
 import numpy as np
-from PySide6 import QtCore
+from PySide6 import QtCore, QtWidgets
 import vtk
 
 
@@ -12,6 +12,12 @@ class MouseNavigation(QtCore.QObject):
         self.previous = None
         self.active_button = None
         self.mode = None
+        self.orbit_center = None
+        self.pivot_marker = QtWidgets.QWidget(viewport)
+        self.pivot_marker.setFixedSize(8, 8)
+        self.pivot_marker.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.pivot_marker.setStyleSheet('background: #53b951; border: 1px solid #337c37; border-radius: 4px;')
+        self.pivot_marker.hide()
         self.middle_orbits = False
         self.invert_zoom = False
         self.zoom_base = 1.2
@@ -26,36 +32,64 @@ class MouseNavigation(QtCore.QObject):
             return False
         kind = event.type()
         if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
-            if event.button() == QtCore.Qt.MiddleButton or self.mode is not None and event.button() == QtCore.Qt.LeftButton:
+            if self.mode == 'orbit_center' and event.button() == QtCore.Qt.LeftButton:
+                self.active_button = event.button()
+                return True
+            if (event.button() == QtCore.Qt.MiddleButton
+                    or self.mode is not None and event.button() == QtCore.Qt.LeftButton):
                 self.previous = event.position()
                 self.active_button = event.button()
                 return True
         elif kind == QtCore.QEvent.MouseMove and self.previous is not None:
             if self.active_button is None or not event.buttons() & self.active_button:
-                self.previous = None
+                self.previous = self.active_button = None
+                self.pivot_marker.hide()
                 return False
             current, previous = event.position(), self.previous
             self.previous = current
-            shifted = bool(event.modifiers() & QtCore.Qt.ShiftModifier)
-            mode = self.mode if self.active_button == QtCore.Qt.LeftButton else ('orbit' if shifted != self.middle_orbits else 'pan')
-            if mode == 'zoom':
-                self.zoom(previous, self.zoom_base ** float(np.clip((previous.y() - current.y()) / 30., -8, 8)))
-            elif mode == 'orbit' and not self.manager.sketch_editing:
-                self.orbit(current - previous)
+            modifiers = event.modifiers()
+            shifted = bool(modifiers & QtCore.Qt.ShiftModifier)
+            if self.active_button == QtCore.Qt.LeftButton:
+                mode = self.mode
+            elif shifted and modifiers & QtCore.Qt.ControlModifier:
+                mode = 'zoom'
             else:
+                mode = 'orbit' if shifted != self.middle_orbits else 'pan'
+            if mode == 'zoom':
+                self.pivot_marker.hide()
+                direction = -1 if self.invert_zoom else 1
+                turns = direction * (previous.y() - current.y()) / 30.
+                self.zoom(previous, self.zoom_base ** float(np.clip(turns, -8, 8)))
+            elif mode == 'orbit' and not self.manager.sketch_editing:
+                self.orbit(current - previous, custom=self.active_button == QtCore.Qt.MiddleButton, show_pivot=True)
+            else:
+                self.pivot_marker.hide()
                 self.pan(previous, current)
             return True
         elif kind == QtCore.QEvent.MouseButtonRelease and event.button() == self.active_button:
             self.previous = None
             self.active_button = None
+            self.pivot_marker.hide()
+            if self.mode == 'orbit_center' and event.button() == QtCore.Qt.LeftButton:
+                position = self._body_at(self._pixel(event.position()))
+                if position is not None:
+                    self.set_orbit_center(position)
+                    self.set_mode(None)
+                    self.manager.status_callback('Orbit center set.')
+                else:
+                    self.manager.status_callback('Click a visible body to set the orbit center, or press Escape.')
             return True
         elif kind in (QtCore.QEvent.UngrabMouse, QtCore.QEvent.Hide, QtCore.QEvent.WindowDeactivate):
             self.previous = None
             self.active_button = None
+            self.pivot_marker.hide()
         elif kind == QtCore.QEvent.Wheel:
             if self.touchpad_gestures and not event.pixelDelta().isNull() and not event.modifiers() & QtCore.Qt.ControlModifier:
                 pos = event.position()
-                self.pan(pos, pos + QtCore.QPointF(event.pixelDelta()))
+                if event.modifiers() & QtCore.Qt.ShiftModifier and not self.manager.sketch_editing:
+                    self.orbit(QtCore.QPointF(event.pixelDelta()))
+                else:
+                    self.pan(pos, pos + QtCore.QPointF(event.pixelDelta()))
                 return True
             turns = event.angleDelta().y() / 120 or event.pixelDelta().y() / 100
             if turns:
@@ -67,13 +101,17 @@ class MouseNavigation(QtCore.QObject):
                 self.zoom(event.position(), float(np.clip(1. + event.value(), .5, 2.)))
                 return True
             if event.gestureType() == QtCore.Qt.PanNativeGesture:
-                self.pan(event.position(), event.position() + event.delta())
+                if event.modifiers() & QtCore.Qt.ShiftModifier and not self.manager.sketch_editing:
+                    self.orbit(event.delta())
+                else:
+                    self.pan(event.position(), event.position() + event.delta())
                 return True
         return False
 
     def set_mode(self, mode):
         self.mode = mode
         self.previous = self.active_button = None
+        self.pivot_marker.hide()
         self.manager.viewport_navigation_mode = mode
 
     def _pixel(self, point):
@@ -110,14 +148,78 @@ class MouseNavigation(QtCore.QObject):
         self._translate(offset)
         self._refresh()
 
-    def orbit(self, delta):
+    def _body_actor(self):
+        actor = self.viewport.actors.get('main_part')
+        return actor if actor is not None and actor.GetVisibility() else None
+
+    def _body_at(self, pixel):
+        actor = self._body_actor()
+        if actor is not None:
+            self.picker.InitializePickList()
+            self.picker.AddPickList(actor)
+            if self.picker.Pick(*pixel, 0, self.viewport.renderer):
+                return np.asarray(self.picker.GetPickPosition())
+        return None
+
+    def choose_orbit_center(self):
+        self.set_mode('orbit_center')
+        self.viewport.setFocus()
+        self.manager.status_callback('Click a visible body to set the orbit center, or press Escape.')
+
+    def set_orbit_center(self, point=None):
+        self.orbit_center = None if point is None else np.asarray(point, dtype=float)
+
+    def _show_pivot(self, point):
+        if not self.viewport.isVisible():
+            return
+        renderer = self.viewport.renderer
+        renderer.SetWorldPoint(*point, 1.)
+        renderer.WorldToDisplay()
+        x, y, depth = renderer.GetDisplayPoint()
+        width, height = self.viewport.ren_win.GetSize()
+        if not (0 <= x < width and 0 <= y < height and 0 <= depth <= 1):
+            self.pivot_marker.hide()
+            return
+        screen_x = x * self.viewport.width() / width
+        screen_y = (height - 1 - y) * self.viewport.height() / height
+        self.pivot_marker.move(round(screen_x - 4), round(screen_y - 4))
+        self.pivot_marker.raise_()
+        self.pivot_marker.show()
+
+    def orbit(self, delta, *, custom=True, show_pivot=False):
         camera = self.viewport.camera
-        if self.constrain_orbit and abs(camera.GetDirectionOfProjection()[2]) < .995:
-            camera.SetViewUp(0, 0, 1)
-        camera.Azimuth(-delta.x() * .35)
-        camera.Elevation(delta.y() * .35)
+        actor = self._body_actor()
+        pivot = self.orbit_center if custom else None
+        if pivot is None:
+            pivot = np.asarray(actor.GetCenter() if actor is not None else camera.GetFocalPoint())
+        direction = np.asarray(camera.GetDirectionOfProjection())
+        view_up = np.asarray(camera.GetViewUp())
+        axis = view_up
+        pitch = -delta.y() * .35
+        if self.constrain_orbit:
+            axis = np.array([0., 0., 1.])
+            # Avoid crossing a pole and flipping the roll while keeping Z up.
+            inclination = np.degrees(np.arcsin(np.clip(direction[2], -1, 1)))
+            pitch = float(np.clip(pitch, -89.5 - inclination, 89.5 - inclination))
+        yaw = vtk.vtkTransform()
+        yaw.RotateWXYZ(-delta.x() * .35, *axis)
+        right = np.cross(yaw.TransformVector(direction), axis)
+        if np.linalg.norm(right) < 1e-8:
+            right = np.cross(yaw.TransformVector(direction), view_up)
+        tilt = vtk.vtkTransform()
+        tilt.RotateWXYZ(pitch, *right)
+
+        def rotate(vector):
+            return np.asarray(tilt.TransformVector(yaw.TransformVector(vector)))
+
+        position, focal = np.asarray(camera.GetPosition()), np.asarray(camera.GetFocalPoint())
+        camera.SetPosition(*(pivot + rotate(position - pivot)))
+        camera.SetFocalPoint(*(pivot + rotate(focal - pivot)))
+        camera.SetViewUp(*(axis if self.constrain_orbit else rotate(view_up)))
         camera.OrthogonalizeViewUp()
         self._refresh()
+        if show_pivot:
+            self._show_pivot(pivot)
 
     def zoom(self, point, factor):
         camera = self.viewport.camera
@@ -127,12 +229,9 @@ class MouseNavigation(QtCore.QObject):
             camera.SetParallelScale(np.clip(camera.GetParallelScale() / factor, 1e-6, 1e9))
             self._translate(anchor - self._unproject(pixel, self._focal_depth()))
         else:
-            actor = self.viewport.actors.get('main_part')
-            if actor is not None and actor.GetVisibility():
-                self.picker.InitializePickList()
-                self.picker.AddPickList(actor)
-                if self.picker.Pick(*pixel, 0, self.viewport.renderer):
-                    anchor = np.asarray(self.picker.GetPickPosition())
+            picked = self._body_at(pixel)
+            if picked is not None:
+                anchor = picked
             distance = camera.GetDistance()
             ratio = np.clip(distance / factor, 1e-6, 1e9) / distance
             position = anchor + (np.asarray(camera.GetPosition()) - anchor) * ratio

@@ -2012,7 +2012,7 @@ class OperationPanelTest(unittest.TestCase):
         self.assertIn('dashed', gesture.band.styleSheet())
         send(QtCore.QEvent.MouseButtonRelease, 90, 160, QtCore.Qt.ControlModifier)
         self.assertTrue(gesture.band.isHidden())
-        manager.select_scene_rectangle.assert_called_once_with((360., 399.), (180., 279.), crossing=True, extend=True)
+        manager.select_scene_rectangle.assert_called_once_with((360., 399.), (180., 279.), crossing=True, extend=True, toggle=True)
         viewport.mousePressEvent.assert_not_called()
 
         send(QtCore.QEvent.MouseButtonPress, 90, 100)

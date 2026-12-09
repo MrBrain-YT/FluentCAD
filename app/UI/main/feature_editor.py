@@ -186,6 +186,7 @@ class FeatureEditor(QtWidgets.QDialog):
             super().accept()
 
     def reselect(self):
+        self.reselecting_geometry = True
         self.reject()
         QtCore.QTimer.singleShot(0, lambda: self.owner.open_reference_repair(self.feature))
 

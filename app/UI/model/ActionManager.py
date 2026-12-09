@@ -458,6 +458,11 @@ class ActionManager():
         interactor = getattr(iren, 'interactor', None)
         return bool(interactor.GetControlKey()) if interactor is not None else False
 
+    def shift_modifier_active(self):
+        iren = getattr(self.plotter, 'iren', None)
+        interactor = getattr(iren, 'interactor', None)
+        return bool(getattr(interactor, 'GetShiftKey', lambda: False)())
+
     def scene_selection_enabled(self):
         if self.interaction_locked or self.selecting_sketch_plane or self.profile_selection_callback is not None:
             return False
@@ -681,20 +686,21 @@ class ActionManager():
                 return
             if self.scene_selection_enabled() and self._prepare_sketch_selection():
                 self.active_tool = None
-                self._begin_history_drag(extend=self.control_modifier_active())
+                toggle = self.control_modifier_active()
+                self._begin_history_drag(extend=toggle or self.shift_modifier_active(), toggle=toggle)
             return
         if self.profile_selection_callback is not None:
             self._select_profile()
             return
-        extend = self.control_modifier_active()
+        toggle = self.control_modifier_active()
+        extend = toggle or self.shift_modifier_active()
         interactor = getattr(getattr(self.plotter, 'iren', None), 'interactor', None)
         whole_body = bool(interactor is not None and interactor.GetRepeatCount())
         target = self._pick_scene_target(whole_body=whole_body)
-        if interactor is not None and hasattr(interactor, 'GetShiftKey') and interactor.GetShiftKey():
-            if self.scene_target_selected(target):
-                self.select_scene_target(target, extend=True, whole_body=whole_body)
-            return
-        self.select_scene_target(target, extend, whole_body)
+        if whole_body and target is not None and target[0] == 'face':
+            target = ('body', target[1])
+        if not (extend and not toggle and self.scene_target_selected(target)):
+            self.select_scene_target(target, extend, whole_body)
 
     def select_scene_target(self, target, extend=False, whole_body=False):
         self.clear_scene_hover(render=False)
@@ -743,14 +749,15 @@ class ActionManager():
         if render:
             self.plotter.render()
 
-    def select_scene_rectangle(self, start, end, crossing, extend=False, subtract=False, polygon=None):
+    def select_scene_rectangle(self, start, end, crossing, extend=False, subtract=False, polygon=None, *, toggle=False):
         if not self.scene_selection_enabled():
             return
-        window = (LassoWindow(self.plotter.renderer, polygon) if polygon is not None
+        extend = extend or toggle
+        window = (LassoWindow(self.plotter.renderer, polygon, crossing) if polygon is not None
                   else SelectionWindow(self.plotter.renderer, start, end, crossing))
         if self.sketch_editing:
             if self._prepare_sketch_selection():
-                self._select_history_rectangle(window, extend or subtract, subtract=subtract)
+                self._select_history_rectangle(window, extend or subtract, subtract=subtract, toggle=toggle)
             return
         if not extend and not subtract:
             self.clear_scene_selection(render=False)
@@ -770,18 +777,20 @@ class ActionManager():
         def update_selection(collection, matches):
             if subtract:
                 collection.difference_update(matches)
+            elif toggle:
+                collection.symmetric_difference_update(matches)
             else:
                 collection.update(matches)
 
         for actor, index in profiles.items():
             if actor_matches(actor):
-                if subtract and index in self.selected_profile_indices:
+                if (subtract or toggle) and index in self.selected_profile_indices:
                     self.selected_profile_indices.remove(index)
                 elif not subtract and index not in self.selected_profile_indices:
                     self.selected_profile_indices.append(index)
         self._refresh_profile_selection()
         for actor in other:
-            if (actor in self.selected_scene_actors) == subtract and actor_matches(actor):
+            if (toggle or (actor in self.selected_scene_actors) == subtract) and actor_matches(actor):
                 self._toggle_scene_actor(actor, render=False)
 
         body = self.plotter.actors.get('main_part')
@@ -806,10 +815,74 @@ class ActionManager():
             vertices = sorted({point for _, face_points in geometry for point in face_points})
             if vertices and 'vertex' in self.scene_filters and self.scene_priority in ('auto', 'vertex'):
                 for point, inside in zip(vertices, window.points_inside(np.asarray(vertices))):
-                    if inside and (point in self.selected_vertices) == subtract:
+                    if inside and (toggle or (point in self.selected_vertices) == subtract):
                         self._toggle_vertex(point, render=False)
             self._highlight_selected_faces(self.selected_face_id, render=False)
             self.redraw_selected_edges(render=False)
+        self.plotter.render()
+        self.project_selection.changed()
+
+    def select_scene_paint(self, samples, extend=False, *, toggle=False):
+        if not self.scene_selection_enabled():
+            return
+        sketch = self.sketch_editing
+        if sketch and not self._prepare_sketch_selection():
+            return
+        interactor = self.plotter.iren.interactor
+        previous = interactor.GetEventPosition()
+        picked = {}
+        try:
+            for x, y in dict.fromkeys((round(x), round(y)) for x, y in samples):
+                interactor.SetEventPosition(x, y)
+                if sketch:
+                    target = self._pick_history_selection(named_only=True, include_references=True,
+                                                          by_segment=not self._selecting_sketch_sources(), filtered=True)
+                    if target and target[0] == 'reference':
+                        link = self.history_link_actors.get(target[1])
+                        target = ('link', link[0]) if link else None
+                else:
+                    target = self._pick_scene_target()
+                if target is not None:
+                    picked[target] = None
+        finally:
+            interactor.SetEventPosition(*previous)
+
+        if sketch:
+            self._apply_history_selection_hits(picked, extend or toggle, toggle=toggle)
+            return
+        if not (extend or toggle):
+            self.clear_scene_selection(render=False)
+        else:
+            self.clear_scene_hover(render=False)
+        face_hits = set()
+        for kind, value in picked:
+            if kind == 'profile':
+                if value in self.selected_profile_indices and toggle:
+                    self.selected_profile_indices.remove(value)
+                elif value not in self.selected_profile_indices:
+                    self.selected_profile_indices.append(value)
+            elif kind == 'actor':
+                if toggle or value not in self.selected_scene_actors:
+                    self._toggle_scene_actor(value, render=False)
+            elif kind == 'vertex':
+                if toggle or value not in self.selected_vertices:
+                    self._toggle_vertex(value, render=False)
+            elif kind == 'edge':
+                if toggle and value in self.selected_edge_indices:
+                    self.selected_edge_indices.remove(value)
+                else:
+                    self.selected_edge_indices.add(value)
+            elif kind == 'body':
+                face_hits.update(self._solid_face_indices(value))
+            else:
+                face_hits.add(value)
+        if toggle:
+            self.selected_face_ids.symmetric_difference_update(face_hits)
+        else:
+            self.selected_face_ids.update(face_hits)
+        self._refresh_profile_selection()
+        self._highlight_selected_faces(self.selected_face_id, render=False)
+        self.redraw_selected_edges(render=False)
         self.plotter.render()
         self.project_selection.changed()
 
@@ -1594,7 +1667,7 @@ class ActionManager():
             mesh = actor.GetMapper().GetInput()
         return self._highlight_geometry(mesh, HOVER_COLOR, width=4, size=14)
 
-    def _select_history_rectangle(self, window, extend, subtract=False):
+    def _select_history_rectangle(self, window, extend, subtract=False, toggle=False):
         curves = {}
         for actor, index in self.history_entity_actors.items() if 'curve' in self.scene_filters else ():
             if actor.GetVisibility() and actor.GetPickable():
@@ -1608,25 +1681,41 @@ class ActionManager():
         targets.extend(('point', name) for name, actor in self.history_point_actors.items()
                        if 'point' in self.scene_filters and isinstance(name, str) and actor.GetVisibility() and actor.GetPickable()
                        and window.matches_actor(actor))
-        if self._selecting_sketch_sources():
-            self.clear_scene_hover()
-            if subtract:
-                kept = [item for item in self.sketch_modifier.selected if item not in targets]
-                self.sketch_modifier.select_scene_sources(kept, extend=False)
-            else:
-                self.sketch_modifier.select_scene_sources(targets, extend=extend)
-        else:
+        if not self._selecting_sketch_sources():
             targets.extend(('link', link_id) for actor, (link_id, _) in self.history_link_actors.items()
                            if 'curve' in self.scene_filters and actor.GetVisibility() and actor.GetPickable()
                            and window.matches_actor(actor))
-            selected = self.history_selection_items if extend else ()
-            prior_segments = self._history_segment_selection() if extend else ()
-            if subtract:
-                self.set_history_selection([item for item in selected if item not in targets],
-                                           segments=[item for item in prior_segments if item not in segments])
-            else:
-                self.set_history_selection(dict.fromkeys([*selected, *targets]),
-                                           segments=dict.fromkeys([*prior_segments, *segments]))
+            targets = [target for target in targets if target[0] != 'entity']
+            targets.extend(('segment', segment) for segment in segments)
+        self._apply_history_selection_hits(targets, extend, toggle=toggle, subtract=subtract)
+
+    def _apply_history_selection_hits(self, hits, extend, *, toggle=False, subtract=False):
+        def merge(current, new):
+            current, new = dict.fromkeys(current), dict.fromkeys(new)
+            if toggle or subtract:
+                result = [value for value in current if value not in new]
+                return result if subtract else result + [value for value in new if value not in current]
+            return list(current | new)
+
+        if self._selecting_sketch_sources():
+            self.clear_scene_hover()
+            current = self.sketch_modifier.selected if extend else ()
+            self.sketch_modifier.select_scene_sources(merge(current, hits), extend=False)
+            return
+
+        targets = self.history_selection_items if extend else ()
+        segments = self._history_segment_selection() if extend else ()
+        segment_hits = [value for kind, value in hits if kind == 'segment']
+        latest_segments = merge(segments, segment_hits)
+        remaining = merge((target for target in targets if target[0] != 'entity'),
+                          (target for target in hits if target[0] != 'segment'))
+        remaining.extend(dict.fromkeys(('entity', index) for index, _ in latest_segments))
+        active = set(remaining)
+        order = dict.fromkeys([*targets, *(('entity', value[0]) if kind == 'segment' else (kind, value)
+                                          for kind, value in hits)])
+        ordered = [target for target in order if target in active]
+        ordered.extend(target for target in remaining if target not in order)
+        self.set_history_selection(ordered, segments=latest_segments)
 
     def render_history_sketch(self, graph=None):
         from UI.model.curve_spans import CURVE_TYPES
@@ -1774,31 +1863,14 @@ class ActionManager():
             self.refresh_camera_clipping()
         self.plotter.render()
 
-    def _begin_history_drag(self, extend=False):
+    def _begin_history_drag(self, extend=False, toggle=True):
         target = self._pick_history_selection(named_only=extend, include_references=True, by_segment=True, filtered=True)
         if target and target[0] == 'reference' and target[1] in self.history_link_actors:
             target = 'link', self.history_link_actors[target[1]][0]
         self.history_drag_name = target[1] if not extend and target and target[0] in ('point', 'radius') else None
         self.history_drag_start = self.plotter.iren.get_event_position() if self.history_drag_name is not None else None
-        targets = list(self.history_selection_items) if extend else []
-        segments = self._history_segment_selection() if extend else []
-        if target and target[0] == 'segment':
-            key = target[1]
-            entity = ('entity', key[0])
-            if key in segments:
-                segments.remove(key)
-                if not any(index == key[0] for index, _ in segments):
-                    targets.remove(entity)
-            else:
-                segments.append(key)
-                if entity not in targets:
-                    targets.append(entity)
-        elif target and target[0] in ('point', 'link'):
-            if target in targets:
-                targets.remove(target)
-            else:
-                targets.append(target)
-        self.set_history_selection(targets, segments=segments)
+        hits = [target] if target and target[0] in ('segment', 'point', 'link') else []
+        self._apply_history_selection_hits(hits, extend, toggle=extend and toggle)
 
     def _history_handle_at_cursor(self, named_only=False, excluded=(), cursor=None):
         from UI.model.parametric_sketch import circle_radius_name
