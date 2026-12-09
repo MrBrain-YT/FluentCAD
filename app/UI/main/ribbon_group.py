@@ -5,18 +5,22 @@ from PySide6 import QtCore, QtGui, QtWidgets
 SHORT_TITLES = {
     'sketch': 'Sketch', 'move': 'Move / Copy', 'clear_selection': 'Clear',
     'inspect': 'Measure', 'plane': 'Plane', 'shell': 'Shell', 'fillet_all': 'Fillet',
-    'chamfer_all': 'Chamfer', 'curve': 'Arc', 'dimension': 'Dimension',
+    'chamfer_all': 'Chamfer', 'fillet_selected': 'Fillet', 'chamfer_selected': 'Chamfer',
+    'curve': 'Arc', 'dimension': 'Dimension',
 }
 
 
 def highlight_ribbon_control(control, action):
     control.setProperty('currentTool', action is not None)
     if control.property('groupLabel'):
-        title = action.text() if action is not None else control.property('groupTitle')
+        group_title = control.property('groupTitle')
+        current_title = action.text() if action is not None else group_title
+        show_action = action is not None and not control.property('compactRibbon')
+        title = current_title if show_action else group_title
         short = control.fontMetrics().elidedText(title, QtCore.Qt.ElideRight, 155)
         control.setText(short + '  ▾')
-        control.setIcon(action.icon() if action is not None else QtGui.QIcon())
-        control.setToolTip(title)
+        control.setIcon(action.icon() if show_action else QtGui.QIcon())
+        control.setToolTip(current_title)
     control.style().unpolish(control)
     control.style().polish(control)
     control.update()
@@ -78,6 +82,7 @@ class RibbonGroup(QtWidgets.QFrame):
         self.settings = settings
         self.settings_key = settings_key
         self.buttons = {}
+        self.compact = False
         self.pin_actions = {}
         self.dragged_button = None
         self.drop_indicator = QtWidgets.QFrame(self)
@@ -97,11 +102,40 @@ class RibbonGroup(QtWidgets.QFrame):
         self.row = QtWidgets.QHBoxLayout()
         self.row.setSpacing(2)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(5, 2, 5, 2)
+        layout.setContentsMargins(3, 1, 3, 1)
         layout.setSpacing(0)
         layout.addLayout(self.row)
         layout.addStretch(1)
         layout.addWidget(self.label, alignment=QtCore.Qt.AlignHCenter)
+
+    def ribbon_width(self, compact):
+        # QWidget.sizeHint() shrinks once pins are hidden. Measure both modes
+        # without toggling visibility so resize decisions do not oscillate.
+        margins = self.layout().contentsMargins()
+        label = self.label.sizeHint().width()
+        pins = 0 if compact else sum(max(button.minimumWidth(), button.sizeHint().width())
+                                    for button in self.buttons.values())
+        if pins:
+            pins += self.row.spacing() * (len(self.buttons) - 1)
+        return margins.left() + max(label, pins) + margins.right()
+
+    def set_compact(self, compact):
+        if self.compact == compact:
+            return
+        self.compact = compact
+        self.label.setProperty('compactRibbon', compact)
+        active = None
+        for key, action in self.commands.items():
+            button = self.buttons.get(key)
+            control = self.label if compact or button is None else button
+            if button is not None:
+                button.setVisible(not compact)
+                # A command can deactivate while its pinned button is hidden.
+                highlight_ribbon_control(button, action if not compact and action.isChecked() else None)
+            action.setProperty('ribbonControl', control)
+            if control is self.label and action.isChecked():
+                active = action
+        highlight_ribbon_control(self.label, active)
 
     def populate(self, defaults):
         self.commands = {action.property('toolKey'): action for action in self.menu.actions()}
@@ -149,23 +183,25 @@ class RibbonGroup(QtWidgets.QFrame):
         button.setIcon(command.icon())
         button.clicked.connect(command.trigger)
         button.setProperty('ribbon', True)
-        button.setIconSize(QtCore.QSize(28, 28))
-        button.setFixedHeight(54)
+        button.setIconSize(QtCore.QSize(23, 23))
+        button.setFixedHeight(46)
         button.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
         button.setToolTip(f'{command.toolTip()}\nDrag to reorder')
         button.setAccessibleName(command.text())
         button.setText(SHORT_TITLES.get(key, command.text()))
-        button.setMinimumWidth(max(52, button.fontMetrics().horizontalAdvance(button.text()) + 14))
+        button.setMinimumWidth(max(43, button.fontMetrics().horizontalAdvance(button.text()) + 10))
         button.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         button.customContextMenuRequested.connect(lambda position: self._button_menu(key, button, position))
 
         self.row.addWidget(button)
-        button.show()
+        button.setVisible(not self.compact)
         self.buttons[key] = button
-        command.setProperty('ribbonControl', button)
+        control = self.label if self.compact else button
+        command.setProperty('ribbonControl', control)
         if command.isChecked():
-            highlight_ribbon_control(self.label, None)
-            highlight_ribbon_control(button, command)
+            if not self.compact:
+                highlight_ribbon_control(self.label, None)
+            highlight_ribbon_control(control, command)
 
     def _remove_button(self, key):
         button = self.buttons.pop(key)

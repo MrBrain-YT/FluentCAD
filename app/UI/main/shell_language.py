@@ -7,7 +7,7 @@ _RU = {
     'File': 'Файл', 'Design': 'Модель', 'Solid': 'Тела', 'Sketch': 'Эскиз', 'Create': 'Создание',
     'Modify': 'Изменение', 'Construct': 'Построения', 'Inspect': 'Проверка', 'Select': 'Выделение',
     'View': 'Вид', 'Timeline': 'История', 'More': 'Ещё', 'All commands': 'Все команды',
-    'Project browser': 'Дерево проекта', 'Find in project': 'Поиск в проекте', 'New Project': 'Новый проект',
+    'Browser': 'Дерево проекта', 'Project browser': 'Дерево проекта', 'Find in project': 'Поиск в проекте', 'New Project': 'Новый проект',
     'Open Project…': 'Открыть проект…', 'Save model': 'Сохранить', 'Save model as…': 'Сохранить как…',
     'Open model': 'Открыть', 'Recover model': 'Восстановить проект', 'Recover…': 'Восстановить…',
     'Preferences…': 'Настройки…', 'FluentCAD Preferences': 'Настройки FluentCAD',

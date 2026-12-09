@@ -51,11 +51,13 @@ def build_scene_context_menu(owner, position):
     previous = interactor.GetEventPosition()
     interactor.SetEventPosition(round(x), round(y))
     alternatives = []
+    empty_background = False
     try:
         if manager.sketch_editing:
             target = manager.select_context_sketch_geometry()
         else:
             target = manager._pick_scene_target()
+            empty_background = target is None and manager.current_part is not None and manager._get_face_under_mouse()[0] < 0
             if target is not None and not manager.scene_target_selected(target):
                 manager.select_scene_target(target)
             if target is not None:
@@ -90,6 +92,13 @@ def build_scene_context_menu(owner, position):
     if (last := getattr(owner, 'last_ribbon_action', None)) is not None and last.isEnabled() and not owner.last_ribbon_sketch:
         add(f'Repeat {last.text()}', last.trigger, 'redo', 1)
     command('fit', direction=3)
+    if empty_background and (navigation := getattr(owner, 'mouse_navigation', None)) is not None:
+        def choose_orbit_center():
+            owner.set_navigation_mode('orbit_center')
+            navigation.choose_orbit_center()
+        add('Set Orbit Center', choose_orbit_center, 'view_menu')
+        if navigation.orbit_center is not None:
+            add('Reset Orbit Center', navigation.set_orbit_center, 'view_menu')
     command('sketch', text='Create Sketch', direction=0)
     add('Undo', manager.undo_solid, 'undo', 2)
     add('Redo', manager.redo_solid, 'redo', 5)

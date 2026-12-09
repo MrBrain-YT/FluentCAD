@@ -84,7 +84,9 @@ class LayoutManager:
         priority = self.settings.value('selection/priority', 'auto', type=str)
         if priority in ('auto', 'body', 'face', 'edge', 'vertex'):
             self.action_manager.scene_priority = priority
-        self.action_manager.selection_shape = ('lasso' if self.settings.value('selection/shape') == 'lasso' else 'window')
+        shape = self.settings.value('selection/shape', 'window', type=str)
+        if shape in ('window', 'lasso', 'paint'):
+            self.action_manager.selection_shape = shape
         self.action_manager.status_callback = self.report_status
         self.action_manager.sketch_activity_callback = self.update_tool_state
         self.add_workspace()
@@ -119,6 +121,11 @@ class LayoutManager:
             shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
             action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             self.sketch_shortcuts.append(shortcut)
+        construction = self.register_shortcut('Sketch: Normal / Construction', 'X',
+                                                self.sketch_construction_toggle.toggle, parent=self.plotter)
+        construction.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+        self.sketch_shortcuts.append(construction)
+        self.register_design_shortcuts()
         self.update_tool_state()
         for name, key, callback in [('Undo', 'Ctrl+Z', self.action_manager.undo_solid),
                                     ('Redo', 'Ctrl+Y', self.action_manager.redo_solid),
@@ -137,6 +144,7 @@ class LayoutManager:
                               ('Next document', 'Ctrl+Tab', lambda: self.document_tabs.setCurrentIndex(
                                   (self.document_tabs.currentIndex() + 1) % self.document_tabs.count())),
                               ('Toggle browser', 'Ctrl+Alt+B', self.browser_toggle.toggle),
+                              ('Toggle ViewCube', 'Ctrl+Alt+V', self.toggle_view_cube),
                               ('Toggle navigation', 'Ctrl+Alt+N', self.toggle_navigation),
                               ('Reset layout', 'Ctrl+Alt+R', self.reset_workspace_layout),
                               ('Find a command', 'S', self.show_command_search)):
@@ -149,6 +157,29 @@ class LayoutManager:
         self.shell_language = ShellLanguage(self)
         self.documents = Documents(self, self.document_tabs)
         self.apply_preferences(self.preferences, {}, persist=False)
+
+    def register_design_shortcuts(self):
+        bindings = [('Extrude', 'E', self.command_actions['extrude'].trigger),
+                    ('Hole', 'H', self.command_actions['hole'].trigger),
+                    ('Press Pull', 'Q', self.command_actions['press_pull'].trigger),
+                    ('Measure', 'I', self.command_actions['inspect'].trigger),
+                    ('Fit', 'F6', self.command_actions['fit'].trigger),
+                    ('Window Selection', '1', lambda: self.use_selection_shape('window')),
+                    ('Freeform Selection', '2', lambda: self.use_selection_shape('lasso')),
+                    ('Paint Selection', '3', lambda: self.use_selection_shape('paint'))]
+        for name, key, callback in bindings:
+            shortcut = self.register_shortcut(name, key, callback, parent=self.plotter)
+            shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+            self.shortcuts.append(shortcut)
+
+    def toggle_view_cube(self):
+        self.navigation_cube.setVisible(self.navigation_cube.isHidden())
+        self.operation_panel.queue_reposition()
+
+    def use_selection_shape(self, shape):
+        self.action_manager.selection_shape = shape
+        self.settings.setValue('selection/shape', shape)
+        self.action_manager.clear_scene_hover()
 
     def register_shortcut(self, name, default, callback, *, parent=None):
         stored = self.settings.value(f'shortcuts/{name}', default, type=str)
@@ -535,7 +566,9 @@ class LayoutManager:
             return
         manager = self.action_manager
         if manager.interaction_locked:
-            self.refresh_timeline()
+            if not (manager.parametric_graph is not None
+                    and type(getattr(self, 'active_operation_dialog', None)) is ExtrudeDialog):
+                self.refresh_timeline()
             return
         if manager.parametric_graph is not None:
             self.update_timeline_controls()
@@ -1153,6 +1186,7 @@ class LayoutManager:
         selection_shape.setAccessibleName('Selection region')
         selection_shape.addItem('Rectangle', 'window')
         selection_shape.addItem('Freeform lasso', 'lasso')
+        selection_shape.addItem('Paint', 'paint')
         selection_shape.setCurrentIndex(selection_shape.findData(manager.selection_shape))
         layout.addWidget(selection_shape)
         defaults = QtWidgets.QPushButton('Select all')
@@ -1515,7 +1549,7 @@ class LayoutManager:
         self.tool_tabs = QtWidgets.QTabWidget()
         self.tool_tabs.setDocumentMode(True)
         self.tool_tabs.tabBar().setObjectName('workspaceTabs')
-        self.tool_tabs.setFixedHeight(116)
+        self.tool_tabs.setFixedHeight(94)
         workspace = QtWidgets.QLabel('Design')
         workspace.setObjectName('workspaceName')
         workspace.setAlignment(QtCore.Qt.AlignCenter)
@@ -1549,9 +1583,14 @@ class LayoutManager:
             bar = ribbon.horizontalScrollBar()
             scroll_height = bar.sizeHint().height() if bar.maximum() > bar.minimum() else 0
             preferences = getattr(self, 'preferences', {})
-            target = 102 if preferences.get('compact') else 116
+            target = 84 if preferences.get('compact') else 94
             scale = preferences.get('text_scale', 100)
-            self.tool_tabs.setFixedHeight(max(target, round(target * scale / 100.)) + scroll_height)
+            header_height = self.tool_tabs.tabBar().sizeHint().height()
+            finish = self.tool_tabs.cornerWidget(QtCore.Qt.TopRightCorner)
+            if finish is not None and not finish.isHidden():
+                header_height = max(header_height, finish.sizeHint().height())
+            minimum = header_height + ribbon.widget().minimumSizeHint().height()
+            self.tool_tabs.setFixedHeight(max(target, round(target * scale / 100.), minimum) + scroll_height)
 
     def leave_sketch_workspace(self):
         self.tool_tabs.setCurrentWidget(self.tool_tabs_widgets['solid'])
@@ -1562,8 +1601,8 @@ class LayoutManager:
         bar = QtWidgets.QFrame()
         bar.setObjectName('applicationBar')
         layout = QtWidgets.QHBoxLayout(bar)
-        layout.setContentsMargins(10, 4, 10, 4)
-        layout.setSpacing(7)
+        layout.setContentsMargins(6, 0, 6, 0)
+        layout.setSpacing(3)
         self.browser_toggle = chrome_button('browser', 'Show or hide model browser (Ctrl+Alt+B)')
         self.browser_toggle.setCheckable(True)
         self.browser_toggle.setChecked(True)
@@ -1573,9 +1612,9 @@ class LayoutManager:
         actions = QtWidgets.QHBoxLayout(self.model_commands)
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(2)
-        file_button = chrome_button('open', 'File commands')
-        file_button.setText('File')
-        file_button.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        file_button = chrome_button('document', 'File commands')
+        file_button.setObjectName('fileMenuButton')
+        file_button.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
         file_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         self.file_menu = QtWidgets.QMenu(file_button)
         file_button.setMenu(self.file_menu)
@@ -1588,10 +1627,7 @@ class LayoutManager:
             action.triggered.connect(callback)
             self.global_actions.append(action)
             actions.addWidget(chrome_button(key, title, action.trigger))
-        search = chrome_button('inspect', 'Find a command (S)', self.show_command_search)
-        actions.addWidget(search)
         layout.addWidget(self.model_commands)
-        layout.addStretch(1)
         self.document_label = QtWidgets.QLabel()
         self.document_label.setObjectName('documentLabel')
         self.document_label.setTextFormat(QtCore.Qt.PlainText)
@@ -1600,13 +1636,16 @@ class LayoutManager:
         layout.addWidget(self.document_label)
         self.document_label.hide()
         self.document_tabs = QtWidgets.QTabBar()
+        self.document_tabs.setObjectName('documentTabs')
+        self.document_tabs.setDrawBase(False)
         self.document_tabs.setAccessibleName('Open projects')
         self.document_tabs.setTabsClosable(True)
         self.document_tabs.setUsesScrollButtons(True)
         self.document_tabs.setElideMode(QtCore.Qt.ElideMiddle)
         self.document_tabs.setExpanding(False)
         layout.addWidget(self.document_tabs, 1)
-        layout.addWidget(chrome_button('document', 'New project (Ctrl+N)', lambda: self.documents.new()))
+        layout.addWidget(chrome_button('parametric_new', 'New project (Ctrl+N)', lambda: self.documents.new()))
+        layout.addWidget(chrome_button('inspect', 'Find a command (S)', self.show_command_search))
         layout.addWidget(chrome_button('view_options', 'Preferences', self.open_preferences))
         self.main_layout.addWidget(bar)
 
@@ -1653,14 +1692,12 @@ class LayoutManager:
         strip = QtWidgets.QFrame()
         strip.setObjectName('timelineBar')
         strip_layout = QtWidgets.QVBoxLayout(strip)
-        strip_layout.setContentsMargins(12, 4, 8, 4)
+        strip_layout.setContentsMargins(5, 1, 6, 1)
         strip_layout.setSpacing(2)
         layout = QtWidgets.QHBoxLayout()
-        layout.setSpacing(5)
+        layout.setSpacing(2)
         strip_layout.addLayout(layout)
-        label = QtWidgets.QLabel('Timeline')
-        label.setProperty('role', 'sectionTitle')
-        layout.addWidget(label)
+        strip.setAccessibleName('Timeline')
         self.timeline_controls = []
         for icon, title, step in (
                 ('timeline_first', 'First timeline entry', 'first'),
@@ -1681,10 +1718,11 @@ class LayoutManager:
         self.timeline_widget.setFlow(QtWidgets.QListView.LeftToRight)
         self.timeline_widget.setWrapping(False)
         self.timeline_widget.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.timeline_widget.setFixedHeight(44)
+        self.timeline_widget.setFixedHeight(34)
         self.timeline_widget.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
         self.timeline_widget.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.timeline_widget.currentRowChanged.connect(self.navigate_timeline)
+        self.timeline_widget.itemClicked.connect(self.pick_extrusion_timeline_sketch)
         self.timeline_widget.itemDoubleClicked.connect(self.inspect_timeline_entry)
         self.timeline_widget.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.timeline_widget.customContextMenuRequested.connect(self.timeline_context_menu)
@@ -1820,6 +1858,7 @@ class LayoutManager:
             self.model_browser.scene_selection_changed.connect(self.selection_summary.refresh)
         self.model_browser.command_requested.connect(self.run_browser_command)
         self.model_browser.object_command_requested.connect(self.run_browser_object_command)
+        self.model_browser.itemClicked.connect(self.pick_extrusion_browser_sketch)
         self.browser_toggle.toggled.connect(self.browser_panel.setVisible)
         self.plotter.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.plotter.customContextMenuRequested.connect(self.show_scene_context_menu)
@@ -2466,7 +2505,7 @@ class LayoutManager:
         group.populate(visible)
         layout.addWidget(group)
         separator = QtWidgets.QFrame()
-        separator.setFrameShape(QtWidgets.QFrame.VLine)
+        separator.setFixedWidth(1)
         separator.setProperty('role', 'ribbonSeparator')
         layout.addWidget(separator)
 
@@ -2495,6 +2534,50 @@ class LayoutManager:
         layout.setSpacing(2)
         return ribbon, layout
 
+    def pick_extrusion_browser_sketch(self, item, _column):
+        dialog = getattr(self, 'active_operation_dialog', None)
+        if type(dialog) is ExtrudeDialog:
+            key = item.data(0, self.model_browser.OBJECT_ROLE)
+            if key and key[0] == 'sketch':
+                dialog.choose_sketch(key[1])
+
+    def pick_extrusion_timeline_sketch(self, item):
+        dialog = getattr(self, 'active_operation_dialog', None)
+        if type(dialog) is ExtrudeDialog and (identity := item.data(QtCore.Qt.UserRole)):
+            dialog.choose_sketch(identity)
+
+    def open_extrude_command(self):
+        """Show the command first; the user can then pick its profiles in the canvas."""
+        manager = self.action_manager
+        if manager.interaction_locked or manager.selecting_sketch_plane:
+            return
+        if manager.sketch_editing:
+            self.disable_active_tool()
+            try:
+                manager.exit_sketch_mode()
+            except Exception as exc:
+                if not manager.history_edit_id or not self.offer_reference_repair(exc, finish_sketch=True):
+                    QtWidgets.QMessageBox.warning(self.window, 'Sketch', str(exc))
+                return
+            self.leave_sketch_workspace()
+        indices = manager.extrusion_profile_indices()
+        curves = ()
+        if manager.parametric_graph is not None and not indices:
+            _, curves = manager.selected_sketch_operation_inputs()
+        if not manager.profiles and not curves and manager.selected_face_id >= 0:
+            try:
+                manager.prepare_selected_face_profile()
+            except ValueError as exc:
+                QtWidgets.QMessageBox.warning(self.window, 'Extrude', str(exc))
+                return
+            indices = manager.extrusion_profile_indices()
+        sketches = [identity for kind, identity in manager.project_selection.outlines if kind == 'sketch']
+        target = manager.selected_extrusion_target() if indices else None
+        dialog = ExtrudeDialog(manager, indices, self.window, target=target, curves=curves)
+        if not (indices or curves) and len(sketches) == 1:
+            dialog.choose_sketch(sketches[0])
+        self.show_scene_operation(dialog, 'Extrude')
+
     def create_solid_tab(self):
         tool_bar, top_layout = self.ribbon_layout()
         
@@ -2504,39 +2587,7 @@ class LayoutManager:
             elif not self.action_manager.selecting_sketch_plane:
                 self.action_manager.activate_sketch_mode()
             
-        def extrude():
-            manager = self.action_manager
-            if manager.sketch_editing:
-                self.disable_active_tool()
-                try:
-                    manager.exit_sketch_mode()
-                except Exception as exc:
-                    QtWidgets.QMessageBox.warning(self.window, 'Sketch', str(exc))
-                    return
-                self.leave_sketch_workspace()
-            if manager.parametric_graph is not None and not manager.extrusion_profile_indices():
-                _, curves = manager.selected_sketch_operation_inputs()
-                if curves:
-                    self.show_scene_operation(ExtrudeDialog(manager, (), self.window, curves=curves), 'Extrude')
-                    return
-            if not manager.profiles:
-                try:
-                    if not manager.prepare_selected_face_profile():
-                        QtWidgets.QMessageBox.information(self.window, "Extrude",
-                            "Select planar faces or show closed profiles via the sketch in the Timeline.")
-                        return
-                except ValueError as exc:
-                    QtWidgets.QMessageBox.warning(self.window, "Extrude", str(exc))
-                    return
-            def extrude_selected(index):
-                indices = manager.extrusion_profile_indices() or (index,)
-                target = manager.selected_extrusion_target()
-                self.show_scene_operation(ExtrudeDialog(manager, indices, self.window, target=target), 'Extrude')
-
-            if manager.selected_profile_index is not None:
-                extrude_selected(manager.selected_profile_index)
-            else:
-                manager.request_profile_selection(extrude_selected)
+        extrude = self.open_extrude_command
 
         def revolve():
             manager = self.action_manager
@@ -2733,14 +2784,7 @@ class LayoutManager:
             ("split_face", "Split Face", split_face),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("delete_body", "Delete selected body", delete_selected_body),
-        ], {"move", "shell"})
-
-        self.ribbon_group(top_layout, 'select', "Select", [
-            ("clear_selection", "Clear selection", lambda: self.action_manager.clear_scene_selection()),
-            ("selection_filters", "Selection Filters", self.edit_selection_filters),
-            ("save_selection_set", "Save Selection Set…", lambda: self.selection_sets.save_selected()),
-            ("manage_selection_sets", "Manage Selection Sets…", lambda: self.selection_sets.manage()),
-        ], {"clear_selection"})
+        ], {"move", "press_pull", "fillet_selected", "shell", "combine"})
 
         def create_offset_plane():
             manager = self.action_manager
@@ -2937,6 +2981,13 @@ class LayoutManager:
             ("section_analysis", "Section Analysis", lambda: self.inspect_solid_analysis('section')),
             ("interference", "Interference", lambda: self.inspect_solid_analysis('interference')),
         ], {"inspect"})
+
+        self.ribbon_group(top_layout, 'select', "Select", [
+            ("clear_selection", "Clear selection", lambda: self.action_manager.clear_scene_selection()),
+            ("selection_filters", "Selection Filters", self.edit_selection_filters),
+            ("save_selection_set", "Save Selection Set…", lambda: self.selection_sets.save_selected()),
+            ("manage_selection_sets", "Manage Selection Sets…", lambda: self.selection_sets.manage()),
+        ], {"clear_selection"})
 
         def fit_view():
             self.plotter.reset_camera()

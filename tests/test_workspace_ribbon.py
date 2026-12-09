@@ -12,6 +12,7 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.ActionManager import ActionManagerUI
 from UI.main.content import LayoutManager
 from UI.main.ribbon_group import RibbonGroup
+from UI.main.theme import apply_theme
 from UI.model.ActionManager import ActionManager
 
 
@@ -31,11 +32,10 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner.command_actions = {}
         owner.global_actions = []
         owner.action_manager = ActionManager(None)
-        owner.file_menu = QtWidgets.QMenu(owner.window)
-        owner.add_application_bar = Mock()
         owner.add_timeline = Mock()
         owner.add_workspace()
         owner.action_manager_ui = ActionManagerUI(owner.tool_tabs_widgets)
+        apply_theme(owner.window, dark=False)
         owner.window.resize(width, 420)
         owner.window.show()
         self.app.processEvents()
@@ -70,7 +70,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertTrue(finish.isVisible())
         # Sketch groups may fold on narrow windows; Finish remains accessible.
         self.assertFalse(sketch.isAncestorOf(finish))
-        self.assertFalse(sketch.ribbon_overflow.button.isHidden())
+        self.assertTrue(any(group.compact for group in sketch.findChildren(RibbonGroup)))
 
         owner.tool_tabs.setCurrentWidget(owner.tool_tabs_widgets['solid'])
         owner.update_tool_state()
@@ -82,6 +82,48 @@ class WorkspaceRibbonTest(unittest.TestCase):
         manager.exit_sketch_mode.assert_called_once_with()
         self.assertFalse(owner.tool_tabs.isTabVisible(index))
         self.assertTrue(finish.isHidden())
+
+    def test_solid_panels_keep_menus_when_pins_are_compacted(self):
+        owner = self.workspace(1600)
+        solid = owner.tool_tabs_widgets['solid']
+        overflow = solid.ribbon_overflow
+        groups = solid.findChildren(RibbonGroup)
+        titles = [group.label.property('groupTitle') for group in groups]
+        self.assertEqual(titles, ['Create', 'Modify', 'Construct', 'Inspect', 'Select'])
+        self.assertTrue(all(not group.compact for group in groups))
+        owner.window.resize(620, 420)
+        self.app.processEvents()
+        overflow.update()
+        compact = next(group for group in groups if group.compact and group.isVisible())
+        command = next(command for key, command in compact.commands.items() if key in compact.buttons)
+        self.assertIn(command, compact.menu.actions())
+        self.assertIs(command.property('ribbonControl'), compact.label)
+        owner.set_ribbon_action(command, object())
+        self.assertTrue(compact.label.property('currentTool'))
+        self.assertIn(compact.label.property('groupTitle'), compact.label.text())
+        owner.window.resize(1600, 420)
+        self.app.processEvents()
+        overflow.update()
+        self.assertFalse(compact.compact)
+        button = compact.buttons[command.property('toolKey')]
+        self.assertIs(command.property('ribbonControl'), button)
+        self.assertTrue(button.property('currentTool'))
+        owner.window.resize(620, 420)
+        self.app.processEvents()
+        overflow.update()
+        owner.set_ribbon_action(None)
+        owner.window.resize(1600, 420)
+        self.app.processEvents()
+        overflow.update()
+        self.assertFalse(button.property('currentTool'))
+
+    def test_file_menu_and_document_tabs_stay_in_application_bar(self):
+        owner = self.workspace()
+        file_button = owner.window.findChild(QtWidgets.QToolButton, 'fileMenuButton')
+        self.assertEqual(file_button.toolButtonStyle(), QtCore.Qt.ToolButtonIconOnly)
+        self.assertIs(file_button.menu(), owner.file_menu)
+        self.assertTrue(owner.file_menu.actions())
+        self.assertEqual(owner.document_tabs.objectName(), 'documentTabs')
 
     def test_constraint_defaults_show_frequent_commands(self):
         owner = self.workspace(1600)

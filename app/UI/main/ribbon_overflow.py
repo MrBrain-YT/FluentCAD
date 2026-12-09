@@ -1,4 +1,4 @@
-"""Fold ribbon groups into a single menu when the viewport gets narrow."""
+"""Keep panel menus visible by hiding pins before folding entire panels."""
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.ribbon_group import RibbonGroup
@@ -35,6 +35,7 @@ class RibbonOverflow(QtCore.QObject):
         items = [self.layout.itemAt(i).widget() for i in range(self.layout.count())]
         margins = self.layout.contentsMargins()
         total = margins.left() + margins.right()
+        spacing = self.layout.spacing()
         groups = []
         for index, widget in enumerate(items):
             if widget is None or widget is self.button:
@@ -43,28 +44,39 @@ class RibbonOverflow(QtCore.QObject):
                 separator = items[index + 1] if index + 1 < len(items) else None
                 if separator is not None and separator.property('role') != 'ribbonSeparator':
                     separator = None
-                group_width = widget.sizeHint().width() + self.layout.spacing()
+                extras = spacing
                 if separator is not None:
-                    group_width += separator.sizeHint().width() + self.layout.spacing()
-                total += group_width
-                groups.append((widget, separator, group_width))
+                    extras += separator.sizeHint().width() + spacing
+                width = widget.ribbon_width(compact=False) + extras
+                compact_width = widget.ribbon_width(compact=True) + extras
+                total += width
+                groups.append((widget, separator, width, compact_width))
             elif widget.property('role') != 'ribbonSeparator' and not widget.isHidden():
-                total += widget.sizeHint().width() + self.layout.spacing()
+                total += widget.sizeHint().width() + spacing
         available = self.scroll.viewport().width()
         if available < 1:
             return
+        compact = set()
+        for group, _, width, compact_width in reversed(groups):
+            if total <= available:
+                break
+            if width > compact_width:
+                compact.add(group)
+                total -= width - compact_width
+
         folded = []
         if total > available:
-            total += self.button.sizeHint().width() + self.layout.spacing()
-            for group, separator, width in reversed(groups):
+            total += self.button.sizeHint().width() + spacing
+            for group, _, width, compact_width in reversed(groups):
                 if total <= available:
                     break
                 folded.append(group)
-                total -= width
+                total -= compact_width if group in compact else width
         folded_set = set(folded)
-        for group, separator, _ in groups:
+        for group, separator, _, _ in groups:
             visible = group not in folded_set
             group.setVisible(visible)
+            group.set_compact(group in compact)
             if separator is not None:
                 separator.setVisible(visible)
         menus = [group.menu.menuAction() for group in reversed(folded)]

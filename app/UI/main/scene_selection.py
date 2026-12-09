@@ -1,11 +1,31 @@
-"""Drag a selection rectangle without treating its starting point as a click."""
+"""Window, freeform and paint selection without a spurious start click."""
+from math import ceil, hypot
+
 from PySide6 import QtCore, QtGui, QtWidgets
+
+
+def lasso_crossing(points, fallback):
+    # Qt widget coordinates increase downwards, so positive signed area is clockwise.
+    area = sum(first.x() * last.y() - last.x() * first.y()
+               for first, last in zip(points, [*points[1:], points[0]]))
+    return area < 0 if area else fallback
+
+
+def paint_samples(points, step=4.):
+    for start, end in zip(points, points[1:]):
+        delta = end - start
+        intervals = max(1, ceil(hypot(delta.x(), delta.y()) / step))
+        for index in range(intervals):
+            yield start + delta * (index / intervals)
+    yield points[-1]
 
 
 class SelectionBand(QtWidgets.QFrame):
     def __init__(self, parent):
         super().__init__(parent)
         self.path = None
+        self.crossing = False
+        self.paint = False
 
     def paintEvent(self, event):
         if self.path is None:
@@ -13,9 +33,16 @@ class SelectionBand(QtWidgets.QFrame):
             return
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
-        painter.setPen(QtGui.QPen(QtGui.QColor('#54d6a3'), 1, QtCore.Qt.DashLine))
-        painter.setBrush(QtGui.QColor(63, 200, 147, 42))
-        painter.drawPolygon(QtGui.QPolygon(self.path))
+        if self.paint:
+            painter.setPen(QtGui.QPen(QtGui.QColor(51, 152, 238, 170), 3,
+                                      QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+            painter.drawPolyline(QtGui.QPolygon(self.path))
+        else:
+            color = '#54d6a3' if self.crossing else '#71bcff'
+            painter.setPen(QtGui.QPen(QtGui.QColor(color), 1,
+                                      QtCore.Qt.DashLine if self.crossing else QtCore.Qt.SolidLine))
+            painter.setBrush(QtGui.QColor(63, 200, 147, 42) if self.crossing else QtGui.QColor(58, 156, 244, 42))
+            painter.drawPolygon(QtGui.QPolygon(self.path))
 
 
 class SceneSelectionGesture(QtCore.QObject):
@@ -26,6 +53,7 @@ class SceneSelectionGesture(QtCore.QObject):
         self.press = None
         self.dragging = False
         self.points = None
+        self.shape = None
         self.band = SelectionBand(viewport)
         self.band.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.band.hide()
@@ -36,6 +64,7 @@ class SceneSelectionGesture(QtCore.QObject):
         self.press = None
         self.dragging = False
         self.points = None
+        self.shape = None
         self.band.path = None
         self.band.hide()
         return active
@@ -46,6 +75,8 @@ class SceneSelectionGesture(QtCore.QObject):
                 height - 1 - point.y() * (height / max(1, self.viewport.height())))
 
     def eventFilter(self, watched, event):
+        if watched is not self.viewport:
+            return False
         kind = event.type()
         if kind in (QtCore.QEvent.Leave, QtCore.QEvent.Hide, QtCore.QEvent.WindowDeactivate,
                     QtCore.QEvent.UngrabMouse):
@@ -57,11 +88,13 @@ class SceneSelectionGesture(QtCore.QObject):
         if kind == QtCore.QEvent.MouseButtonPress:
             if (event.button() == QtCore.Qt.LeftButton and self.manager.scene_selection_enabled()
                     and not getattr(self.manager, 'viewport_navigation_mode', None)):
-                if not event.modifiers() & QtCore.Qt.ControlModifier:
+                shape = getattr(self.manager, 'selection_shape', 'window')
+                if shape != 'paint' and not event.modifiers() & (QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier):
                     if self.manager.sketch_point_drag_at(self._display_point(event.position())):
                         return False
                 self.press = event.clone()
-                if getattr(self.manager, 'selection_shape', 'window') == 'lasso':
+                self.shape = shape
+                if self.shape in ('lasso', 'paint'):
                     self.points = [event.position().toPoint()]
                 return True
             self.manager.clear_scene_hover()
@@ -81,7 +114,9 @@ class SceneSelectionGesture(QtCore.QObject):
             if self.points is not None:
                 if (self.points[-1] - end).manhattanLength() >= 3:
                     self.points.append(end)
-                self.band.path = self.points
+                self.band.path = [*self.points, end] if end != self.points[-1] else self.points
+                self.band.paint = self.shape == 'paint'
+                self.band.crossing = lasso_crossing(self.band.path, end.x() < start.x())
                 self.band.setGeometry(self.viewport.rect())
                 self.band.raise_()
                 self.band.show()
@@ -99,14 +134,23 @@ class SceneSelectionGesture(QtCore.QObject):
             return True
         if kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
             press, dragging = self.press, self.dragging
-            points = self.points
+            points, shape = self.points, self.shape
             self.cancel()
             if dragging:
                 end = event.position().toPoint()
                 modifiers = event.modifiers()
-                selection = {'subtract': True} if modifiers & QtCore.Qt.ShiftModifier else {}
+                toggle = bool(modifiers & QtCore.Qt.ControlModifier)
+                extend = toggle or bool(modifiers & QtCore.Qt.ShiftModifier)
+                selection = {'toggle': True} if toggle else {}
+                crossing = end.x() < start.x()
+                if shape == 'paint':
+                    points.append(end)
+                    samples = [self._display_point(point) for point in paint_samples(points)]
+                    self.manager.select_scene_paint(samples, extend=extend, **selection)
+                    return True
                 if points is not None and len(points) >= 3:
                     points.append(end)
+                    crossing = lasso_crossing(points, crossing)
                     polygon = [self._display_point(point) for point in points]
                     selection['polygon'] = polygon
                     low = (min(point[0] for point in polygon), min(point[1] for point in polygon))
@@ -114,8 +158,7 @@ class SceneSelectionGesture(QtCore.QObject):
                 else:
                     low, high = self._display_point(start), self._display_point(end)
                 self.manager.select_scene_rectangle(
-                    low, high, crossing=end.x() < start.x(),
-                    extend=bool(modifiers & QtCore.Qt.ControlModifier), **selection)
+                    low, high, crossing=crossing, extend=extend, **selection)
                 return True
             self.viewport.mousePressEvent(press)
         return False
