@@ -326,6 +326,7 @@ class ViewControls:
             linework = overlay.show(mode, part, actor, browser.hidden_bodies, high_contrast=high_contrast,
                                     hidden_dimming=self._hidden_edge_dimming(), manage_depth_mask=False)
             apply_viewport_surface_style(actor, mode, linework=linework)
+            self._sync_inspection_opacity(actor)
             renderer.SetUseHiddenLineRemoval(DISPLAY_STYLES[mode].depth_mask)
 
     def sync_grid_lock_menu(self):
@@ -508,6 +509,11 @@ class ViewControls:
             self.refresh_display()
             dialog.deleteLater()
 
+    def _sync_inspection_opacity(self, actor, *, primary=False):
+        operation = getattr(self.owner, 'active_operation_dialog', None)
+        if getattr(operation, 'kind', None) == 'interference':
+            operation.overlay.after_display_style(actor, primary=primary)
+
     def refresh_model_style(self):
         plotter = self.owner.plotter
         actor = plotter.actors.get('main_part')
@@ -528,6 +534,7 @@ class ViewControls:
                                           hidden_dimming=self._hidden_edge_dimming(),
                                           manage_depth_mask=not quad)
         apply_viewport_surface_style(actor, mode, linework=linework)
+        self._sync_inspection_opacity(actor, primary=True)
         browser.set_appearance_display(style.faces)
         if hasattr(plotter.renderer, 'SetUseHiddenLineRemoval'):
             plotter.renderer.SetUseHiddenLineRemoval(style.depth_mask)

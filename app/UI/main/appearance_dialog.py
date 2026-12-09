@@ -309,7 +309,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         resolved = resolve_body_appearances(self.draft, self.bodies, self.names)
         self.reset_button.setEnabled(any(index in resolved for index in self.targets))
         if sync_tree:
-            self.browser.show_appearance_targets(self.targets)
+            self.browser.show_body_targets(self.targets)
 
     def _status(self, message):
         self.message.setText(message)
@@ -423,8 +423,8 @@ class AppearanceDialog(QtWidgets.QDialog):
             if actor is not None:
                 self.previous_highlights.append((actor, actor.GetVisibility()))
                 actor.SetVisibility(False)
-        self.browser.appearance_target_picker = self._browser_selection
-        self.browser.show_appearance_targets(self.targets)
+        self.browser.body_target_picker = self._browser_selection
+        self.browser.show_body_targets(self.targets)
         for widget in (self.owner.plotter, self.browser.viewport()):
             self.drop_surfaces[widget] = widget.acceptDrops()
             widget.setAcceptDrops(True)
@@ -432,7 +432,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.manager.plotter.render()
 
     def finish_preview(self, result):
-        self.browser.appearance_target_picker = None
+        self.browser.body_target_picker = None
         for widget, previous in self.drop_surfaces.items():
             widget.removeEventFilter(self)
             widget.setAcceptDrops(previous)

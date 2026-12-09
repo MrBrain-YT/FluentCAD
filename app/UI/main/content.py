@@ -1672,7 +1672,7 @@ class LayoutManager:
 
     def restore_document_state(self, state, path):
         operation = getattr(self, 'active_operation_dialog', None)
-        if isinstance(operation, (MeasureDialog, SectionDialog)):
+        if isinstance(operation, (MeasureDialog, SectionDialog, InterferenceDialog)):
             operation.reject()
         if (sections := getattr(self, 'section_analysis', None)) is not None:
             sections.restore(None)
@@ -1804,16 +1804,20 @@ class LayoutManager:
     def inspect_solid_analysis(self, mode):
         if mode == 'section':
             return self.section_analysis.open()
+        if mode != 'interference':
+            return False
         manager = self.action_manager
-        if manager.current_part is None:
-            self.report_status('Create a solid body before starting an analysis.')
-            return
-        try:
-            dialog = InterferenceDialog(manager, self.window)
-        except (ValueError, RuntimeError) as exc:
-            self.report_status(str(exc))
-            return
-        self.show_scene_operation(dialog, dialog.windowTitle())
+        if not self._direct_model_allowed() or manager.current_part is None:
+            self.report_status('Open a solid model and finish the active operation before using Interference.')
+            return False
+        if getattr(manager, 'viewport_navigation_mode', None):
+            self.set_navigation_mode(None)
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = InterferenceDialog(self, self.window, translate=translate)
+        self.show_scene_operation(dialog, 'Interference')
+        dialog.activate()
+        self.plotter.setFocus()
+        return True
 
     def export_dxf(self):
         graph = self.action_manager.parametric_graph
@@ -2014,7 +2018,8 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind == 'move'
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
-        scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog, MeasureDialog, SectionDialog))
+        scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
+                                              MeasureDialog, SectionDialog, InterferenceDialog))
         scene_pick = scene_pick or isinstance(dialog, ReferenceRepairDialog)
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click

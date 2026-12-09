@@ -200,7 +200,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._body_appearances = []
         self._appearance_palette = []
         self._appearance_preview = None
-        self.appearance_target_picker = None
+        self.body_target_picker = None
         self._colored_actor = None
         self._body_topology = None
         self._body_id_cache = None
@@ -524,8 +524,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _select_in_scene(self):
         keys = self.selected_object_keys()
-        if self.appearance_target_picker is not None:
-            self.appearance_target_picker(keys)
+        if self.body_target_picker is not None:
+            self.body_target_picker(keys)
             return
         if (keys or not self.selectedItems()) and self.manager is not None:
             self.manager.project_selection.select(keys)
@@ -533,7 +533,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             gated = [key for key in keys if not visibility.visible(OBJECT_CATEGORIES.get(key[0]))]
             self.sync_scene_selection(preserve=gated)
 
-    def show_appearance_targets(self, targets):
+    def show_body_targets(self, targets):
         with QtCore.QSignalBlocker(self):
             self.clearSelection()
             for index in sorted(targets):
@@ -541,7 +541,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     item.setSelected(True)
 
     def sync_scene_selection(self, *, preserve=()):
-        if self.appearance_target_picker is not None:
+        if self.body_target_picker is not None:
             return
         keys = self.manager.project_selection.keys() | set(preserve)
         self.scene_selection_changed.emit()
@@ -586,7 +586,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def mousePressEvent(self, event):
         pos = event.position().toPoint()
         index = self.indexAt(pos)
-        if self.appearance_target_picker is not None and self._is_visibility_hit(index, pos):
+        if self.body_target_picker is not None and self._is_visibility_hit(index, pos):
             event.accept()
             return
         select_object = (event.button() == QtCore.Qt.LeftButton and event.modifiers() == QtCore.Qt.NoModifier
@@ -597,7 +597,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._select_in_scene()
 
     def keyPressEvent(self, event):
-        if self.appearance_target_picker is not None and event.key() == QtCore.Qt.Key_Space:
+        if self.body_target_picker is not None and event.key() == QtCore.Qt.Key_Space:
             event.accept()
             return
         super().keyPressEvent(event)

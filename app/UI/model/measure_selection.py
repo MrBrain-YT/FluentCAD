@@ -31,6 +31,8 @@ class MeasureSelection:
         self.source = manager.current_part
         self._geometry = {}
         self._face_bodies = None
+        self._visible_stamp = None
+        self._visible_body_ids = frozenset()
 
     def _index(self, kind, value):
         if self.source is None or self.manager.current_part is not self.source:
@@ -78,6 +80,30 @@ class MeasureSelection:
                           for face in solid.faces()}
             self._face_bodies = tuple(membership.get(face) for face in self.source.faces())
         return self._face_bodies
+
+    def body_targets(self, identities, *, visible=True):
+        targets = self._distinct(('body', identity) for identity in identities)
+        if visible:
+            available = self.visible_body_ids()
+            return [target for target in targets if target.identity in available]
+        return targets
+
+    def visible_body_ids(self):
+        actor = self._actor()
+        if actor is None:
+            return frozenset()
+        source = actor.GetMapper().GetInput()
+        if not isinstance(source, vtkDataSet):
+            return frozenset(range(len(self.source.solids())))
+        stamp = source.GetAddressAsString(''), source.GetMTime()
+        if stamp != self._visible_stamp:
+            ids = source.GetCellData().GetArray('face_id')
+            face_owners = self._bodies()
+            visible = np.unique(vtk_to_numpy(ids)) if ids is not None else ()
+            found = (face_owners[i] for i in visible if 0 <= i < len(face_owners))
+            self._visible_body_ids = frozenset(identity for identity in found if identity is not None)
+            self._visible_stamp = stamp
+        return self._visible_body_ids
 
     def _visible_preselection(self, targets):
         if not targets or (actor := self._actor()) is None:
@@ -146,6 +172,14 @@ class MeasureSelection:
         if 'edge' in kinds and (edge := manager._edge_on_face(face, tolerance=8.)) is not None:
             return self._index('edge', edge)
         return self._index('face', face) if 'face' in kinds else None
+
+    def display_bodies(self, identities):
+        actor = self._actor()
+        if actor is None or not identities:
+            return None
+        identities = set(identities)
+        face_ids = [face for face, solid in enumerate(self._bodies()) if solid in identities]
+        return self.manager._face_mesh(face_ids, actor) if face_ids else None
 
     def display_geometry(self, target):
         """Use the displayed mesh, not a second tessellation of the BREP."""

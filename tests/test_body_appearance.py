@@ -257,7 +257,7 @@ class AppearancePanelTest(unittest.TestCase):
         self.assertEqual(self.manager.graph_undo, undo)
         self.assertEqual(self.manager.timeline.entries, timeline)
         self.assertAlmostEqual(self.part.volume, volume)
-        self.assertIsNone(self.browser.appearance_target_picker)
+        self.assertIsNone(self.browser.body_target_picker)
 
     def test_canvas_click_uses_body_not_face_and_invalid_color_is_ignored(self):
         dialog = self.open()
