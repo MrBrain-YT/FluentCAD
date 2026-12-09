@@ -12,6 +12,7 @@ ALIASES = {
     'chamfer_all': 'фаска', 'move': 'перемещение копировать', 'trim': 'обрезать',
     'extend': 'продлить', 'offset': 'смещение', 'scale': 'масштаб', 'mirror': 'отразить зеркало',
     'line': 'линия отрезок', 'rectangle': 'прямоугольник', 'circle': 'окружность круг',
+    'appearance': 'color colour paint material оформление внешний вид окраска цвет',
     'dimension': 'размер', 'fit': 'вписать приблизить', 'selection_filters': 'выделение фильтр',
     'save': 'сохранить', 'open': 'открыть', 'parameters': 'параметры формулы', 'preferences': 'настройки',
 }

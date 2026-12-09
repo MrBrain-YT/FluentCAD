@@ -9,6 +9,7 @@ import vtk
 
 from utils.utils import Picking
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.body_appearance import DEFAULT_BODY_COLOR
 from utils.utils import is_contour_closed_by_angles
 from UI.model.tools.Line import Line
 from UI.model.tools.Circle import Circle
@@ -3377,7 +3378,7 @@ class ActionManager():
 
         actor = self.plotter.add_mesh(
             pv_mesh,
-            color="#d1d8e2",
+            color=DEFAULT_BODY_COLOR,
             pbr=True,
             metallic=0.15,
             roughness=0.48,

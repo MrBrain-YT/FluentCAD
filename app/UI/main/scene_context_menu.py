@@ -138,6 +138,7 @@ def build_scene_context_menu(owner, position):
         add('Delete body…', lambda: owner.run_browser_object_command('delete', body), 'delete_body')
         command('inspect_body')
     if body_keys:
+        add('Appearance…', lambda: owner.open_appearance(body_keys), 'appearance')
         add('Isolate selected bodies', lambda: owner.isolate_objects(body_keys), 'view_options')
         if len(body_keys) == 1:
             add('Move / Copy', commands['move'], 'move')

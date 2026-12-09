@@ -1,6 +1,12 @@
 """Project tree and visibility controls."""
+from copy import deepcopy
+
 from PySide6 import QtCore, QtGui, QtWidgets
+from UI.main.body_coloring import BodyTopology, configure_body_coloring, set_body_coloring_enabled
 from UI.main.icons import tool_icon
+from UI.model.appearance_palette import validate_appearance_palette
+from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, edit_body_appearances,
+                                     resolve_body_styles, validate_body_appearances)
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
 
@@ -91,6 +97,18 @@ class ModelBrowserPanel(QtWidgets.QFrame):
 class VisibilityDelegate(QtWidgets.QStyledItemDelegate):
     def paint(self, painter, option, index):
         super().paint(painter, option, index)
+        color_value = index.data(ModelBrowser.APPEARANCE_ROLE)
+        if color_value:
+            item = QtWidgets.QStyleOptionViewItem(option)
+            self.initStyleOption(item, index)
+            decoration = item.widget.style().subElementRect(QtWidgets.QStyle.SE_ItemViewItemDecoration, item, item.widget)
+            if decoration.isValid():
+                painter.save()
+                painter.setRenderHint(QtGui.QPainter.Antialiasing)
+                painter.setPen(QtGui.QPen(item.palette.color(QtGui.QPalette.Mid), .7))
+                painter.setBrush(QtGui.QColor(color_value))
+                painter.drawRoundedRect(QtCore.QRectF(decoration.right() - 6, decoration.bottom() - 6, 8, 8), 2., 2.)
+                painter.restore()
         state = index.data(QtCore.Qt.CheckStateRole)
         if state is None:
             return
@@ -133,6 +151,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'view_menu'), ('Origin', 'plane'),
               ('Bodies', 'box'), ('Sketches', 'folder'), ('Construction planes', 'folder'), ('Selection Sets', 'folder'))
     OBJECT_ROLE = QtCore.Qt.UserRole + 2
+    APPEARANCE_ROLE = QtCore.Qt.UserRole + 3
+    OPACITY_ROLE = QtCore.Qt.UserRole + 4
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -172,6 +192,16 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.origin_labels = {}
         self._body_actor = None
         self._body_mesh = None
+        self._body_appearances = []
+        self._appearance_palette = []
+        self._appearance_preview = None
+        self.appearance_target_picker = None
+        self._colored_actor = None
+        self._body_topology = None
+        self._body_id_cache = None
+        self._appearance_display_enabled = True
+        self._rendered_body_colors = {}
+        self._rendered_body_opacities = {}
         self.itemChanged.connect(self._visibility_changed)
         self.itemSelectionChanged.connect(self._select_in_scene)
         self.itemDoubleClicked.connect(self._run_command)
@@ -195,10 +225,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             visibility.setEnabled(editable)
             visibility.triggered.connect(lambda: self._set_object_checked(key, not shown))
         if key[0] == 'body':
-            for label, command in (('Isolate', 'isolate'), ('Zoom to body', 'focus')):
+            for label, command in (('Appearance…', 'appearance'), ('Isolate', 'isolate'), ('Zoom to body', 'focus')):
                 action = menu.addAction(label)
                 action.setEnabled(editable)
                 action.triggered.connect(lambda _checked=False, command=command: self.object_command_requested.emit(command, key))
+            self._add_opacity_menu(menu, key, editable)
         if manager.parametric_graph is not None and key[0] in ('body', 'sketch'):
             timeline = menu.addAction('Find in Timeline')
             timeline.setEnabled(editable)
@@ -217,6 +248,26 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             delete.setEnabled(editable)
             delete.triggered.connect(lambda: self.object_command_requested.emit('delete', key))
         return menu
+
+    def _add_opacity_menu(self, menu, key, editable):
+        options = QtWidgets.QMenu('Opacity Control', menu)
+        menu.addMenu(options)
+        options.setEnabled(editable)
+        selected = [index for kind, index in self.selected_object_keys() if kind == 'body']
+        targets = set(selected) if key[1] in selected else {key[1]}
+        opacities = {self._rendered_body_opacities.get(index, DEFAULT_BODY_OPACITY) for index in targets}
+        group = QtGui.QActionGroup(options)
+        group.setExclusive(True)
+        for percent in (100, 90, 75, 50, 25, 10):
+            action = options.addAction(f'{percent}%')
+            group.addAction(action)
+            action.setCheckable(True)
+            action.setChecked(opacities == {percent})
+            action.triggered.connect(lambda _checked=False, value=percent:
+                                     self.object_command_requested.emit('opacity', (key, value)))
+        options.addSeparator()
+        action = options.addAction('Custom Opacity…')
+        action.triggered.connect(lambda: self.object_command_requested.emit('opacity', (key, None)))
 
     def _show_object_menu(self, position):
         item = self.itemAt(position)
@@ -424,11 +475,23 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _select_in_scene(self):
         keys = self.selected_object_keys()
+        if self.appearance_target_picker is not None:
+            self.appearance_target_picker(keys)
+            return
         if (keys or not self.selectedItems()) and self.manager is not None:
             self.manager.project_selection.select(keys)
             self.sync_scene_selection()
 
+    def show_appearance_targets(self, targets):
+        with QtCore.QSignalBlocker(self):
+            self.clearSelection()
+            for index in sorted(targets):
+                if (item := self.object_rows.get(('body', index))) is not None:
+                    item.setSelected(True)
+
     def sync_scene_selection(self):
+        if self.appearance_target_picker is not None:
+            return
         keys = self.manager.project_selection.keys()
         self.scene_selection_changed.emit()
         rows = [item for key, item in self.object_rows.items() if key in keys]
@@ -472,12 +535,21 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def mousePressEvent(self, event):
         pos = event.position().toPoint()
         index = self.indexAt(pos)
+        if self.appearance_target_picker is not None and self._is_visibility_hit(index, pos):
+            event.accept()
+            return
         select_object = (event.button() == QtCore.Qt.LeftButton and event.modifiers() == QtCore.Qt.NoModifier
                          and index.data(self.OBJECT_ROLE) is not None and len(self.selectedItems()) == 1
                          and self.selectionModel().isSelected(index) and not self._is_visibility_hit(index, pos))
         super().mousePressEvent(event)
         if select_object:
             self._select_in_scene()
+
+    def keyPressEvent(self, event):
+        if self.appearance_target_picker is not None and event.key() == QtCore.Qt.Key_Space:
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _refresh_geometry(self, manager):
         groups = self.groups
@@ -505,15 +577,21 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 self._resolve_hidden_bodies()
                 if self.hidden_bodies:
                     self._apply_body_visibility()
+                else:
+                    self._update_body_coloring()
             bodies = list(manager.current_part.solids())
             labels = self._resolved_body_labels(bodies, self._current_body_ids()) if self.body_labels else {}
             for index, _ in enumerate(bodies):
                 item = self._add_item(groups['Bodies'], labels.get(index, {}).get('name', f'Body {index + 1}'), 'box')
                 self._register_object(item, ('body', index))
+                self._set_appearance_row(item, self._rendered_body_colors.get(index), self._rendered_body_opacities.get(index))
                 item.setData(0, QtCore.Qt.UserRole, ('body', index))
                 item.setCheckState(0, QtCore.Qt.Unchecked if index in self.hidden_bodies else QtCore.Qt.Checked)
         else:
             self._body_actor = self._body_mesh = None
+            self._colored_actor = self._body_topology = self._body_id_cache = None
+            self._rendered_body_colors = {}
+            self._rendered_body_opacities = {}
             self.hidden_bodies.clear()
         graph = manager.parametric_graph
         if graph is not None:
@@ -595,19 +673,29 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _current_body_ids(self):
         graph = self.manager.parametric_graph
-        bodies = list(self.manager.current_part.solids())
-        if graph is None:
-            return [None] * len(bodies)
+        part = self.manager.current_part
+        cached = self._body_id_cache
+        if cached is not None and cached[0] is part and cached[1] is graph:
+            return cached[2].copy()
+        bodies = list(part.solids())
         feature = next((item for item in reversed(graph.features) if item.id in graph.results
-                        and hasattr(graph.results[item.id], 'solids') and graph.results[item.id].solids()), None)
-        if feature is None: return [None] * len(bodies)
-        source = list(graph.results[feature.id].solids())
-        names = graph.body_names.get(feature.id, ())
-        output = []
-        for body in bodies:
-            matches = [i for i, item in enumerate(source) if item.is_same(body)]
-            output.append(names[matches[0]] if len(matches) == 1 and matches[0] < len(names) else None)
-        return output
+                        and hasattr(graph.results[item.id], 'solids') and graph.results[item.id].solids()), None) if graph else None
+        output = [None] * len(bodies)
+        if feature is not None:
+            source = list(graph.results[feature.id].solids())
+            names = graph.body_names.get(feature.id, ())
+            lookup = {}
+            for index, body in enumerate(source):
+                lookup[body] = names[index] if body not in lookup and index < len(names) else None
+            output = [lookup.get(body) for body in bodies]
+        self._body_id_cache = part, graph, output
+        return output.copy()
+
+    def body_topology(self, bodies=None):
+        part = self.manager.current_part
+        if self._body_topology is None or self._body_topology[0] is not part:
+            self._body_topology = part, BodyTopology.from_part(part, list(part.solids()) if bodies is None else bodies)
+        return self._body_topology[1]
 
     def _resolve_hidden_bodies(self):
         self.hidden_bodies = set()
@@ -790,20 +878,89 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         except ValueError:
             return False
 
+    def _set_appearance_row(self, item, color, opacity):
+        item.setData(0, self.APPEARANCE_ROLE, color)
+        item.setData(0, self.OPACITY_ROLE, opacity)
+        tags = [f'Appearance {color.upper()}'] if color is not None else []
+        if opacity is not None:
+            tags.append(f'{opacity}% opacity')
+        item.setToolTip(0, ' · '.join([item.text(0), *tags]) if tags else '')
+
+    def body_opacity(self, index):
+        return self._rendered_body_opacities.get(index, DEFAULT_BODY_OPACITY)
+
+    def apply_body_opacity(self, targets, opacity):
+        bodies = list(self.manager.current_part.solids())
+        draft = edit_body_appearances(self._body_appearances, bodies, self._current_body_ids(),
+                                      targets, opacity=opacity)
+        if draft == self._body_appearances:
+            return False
+        self.set_body_appearances(draft)
+        return True
+
+    def body_appearance_snapshot(self):
+        return deepcopy(self._body_appearances)
+
+    def appearance_palette_snapshot(self):
+        return deepcopy(self._appearance_palette)
+
+    def set_appearance_palette(self, entries):
+        self._appearance_palette = validate_appearance_palette(entries)
+
+    def set_body_appearances(self, entries):
+        self._body_appearances = validate_body_appearances(entries)
+        self.preview_body_appearances(None)
+
+    def preview_body_appearances(self, entries):
+        self._appearance_preview = None if entries is None else validate_body_appearances(entries)
+        self._update_body_coloring()
+        if self.manager is not None and self.manager.plotter is not None:
+            self.manager.plotter.render()
+
+    def set_appearance_display(self, enabled):
+        self._appearance_display_enabled = enabled
+        if self._colored_actor is not None:
+            set_body_coloring_enabled(self._colored_actor, enabled)
+
+    def _update_body_coloring(self):
+        entries = self._body_appearances if self._appearance_preview is None else self._appearance_preview
+        actor = self._body_actor
+        colors, opacities = {}, {}
+        part = self.manager.current_part if self.manager is not None else None
+        if entries and actor is not None and part is not None:
+            bodies = list(part.solids())
+            styles = resolve_body_styles(entries, bodies, self._current_body_ids())
+            colors = {index: style['color'] for index, style in styles.items() if 'color' in style}
+            opacities = {index: style['opacity'] for index, style in styles.items() if 'opacity' in style}
+            if styles:
+                configure_body_coloring(actor, self.body_topology(bodies).owners, colors,
+                                        enabled=self._appearance_display_enabled, opacities=opacities)
+        if not (colors or opacities) and actor is not None and actor is self._colored_actor:
+            configure_body_coloring(actor, None, {})
+        self._colored_actor = actor if colors or opacities else None
+        self._rendered_body_colors, self._rendered_body_opacities = colors, opacities
+        with QtCore.QSignalBlocker(self):
+            for (kind, index), item in self.object_rows.items():
+                if kind == 'body':
+                    self._set_appearance_row(item, colors.get(index), opacities.get(index))
+
     def _apply_body_visibility(self):
         import numpy as np
         if self._body_actor is None or self._body_mesh is None:
             return
-        bodies = list(self.manager.current_part.solids())
-        faces = list(self.manager.current_part.faces())
-        visible_faces = [i for i, face in enumerate(faces)
-                         if any(j not in self.hidden_bodies and any(face.is_same(f) for f in body.faces())
-                                for j, body in enumerate(bodies))]
-        if not visible_faces:
-            self._body_actor.SetVisibility(False)
-        else:
-            mask = np.isin(self._body_mesh.cell_data['face_id'], visible_faces)
-            mesh = self._body_mesh if not self.hidden_bodies else self._body_mesh.extract_cells(np.flatnonzero(mask)).extract_surface(algorithm='dataset_surface')
-            self._body_actor.mapper.SetInputData(mesh)
+        if not self.hidden_bodies:
+            self._body_actor.mapper.SetInputData(self._body_mesh)
             self._body_actor.SetVisibility(True)
+        else:
+            bodies = list(self.manager.current_part.solids())
+            shown = self.body_topology(bodies).shown_faces(len(bodies), self.hidden_bodies)
+            face_ids = self._body_mesh.cell_data['face_id']
+            mask = shown[face_ids]
+            if not np.any(mask):
+                self._body_actor.SetVisibility(False)
+            else:
+                mesh = self._body_mesh.extract_cells(np.flatnonzero(mask)).extract_surface(algorithm='dataset_surface')
+                self._body_actor.mapper.SetInputData(mesh)
+                self._body_actor.SetVisibility(True)
+        self._update_body_coloring()
         self.manager.clear_body_selection(render=False)

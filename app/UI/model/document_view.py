@@ -1,6 +1,8 @@
 """Serialized camera and display state for a FluentCAD document."""
 import math
 
+from UI.model.appearance_palette import validate_appearance_palette
+from UI.model.body_appearance import validate_body_appearances
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
 
 
@@ -33,7 +35,7 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'timeline_groups', 'axes', 'sets'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     for key in ('camera', 'home'):
@@ -62,6 +64,14 @@ def validate_document_view(value):
         increment = validate_snap_increment(value['sketch_snap_mm'])
         if increment is not None:
             result['sketch_snap_mm'] = increment
+    if 'body_appearances' in value:
+        appearances = validate_body_appearances(value['body_appearances'])
+        if appearances:
+            result['body_appearances'] = appearances
+    if 'appearance_palette' in value:
+        palette = validate_appearance_palette(value['appearance_palette'])
+        if palette:
+            result['appearance_palette'] = palette
     axes = value.get('axes', True)
     if type(axes) is not bool:
         raise ValueError('Invalid viewport axes state.')

@@ -122,6 +122,7 @@ class ViewControls:
                 prop.SetRepresentationToWireframe()
             else:
                 prop.SetRepresentationToSurface()
+        self.owner.model_browser.set_appearance_display(self.display not in ('wireframe', 'hidden'))
         if hasattr(plotter.renderer, 'SetUseHiddenLineRemoval'):
             plotter.renderer.SetUseHiddenLineRemoval(self.display == 'hidden')
         self.refresh_grid()
@@ -292,6 +293,10 @@ class ViewControls:
                 'layout_grid': self.layout_grid.copy(),
                 'timeline_groups': deepcopy(self.owner.timeline_groups), 'axes': self.axes_action.isChecked(),
                 'sets': deepcopy(self.owner.selection_sets.sets)}
+        if appearances := self.owner.model_browser.body_appearance_snapshot():
+            result['body_appearances'] = appearances
+        if palette := self.owner.model_browser.appearance_palette_snapshot():
+            result['appearance_palette'] = palette
         if self.sketch_snap_mm is not None:
             result['sketch_snap_mm'] = self.sketch_snap_mm
         return result
@@ -305,6 +310,8 @@ class ViewControls:
         self.camera.home_pose = settings.get('home')
         self.owner.model_browser.set_named_views(self.named)
         self.owner.model_browser.restore_expansion(settings.get('expanded', []))
+        self.owner.model_browser.set_body_appearances(settings.get('body_appearances', []))
+        self.owner.model_browser.set_appearance_palette(settings.get('appearance_palette', []))
         self.layout_grid = settings.get('layout_grid', validate_layout_grid(None))
         self.apply_sketch_increment(settings.get('sketch_snap_mm'))
         self.set_display(settings.get('display', self.owner.default_display_style()))

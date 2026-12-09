@@ -39,6 +39,7 @@ from UI.main.document_recovery import DocumentRecovery
 from UI.main.solid_analysis_dialog import SolidAnalysisDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
 from UI.main.press_pull_picker import PressPullPicker
+from UI.main.appearance_dialog import AppearanceDialog
 from UI.main.sketch_text_dialog import SketchTextDialog
 from UI.main.spatial_sketch_dialog import SpatialSketchDialog
 from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_selections, reference_slots
@@ -52,6 +53,7 @@ from UI.main.split_face_dialog import SplitFaceDialog
 from UI.main.sweep_dialog import SweepDialog
 from UI.main.loft_dialog import LoftDialog
 from UI.model.ActionManager import ActionManager
+from UI.model.body_appearance import DEFAULT_BODY_OPACITY, MIN_BODY_OPACITY
 from UI.model.export import export_body
 from UI.model.sketch_dxf import export_sketch_dxf, import_sketch_dxf
 from UI.model.solid_operations import import_step_body
@@ -181,6 +183,7 @@ class LayoutManager:
                     ('Press Pull', 'Q', self.command_actions['press_pull'].trigger),
                     ('Fillet', 'F', self.open_model_fillet),
                     ('Move / Copy', 'M', self.open_move_copy),
+                    ('Appearance', 'A', self.open_appearance),
                     ('Measure', 'I', self.command_actions['inspect'].trigger),
                     ('Fit', 'F6', self.command_actions['fit'].trigger),
                     ('Find a command', 'S', self.show_command_search),
@@ -191,7 +194,7 @@ class LayoutManager:
             shortcut = self.register_shortcut(name, key, callback, parent=self.plotter)
             shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
             self.shortcuts.append(shortcut)
-            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull'}.get(name)
+            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull', 'Appearance': 'appearance'}.get(name)
             if action_key is not None and (action := self.command_actions.get(action_key)) is not None:
                 action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name == 'Move / Copy':
@@ -263,7 +266,7 @@ class LayoutManager:
             shortcut.setKey(QtGui.QKeySequence.fromString(key, QtGui.QKeySequence.PortableText))
             if name == 'Toggle Visibility':
                 self.browser_visibility_shortcut.setKey(shortcut.key())
-            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull'}.get(name)
+            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull', 'Appearance': 'appearance'}.get(name)
             if action_key is not None and (action := self.command_actions.get(action_key)) is not None:
                 action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name == 'Move / Copy':
@@ -1472,6 +1475,8 @@ class LayoutManager:
             self.leave_sketch_workspace()
         self.isolated_visibility = None
         self.model_browser.reset_visibility()
+        self.model_browser.set_body_appearances([])
+        self.model_browser.set_appearance_palette([])
         manager.clear_scene_selection(render=False)
         manager._clear_sketch_spatial_actors()
         for profile in manager.profiles:
@@ -1792,7 +1797,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind == 'move'
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
-        scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker))
+        scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog))
         scene_pick = scene_pick or isinstance(dialog, ReferenceRepairDialog)
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
@@ -2076,7 +2081,7 @@ class LayoutManager:
         manager = self.action_manager
         if not action.isEnabled():
             return 'Finish the active command first.'
-        needs_body = {'inspect_model', 'inspect_body', 'shell', 'hole', 'fillet_all', 'fillet_selected', 'chamfer_all',
+        needs_body = {'appearance', 'inspect_model', 'inspect_body', 'shell', 'hole', 'fillet_all', 'fillet_selected', 'chamfer_all',
                       'thread', 'draft', 'split_face', 'split_body', 'combine'}
         if key in needs_body and manager.current_part is None:
             return 'Create or open a solid body first.'
@@ -2525,14 +2530,23 @@ class LayoutManager:
     def run_browser_object_command(self, command, key):
         manager = self.action_manager
         browser = self.model_browser
+        opacity = None
+        if command == 'opacity':
+            key, opacity = key
         item = browser.object_rows.get(key)
         if (item is None or manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
                 or manager.selecting_sketch_plane or manager.profile_selection_callback is not None):
+            return
+        if command == 'appearance' and key[0] == 'body':
+            selection = set(browser.selected_object_keys())
+            self.open_appearance(selection if key in selection else {key})
             return
         browser.setEnabled(False)
         try:
             if command == 'rename':
                 self.rename_browser_object(key, item.text(0))
+            elif command == 'opacity' and key[0] == 'body':
+                self.change_body_opacity(key, opacity)
             elif command == 'delete':
                 self.delete_browser_object(key, item.text(0), item.checkState(0) == QtCore.Qt.Checked)
             elif command == 'edit_sketch':
@@ -2553,6 +2567,31 @@ class LayoutManager:
             QtWidgets.QMessageBox.warning(self.window, 'Project browser', str(exc))
         finally:
             browser.setEnabled(True)
+
+    def change_body_opacity(self, key, opacity=None):
+        manager = self.action_manager
+        if (manager.current_part is None or manager.interaction_locked or manager.sketch_editing
+                or manager.pending_sketch or manager.selecting_sketch_plane
+                or manager.profile_selection_callback is not None):
+            return False
+        browser = self.model_browser
+        selected = set(browser.selected_object_keys()) | manager.project_selection.keys()
+        targets = {index for kind, index in selected if kind == 'body'} if key in selected else {key[1]}
+        graph, part = manager.parametric_graph, manager.current_part
+        if opacity is None:
+            current = {browser.body_opacity(index) for index in targets}
+            value = next(iter(current)) if len(current) == 1 else DEFAULT_BODY_OPACITY
+            opacity, accepted = self.panel_inputs.getInt(
+                self.window, 'Custom Opacity', 'Opacity (%)', value,
+                MIN_BODY_OPACITY, DEFAULT_BODY_OPACITY, 1)
+            if not accepted:
+                return False
+        if manager.current_part is not part or manager.parametric_graph is not graph:
+            raise ValueError('The model changed while setting opacity.')
+        if browser.apply_body_opacity(targets, opacity):
+            self.report_status(f'Body opacity set to {opacity}%.')
+            return True
+        return False
 
     def delete_browser_object(self, key, name, visible):
         manager = self.action_manager
@@ -3105,6 +3144,27 @@ class LayoutManager:
         if type(dialog) is ExtrudeDialog and (identity := item.data(QtCore.Qt.UserRole)):
             dialog.choose_sketch(identity)
 
+    def open_appearance(self, keys=None):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.profile_selection_callback is not None:
+            return False
+        if manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
+            self.report_status('Finish the active sketch before opening Appearance.')
+            return False
+        if manager.current_part is None or not manager.current_part.solids():
+            self.report_status('Create a solid body before opening Appearance.')
+            return False
+        if getattr(manager, 'viewport_navigation_mode', None):
+            self.set_navigation_mode(None)
+        if keys is None:
+            keys = manager.project_selection.keys()
+        dialog = AppearanceDialog(self, [index for kind, index in keys if kind == 'body'])
+        dialog.finished.connect(dialog.finish_preview)
+        self.show_scene_operation(dialog, 'Appearance')
+        dialog.activate()
+        self.plotter.setFocus()
+        return True
+
     def open_press_pull(self):
         manager = self.action_manager
         if manager.interaction_locked or manager.profile_selection_callback is not None:
@@ -3379,6 +3439,7 @@ class LayoutManager:
             ("shell", "Shell", lambda: solid_feature("shell")),
             ("offset_solid", "Offset solid", lambda: solid_feature("offset")),
             ("press_pull", "Press Pull", self.open_press_pull),
+            ("appearance", "Appearance", lambda: self.open_appearance()),
             ("draft", "Draft", lambda: solid_detail('draft')),
             ("thread", "Thread", lambda: solid_detail('thread')),
             ("emboss", "Emboss", lambda: solid_detail('emboss')),

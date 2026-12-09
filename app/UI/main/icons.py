@@ -533,6 +533,14 @@ def _utility(g, key):
         for x in (8, 16, 24):
             for y in (8, 16, 24):
                 g.rect(x - 2, y - 2, 4, 4, fill=MID, radius=.8)
+    elif key == 'appearance':
+        g.oval(15, 15, 11, 10, fill=LIGHT)
+        g.oval(10, 11, 2.2, fill=TEAL, color=TEAL)
+        g.oval(17, 9.5, 2.2, fill=VIOLET, color=VIOLET)
+        g.oval(22, 14, 2.2, fill=ACCENT, color=ACCENT)
+        g.oval(10, 19, 2.2, fill=RED, color=RED)
+        g.line((16, 25), (25, 16), color=SHADE, width=3)
+        g.polygon((15, 24), (20, 24), (14, 30), fill=MID)
     elif key == 'close_panel':
         g.line((9, 9), (23, 23), color=SHADE)
         g.line((23, 9), (9, 23), color=SHADE)

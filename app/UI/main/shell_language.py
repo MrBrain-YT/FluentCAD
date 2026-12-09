@@ -73,6 +73,18 @@ _RU = {
     'Sketch Snap Increment…': 'Шаг привязки эскиза…',
     'Use the default sketch increment': 'Использовать шаг из общих настроек',
     'Compute All': 'Пересчитать всё',
+    'Appearance': 'Оформление', 'Appearance…': 'Оформление…', 'In This Design': 'В этой модели',
+    'Library': 'Библиотека', 'Search colors': 'Искать цвета', 'Apply to:': 'Применить к:',
+    'Selection:': 'Выделение:', 'Bodies': 'Тела', 'Apply to Selection': 'Применить к выделению',
+    'Reset': 'Сбросить', 'Done': 'Готово', 'Custom Appearance': 'Свой цвет',
+    'Save Color to Design': 'Сохранить цвет в модели', 'Save Color to Design…': 'Сохранить цвет в модели…',
+    'Edit Saved Color': 'Изменить сохранённый цвет', 'Edit Saved Color…': 'Изменить сохранённый цвет…',
+    'Remove Saved Color': 'Удалить сохранённый цвет', 'Choose…': 'Выбрать…',
+    'Also update bodies using the previous color': 'Также перекрасить тела с прежним цветом',
+    'Opacity Control': 'Непрозрачность', 'Custom Opacity': 'Своя непрозрачность',
+    'Custom Opacity…': 'Своя непрозрачность…', 'Opacity (%)': 'Непрозрачность (%)',
+    'Select bodies in the canvas or Browser. Ctrl-click to add or remove a body, or drag a swatch onto a body.':
+        'Выберите тела на холсте или в дереве. Ctrl+щелчок меняет выделение. Цвет можно перетащить на тело.',
     'Change Parameters': 'Параметры модели', 'Add parameter': 'Добавить параметр', 'Remove selected': 'Удалить выбранное',
     'OK': 'ОК', 'Cancel': 'Отмена', 'Apply': 'Применить', 'Save': 'Сохранить', 'Discard': 'Отбросить',
 }
