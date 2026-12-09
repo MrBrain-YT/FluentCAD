@@ -17,6 +17,11 @@ from UI.main.ribbon_group import RibbonGroup, highlight_ribbon_control
 from UI.main.navigation_cube import NavigationCube
 from UI.main.camera_transition import CameraTransition
 from UI.main.timeline_preview import TimelinePreview
+from UI.main.timeline_timing_dialog import TimelineTimingDialog
+from UI.main.timeline_find_dialog import TimelineFindDialog, timeline_search_rows
+from UI.main.timeline_dependencies_dialog import TimelineDependenciesDialog
+from UI.model.timeline_dependencies import describe_timeline_dependencies
+from UI.model.timeline_timing import profile_timeline
 from UI.main.mouse_navigation import MouseNavigation
 from UI.main.scene_selection import SceneSelectionGesture
 from UI.main.marking_menu import MarkingGesture
@@ -59,6 +64,7 @@ from UI.model.sketch_dxf import export_sketch_dxf, import_sketch_dxf
 from UI.model.solid_operations import import_step_body
 from UI.model.snapshot import save_snapshot, validate_display_name
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
+from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direct_model
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
@@ -184,6 +190,11 @@ class LayoutManager:
         self.shell_language = ShellLanguage(self)
         self.documents = Documents(self, self.document_tabs)
         self.view_controls.bind_viewport_layout()
+        find_feature = self.register_shortcut('Find Feature in Timeline', 'Ctrl+F',
+                                              self.find_timeline_feature, parent=self.timeline_widget)
+        find_feature.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+        self.shortcuts.append(find_feature)
+
         self.apply_preferences(self.preferences, {}, persist=False)
 
     def register_compute_shortcut(self):
@@ -655,7 +666,7 @@ class LayoutManager:
         if graph is not None:
             icons = {'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
                      'delete_body': 'delete_body', 'remove_construction_plane': 'plane',
-                     'frozen_body': 'box', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
+                     'frozen_body': 'direct_model', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
             failed_graph, failed_id, failure = getattr(self, 'compute_failure', (None, None, ''))
             if failed_graph is not graph:
                 self.compute_failure = (None, None, '')
@@ -985,12 +996,78 @@ class LayoutManager:
         self.update_timeline_controls()
         return True
 
+    def _direct_model_allowed(self):
+        manager = self.action_manager
+        panel = getattr(self, 'panel_inputs', None)
+        busy = ('interaction_locked', 'sketch_editing', 'pending_sketch', 'selecting_sketch_plane',
+                'profile_selection_callback')
+        return not (any(getattr(manager, state, None) for state in busy)
+                    or getattr(self, 'timeline_preview', None) is not None
+                    or getattr(panel, 'active_dialog', None) is not None)
+
+    def convert_timeline_prefix(self, graph, boundary_id):
+        manager = self.action_manager
+        if manager.parametric_graph is not graph or not self._direct_model_allowed():
+            return False
+        plan = analyze_direct_model_cut(graph, boundary_id)
+        if plan.blockers:
+            self.show_timeline_dependencies(graph, boundary_id, blockers=plan.blockers)
+            return False
+
+        candidate = convert_to_direct_model(graph, boundary_id)
+        if manager.parametric_graph is not graph:
+            return False
+        if not self.confirm_direct_model_conversion(plan):
+            return False
+        if manager.parametric_graph is not graph or not self._direct_model_allowed():
+            return False
+
+        # No model state changes before verification, explicit confirmation
+        # and a second check that the source document is still current.
+        if (recovery := getattr(self, 'recovery', None)) is not None:
+            recovery.capture()
+        manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+        for row in range(1, self.timeline_widget.count()):
+            if (item := self.timeline_widget.item(row)).data(QtCore.Qt.UserRole) == boundary_id:
+                self.timeline_widget.setCurrentItem(item)
+                self.timeline_widget.scrollToItem(item)
+                break
+        self.report_status(f'Converted {len(plan.removed) + 1} step(s) to a direct modeling base.')
+        return True
+
+    def confirm_direct_model_conversion(self, plan):
+        language = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        dialog = QtWidgets.QMessageBox(self.window)
+        dialog.setIcon(QtWidgets.QMessageBox.Warning)
+        dialog.setWindowTitle(language('Convert to DM Feature'))
+        dialog.setTextFormat(QtCore.Qt.PlainText)
+        dialog.setText(language('Replace {count} timeline step(s) with a direct modeling base?')
+                       .format(count=len(plan.removed) + 1))
+        dialog.setInformativeText(language(
+            'The solid at “{name}” will keep its geometry, but parameters of the replaced '
+            'steps will no longer be editable. {later} later step(s) stay parametric. '
+            'You can undo the conversion.').format(name=plan.boundary.name, later=len(plan.retained)))
+        dialog.setDetailedText(language('Steps replaced:') + '\n' +
+                               '\n'.join(item.name for item in (*plan.removed, plan.boundary)))
+        convert = dialog.addButton(language('Convert'), QtWidgets.QMessageBox.AcceptRole)
+        cancel = dialog.addButton(QtWidgets.QMessageBox.Cancel)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        return dialog.clickedButton() is convert
+
     def parametric_context_menu(self, index, position):
         graph = self.action_manager.parametric_graph
         feature = graph.features[index]
         menu = QtWidgets.QMenu(self.timeline_widget)
         feature_action = menu.addAction(tool_icon(feature.kind), 'Edit Feature') if self.can_edit_feature(feature) else None
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
+        result = graph.results.get(feature.id)
+        convert = None
+        if feature.kind != 'frozen_body' and result is not None and hasattr(result, 'solids') and result.solids():
+            convert = menu.addAction(tool_icon('direct_model'), 'Convert to DM Feature')
+            convert.setObjectName('timelineConvertToDirect')
+            convert.setEnabled(self._direct_model_allowed())
         grouping = menu.addMenu('Timeline group')
         group = next((group for group in getattr(self, 'timeline_groups', ()) if feature.id in group['features']), None)
         if group is None:
@@ -1057,7 +1134,7 @@ class LayoutManager:
             edits[0].setText('Edit Feature')
             edits[0].setIcon(tool_icon(feature.kind))
         groups = [[selection_set] if selection_set is not None else [], edits + [rename_action, delete],
-                  [show_result, *suppression_actions],
+                  [show_result, *([convert] if convert is not None else []), *suppression_actions],
                   [action for action in (find_browser, find_window) if action is not None]]
         advanced = QtWidgets.QMenu('More Timeline Actions', menu)
         for action in (grouping.menuAction(), relink_action, fallback_action, profiles_action,
@@ -1065,7 +1142,7 @@ class LayoutManager:
             if action is not None:
                 menu.removeAction(action)
                 advanced.addAction(action)
-        for action in (selection_set, *edits, rename_action, delete, show_result, *suppression_actions, find_browser, find_window):
+        for action in (selection_set, *edits, rename_action, delete, show_result, convert, *suppression_actions, find_browser, find_window):
             if action is not None:
                 menu.removeAction(action)
         for actions in (group for group in groups if group):
@@ -1073,6 +1150,11 @@ class LayoutManager:
                 menu.addSeparator()
             for action in actions:
                 menu.addAction(action)
+        advanced.addSeparator()
+        advanced.addAction('Find Feature in Timeline…', self.find_timeline_feature)
+        advanced.addAction('Timeline Dependencies…', lambda: self.show_timeline_dependencies(graph, feature.id))
+
+        advanced.addAction(tool_icon('compute_all'), 'Timeline Compute Time…', self.show_timeline_compute_time)
         menu.addSeparator()
         menu.addMenu(advanced)
         chosen = self.execute_timeline_menu(menu, position)
@@ -1087,6 +1169,9 @@ class LayoutManager:
                 return
             if chosen == show_result:
                 self.move_history_marker(index + 1)
+                return
+            if convert is not None and chosen == convert:
+                self.convert_timeline_prefix(graph, feature.id)
                 return
             if chosen == edit_profile:
                 self.edit_project_sketch(profile_source)
@@ -1425,6 +1510,60 @@ class LayoutManager:
             self.recovery.new_document()
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Parametric model', str(exc))
+
+    def show_timeline_dependencies(self, graph, feature_id, *, blockers=()):
+        if self.action_manager.parametric_graph is not graph:
+            return False
+        report = describe_timeline_dependencies(graph, feature_id)
+        language = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = TimelineDependenciesDialog(report, self.window, blockers=blockers, translate=language)
+        dialog.feature_requested.connect(self.reveal_timeline_feature)
+        dialog.exec()
+        return True
+
+    def find_timeline_feature(self):
+        graph = self.action_manager.parametric_graph
+        if graph is None or self.action_manager.interaction_locked:
+            return False
+        language = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = TimelineFindDialog(timeline_search_rows(graph), self.window, translate=language)
+        if dialog.exec() != QtWidgets.QDialog.Accepted or graph is not self.action_manager.parametric_graph:
+            return False
+        return self.reveal_timeline_feature(dialog.feature_id)
+
+    def show_timeline_compute_time(self):
+        graph = self.action_manager.parametric_graph
+        if graph is None or not self._direct_model_allowed():
+            self.report_status('Finish the active operation and open a parametric timeline before profiling.')
+            return False
+        QtWidgets.QApplication.setOverrideCursor(QtGui.QCursor(QtCore.Qt.WaitCursor))
+        try:
+            report = profile_timeline(graph)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        language = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = TimelineTimingDialog(report, self.window, translate=language)
+        dialog.feature_requested.connect(self.reveal_timeline_feature)
+        dialog.exec()
+        return True
+
+    def reveal_timeline_feature(self, feature_id):
+        widget = self.timeline_widget
+        for row in range(1, widget.count()):
+            item = widget.item(row)
+            if item.data(QtCore.Qt.UserRole) != feature_id:
+                continue
+            if item.isHidden():
+                group = next((entry for entry in getattr(self, 'timeline_groups', ())
+                              if feature_id in entry['features']), None)
+                if group is not None and group['collapsed']:
+                    self.toggle_timeline_group(group)
+            with QtCore.QSignalBlocker(widget):
+                widget.setCurrentItem(item)
+            widget.scrollToItem(item, QtWidgets.QAbstractItemView.PositionAtCenter)
+            self.update_timeline_controls()
+            return True
+        return False
 
     def compute_all(self):
         manager = self.action_manager
@@ -3580,6 +3719,7 @@ class LayoutManager:
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("delete_body", "Delete selected body", delete_selected_body),
             ("compute_all", "Compute All", self.compute_all),
+            ("timeline_compute_time", "Timeline Compute Time…", self.show_timeline_compute_time),
         ], {"move", "press_pull", "fillet_selected", "shell", "combine"})
 
         def create_offset_plane():

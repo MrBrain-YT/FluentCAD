@@ -4,6 +4,7 @@ References identify complete feature results, not faces or edges. This module is
 independent from the legacy snapshot timeline until that data can be migrated.
 """
 from dataclasses import dataclass, field, replace
+from time import perf_counter_ns
 from copy import copy, deepcopy
 import ast
 import json
@@ -15,6 +16,7 @@ import build123d as cad
 from UI.model.expressions import evaluate_expression
 from UI.model.solid_operations import build_primitive, build_extrusion, build_revolution
 from UI.model.transforms import move_copy, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
+from UI.model.timeline_timing import record_feature_timing
 from UI.model.geometry_references import resolve_reference
 from UI.model.body_visibility import describe_body, resolve_body_reference, resolve_solid_body_reference
 from UI.model.operation_geometry import affected_bodies, extrusion_target, revolution_axis, revolution_limit, thin_sketch_chains
@@ -145,6 +147,35 @@ def resolve_parameters(expressions):
     return values
 
 
+def feature_dependencies(feature):
+    """Explicit CAD-feature references used by graph edits and preflight checks."""
+    args = feature.parameters
+    dependencies = {feature.input_id}
+    if isinstance(base := args.get('base_id'), str):
+        dependencies.add(base)
+    for field, id_key in (('links', 'source_id'), ('sections', 'sketch_id'),
+                          ('profiles', 'sketch_id'), ('tools', 'feature_id')):
+        refs = args.get(field)
+        if isinstance(refs, list):
+            dependencies.update(ref[id_key] for ref in refs if isinstance(ref, dict)
+                                and isinstance(ref.get(id_key), str))
+    for field in ('guides', 'path', 'guide', 'curves'):
+        refs = args.get(field)
+        if isinstance(refs, list):
+            dependencies.update(ref[0] for ref in refs if isinstance(ref, list) and ref and isinstance(ref[0], str))
+    dependencies.update(ref['feature_id'] for ref in geometry_references(args))
+    if feature.kind == 'hole' and isinstance(args.get('centers'), dict):
+        dependencies.add(args['centers'].get('sketch_id'))
+    if feature.kind == 'feature_pattern':
+        dependencies.update((args.get('seed_id'), args.get('before_id')))
+    if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
+        dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
+    for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral'):
+        if isinstance(selection := args.get(field), dict) and isinstance(selection.get('feature_id'), str):
+            dependencies.add(selection['feature_id'])
+    return {entry for entry in dependencies if isinstance(entry, str)}
+
+
 class FeatureGraph:
     def __init__(self, features=(), parameters=None, *, previous=None):
         self._features = tuple(deepcopy(tuple(features)))
@@ -201,7 +232,7 @@ class FeatureGraph:
         return self.results.get(self.latest_solid_id)
 
     @staticmethod
-    def _build(features, parameters, previous=None):
+    def _build(features, parameters, previous=None, *, timings=None):
         values = resolve_parameters(parameters)
         results, blocked, seen = {}, {}, set()
         body_names, link_issues, measurements = {}, {}, {}
@@ -236,11 +267,13 @@ class FeatureGraph:
                 raise ValueError('Pattern count must be a whole number from 1 to 100.')
             return int(numeric)
         for feature in features[start:]:
+            started = perf_counter_ns() if timings is not None else 0
             if not feature.id or feature.id in seen:
                 raise RebuildError('Duplicate or empty feature identifier.', feature.id)
             seen.add(feature.id)
             if feature.suppressed:
                 blocked[feature.id] = 'Suppressed'
+                record_feature_timing(timings, feature, started, 'suppressed')
                 continue
             source = None
             if feature.input_id:
@@ -248,8 +281,10 @@ class FeatureGraph:
                     raise RebuildError('Dependency is missing or occurs later in the timeline.', feature.id)
                 if feature.input_id not in results:
                     blocked[feature.id] = f'Dependency {feature.input_id} is suppressed or blocked.'
+                    record_feature_timing(timings, feature, started, 'blocked')
                     continue
                 source = results[feature.input_id]
+            failed = False
             try:
                 args = feature.parameters
                 full_source, body_index = source, None
@@ -783,13 +818,18 @@ class FeatureGraph:
                             raise ValueError(f'The parameter name {name} is already in use.')
                         values[name] = measure_dimension(dimension, result.constraint_status)
                         measurements.setdefault(feature.id, {})[name] = values[name]
+                from UI.model.body_lineage import body_names_for_feature
+                body_names[feature.id] = body_names_for_feature(feature, result, results, body_names, values)
             except Exception as exc:
+                failed = True
                 failure = RebuildError(f'{feature.name}: {exc}', feature.id)
                 failure.proposed = features, parameters
                 raise failure from exc
+            finally:
+                if timings is not None:
+                    status = 'failed' if failed else 'blocked' if feature.id in blocked else 'computed'
+                    record_feature_timing(timings, feature, started, status)
             results[feature.id] = result
-            from UI.model.body_lineage import body_names_for_feature
-            body_names[feature.id] = body_names_for_feature(feature, result, results, body_names, values)
         return results, blocked, body_names, link_issues, measurements
 
     def rebuild(self, *, previous=None):
@@ -871,30 +911,7 @@ class FeatureGraph:
         removed = {feature_id}
         order = []
         for feature in self._features:
-            args = feature.parameters
-            dependencies = {feature.input_id}
-            if isinstance(base := args.get('base_id'), str):
-                dependencies.add(base)
-            for field, id_key in (('links', 'source_id'), ('sections', 'sketch_id'),
-                                  ('profiles', 'sketch_id'), ('tools', 'feature_id')):
-                refs = args.get(field)
-                if isinstance(refs, list):
-                    dependencies.update(ref[id_key] for ref in refs if isinstance(ref, dict)
-                                        and isinstance(ref.get(id_key), str))
-            for field in ('guides', 'path', 'guide', 'curves'):
-                refs = args.get(field)
-                if isinstance(refs, list):
-                    dependencies.update(ref[0] for ref in refs if isinstance(ref, list) and ref and isinstance(ref[0], str))
-            dependencies.update(ref['feature_id'] for ref in geometry_references(args))
-            if feature.kind == 'hole' and isinstance(args.get('centers'), dict):
-                dependencies.add(args['centers'].get('sketch_id'))
-            if feature.kind == 'feature_pattern':
-                dependencies.update((args.get('seed_id'), args.get('before_id')))
-            if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
-                dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
-            for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral'):
-                if isinstance(selection := args.get(field), dict) and isinstance(selection.get('feature_id'), str):
-                    dependencies.add(selection['feature_id'])
+            dependencies = feature_dependencies(feature)
             if feature.id in removed or removed.intersection(dependencies):
                 removed.add(feature.id)
                 order.append(feature)

@@ -229,9 +229,11 @@ class MultiViewScene:
         self.sync_overlay_viewport()
         if not self.secondary:
             return
+        sources = getattr(self.plotter, 'actors', None)
+        if sources is None:
+            return
         self._sync_camera_centers()
-        actors = {key: actor for key, actor in self.plotter.actors.items()
-                  if key not in self.excluded_geometry}
+        actors = {key: actor for key, actor in sources.items() if key not in self.excluded_geometry}
         actors.update(self.extra_geometry())
         for pane in self.secondary.values():
             self._settings_for(pane.renderer)

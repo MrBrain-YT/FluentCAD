@@ -3,8 +3,29 @@ import numpy as np
 import build123d as cad
 import hashlib
 import json
-from UI.model.body_visibility import describe_body, resolve_body_reference, resolve_solid_body_reference
+from UI.model.body_visibility import describe_body, resolve_body_reference, resolve_solid_body_reference, validate_body_reference
 from UI.model.expressions import evaluate_expression
+
+
+def frozen_body_lineage(entries, bodies):
+    """Match saved names by geometric descriptor, never by OCC child order."""
+    if not isinstance(entries, list) or len(entries) != len(bodies) or len(entries) > 1024:
+        raise ValueError('Invalid direct-model body lineage.')
+    names, positions, seen_names = [None] * len(bodies), set(), set()
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {'name', 'reference'}:
+            raise ValueError('Invalid direct-model body lineage.')
+        name = entry['name']
+        if name is not None and (not isinstance(name, str) or not name or len(name) > 4096 or name in seen_names):
+            raise ValueError('Invalid or duplicate direct-model body name.')
+        idx = resolve_body_reference(validate_body_reference(entry['reference']), bodies)
+        if idx in positions:
+            raise ValueError('Direct-model body lineage does not match the saved solid.')
+        positions.add(idx)
+        if name is not None:
+            seen_names.add(name)
+        names[idx] = name
+    return tuple(names)
 
 
 def body_names_for_feature(feature, result, results, names, parameters):
@@ -34,6 +55,8 @@ def body_names_for_feature(feature, result, results, names, parameters):
     # index in the resulting Open CASCADE solids list.
     args = feature.parameters
     if feature.kind == 'frozen_body' and not inputs:
+        if 'body_lineage' in args:
+            return frozen_body_lineage(args['body_lineage'], output)
         signatures = []
         for body in output:
             descriptor = describe_body(body)

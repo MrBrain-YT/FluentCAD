@@ -234,6 +234,75 @@ class TimelineReferenceTest(unittest.TestCase):
         owner.select_project_objects.assert_called_once_with([key])
         owner.selection_sets.save_selected.assert_called_once_with()
 
+    def _direct_model_layout(self):
+        import pyvista as pv
+
+        owner, sketch, boundary = self.layout()
+        graph = owner.action_manager.parametric_graph
+        suffix = Feature.create('Positioned extrusion', 'move', {'translation': [4, 2, 0]}, boundary.id)
+        graph = FeatureGraph([*graph.features, suffix])
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        owner.action_manager = manager = ActionManager(plotter)
+        owner.plotter = plotter
+        owner.report_status = Mock()
+        manager.install_parametric_graph(graph)
+        manager.timeline_callback = owner.refresh_timeline
+        owner.refresh_timeline()
+        owner.recovery = Mock()
+        return owner, manager, graph, boundary, suffix
+
+    def test_direct_model_command_is_confirmed_and_undoes_in_one_history_step(self):
+        owner, manager, graph, boundary, suffix = self._direct_model_layout()
+        before = graph.to_data()
+        camera = manager.plotter.camera
+        pose = camera.GetPosition(), camera.GetFocalPoint(), camera.GetViewUp()
+        owner.confirm_direct_model_conversion = Mock(return_value=True)
+
+        def choose_conversion(menu, _position):
+            entries = [action for action in menu.actions() if not action.isSeparator()]
+            index = next(row for row, action in enumerate(entries)
+                         if action.objectName() == 'timelineConvertToDirect')
+            self.assertEqual(entries[index - 1].text(), 'Roll History Marker Here')
+            self.assertTrue(entries[index].isEnabled())
+            return entries[index]
+
+        with patch.object(owner, 'execute_timeline_menu', choose_conversion):
+            owner.parametric_context_menu(2, QtCore.QPoint())
+        owner.recovery.capture.assert_called_once_with()
+        self.assertEqual([(item.id, item.kind) for item in manager.parametric_graph.features],
+                         [(boundary.id, 'frozen_body'), (suffix.id, 'move')])
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertEqual((camera.GetPosition(), camera.GetFocalPoint(), camera.GetViewUp()), pose)
+        self.assertEqual(owner.timeline_widget.currentItem().data(QtCore.Qt.UserRole), boundary.id)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), before)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(manager.parametric_graph.features[0].kind, 'frozen_body')
+
+    def test_cancelled_conversion_keeps_graph_undo_and_recovery_unchanged(self):
+        owner, manager, graph, boundary, _ = self._direct_model_layout()
+        owner.confirm_direct_model_conversion = Mock(return_value=False)
+        self.assertFalse(owner.convert_timeline_prefix(graph, boundary.id))
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertFalse(manager.graph_undo)
+        owner.recovery.capture.assert_not_called()
+        owner.confirm_direct_model_conversion.assert_called_once()
+        owner.timeline_preview = object()
+        self.assertFalse(owner.convert_timeline_prefix(graph, boundary.id))
+        self.assertEqual(owner.confirm_direct_model_conversion.call_count, 1)
+
+    def test_reveal_profiled_step_expands_a_group_without_moving_history_marker(self):
+        owner, sketch, boundary = self.layout()
+        owner.timeline_groups = [{'features': [sketch.id, boundary.id], 'name': 'Group', 'collapsed': True}]
+        owner.apply_timeline_groups()
+        owner.timeline_widget.set_marker_row(3)
+        self.assertTrue(owner.timeline_widget.item(3).isHidden())
+        self.assertTrue(owner.reveal_timeline_feature(boundary.id))
+        self.assertEqual(owner.timeline_widget.currentItem().data(QtCore.Qt.UserRole), boundary.id)
+        self.assertFalse(owner.timeline_widget.item(3).isHidden())
+        self.assertEqual(owner.timeline_widget.marker_row, 3)
+
     def test_context_menu_places_edit_rename_and_marker_in_reference_order(self):
         owner, sketch, _ = self.layout()
         order = []

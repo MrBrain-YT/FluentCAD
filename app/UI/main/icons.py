@@ -484,6 +484,12 @@ def _utility(g, key):
         g.oval(16, 16, 8, 8, fill=LIGHT)
         g.arc(4, 10, 24, 12, 210, 305)
         g.head((27, 16), (22, 21), color=INK)
+    elif key == 'direct_model':
+        g.polygon((5, 14), (15, 8), (26, 13), (16, 20), fill=LIGHT)
+        g.polygon((5, 14), (16, 20), (16, 28), (5, 22), fill=MID)
+        g.polygon((16, 20), (26, 13), (26, 21), (16, 28), fill=LIGHT)
+        g.line((16, 4), (16, 13), color=TEAL)
+        g.head((16, 7), (16, 13), color=TEAL)
     elif key == 'nav_look':
         g.polygon((4, 20), (17, 15), (28, 20), (15, 26), fill=LIGHT)
         g.line((16, 5), (16, 17), color=TEAL)

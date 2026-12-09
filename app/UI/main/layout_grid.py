@@ -5,6 +5,7 @@ import weakref
 import numpy as np
 import pyvista as pv
 from PySide6 import QtCore, QtWidgets
+from shiboken6 import isValid
 import vtk
 
 from UI.model.document_units import LENGTH_UNITS
@@ -107,7 +108,7 @@ class LayoutGridOverlay(QtCore.QObject):
 
         def changed(_camera, _event):
             current = overlay()
-            if current is not None and current.state.grid and not current.pending.isActive():
+            if current is not None and isValid(current) and current.state.grid and not current.pending.isActive():
                 current.pending.start()
 
         observer = camera.AddObserver('ModifiedEvent', changed)
@@ -126,12 +127,17 @@ class LayoutGridOverlay(QtCore.QObject):
     def refresh(self):
         owner, state = self.owner, self.state
         plotter = owner.plotter
+        # The queued camera refresh can arrive after PyVista has closed its
+        # renderer and discarded the actor registry, even while Qt survives.
+        actors = getattr(plotter, 'actors', None)
+        if actors is None:
+            return False
         plan = layout_grid_plan(plotter.renderer, state, owner.action_manager)
         changed = False
         dark = _dark(plotter.renderer) if plan is not None else False
         for name, major, light_color, dark_color, opacity, weight in self.PARTS:
             color = dark_color if dark else light_color
-            actor = plotter.actors.get(name)
+            actor = actors.get(name)
             if plan is None:
                 if actor is not None and actor.GetVisibility():
                     actor.SetVisibility(False)

@@ -19,6 +19,37 @@ _RU = {
     'Scroll to history marker': 'Перейти к маркеру истории',
     'Playback speed': 'Скорость воспроизведения', 'Timeline position': 'Позиция в истории',
     'Pause': 'Пауза', 'Preview history': 'Просмотр истории', 'Return to model': 'Вернуться к модели',
+    'Timeline Compute Time': 'Время пересчёта истории', 'Timeline Compute Time…': 'Время пересчёта истории…',
+    'Cold rebuild: {elapsed:.1f} ms. Rendering and file I/O are excluded.':
+        'Пересчёт с нуля: {elapsed:.1f} мс. Без отрисовки и работы с файлами.',
+    'Step': 'Шаг', 'Feature': 'Операция', 'State': 'Состояние', 'Time (ms)': 'Время (мс)',
+    'Computed': 'Рассчитано', 'Suppressed': 'Подавлено', 'Blocked': 'Заблокировано', 'Failed': 'Ошибка',
+    'Copy timing report': 'Скопировать время пересчёта',
+    'Convert to DM Feature': 'Преобразовать в прямое моделирование', 'Convert': 'Преобразовать',
+    'Show in Timeline': 'Показать в истории',
+    'Timeline Dependencies': 'Зависимости операций', 'Timeline Dependencies…': 'Зависимости операций…',
+    'Timeline Feature': 'Операция истории', 'Relation': 'Связь',
+    'Uses': 'Использует', 'Used By': 'Используется в',
+    'Conversion blockers': 'Что мешает преобразованию', 'Later step': 'Последующий шаг',
+    'Conversion cancelled: later timeline steps still reference geometry that would be replaced.':
+        'Преобразование отменено: последующие шаги ссылаются на геометрию, которую оно заменило бы.',
+    'Direct': 'Прямая', 'Indirect': 'Косвенная', 'None': 'Нет',
+
+    'Find Feature in Timeline': 'Найти операцию в истории',
+    'Find Feature in Timeline…': 'Найти операцию в истории…',
+    'Search by name, operation or step number': 'Поиск по имени, типу операции или номеру',
+    'Problems only': 'Только проблемы', 'Link warning': 'Проблема со ссылкой', 'Active': 'Активно',
+    'Matching timeline features': 'Найденные операции истории',
+    'Matching steps: {count}': 'Найдено операций: {count}',
+
+    'Replace {count} timeline step(s) with a direct modeling base?':
+        'Заменить операции истории ({count}) базой прямого моделирования?',
+    'The solid at “{name}” will keep its geometry, but parameters of the replaced steps will no longer be editable. '
+    '{later} later step(s) stay parametric. You can undo the conversion.':
+        'Тело на шаге «{name}» сохранит форму, но параметры заменённых шагов больше нельзя будет редактировать. '
+        'Последующие операции ({later}) останутся параметрическими. Преобразование можно отменить.',
+    'Steps replaced:': 'Заменяемые шаги:',
+
     'Roll History Marker Here': 'Переместить маркер истории сюда', 'Return to current model': 'Вернуться к текущей модели',
     'Edit Profile Sketch': 'Редактировать эскиз профиля', 'Rename': 'Переименовать', 'Delete': 'Удалить',
     'Suppress': 'Подавить операцию', 'Unsuppress': 'Восстановить операцию',
