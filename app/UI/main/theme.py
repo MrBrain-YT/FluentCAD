@@ -121,6 +121,11 @@ def apply_theme(window, dark, high_contrast=False):
         QFrame#sketchPrecisionEditor {{
             background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 6px;
         }}
+        QFrame#viewportNavigation QToolButton[chrome="true"] {{
+            border-radius: 2px; padding: 1px; min-width: 0; min-height: 0;
+        }}
+        QFrame[role="navigationSeparator"] {{ background: {c['border']}; }}
+        QRubberBand#zoomWindowBand {{ border: 1px solid {c['tool_border']}; background: transparent; }}
         #sketchPrecisionEditor QLabel {{ color: {c['text']}; }}
         QFrame#markingMenu, QFrame#selectionSummary {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 8px; }}
         QFrame#startPanel, QFrame#sketchPalette {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 7px; }}

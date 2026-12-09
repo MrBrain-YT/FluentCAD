@@ -1,6 +1,8 @@
 """Serialized camera and display state for a FluentCAD document."""
 import math
 
+from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
+
 
 DISPLAY_MODES = ('shaded', 'edges', 'wireframe', 'hidden', 'xray')
 
@@ -31,7 +33,7 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'expanded', 'grid', 'timeline_groups', 'axes', 'sets'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'timeline_groups', 'axes', 'sets'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     for key in ('camera', 'home'):
@@ -54,6 +56,12 @@ def validate_document_view(value):
     if type(grid) is not bool:
         raise ValueError('Invalid viewport grid state.')
     result['grid'] = grid
+    if 'layout_grid' in value:
+        result['layout_grid'] = validate_layout_grid(value['layout_grid'])
+    if 'sketch_snap_mm' in value:
+        increment = validate_snap_increment(value['sketch_snap_mm'])
+        if increment is not None:
+            result['sketch_snap_mm'] = increment
     axes = value.get('axes', True)
     if type(axes) is not bool:
         raise ValueError('Invalid viewport axes state.')

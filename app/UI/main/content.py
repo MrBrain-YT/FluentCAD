@@ -100,10 +100,16 @@ class LayoutManager:
         self.setup_cad_viewport()
         self.selection_sets = SelectionSets(self)
         self.view_controls = ViewControls(self)
+        self.navigation_grid_menu.addAction(self.view_controls.grid_action)
+        self.navigation_grid_menu.addAction(self.view_controls.axes_action)
+        self.navigation_grid_menu.addAction('Grid Settings…', self.view_controls.edit_grid_settings)
+        self.navigation_grid_menu.addAction('Sketch Snap Increment…', self.view_controls.edit_sketch_increment)
+        self.add_navigation_snap_actions()
         self.add_style()
         QtGui.QGuiApplication.styleHints().colorSchemeChanged.connect(self.system_theme_changed)
         self.action_manager.update_plotter(self.plotter)
         self.mouse_navigation = MouseNavigation(self.plotter, self.action_manager)
+        self.mouse_navigation.mode_changed.connect(self.sync_navigation_mode)
         self.scene_selection = SceneSelectionGesture(self.plotter, self.action_manager)
         self.marking_gesture = MarkingGesture(self.plotter, lambda pos: build_scene_context_menu(self, pos),
                                               enabled=lambda: self.timeline_preview is None)
@@ -283,7 +289,7 @@ class LayoutManager:
         if manager.current_part is None and manager.parametric_graph is None and not manager.sketch_editing:
             manager.document_units = self.default_document_units
         manager.set_grid_visible(settings['grid'])
-        manager.set_grid_step(settings['grid_step'])
+        self.view_controls.apply_sketch_increment(self.view_controls.sketch_snap_mm)
         manager.snap_to_grid = settings['snap_grid']
         manager.snap_to_points = settings['snap_points']
         manager.selection_through = settings['select_through']
@@ -2354,6 +2360,16 @@ class LayoutManager:
     def run_browser_command(self, command):
         if command == 'projection':
             self.command_actions['projection'].trigger()
+        elif command == 'new_named_view':
+            self.view_controls.save_view()
+        elif command == 'manage_named_views':
+            self.view_controls.manage_views()
+        elif command.startswith('rename_view:'):
+            self.view_controls.rename_view(command.removeprefix('rename_view:'))
+        elif command.startswith('update_view:'):
+            self.view_controls.update_view(command.removeprefix('update_view:'))
+        elif command.startswith('remove_view:'):
+            self.view_controls.remove_view(command.removeprefix('remove_view:'))
         elif command == 'parameters':
             if not self.action_manager.interaction_locked:
                 self.edit_graph_parameters()
@@ -2675,23 +2691,79 @@ class LayoutManager:
 
     def add_viewport_navigation(self):
         navigation = self.navigation = ViewportNavigation(self.viewport)
-        layout = navigation.layout()
         self.navigation_modes = {}
-        for mode, icon in (('pan', 'move'), ('orbit', 'revolve'), ('zoom', 'inspect')):
-            button = chrome_button(icon, f'{mode.title()} with left mouse button')
-            button.setCheckable(True)
-            button.clicked.connect(lambda checked, mode=mode: self.set_navigation_mode(mode if checked else None))
-            self.navigation_modes[mode] = button
-            layout.addWidget(button)
-        layout.addWidget(chrome_button('view_menu', 'Isometric view', lambda: self.set_standard_view('isometric')))
-        for key in ('fit', 'projection'):
-            action = self.command_actions[key]
-            layout.addWidget(chrome_button(key, action.text(), action.trigger))
-        views = chrome_button('view_options', 'View and display settings')
-        views.setMenu(self.view_menu)
-        views.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        layout.addWidget(views)
+        self.orbit_menu = QtWidgets.QMenu('Orbit options', navigation)
+        self.orbit_menu.aboutToShow.connect(self.refresh_orbit_menu)
+        orbit_group = QtGui.QActionGroup(self.orbit_menu)
+        orbit_group.setExclusive(True)
+        self.orbit_options = {}
+        for constrained, title in ((False, 'Free Orbit'), (True, 'Constrained Orbit')):
+            action = self.orbit_menu.addAction(title)
+            action.setCheckable(True)
+            orbit_group.addAction(action)
+            action.triggered.connect(lambda _checked=False, value=constrained: self.change_orbit_style(value))
+            self.orbit_options[constrained] = action
+        self.orbit_menu.addSeparator()
+        self.orbit_set_action = self.orbit_menu.addAction('Set Orbit Center', lambda: self.set_navigation_mode('orbit_center'))
+        self.orbit_reset_action = self.orbit_menu.addAction('Reset Orbit Center',
+                                                           lambda: self.mouse_navigation.set_orbit_center())
+        for mode, icon, title in (('orbit', 'nav_orbit', 'Orbit'), ('pan', 'nav_pan', 'Pan'), ('zoom', 'nav_zoom', 'Zoom'),
+                                  ('zoom_window', 'nav_window', 'Zoom Window')):
+            tooltip = ('Drag a rectangle to zoom into the selected area' if mode == 'zoom_window'
+                       else f'{title} with left mouse button')
+            self.navigation_modes[mode] = navigation.add_control(
+                mode, icon, title, checkable=True, menu=self.orbit_menu if mode == 'orbit' else None,
+                tooltip=tooltip, callback=lambda checked, mode=mode: self.set_navigation_mode(mode if checked else None))
+        action = self.command_actions['fit']
+        navigation.add_control('fit', 'fit', 'Fit', callback=action.trigger, tooltip='Zoom to fit (F6)')
+        navigation.add_control('display', 'nav_display', 'Display Settings', menu=self.view_menu, section=True)
+        self.navigation_grid_menu = QtWidgets.QMenu('Grid and Snaps', navigation)
+        navigation.add_control('grid', 'grid', 'Grid and Snaps', menu=self.navigation_grid_menu)
         navigation.reposition()
+
+    def add_navigation_snap_actions(self):
+        menu = self.navigation_grid_menu
+        menu.addSeparator()
+        manager = self.action_manager
+        bindings = [('Snap to grid', 'snap_to_grid'), ('Snap to points and intersections', 'snap_to_points')]
+        actions = []
+        for label, attribute in bindings:
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.toggled.connect(lambda value, attribute=attribute: self.set_navigation_snap(attribute, value))
+            actions.append((action, attribute))
+
+        def sync():
+            for action, attribute in actions:
+                with QtCore.QSignalBlocker(action):
+                    action.setChecked(getattr(manager, attribute))
+
+        menu.aboutToShow.connect(sync)
+
+    def set_sketch_grid_step(self, value):
+        controls = getattr(self, 'view_controls', None)
+        if controls is None:
+            self.action_manager.set_grid_step(value)
+        else:
+            controls.apply_sketch_increment(value)
+            self.update_tool_state()
+
+    def set_navigation_snap(self, attribute, value):
+        setattr(self.action_manager, attribute, value)
+        self.update_tool_state()
+
+    def refresh_orbit_menu(self):
+        mouse = self.mouse_navigation
+        for constrained, action in self.orbit_options.items():
+            action.setChecked(mouse.constrain_orbit == constrained)
+        self.orbit_set_action.setEnabled(not self.action_manager.sketch_editing)
+        self.orbit_reset_action.setEnabled(mouse.orbit_center is not None)
+
+    def change_orbit_style(self, constrained):
+        self.mouse_navigation.constrain_orbit = constrained
+        self.preferences['constrain_orbit'] = constrained
+        self.settings.setValue('preferences/constrain_orbit', constrained)
+        self.report_status('Constrained Orbit' if constrained else 'Free Orbit')
 
     def reset_workspace_layout(self):
         if (toggle := getattr(self, 'data_panel_toggle', None)) is not None:
@@ -2709,12 +2781,24 @@ class LayoutManager:
         self.update_tool_state()
 
     def set_navigation_mode(self, mode):
-        if mode == 'orbit' and self.action_manager.sketch_editing:
+        if mode in ('orbit', 'orbit_center') and self.action_manager.sketch_editing:
             self.report_status('Finish the sketch before changing the viewing direction.')
             mode = None
         self.mouse_navigation.set_mode(mode)
+        self.sync_navigation_mode(mode)
+        if mode == 'orbit_center':
+            self.mouse_navigation.choose_orbit_center()
+        elif mode == 'zoom_window':
+            self.plotter.setFocus()
+            self.report_status('Drag a rectangle in the canvas to zoom. Press Escape to cancel.')
+
+    def sync_navigation_mode(self, mode):
         for key, button in self.navigation_modes.items():
-            button.setChecked(mode == key)
+            action = button.defaultAction()
+            if action is not None:
+                action.setChecked(mode == key)
+            else:
+                button.setChecked(mode == key)
 
     def toggle_navigation(self):
         self.navigation.setVisible(self.navigation.isHidden())
@@ -2953,6 +3037,7 @@ class LayoutManager:
         dark = self.theme_mode in ('dark', 'contrast') or self.theme_mode == 'system' and system_dark
         apply_theme(self.window, dark, self.theme_mode == 'contrast')
         self.refresh_history_icons()
+        self.navigation.reposition()
         colors = DARK if dark else LIGHT
         self.plotter.set_background(colors['canvas'], top=colors['canvas_top'])
         self.navigation_cube.reposition()
@@ -3514,18 +3599,6 @@ class LayoutManager:
             self.plotter.reset_camera()
             self.plotter.render()
 
-        def toggle_projection():
-            if self.action_manager.sketch_editing:
-                self.action_manager.status_callback('Finish the sketch before switching projection.')
-                return
-            if self.plotter.camera.GetParallelProjection():
-                self.plotter.disable_parallel_projection()
-                self.window.statusBar().showMessage("Perspective view", 3000)
-            else:
-                self.plotter.enable_parallel_projection()
-                self.window.statusBar().showMessage("Orthographic view", 3000)
-            self.plotter.render()
-
         def zoom_selection():
             manager = self.action_manager
             face = None
@@ -3554,27 +3627,38 @@ class LayoutManager:
             self.plotter.reset_camera(bounds=bounds)
             self.plotter.render()
 
-        self.view_menu = QtWidgets.QMenu(self.window)
+        self.view_menu = QtWidgets.QMenu('Display Settings', self.window)
         self.add_menu_commands(self.view_menu, [
-            ("fit", "Zoom to fit", fit_view),
-            ("projection", "Toggle orthographic / perspective", toggle_projection),
-            ("view_menu", "Zoom to selection", zoom_selection),
-            ("view_menu", "Zoom to selected body", zoom_selected_body),
-            ("view_menu", "Look at selected face", self.look_at_selection),
-            ("view_menu", "Top (Ctrl+Alt+1)", lambda: self.set_standard_view("top")),
-            ("view_menu", "Bottom (Ctrl+Alt+2)", lambda: self.set_standard_view("bottom")),
-            ("view_menu", "Front (Ctrl+Alt+3)", lambda: self.set_standard_view("front")),
-            ("view_menu", "Back (Ctrl+Alt+4)", lambda: self.set_standard_view("back")),
-            ("view_menu", "Right (Ctrl+Alt+5)", lambda: self.set_standard_view("right")),
-            ("view_menu", "Left (Ctrl+Alt+6)", lambda: self.set_standard_view("left")),
-            ("view_menu", "Isometric (Ctrl+Alt+7)", lambda: self.set_standard_view("isometric")),
-            ("view_menu", "Theme: System", lambda: self.set_theme("system")),
-            ("view_menu", "Theme: Light", lambda: self.set_theme("light")),
-            ("view_menu", "Theme: Dark", lambda: self.set_theme("dark")),
-            ("preferences", "Preferences…", self.open_preferences),
-            ("view_menu", "Reset workspace layout", self.reset_workspace_layout),
+            ('fit', 'Zoom to fit', fit_view),
+            ('zoom_selection', 'Zoom to selection', zoom_selection),
+            ('zoom_selected_body', 'Zoom to selected body', zoom_selected_body),
+            ('look_at_selection', 'Look at selected face', self.look_at_selection),
         ])
         self.global_actions.extend(self.view_menu.actions())
+        # Keep the legacy Browser action and command-palette route.
+        projection = QtGui.QAction(tool_icon('projection'), 'Toggle orthographic / perspective', self.window)
+        projection.triggered.connect(lambda: self.view_controls.toggle_projection())
+        self.command_actions['projection'] = projection
+        self.global_actions.append(projection)
+
+        self.view_menu.addSeparator()
+        standard = self.view_menu.addMenu('Standard Views')
+        keys = ('top', 'bottom', 'front', 'back', 'right', 'left', 'isometric')
+        self.add_menu_commands(standard, [
+            (f'standard_view_{name}', f'{name.title()} (Ctrl+Alt+{index})', lambda view=name: self.set_standard_view(view))
+            for index, name in enumerate(keys, 1)
+        ])
+        self.global_actions.extend(standard.actions())
+
+        appearance = self.view_menu.addMenu('Workspace Appearance')
+        self.add_menu_commands(appearance, [
+            ('theme_system', 'Theme: System', lambda: self.set_theme('system')),
+            ('theme_light', 'Theme: Light', lambda: self.set_theme('light')),
+            ('theme_dark', 'Theme: Dark', lambda: self.set_theme('dark')),
+            ('preferences', 'Preferences…', self.open_preferences),
+            ('reset_workspace', 'Reset workspace layout', self.reset_workspace_layout),
+        ])
+        self.global_actions.extend(appearance.actions())
         top_layout.addStretch()
         self.tool_tabs_widgets["solid"] = tool_bar
         return tool_bar
@@ -3890,14 +3974,24 @@ class LayoutManager:
         spacing = QtWidgets.QDoubleSpinBox()
         spacing.setObjectName("gridSpacing")
         spacing.setDecimals(4)
-        spacing.setRange(0.0001, 1000000)
+        spacing.setRange(0.001, 1000000)
         spacing.setValue(self.action_manager.grid_step)
         spacing.setKeyboardTracking(False)
-        spacing.valueChanged.connect(self.action_manager.set_grid_step)
+        spacing.valueChanged.connect(self.set_sketch_grid_step)
         spacing_layout.addWidget(spacing)
         spacing_action = QtWidgets.QWidgetAction(grid_menu)
         spacing_action.setDefaultWidget(spacing_widget)
         grid_menu.addAction(spacing_action)
+        def sync_sketch_grid():
+            manager = self.action_manager
+            for control, value in ((visible_action, manager.grid_visible), (grid_snap_action, manager.snap_to_grid),
+                                   (point_snap_action, manager.snap_to_points)):
+                with QtCore.QSignalBlocker(control):
+                    control.setChecked(value)
+            with QtCore.QSignalBlocker(spacing):
+                spacing.setValue(manager.grid_step)
+
+        grid_menu.aboutToShow.connect(sync_sketch_grid)
         grid_button.setMenu(grid_menu)
         top_layout.addWidget(grid_button)
 

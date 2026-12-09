@@ -74,7 +74,7 @@ jobs:
       - name: Собрать приложение
         run: >-
           python -m PyInstaller --noconfirm --clean --onedir --windowed
-          --name FluentCAD --paths app --add-data "app/UI/images:UI/images"
+          --name FluentCAD --paths app --add-data "app/UI/images/splash.png:UI/images"
           --collect-all build123d --collect-all OCP --collect-all pyvista
           --collect-all pyvistaqt --collect-all vtkmodules
           --collect-all lib3mf app/main.py

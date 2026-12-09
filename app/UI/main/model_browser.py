@@ -219,12 +219,35 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         return menu
 
     def _show_object_menu(self, position):
-        menu = self._object_menu(self.itemAt(position))
+        item = self.itemAt(position)
+        menu = self._named_view_menu(item) or self._object_menu(item)
         if menu is not None:
             try:
                 menu.exec(self.viewport().mapToGlobal(position))
             finally:
                 menu.deleteLater()
+
+    def _named_view_menu(self, item):
+        if item is None:
+            return None
+        command = item.data(0, QtCore.Qt.UserRole + 1)
+        if item is self.groups['Named Views']:
+            actions = [('New Named View…', 'new_named_view'), ('Manage Named Views…', 'manage_named_views')]
+        elif isinstance(command, str) and command.startswith('view:'):
+            name = command.removeprefix('view:')
+            actions = [('Activate View', command), ('Rename…', 'rename_view:' + name),
+                       ('Update from Current View', 'update_view:' + name), ('Delete…', 'remove_view:' + name)]
+        else:
+            return None
+        manager = self.manager
+        editable = manager is not None and not (manager.interaction_locked or manager.sketch_editing
+                                                 or manager.selecting_sketch_plane or manager.pending_sketch)
+        menu = QtWidgets.QMenu(self)
+        for label, identity in actions:
+            action = menu.addAction(label)
+            action.setEnabled(editable)
+            action.triggered.connect(lambda _checked=False, identity=identity: self.command_requested.emit(identity))
+        return menu
 
     def _set_object_checked(self, key, visible):
         item = self.object_rows.get(key)

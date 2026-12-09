@@ -93,10 +93,7 @@ def build_scene_context_menu(owner, position):
         add(f'Repeat {last.text()}', last.trigger, 'redo', 1)
     command('fit', direction=3)
     if empty_background and (navigation := getattr(owner, 'mouse_navigation', None)) is not None:
-        def choose_orbit_center():
-            owner.set_navigation_mode('orbit_center')
-            navigation.choose_orbit_center()
-        add('Set Orbit Center', choose_orbit_center, 'view_menu')
+        add('Set Orbit Center', lambda: owner.set_navigation_mode('orbit_center'), 'view_menu')
         if navigation.orbit_center is not None:
             add('Reset Orbit Center', navigation.set_orbit_center, 'view_menu')
     command('sketch', text='Create Sketch', direction=0)

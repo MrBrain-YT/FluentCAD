@@ -480,6 +480,31 @@ def _utility(g, key):
         g.line((5, 16), (5, 24), (16, 24), color=INK, dashed=True)
         g.line((17, 17), (27, 27), color=ACCENT)
         g.line((27, 17), (17, 27), color=ACCENT)
+    elif key == 'nav_orbit':
+        g.oval(16, 16, 8, 8, fill=LIGHT)
+        g.arc(4, 10, 24, 12, 210, 305)
+        g.head((27, 16), (22, 21), color=INK)
+    elif key == 'nav_pan':
+        g.polygon((8, 16), (10, 15), (13, 18), (13, 7), (15, 5), (17, 7),
+                  (17, 13), (19, 10), (22, 13), (24, 13), (26, 16), (24, 23),
+                  (21, 28), (14, 28), (11, 24), fill=LIGHT)
+    elif key in ('nav_zoom', 'nav_window'):
+        if key == 'nav_window':
+            g.rect(3, 5, 23, 18, fill=LIGHT, radius=1)
+            g.line((9, 15), (9, 10), (20, 10), (20, 17), (9, 17), (9, 15), dashed=True)
+        else:
+            g.oval(12, 12, 8, fill=LIGHT)
+            g.line((10, 12), (15, 12), color=TEAL)
+            g.line((12.5, 9.5), (12.5, 14.5), color=TEAL)
+        g.line((18, 18), (27, 27), width=2.8)
+    elif key == 'nav_display':
+        g.rect(4, 5, 24, 17, fill=LIGHT, radius=1)
+        g.line((12, 27), (20, 27))
+        g.line((16, 23), (16, 27))
+        g.line((8, 17), (14, 12), (19, 15), (23, 10), color=TEAL)
+    elif key == 'nav_more':
+        for x in (8, 16, 24):
+            g.dot(x, 16, INK)
     elif key == 'compute_all':
         g.arc(5, 5, 22, 22, 48, 260)
         g.head((22, 24), (25, 16), color=INK)

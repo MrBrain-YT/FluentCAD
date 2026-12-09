@@ -1,5 +1,7 @@
-"""Quick actions and viewport controls for the modeling workspace."""
-from PySide6 import QtCore, QtWidgets
+"""Quick actions and responsive viewport controls for the modeling workspace."""
+from dataclasses import dataclass
+
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.icons import tool_icon
 
@@ -16,15 +18,72 @@ def chrome_button(icon, title, callback=None):
     return button
 
 
+@dataclass
+class NavigationControl:
+    button: QtWidgets.QToolButton
+    action: QtGui.QAction | None
+    menu: QtWidgets.QMenu | None
+    separator: QtWidgets.QFrame | None
+
+    @property
+    def overflow_actions(self):
+        actions = [self.action] if self.action is not None else []
+        if self.menu is not None:
+            actions.append(self.menu.menuAction())
+        return actions
+
+
 class ViewportNavigation(QtWidgets.QFrame):
+    """Keep the viewport tools centered, folding trailing tools into a menu."""
     def __init__(self, parent):
         super().__init__(parent)
         self.setObjectName('viewportNavigation')
         self.setAccessibleName('Viewport navigation')
         layout = QtWidgets.QHBoxLayout(self)
-        layout.setContentsMargins(4, 3, 4, 3)
+        layout.setContentsMargins(3, 2, 3, 2)
         layout.setSpacing(2)
+        self.controls = {}
+        self.overflow = chrome_button('nav_more', 'More navigation tools')
+        self.overflow.setFixedSize(26, 26)
+        self.overflow.setIconSize(QtCore.QSize(16, 16))
+        self.overflow.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.overflow_menu = QtWidgets.QMenu(self.overflow)
+        self.overflow.setMenu(self.overflow_menu)
+        self.overflow.hide()
+        self._collapsed = None
         parent.installEventFilter(self)
+
+    def add_control(self, identity, icon, title, *, callback=None, checkable=False,
+                    menu=None, tooltip=None, section=False):
+        button = chrome_button(icon, tooltip or title)
+        action = None
+        if menu is None or callback is not None:
+            action = QtGui.QAction(tool_icon(icon), title, self)
+            action.setCheckable(checkable)
+            action.setToolTip(tooltip or title)
+            if callback is not None:
+                action.triggered.connect(callback)
+            button.setDefaultAction(action)
+        button.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
+        button.setAccessibleName(title)
+        button.setIconSize(QtCore.QSize(17, 17))
+        button.setFixedSize(34 if menu is not None else 27, 26)
+        if menu is not None:
+            menu.setTitle(title if action is None else menu.title())
+            menu.setIcon(tool_icon(icon))
+            button.setMenu(menu)
+            button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup if action is not None
+                                else QtWidgets.QToolButton.InstantPopup)
+        separator = None
+        if section:
+            separator = QtWidgets.QFrame(self)
+            separator.setProperty('role', 'navigationSeparator')
+            separator.setFixedSize(1, 18)
+            self.layout().addWidget(separator)
+        self.layout().addWidget(button)
+        self.controls[identity] = NavigationControl(button, action, menu, separator)
+        self._collapsed = None
+        return button
 
     def eventFilter(self, watched, event):
         if watched is self.parentWidget() and event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
@@ -32,7 +91,42 @@ class ViewportNavigation(QtWidgets.QFrame):
         return super().eventFilter(watched, event)
 
     def reposition(self):
-        self.adjustSize()
         viewport = self.parentWidget()
-        self.move(max(0, (viewport.width() - self.width()) // 2), max(0, viewport.height() - self.height() - 10))
+        layout = self.layout()
+        controls = list(self.controls.values())
+        spacing = layout.spacing()
+        margin = 4
+        padding = layout.contentsMargins().left() + layout.contentsMargins().right()
+        available = max(0, viewport.width() - 2 * margin - padding)
+        widths = [item.button.width() + spacing +
+                  (item.separator.width() + spacing if item.separator is not None else 0)
+                  for item in controls]
+        count = len(controls)
+        if sum(widths) - spacing > available:
+            room = available - self.overflow.width()
+            count = 0
+            for width in widths:
+                if width > room:
+                    break
+                room -= width
+                count += 1
+        if self._collapsed != count:
+            self._collapsed = count
+            self.overflow_menu.clear()
+            for index, item in enumerate(controls):
+                shown = index < count
+                item.button.setVisible(shown)
+                if item.separator is not None:
+                    item.separator.setVisible(shown)
+                if not shown:
+                    if item.separator is not None and self.overflow_menu.actions():
+                        self.overflow_menu.addSeparator()
+                    for action in item.overflow_actions:
+                        self.overflow_menu.addAction(action)
+            layout.removeWidget(self.overflow)
+            layout.addWidget(self.overflow)
+            self.overflow.setVisible(count < len(controls))
+        self.adjustSize()
+        self.move(max(0, (viewport.width() - self.width()) // 2),
+                  max(0, viewport.height() - self.height() - 7))
         self.raise_()

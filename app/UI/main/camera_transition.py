@@ -9,7 +9,7 @@ import vtk
 
 
 def _orientation(outward, up):
-    outward = np.asarray(outward, dtype=float)
+    outward = np.array(outward, dtype=float, copy=True)
     outward /= np.linalg.norm(outward)
     right = np.cross(up, outward)
     right /= np.linalg.norm(right)

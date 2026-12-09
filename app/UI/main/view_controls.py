@@ -1,10 +1,13 @@
 """Document-specific camera, bookmarks and display controls."""
-import pyvista as pv
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from copy import deepcopy
 
-from UI.main.workspace_controls import chrome_button
+from UI.main.layout_grid import LayoutGridDialog, LayoutGridOverlay, SnapIncrementDialog
+from UI.main.named_views_dialog import NamedViewsDialog
 from UI.model.document_view import validate_document_view
+from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
+from UI.model.named_views import NamedViewDraft
+from UI.model.view_projection import project_camera
 
 
 DISPLAY_LABELS = {'shaded': 'Shaded', 'edges': 'Shaded with edges',
@@ -17,32 +20,89 @@ class ViewControls:
         self.named = {}
         self.display = 'shaded'
         self.grid = False
+        self.layout_grid = validate_layout_grid(None)
+        self.sketch_snap_mm = None
+        self.grid_overlay = LayoutGridOverlay(owner, self)
         self.menu = owner.view_menu
-        self.style_menu = self.menu.addMenu('Visual style')
+        first = self.menu.actions()[0] if self.menu.actions() else None
+        self.projection_menu = QtWidgets.QMenu('Camera Projection', self.menu)
+        self.menu.insertMenu(first, self.projection_menu)
+        self.projection_options = {}
+        group = QtGui.QActionGroup(self.projection_menu)
+        for parallel, label in ((True, 'Orthographic'), (False, 'Perspective')):
+            action = self.projection_menu.addAction(label)
+            action.setCheckable(True)
+            group.addAction(action)
+            action.triggered.connect(lambda _checked=False, parallel=parallel: self.set_projection(parallel))
+            self.projection_options[parallel] = action
+        self.projection_menu.aboutToShow.connect(self.sync_projection)
+
+        self.style_menu = QtWidgets.QMenu('Visual Style', self.menu)
+        self.menu.insertMenu(first, self.style_menu)
         self.style_actions = {}
+        style_group = QtGui.QActionGroup(self.style_menu)
         for key, title in DISPLAY_LABELS.items():
             action = self.style_menu.addAction(title)
             action.setCheckable(True)
+            style_group.addAction(action)
             action.triggered.connect(lambda _checked=False, key=key: self.set_display(key))
             self.style_actions[key] = action
-        self.grid_action = self.menu.addAction('Model grid')
+
+        self.grid_action = QtGui.QAction('Layout Grid', self.menu)
         self.grid_action.setCheckable(True)
         self.grid_action.toggled.connect(self.set_grid)
-        self.axes_action = self.menu.addAction('Show origin axes')
+        self.axes_action = QtGui.QAction('Show origin axes', self.menu)
         self.axes_action.setCheckable(True)
         self.axes_action.setChecked(True)
         self.axes_action.toggled.connect(owner.model_origin_axes.SetVisibility)
         self.axes_action.toggled.connect(owner.plotter.render)
-        self.menu.addAction('Save current view…', self.save_view)
-        self.menu.addAction('Manage saved views…', self.manage_views)
-        self.menu.addAction('Set current view as Home', self.set_home)
-        self.menu.addAction('Reset Home view', self.reset_home)
+
+        self.named_menu = self.menu.addMenu('Named Views')
+        self.named_menu.aboutToShow.connect(self.refresh_named_menu)
+        home = self.menu.addMenu('Home View')
+        home.addAction('Set current view as Home', self.set_home)
+        home.addAction('Reset Home view', self.reset_home)
         self.menu.addAction('Orbit around selection', self.center_on_selection)
         self.set_display(self.display)
 
     @property
     def camera(self):
         return self.owner.camera_transition
+
+    def _camera_commands_allowed(self):
+        manager = self.owner.action_manager
+        panel = getattr(self.owner, 'panel_inputs', None)
+        return not (manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
+                    or manager.selecting_sketch_plane or getattr(panel, 'active_dialog', None) is not None)
+
+    def sync_projection(self):
+        parallel = bool(self.camera.camera.GetParallelProjection())
+        for is_parallel, action in self.projection_options.items():
+            action.setChecked(parallel == is_parallel)
+            action.setEnabled(self._camera_commands_allowed())
+
+    def toggle_projection(self):
+        return self.set_projection(not self.camera.camera.GetParallelProjection())
+
+    def set_projection(self, parallel):
+        if not self._camera_commands_allowed():
+            self.owner.report_status('Finish the active operation before switching projection.')
+            self.sync_projection()
+            return False
+        before = self.camera.snapshot()
+        if before['parallel'] != parallel:
+            width, height = self.owner.plotter.renderer.GetSize()
+            try:
+                after = project_camera(before, parallel, aspect=max(width, 1) / max(height, 1),
+                                       horizontal_angle=bool(self.camera.camera.GetUseHorizontalViewAngle()))
+            except ValueError as exc:
+                self.owner.report_status(str(exc))
+                self.sync_projection()
+                return False
+            self.camera.restore(after)
+            self.owner.report_status('Orthographic view' if parallel else 'Perspective view')
+        self.sync_projection()
+        return True
 
     def set_display(self, style):
         self.display = style
@@ -73,20 +133,40 @@ class ViewControls:
         self.owner.plotter.render()
 
     def refresh_grid(self):
-        plotter = self.owner.plotter
-        manager = self.owner.action_manager
-        actor = plotter.actors.get('model_layout_grid')
-        if not self.grid or manager.sketch_editing:
-            if actor is not None:
-                actor.SetVisibility(False)
-            return
-        if actor is None:
-            size = max(10., plotter.camera.GetParallelScale() * 5.)
-            grid = pv.Plane(i_size=size, j_size=size, i_resolution=20, j_resolution=20)
-            actor = plotter.add_mesh(grid, name='model_layout_grid', style='wireframe', color='#8296ac',
-                                     opacity=.35, lighting=False, pickable=False, reset_camera=False, render=False)
-            actor.UseBoundsOff()
-        actor.SetVisibility(True)
+        self.grid_overlay.refresh()
+
+    def edit_grid_settings(self):
+        if not self._camera_commands_allowed():
+            return False
+        owner = self.owner
+        dialog = LayoutGridDialog(self.layout_grid, owner.action_manager.document_units, owner.window)
+        if owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+            return False
+        self.layout_grid = dialog.settings()
+        self.grid_overlay.refresh_and_render()
+        if hasattr(owner, 'documents'):
+            owner.documents.refresh()
+        return True
+
+    def default_sketch_increment(self):
+        return getattr(self.owner, 'preferences', {}).get('grid_step', 1.)
+
+    def apply_sketch_increment(self, value):
+        self.sketch_snap_mm = validate_snap_increment(value)
+        chosen = self.default_sketch_increment() if value is None else self.sketch_snap_mm
+        self.owner.action_manager.set_grid_step(chosen)
+
+    def edit_sketch_increment(self):
+        owner = self.owner
+        manager = owner.action_manager
+        if manager.interaction_locked or manager.selecting_sketch_plane or owner.panel_inputs.active_dialog is not None:
+            return False
+        dialog = SnapIncrementDialog(self.sketch_snap_mm, self.default_sketch_increment(), manager.document_units, owner.window)
+        if owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+            return False
+        self.apply_sketch_increment(dialog.value())
+        owner.update_tool_state()
+        return True
 
     def center_on_selection(self):
         manager = self.owner.action_manager
@@ -105,82 +185,116 @@ class ViewControls:
             self.owner.report_status('Select a vertex or face to set the orbit center.')
 
     def set_home(self):
-        if not self.owner.action_manager.sketch_editing:
+        if self._camera_commands_allowed():
             self.camera.home_pose = self.camera.snapshot()
             self.owner.report_status('Current camera saved as Home.')
 
     def reset_home(self):
-        self.camera.home_pose = None
+        if self._camera_commands_allowed():
+            self.camera.home_pose = None
+
+    def refresh_named_menu(self):
+        menu = self.named_menu
+        menu.clear()
+        allowed = self._camera_commands_allowed()
+        menu.addAction('New Named View…', self.save_view).setEnabled(allowed)
+        menu.addAction('Manage Named Views…', self.manage_views).setEnabled(allowed)
+        if self.named:
+            menu.addSeparator()
+        for name in self.named:
+            action = menu.addAction(name.replace('&', '&&'))
+            action.setEnabled(allowed)
+            action.triggered.connect(lambda _checked=False, name=name: self.apply_view(name))
+
+    def _commit_named(self, draft):
+        self.named = draft.data()
+        self.owner.model_browser.set_named_views(self.named)
+        if hasattr(self.owner, 'documents'):
+            self.owner.documents.refresh()
 
     def save_view(self):
         owner = self.owner
-        if owner.action_manager.sketch_editing:
-            return
-        name, ok = owner.panel_inputs.getText(owner.window, 'Save view', 'View name')
-        name = name.strip()
-        if not ok or not name:
-            return
-        if len(name) > 80 or len(self.named) >= 100 and name not in self.named:
-            owner.report_status('Use a name up to 80 characters. A project can contain 100 saved views.')
-            return
-        if name in self.named and QtWidgets.QMessageBox.question(owner.window, 'Replace view', f'Replace {name}?') != QtWidgets.QMessageBox.Yes:
-            return
-        self.named[name] = self.camera.snapshot()
-        owner.model_browser.set_named_views(self.named)
+        if not self._camera_commands_allowed():
+            return False
+        name, ok = owner.panel_inputs.getText(owner.window, 'New Named View', 'View name')
+        if not ok:
+            return False
+        draft = NamedViewDraft(self.named)
+        try:
+            if existing := draft.matching_name(name):
+                answer = QtWidgets.QMessageBox.question(owner.window, 'Replace view', f'Replace {existing}?',
+                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+                if answer != QtWidgets.QMessageBox.Yes:
+                    return False
+                draft.update(existing, self.camera.snapshot())
+            else:
+                draft.add(name, self.camera.snapshot())
+        except ValueError as exc:
+            owner.report_status(str(exc))
+            return False
+        self._commit_named(draft)
+        return True
 
     def apply_view(self, name):
-        if name in self.named and not self.owner.action_manager.sketch_editing:
+        if name in self.named and self._camera_commands_allowed():
             self.camera.restore(self.named[name], animated=True)
+            return True
+        return False
+
+    def rename_view(self, old):
+        if old not in self.named or not self._camera_commands_allowed():
+            return False
+        owner = self.owner
+        name, ok = owner.panel_inputs.getText(owner.window, 'Rename view', 'View name', text=old)
+        if not ok:
+            return False
+        draft = NamedViewDraft(self.named)
+        try:
+            draft.rename(old, name)
+        except ValueError as exc:
+            owner.report_status(str(exc))
+            return False
+        self._commit_named(draft)
+        return True
+
+    def update_view(self, name):
+        if name not in self.named or not self._camera_commands_allowed():
+            return False
+        draft = NamedViewDraft(self.named)
+        draft.update(name, self.camera.snapshot())
+        self._commit_named(draft)
+        return True
+
+    def remove_view(self, name):
+        if name not in self.named or not self._camera_commands_allowed():
+            return False
+        answer = QtWidgets.QMessageBox.question(self.owner.window, 'Delete Named View', f'Delete {name}?',
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+        if answer != QtWidgets.QMessageBox.Yes:
+            return False
+        draft = NamedViewDraft(self.named)
+        draft.remove([name])
+        self._commit_named(draft)
+        return True
 
     def manage_views(self):
-        owner = self.owner
-        if owner.action_manager.sketch_editing:
-            return
-        dialog = QtWidgets.QDialog(owner.window)
-        dialog.setWindowTitle('Saved views')
-        layout = QtWidgets.QVBoxLayout(dialog)
-        views = QtWidgets.QListWidget()
-        views.addItems(self.named)
-        views.setCurrentRow(0)
-        layout.addWidget(views)
-        row = QtWidgets.QHBoxLayout()
-        layout.addLayout(row)
-        pending = self.named.copy()
-
-        def edit(command):
-            item = views.currentItem()
-            if item is None:
-                return
-            name = item.text()
-            if command == 'Update from camera':
-                pending[name] = self.camera.snapshot()
-            elif command == 'Rename':
-                updated, accepted = owner.panel_inputs.getText(owner.window, 'Rename view', 'View name', text=name)
-                updated = updated.strip()
-                if accepted and updated and len(updated) <= 80 and updated not in pending:
-                    pending[updated] = pending.pop(name)
-                    item.setText(updated)
-            else:
-                pending.pop(name)
-                views.takeItem(views.currentRow())
-
-        for label in ('Update from camera', 'Rename', 'Remove'):
-            button = QtWidgets.QPushButton(label)
-            button.clicked.connect(lambda _checked=False, label=label: edit(label))
-            row.addWidget(button)
-        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        if owner.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted:
-            self.named = pending
-            owner.model_browser.set_named_views(self.named)
+        if not self._camera_commands_allowed():
+            return False
+        dialog = NamedViewsDialog(self.owner, self.named, self.camera)
+        if self.owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+            return False
+        self._commit_named(dialog.draft)
+        return True
 
     def snapshot(self):
-        return {'camera': self.camera.snapshot(), 'home': self.camera.home_pose, 'named': self.named.copy(),
+        result = {'camera': self.camera.snapshot(), 'home': self.camera.home_pose, 'named': self.named.copy(),
                 'display': self.display, 'expanded': self.owner.model_browser.expanded_groups(), 'grid': self.grid,
+                'layout_grid': self.layout_grid.copy(),
                 'timeline_groups': deepcopy(self.owner.timeline_groups), 'axes': self.axes_action.isChecked(),
                 'sets': deepcopy(self.owner.selection_sets.sets)}
+        if self.sketch_snap_mm is not None:
+            result['sketch_snap_mm'] = self.sketch_snap_mm
+        return result
 
     def restore(self, data, *, restore_camera=True):
         settings = validate_document_view(data)
@@ -191,8 +305,11 @@ class ViewControls:
         self.camera.home_pose = settings.get('home')
         self.owner.model_browser.set_named_views(self.named)
         self.owner.model_browser.restore_expansion(settings.get('expanded', []))
+        self.layout_grid = settings.get('layout_grid', validate_layout_grid(None))
+        self.apply_sketch_increment(settings.get('sketch_snap_mm'))
         self.set_display(settings.get('display', self.owner.default_display_style()))
         self.grid_action.setChecked(settings.get('grid', False))
+        self.refresh_grid()
         self.axes_action.setChecked(settings.get('axes', True))
         if restore_camera and 'camera' in settings:
             self.camera.restore(settings['camera'])

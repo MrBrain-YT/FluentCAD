@@ -61,7 +61,7 @@ class SketchPalette(QtWidgets.QFrame):
         self.grid_spacing.setAccessibleName('Sketch grid spacing')
         self.grid_spacing.setPrefix('Grid step ')
         self.grid_spacing.setSuffix(' mm')
-        self.grid_spacing.valueChanged.connect(self.manager.set_grid_step)
+        self.grid_spacing.valueChanged.connect(getattr(owner, "set_sketch_grid_step", self.manager.set_grid_step))
         form.addWidget(self.grid_spacing)
         toggle('slice', 'Slice model at sketch plane', self.set_slice)
         for key, label in (('profiles', 'Show profiles'), ('points', 'Show points'), ('dimensions', 'Show dimensions'),
