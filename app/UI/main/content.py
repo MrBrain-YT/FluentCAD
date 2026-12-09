@@ -29,6 +29,7 @@ from UI.main.sketch_palette import SketchPalette
 from UI.main.feature_editor import FeatureEditor
 from UI.main.timeline_widget import GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE, TimelineList
 from UI.main.document_tabs import Documents
+from UI.main.project_data_panel import ProjectDataPanel
 from UI.main.preferences import PreferencesDialog, preference_values
 from UI.main.shell_language import ShellLanguage
 from UI.main.selection_sets import SelectionSets
@@ -144,6 +145,7 @@ class LayoutManager:
                               ('Next document', 'Ctrl+Tab', lambda: self.document_tabs.setCurrentIndex(
                                   (self.document_tabs.currentIndex() + 1) % self.document_tabs.count())),
                               ('Toggle browser', 'Ctrl+Alt+B', self.browser_toggle.toggle),
+                              ('Toggle Data Panel', 'Ctrl+Alt+P', self.data_panel_toggle.toggle),
                               ('Toggle ViewCube', 'Ctrl+Alt+V', self.toggle_view_cube),
                               ('Toggle navigation', 'Ctrl+Alt+N', self.toggle_navigation),
                               ('Reset layout', 'Ctrl+Alt+R', self.reset_workspace_layout)):
@@ -1781,6 +1783,19 @@ class LayoutManager:
         
     def add_workspace(self):
         self.add_application_bar()
+        workspace_area = QtWidgets.QWidget()
+        workspace_row = QtWidgets.QHBoxLayout(workspace_area)
+        workspace_row.setContentsMargins(0, 0, 0, 0)
+        workspace_row.setSpacing(0)
+        self.data_panel = ProjectDataPanel(self)
+        self.data_panel_toggle.toggled.connect(self.set_data_panel_visible)
+        workspace_row.addWidget(self.data_panel)
+        modeling = QtWidgets.QWidget()
+        self.modeling_layout = QtWidgets.QVBoxLayout(modeling)
+        self.modeling_layout.setContentsMargins(0, 0, 0, 0)
+        self.modeling_layout.setSpacing(0)
+        workspace_row.addWidget(modeling, 1)
+        self.main_layout.addWidget(workspace_area, 1)
         self.tool_tabs = QtWidgets.QTabWidget()
         self.tool_tabs.setDocumentMode(True)
         self.tool_tabs.tabBar().setObjectName('workspaceTabs')
@@ -1806,11 +1821,16 @@ class LayoutManager:
             scroll.horizontalScrollBar().rangeChanged.connect(self.update_ribbon_height)
         self.tool_tabs.currentChanged.connect(self.update_ribbon_height)
         self.leave_sketch_workspace()
-        self.main_layout.addWidget(self.tool_tabs)
+        self.modeling_layout.addWidget(self.tool_tabs)
 
         self.render_container = QtWidgets.QFrame()
-        self.main_layout.addWidget(self.render_container, 1)
+        self.modeling_layout.addWidget(self.render_container, 1)
         self.add_timeline()
+
+    def set_data_panel_visible(self, visible):
+        if visible:
+            self.data_panel.refresh()
+        self.data_panel.setVisible(visible)
 
     def update_ribbon_height(self, *args):
         ribbon = self.tool_tabs.currentWidget()
@@ -1838,6 +1858,10 @@ class LayoutManager:
         layout = QtWidgets.QHBoxLayout(bar)
         layout.setContentsMargins(6, 0, 6, 0)
         layout.setSpacing(3)
+        self.data_panel_toggle = chrome_button('data_panel', 'Show or hide Data Panel (Ctrl+Alt+P)')
+        self.data_panel_toggle.setObjectName('dataPanelToggle')
+        self.data_panel_toggle.setCheckable(True)
+        layout.addWidget(self.data_panel_toggle)
         self.browser_toggle = chrome_button('browser', 'Show or hide model browser (Ctrl+Alt+B)')
         self.browser_toggle.setCheckable(True)
         self.browser_toggle.setChecked(True)
@@ -2011,7 +2035,7 @@ class LayoutManager:
         self.history_speed.currentIndexChanged.connect(
             lambda _index: self.history_playback_timer.setInterval(self.history_speed.currentData()))
         self.history_playback_timer.timeout.connect(self.advance_history_playback)
-        self.main_layout.addWidget(strip)
+        getattr(self, 'modeling_layout', self.main_layout).addWidget(strip)
 
     def update_timeline_controls(self):
         if not hasattr(self, 'timeline_controls'):
@@ -2486,6 +2510,8 @@ class LayoutManager:
         navigation.reposition()
 
     def reset_workspace_layout(self):
+        if (toggle := getattr(self, 'data_panel_toggle', None)) is not None:
+            toggle.setChecked(False)
         self.browser_toggle.setChecked(True)
         self.browser_panel.title.setChecked(True)
         self.browser_panel.user_width = 272

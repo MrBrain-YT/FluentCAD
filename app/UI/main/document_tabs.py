@@ -112,7 +112,7 @@ class Documents:
     def remember(self, path):
         recent = [item for item in self.read_paths('recent') if item != path]
         self.owner.settings.setValue('documents/recent', [path, *recent][:16])
-        self.start.refresh()
+        self.refresh_project_lists()
 
     def remove_recent(self, path):
         self.owner.settings.setValue('documents/recent', [item for item in self.read_paths('recent') if item != path])
@@ -121,7 +121,12 @@ class Documents:
     def pin(self, path, enabled):
         pinned = [item for item in self.read_paths('pinned') if item != path]
         self.owner.settings.setValue('documents/pinned', [path, *pinned] if enabled else pinned)
+        self.refresh_project_lists()
+
+    def refresh_project_lists(self):
         self.start.refresh()
+        if (panel := getattr(self.owner, 'data_panel', None)) is not None and not panel.isHidden():
+            panel.refresh()
 
     def refresh(self):
         if self.switching:

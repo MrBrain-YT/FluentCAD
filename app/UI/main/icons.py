@@ -500,6 +500,13 @@ def _utility(g, key):
         g.polygon((6, 4), (22, 4), (27, 9), (27, 27), (6, 27), fill=MID)
         g.rect(10, 5, 11, 7, fill=LIGHT)
         g.rect(10, 17, 13, 9, fill=LIGHT)
+    elif key == 'data_panel':
+        for x in (8, 16, 24):
+            for y in (8, 16, 24):
+                g.rect(x - 2, y - 2, 4, 4, fill=MID, radius=.8)
+    elif key == 'close_panel':
+        g.line((9, 9), (23, 23), color=SHADE)
+        g.line((23, 9), (9, 23), color=SHADE)
     elif key in ('browser', 'grid', 'view_options'):
         if key == 'browser':
             g.rect(4, 6, 24, 20, fill=LIGHT, radius=2)
