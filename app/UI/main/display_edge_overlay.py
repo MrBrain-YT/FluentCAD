@@ -40,8 +40,9 @@ def _line_actor(mapper, width):
 
 
 class DisplayEdgeOverlay:
-    def __init__(self, renderer):
+    def __init__(self, renderer, *, shared_geometry=None):
         self.renderer = renderer
+        self.shared_geometry = shared_geometry
         self.part = None
         self.curves = None
         self.visible = None
@@ -56,6 +57,7 @@ class DisplayEdgeOverlay:
         self.silhouette.SetBorderEdges(False)
         self.silhouette_mapper.SetInputConnection(self.silhouette.GetOutputPort())
         self._surface = None
+        self._welded_surface = None
         self._source_observer = None
         self._part_to_world = None
         self._camera = None
@@ -142,11 +144,14 @@ class DisplayEdgeOverlay:
             self.curves = None
             self.visible = None
             self._surface = None
+            self._welded_surface = None
             self.mask_cache.clear()
             self.line_mapper.SetInputData(vtk.vtkPolyData())
             self.silhouette.SetInputData(vtk.vtkPolyData())
 
     def _masked_lines(self, hidden):
+        if self.shared_geometry is not None:
+            return self.shared_geometry._masked_lines(hidden)
         if self.curves is None:
             self.curves = build_display_curves(self.part)
         if hidden not in self.mask_cache:
@@ -158,9 +163,13 @@ class DisplayEdgeOverlay:
 
     def _sync_surface(self, source):
         data = source.GetMapper().GetInput()
-        if data is self._surface:
+        if data == self._surface:
             return
         self._surface = data
+        if self.shared_geometry is not None and data == self.shared_geometry._surface:
+            self._welded_surface = self.shared_geometry._welded_surface
+            self.silhouette.SetInputData(self._welded_surface)
+            return
         # The silhouette needs shared vertices across face boundaries. Do not
         # weld or otherwise replace the picker's indexed mesh: read only its
         # topology, deliberately excluding data arrays changed by Appearance.
@@ -173,7 +182,8 @@ class DisplayEdgeOverlay:
         weld.ConvertPolysToLinesOff()
         weld.ConvertStripsToPolysOff()
         weld.Update()
-        self.silhouette.SetInputData(weld.GetOutput())
+        self._welded_surface = weld.GetOutput()
+        self.silhouette.SetInputData(self._welded_surface)
 
     def _sync_camera(self, source):
         camera = self.renderer.GetActiveCamera()
@@ -262,6 +272,11 @@ class DisplayEdgeOverlay:
         dim_property.SetOpacity(min(.999, hidden_dimming / 100.))
         dim_property.SetLineWidth(1.)
 
+    def close(self):
+        self._detach()
+        self._restore_triangle_wire()
+        self._set_part(None)
+
     def show(self, mode, part, source, hidden=(), *, high_contrast=False, hidden_dimming=DEFAULT_EDGE_STRENGTH):
         self._set_part(part)
         style = DISPLAY_STYLES[mode]
@@ -275,17 +290,19 @@ class DisplayEdgeOverlay:
             self._restore_triangle_wire()
             return False
         needs_depth = style.depth_mask
-        if needs_depth:
-            self._disable_triangle_wire(mesh)
-        else:
-            self._restore_triangle_wire()
+        # Only the canonical overlay owns flags on the shared mapper input.
+        if self.shared_geometry is None:
+            if needs_depth:
+                self._disable_triangle_wire(mesh)
+            else:
+                self._restore_triangle_wire()
         for overlay in (self.line_actor, self.silhouette_actor):
             if needs_depth:
                 overlay.GetProperty().SetRepresentationToWireframe()
             else:
                 overlay.GetProperty().SetRepresentationToSurface()
         hidden = frozenset(hidden)
-        if hidden != self.visible or self.curves is None:
+        if hidden != self.visible or self.line_mapper.GetInput() is None:
             lines = self._masked_lines(hidden)
             self.line_mapper.SetInputData(lines)
             self.dimmed_curves.SetInputData(lines)

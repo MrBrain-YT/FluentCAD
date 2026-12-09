@@ -33,6 +33,7 @@ class MouseNavigation(QtCore.QObject):
         self.touchpad_gestures = False
         self.picker = vtk.vtkCellPicker()
         self.picker.PickFromListOn()
+        self.input_rect = viewport.rect
         viewport.installEventFilter(self)
 
     def eventFilter(self, watched, event):
@@ -163,7 +164,7 @@ class MouseNavigation(QtCore.QObject):
         if kind == QtCore.QEvent.MouseMove and self.window_origin is not None:
             if event.buttons() & QtCore.Qt.LeftButton:
                 area = QtCore.QRect(self.window_origin, event.position().toPoint()).normalized()
-                self.window_band.setGeometry(area.intersected(self.viewport.rect()))
+                self.window_band.setGeometry(area.intersected(self.input_rect()))
             else:
                 self.clear_zoom_window()
             return True
@@ -182,10 +183,11 @@ class MouseNavigation(QtCore.QObject):
         return False
 
     def zoom_to_window(self, area):
-        area = area.normalized().intersected(self.viewport.rect())
+        area = area.normalized().intersected(self.input_rect())
         if area.width() < 8 or area.height() < 8:
             return False
-        width, height = self.viewport.width(), self.viewport.height()
+        bounds = self.input_rect()
+        width, height = bounds.width(), bounds.height()
         camera = self.viewport.camera
         midpoint = QtCore.QPointF(area.center())
         target = self._unproject(self._pixel(midpoint), self._focal_depth())

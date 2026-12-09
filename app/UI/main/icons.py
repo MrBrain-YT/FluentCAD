@@ -501,6 +501,10 @@ def _utility(g, key):
             g.line((10, 12), (15, 12), color=TEAL)
             g.line((12.5, 9.5), (12.5, 14.5), color=TEAL)
         g.line((18, 18), (27, 27), width=2.8)
+    elif key == 'nav_viewports':
+        g.rect(4, 5, 24, 21, fill=LIGHT, radius=1)
+        g.line((16, 5), (16, 26), color=TEAL)
+        g.line((4, 15.5), (28, 15.5), color=TEAL)
     elif key == 'nav_display':
         g.rect(4, 5, 24, 17, fill=LIGHT, radius=1)
         g.line((12, 27), (20, 27))

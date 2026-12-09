@@ -1,0 +1,284 @@
+"""One authoritative CAD scene, promoted into any native viewport on focus."""
+from dataclasses import dataclass
+import math
+import weakref
+
+import vtk
+
+from UI.model.viewport_actor_mirror import ViewportActorMirror
+from UI.model.view_projection import project_camera
+from UI.model.viewport_layout import (validate_viewport_settings, viewport_at_pixel, viewport_camera_defaults,
+                                      viewport_panes, viewport_pixel)
+
+
+@dataclass
+class _Secondary:
+    renderer: object
+    mirror: ViewportActorMirror
+    camera_stamp: int = -1
+
+
+def read_pane_camera(camera):
+    return {'position': list(camera.GetPosition()), 'focal': list(camera.GetFocalPoint()),
+            'up': list(camera.GetViewUp()), 'parallel': bool(camera.GetParallelProjection()),
+            'scale': camera.GetParallelScale(), 'angle': camera.GetViewAngle()}
+
+
+def apply_pane_camera(camera, pose):
+    camera.SetPosition(*pose['position'])
+    camera.SetFocalPoint(*pose['focal'])
+    camera.SetViewUp(*pose['up'])
+    camera.SetParallelProjection(pose['parallel'])
+    camera.SetParallelScale(pose['scale'])
+    camera.SetViewAngle(pose['angle'])
+
+
+def transfer_pane_camera(target, source):
+    # DeepCopy can leave VTK's live view transform stale on the promoted
+    # camera until a later render. Compatible property setters also update
+    # screen-space picking during the same input event that activated it.
+    target.SetUseHorizontalViewAngle(source.GetUseHorizontalViewAngle())
+    target.SetWindowCenter(*source.GetWindowCenter())
+    apply_pane_camera(target, read_pane_camera(source))
+    target.SetClippingRange(*source.GetClippingRange())
+
+
+class MultiViewScene:
+    """Promote a pane by moving the primary renderer, not its actor registry.
+
+    All existing picking, previews and editor handles keep referring to the
+    same PyVista renderer, camera wrapper and model actors. Secondary native
+    renderers are never registered with PyVista. Each inactive quadrant owns
+    a separate camera and scene actor props backed by the existing CAD mappers.
+    """
+
+    def __init__(self, plotter, *, before_activate=None, after_activate=None):
+        self.plotter = plotter
+        self.window = plotter.ren_win
+        self.primary = plotter.renderer
+        self.primary_camera = self.primary.GetActiveCamera()
+        self.before_activate = before_activate or (lambda: None)
+        self.after_activate = after_activate or (lambda: None)
+        self.layout = 'single'
+        self.active = 'model'
+        self.cameras = {}
+        self.synchronized = False
+        self._sync_signature = None
+        self.secondary = {}
+        self._observer = None
+
+    def _active_pane(self):
+        panes = viewport_panes(self.layout)
+        return next((pane for pane in panes if pane.key == self.active), panes[0])
+
+    def _set_primary_viewport(self):
+        bounds = self._active_pane().bounds
+        self.primary.SetViewport(*bounds)
+        overlay = getattr(self.plotter, '_fluent_overlay_renderer', None)
+        if overlay is not None:
+            overlay.SetViewport(*bounds)
+
+    def sync_overlay_viewport(self):
+        overlay = getattr(self.plotter, '_fluent_overlay_renderer', None)
+        if overlay is not None and overlay.GetViewport() != self.primary.GetViewport():
+            overlay.SetViewport(*self.primary.GetViewport())
+
+    def _make_cameras(self):
+        width, height = self.window.GetSize()
+        source = read_pane_camera(self.primary_camera)
+        poses = viewport_camera_defaults('quad', source, aspect=max(width, 1) / max(height, 1),
+                                       horizontal_angle=bool(self.primary_camera.GetUseHorizontalViewAngle()))
+        return {key: self._new_camera(pose) for key, pose in poses.items()}
+
+    def _new_camera(self, pose):
+        camera = vtk.vtkCamera()
+        camera.DeepCopy(self.primary_camera)
+        apply_pane_camera(camera, pose)
+        return camera
+
+    def _attach_render_sync(self):
+        if self._observer is None:
+            controller = weakref.ref(self)
+
+            def before_render(*_):
+                scene = controller()
+                if scene is not None:
+                    scene.sync()
+
+            self._observer = self.window.AddObserver(vtk.vtkCommand.StartEvent, before_render)
+
+    def _remove_secondary(self, key):
+        pane = self.secondary.pop(key)
+        pane.mirror.clear()
+        self.window.RemoveRenderer(pane.renderer)
+
+    def _rearrange(self):
+        self._set_primary_viewport()
+        inactive = {pane.key: pane for pane in viewport_panes(self.layout) if pane.key != self.active}
+        if self.layout == 'single':
+            inactive = {}
+        for key in list(self.secondary):
+            if key not in inactive:
+                self._remove_secondary(key)
+        for key, pane in inactive.items():
+            entry = self.secondary.get(key)
+            if entry is None:
+                renderer = vtk.vtkRenderer()
+                renderer.SetInteractive(False)
+                entry = self.secondary[key] = _Secondary(renderer, ViewportActorMirror(renderer))
+                self.window.AddRenderer(renderer)
+            entry.renderer.SetViewport(*pane.bounds)
+            entry.renderer.SetActiveCamera(self.cameras[key])
+            entry.camera_stamp = -1
+        if inactive:
+            self._attach_render_sync()
+            self.sync()
+        elif self._observer is not None:
+            self.window.RemoveObserver(self._observer)
+            self._observer = None
+
+    def set_layout(self, layout):
+        viewport_panes(layout)
+        if self.layout == layout:
+            return False
+        self.before_activate()
+        if layout == 'quad' and not self.cameras:
+            self.cameras = self._make_cameras()
+        self.layout = layout
+        self._rearrange()
+        self.after_activate()
+        return True
+
+    def activate(self, key):
+        if self.layout != 'quad' or key not in self.cameras or key == self.active:
+            return False
+        self.before_activate()
+        transfer_pane_camera(self.cameras[self.active], self.primary_camera)
+        transfer_pane_camera(self.primary_camera, self.cameras[key])
+        self.active = key
+        self._rearrange()
+        self.primary.ResetCameraClippingRange()
+        self.after_activate()
+        return True
+
+    def pane_for(self, point, logical_size):
+        framebuffer = self.window.GetSize()
+        pixel = viewport_pixel(point, logical_size, framebuffer)
+        return viewport_at_pixel(self.layout, pixel, framebuffer)
+
+    def activate_at(self, point, logical_size):
+        if self.layout != 'quad':
+            return False
+        pane = self.pane_for(point, logical_size)
+        return pane is not None and self.activate(pane.key)
+
+    def _settings_for(self, target):
+        source = self.primary
+        target.SetBackground(*source.GetBackground())
+        target.SetBackground2(*source.GetBackground2())
+        target.SetGradientBackground(source.GetGradientBackground())
+        target.SetUseFXAA(source.GetUseFXAA())
+        target.SetUseDepthPeeling(source.GetUseDepthPeeling())
+        target.SetMaximumNumberOfPeels(source.GetMaximumNumberOfPeels())
+        target.SetOcclusionRatio(source.GetOcclusionRatio())
+        target.SetUseHiddenLineRemoval(source.GetUseHiddenLineRemoval())
+
+    def _aspect(self, renderer):
+        width, height = renderer.GetSize()
+        return max(width, 1) / max(height, 1)
+
+    def set_synchronized(self, enabled):
+        self.synchronized = bool(enabled)
+        self._sync_signature = None
+        if self.synchronized:
+            self._sync_camera_centers()
+
+    def _sync_camera_centers(self):
+        if not self.synchronized or not self.secondary:
+            return
+        camera = self.primary_camera
+        source = project_camera(read_pane_camera(camera), True, aspect=self._aspect(self.primary),
+                                horizontal_angle=bool(camera.GetUseHorizontalViewAngle()))
+        signature = tuple(source['focal']), round(source['scale'], 11)
+        if signature == self._sync_signature:
+            return
+        self._sync_signature = signature
+        for pane in self.secondary.values():
+            renderer = pane.renderer
+            camera = renderer.GetActiveCamera()
+            outward = tuple(-value for value in camera.GetDirectionOfProjection())
+            distance = camera.GetDistance()
+            if camera.GetParallelProjection():
+                camera.SetParallelScale(source['scale'])
+            else:
+                ortho = read_pane_camera(camera)
+                ortho.update(parallel=True, scale=source['scale'])
+                new = project_camera(ortho, False, aspect=self._aspect(renderer),
+                                     horizontal_angle=bool(camera.GetUseHorizontalViewAngle()))
+                distance = math.dist(new['position'], new['focal'])
+            camera.SetFocalPoint(*source['focal'])
+            camera.SetPosition(*(value + direction * distance for value, direction
+                                 in zip(source['focal'], outward)))
+
+    def sync(self):
+        self.sync_overlay_viewport()
+        if not self.secondary:
+            return
+        self._sync_camera_centers()
+        actors = self.plotter.actors
+        for pane in self.secondary.values():
+            self._settings_for(pane.renderer)
+            changed = pane.mirror.sync(actors)
+            camera = pane.renderer.GetActiveCamera()
+            if changed or camera.GetMTime() != pane.camera_stamp:
+                pane.renderer.ResetCameraClippingRange()
+                pane.camera_stamp = camera.GetMTime()
+
+    def reset_from_current(self):
+        if self.layout != 'quad':
+            return False
+        self.before_activate()
+        self.cameras = self._make_cameras()
+        self.active = 'model'
+        self._sync_signature = None
+        self._rearrange()
+        self.after_activate()
+        return True
+
+    def snapshot(self):
+        if self.layout == 'single':
+            return {}
+        poses = {key: read_pane_camera(camera) for key, camera in self.cameras.items()}
+        poses[self.active] = read_pane_camera(self.primary_camera)
+        state = {'layout': 'quad', 'active': self.active, 'poses': poses}
+        if self.synchronized:
+            state['synchronized'] = True
+        return state
+
+    def restore(self, settings, *, restore_camera=True):
+        settings = validate_viewport_settings(settings)
+        self.before_activate()
+        self._sync_signature = None
+        self.synchronized = settings.get('synchronized', False)
+        if settings:
+            self.layout = 'quad'
+            self.active = settings['active']
+            self.cameras = {key: self._new_camera(value)
+                            for key, value in settings['poses'].items()}
+            if restore_camera:
+                transfer_pane_camera(self.primary_camera, self.cameras[self.active])
+        else:
+            self.layout = 'single'
+            self.active = 'model'
+            self.cameras = {}
+        self._rearrange()
+        self.after_activate()
+
+    def close(self):
+        if self._observer is not None:
+            self.window.RemoveObserver(self._observer)
+            self._observer = None
+        self.layout = 'single'
+        self.active = 'model'
+        self._rearrange()
+        self.cameras.clear()

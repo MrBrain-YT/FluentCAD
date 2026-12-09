@@ -70,7 +70,7 @@ class ViewportNavigationBarTest(unittest.TestCase):
     def test_control_order_centering_themes_and_narrow_overflow(self):
         owner = self.owner
         bar = owner.navigation
-        self.assertEqual(list(bar.controls), ['orbit', 'look_at', 'pan', 'zoom', 'fit', 'display', 'grid'])
+        self.assertEqual(list(bar.controls), ['orbit', 'look_at', 'pan', 'zoom', 'fit', 'display', 'grid', 'viewports'])
         self.assertTrue(all(control.button.isVisible() for control in bar.controls.values()))
         self.assertTrue(bar.overflow.isHidden())
         self.assertLessEqual(abs(bar.geometry().center().x() - owner.viewport.rect().center().x()), 1)

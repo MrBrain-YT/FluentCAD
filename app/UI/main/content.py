@@ -170,6 +170,7 @@ class LayoutManager:
         self.default_font_size = max(8., self.window.font().pointSizeF())
         self.shell_language = ShellLanguage(self)
         self.documents = Documents(self, self.document_tabs)
+        self.view_controls.bind_viewport_layout()
         self.apply_preferences(self.preferences, {}, persist=False)
 
     def register_compute_shortcut(self):
@@ -1475,6 +1476,9 @@ class LayoutManager:
         view = self.view_controls.snapshot() if hasattr(self, 'view_controls') else {}
         view.pop('camera', None)
         view.pop('expanded', None)
+        if 'viewports' in view:
+            view['viewports'] = {key: value for key, value in view['viewports'].items()
+                                 if key in ('layout', 'synchronized')}
         return (manager.current_part, manager.parametric_graph, len(manager.undo_stack), len(manager.redo_stack),
                 len(manager.graph_undo), len(manager.graph_redo),
                 manager.document_units, draft,
@@ -2817,6 +2821,8 @@ class LayoutManager:
         navigation.add_control('display', 'nav_display', 'Display Settings', menu=self.view_menu, section=True)
         self.navigation_grid_menu = QtWidgets.QMenu('Grid and Snaps', navigation)
         navigation.add_control('grid', 'grid', 'Grid and Snaps', menu=self.navigation_grid_menu)
+        self.viewport_layout_menu = QtWidgets.QMenu('Viewports', navigation)
+        navigation.add_control('viewports', 'nav_viewports', 'Viewports', menu=self.viewport_layout_menu)
         navigation.reposition()
 
     def add_navigation_snap_actions(self):

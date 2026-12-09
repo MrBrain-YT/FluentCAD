@@ -57,6 +57,7 @@ class SceneSelectionGesture(QtCore.QObject):
         self.paint_position = None
         self.paint_sampled = set()
         self.paint_hits = {}
+        self.input_rect = viewport.rect
         self.band = SelectionBand(viewport)
         self.band.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.band.hide()
@@ -76,6 +77,12 @@ class SceneSelectionGesture(QtCore.QObject):
         self.band.path = None
         self.band.hide()
         return active
+
+    def _bounded_point(self, point):
+        point = point.toPoint()
+        rect = self.input_rect()
+        return QtCore.QPoint(min(rect.right(), max(rect.left(), point.x())),
+                             min(rect.bottom(), max(rect.top(), point.y())))
 
     def _display_point(self, point):
         width, height = self.viewport.ren_win.GetSize()
@@ -134,7 +141,7 @@ class SceneSelectionGesture(QtCore.QObject):
             return False
         start = self.press.position().toPoint()
         if kind == QtCore.QEvent.MouseMove and event.buttons() & QtCore.Qt.LeftButton:
-            end = event.position().toPoint()
+            end = self._bounded_point(event.position())
             if not self.dragging and (end - start).manhattanLength() < QtWidgets.QApplication.startDragDistance():
                 return True
             if not self.dragging:
@@ -166,7 +173,7 @@ class SceneSelectionGesture(QtCore.QObject):
         if kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
             press, dragging = self.press, self.dragging
             points, shape = self.points, self.shape
-            end = event.position().toPoint()
+            end = self._bounded_point(event.position())
             if dragging and shape == 'paint':
                 self.sample_paint(end, preview=False)
                 painted = tuple(self.paint_hits)

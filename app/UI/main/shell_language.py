@@ -78,6 +78,8 @@ _RU = {
     'View a planar object straight on': 'Посмотреть прямо на плоский объект',
     'Drag to orbit the model': 'Перетащите для вращения модели',
     'Drag a rectangle in the canvas to zoom': 'Нарисуйте рамку для приближения',
+    'Viewports': 'Виды', 'Single View': 'Один вид', 'Multiple Views': 'Несколько видов',
+    'Reset Views': 'Сбросить виды', 'Synchronize Views': 'Синхронизировать виды',
     'Object Visibility': 'Видимость объектов', 'Origins': 'Начала координат',
     'Construction': 'Вспомогательная геометрия', 'Camera': 'Камера',
     'Enter Full Screen': 'На весь экран', 'Exit Full Screen': 'Выйти из полноэкранного режима',
