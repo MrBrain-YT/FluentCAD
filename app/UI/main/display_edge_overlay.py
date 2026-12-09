@@ -80,6 +80,9 @@ class DisplayEdgeOverlay:
         self.dimmed_clip = vtk.vtkClipPolyData()
         self.dimmed_clip.SetClipFunction(self._near_plane)
         self.dimmed_clip.SetInputConnection(self.dimmed_merge.GetOutputPort())
+        self.section_plane = None
+        self.dimmed_section = vtk.vtkClipPolyData()
+        self.dimmed_section.SetInputConnection(self.dimmed_clip.GetOutputPort())
         self.dimmed_mapper = vtk.vtkPolyDataMapper2D()
         self.dimmed_mapper.SetInputConnection(self.dimmed_clip.GetOutputPort())
         self.dimmed_mapper.ScalarVisibilityOff()
@@ -92,6 +95,15 @@ class DisplayEdgeOverlay:
         self.dimmed_actor.PickableOff()
         self.dimmed_actor.VisibilityOff()
         self.dimmed_actor.GetProperty().SetDisplayLocationToForeground()
+
+    def set_section_plane(self, plane):
+        if self.section_plane is plane:
+            return False
+        self.section_plane = plane
+        self.dimmed_section.SetClipFunction(plane)
+        source = self.dimmed_section if plane is not None else self.dimmed_clip
+        self.dimmed_mapper.SetInputConnection(source.GetOutputPort())
+        return True
 
     def _attach(self):
         if not self.installed:

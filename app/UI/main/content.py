@@ -41,12 +41,14 @@ from UI.main.shell_language import ShellLanguage
 from UI.main.selection_sets import SelectionSets
 from UI.main.workspace_controls import ViewportNavigation, chrome_button
 from UI.main.document_recovery import DocumentRecovery
-from UI.main.solid_analysis_dialog import SolidAnalysisDialog
+from UI.main.interference_dialog import InterferenceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
 from UI.main.press_pull_picker import PressPullPicker
 from UI.main.appearance_dialog import AppearanceDialog
 from UI.main.measure_dialog import MeasureDialog
 from UI.main.measure_overlay import MeasureOverlay
+from UI.main.section_controller import SectionController
+from UI.main.section_dialog import SectionDialog
 from UI.main.sketch_text_dialog import SketchTextDialog
 from UI.main.spatial_sketch_dialog import SpatialSketchDialog
 from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_selections, reference_slots
@@ -110,6 +112,8 @@ class LayoutManager:
         self.setup_cad_viewport()
         self.selection_sets = SelectionSets(self)
         self.view_controls = ViewControls(self)
+        self.section_analysis = SectionController(self)
+        self.action_manager.section_obscures_pick = self.section_analysis.visual.obscures_pick
         grid_menu = self.navigation_grid_menu
         grid_menu.addAction(self.view_controls.grid_action)
         self.view_controls.grid_lock_action = grid_menu.addAction('Layout Grid Lock')
@@ -387,6 +391,8 @@ class LayoutManager:
             finish.setVisible(manager.sketch_editing)
         if (controls := getattr(self, 'view_controls', None)) is not None:
             controls.refresh_grid()
+        if (sections := getattr(self, 'section_analysis', None)) is not None:
+            sections.refresh()
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
         self.update_timeline_controls()
@@ -794,6 +800,8 @@ class LayoutManager:
                 self.timeline_widget.scrollToItem(item)
             manager.status_callback('Returned to the current model.')
         manager.interaction_locked = checked
+        if (sections := getattr(self, 'section_analysis', None)) is not None:
+            sections.refresh()
         for widget in (self.tool_tabs, self.model_commands, self.model_browser):
             widget.setEnabled(not checked)
         for shortcut in self.shortcuts:
@@ -1664,8 +1672,10 @@ class LayoutManager:
 
     def restore_document_state(self, state, path):
         operation = getattr(self, 'active_operation_dialog', None)
-        if isinstance(operation, MeasureDialog):
+        if isinstance(operation, (MeasureDialog, SectionDialog)):
             operation.reject()
+        if (sections := getattr(self, 'section_analysis', None)) is not None:
+            sections.restore(None)
         manager = self.action_manager
         state = state or {}
         self.history_preview_action.setChecked(False)
@@ -1792,12 +1802,14 @@ class LayoutManager:
             manager.clear_scene_hover()
 
     def inspect_solid_analysis(self, mode):
+        if mode == 'section':
+            return self.section_analysis.open()
         manager = self.action_manager
         if manager.current_part is None:
             self.report_status('Create a solid body before starting an analysis.')
             return
         try:
-            dialog = SolidAnalysisDialog(manager, mode, self.window)
+            dialog = InterferenceDialog(manager, self.window)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
             return
@@ -2002,7 +2014,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind == 'move'
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
-        scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog, MeasureDialog))
+        scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog, MeasureDialog, SectionDialog))
         scene_pick = scene_pick or isinstance(dialog, ReferenceRepairDialog)
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
@@ -2568,6 +2580,16 @@ class LayoutManager:
             self.sketch_palette = SketchPalette(self)
 
     def run_browser_command(self, command):
+        if command == 'new_section':
+            return self.section_analysis.open()
+        if command.startswith('section_') and ':' in command:
+            action, identity = command.split(':', 1)
+            methods = {'section_edit': self.section_analysis.open, 'section_toggle': self.section_analysis.toggle,
+                       'section_show': lambda key: self.section_analysis.toggle(key, True),
+                       'section_hide': lambda key: self.section_analysis.toggle(key, False),
+                       'section_rename': self.section_analysis.rename, 'section_remove': self.section_analysis.remove}
+            if action in methods:
+                return methods[action](identity)
         if command == 'projection':
             self.command_actions['projection'].trigger()
         elif command == 'new_named_view':

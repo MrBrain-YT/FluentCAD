@@ -8,6 +8,7 @@ from UI.model.canvas_environment import validate_canvas_environment
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
 from UI.model.object_visibility import validate_hidden_categories
 from UI.model.incremental_move import DEFAULT_MOVE_INCREMENTS, validate_move_increments
+from UI.model.section_analysis import SectionBook
 
 
 def validate_camera(data):
@@ -36,7 +37,7 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     for key in ('camera', 'home'):
@@ -66,6 +67,10 @@ def validate_document_view(value):
         from UI.model.viewport_layout import validate_viewport_settings
         if viewports := validate_viewport_settings(value['viewports']):
             result['viewports'] = viewports
+    if 'section_analyses' in value:
+        sections = SectionBook.load(value['section_analyses'])
+        if sections.entries:
+            result['section_analyses'] = sections.serialize()
     expanded = value.get('expanded', [])
     if not isinstance(expanded, list) or any(not isinstance(name, str) or len(name) > 80 for name in expanded):
         raise ValueError('Invalid project tree state.')

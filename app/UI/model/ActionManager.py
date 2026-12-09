@@ -130,6 +130,7 @@ class ActionManager():
         self.interaction_locked = False
         self.operation_scene_click = None
         self.operation_scene_hover = None
+        self.section_obscures_pick = None
         self.selected_edge_indices = set()
         self.edge_selection_actors = []
         self.status_callback = lambda message: None
@@ -314,6 +315,9 @@ class ActionManager():
         if actor in profiles:
             return LookTarget.from_face(profiles[actor])
         if actor == body and self.current_part is not None:
+            if self.section_obscures_pick is not None and self.section_obscures_pick(
+                    self.plotter.renderer, pixel, picker.GetPickPosition()):
+                return None
             data = actor.GetMapper().GetInput().GetCellData().GetArray('face_id')
             index = picker.GetCellId()
             if data is not None and 0 <= index < data.GetNumberOfTuples():
@@ -513,7 +517,8 @@ class ActionManager():
         cell_id = self.cell_picker.GetCellId()
         
         # Если не попали
-        if cell_id < 0:
+        if cell_id < 0 or (self.section_obscures_pick is not None and self.section_obscures_pick(
+                self.plotter.renderer, (x, y), self.cell_picker.GetPickPosition())):
             return -1, None
 
         # Получаем данные

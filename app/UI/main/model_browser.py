@@ -150,11 +150,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     command_requested = QtCore.Signal(str)
     object_command_requested = QtCore.Signal(str, object)
     GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'view_menu'), ('Origin', 'plane'),
-              ('Bodies', 'box'), ('Sketches', 'folder'), ('Construction planes', 'folder'), ('Selection Sets', 'folder'))
+              ('Bodies', 'box'), ('Sketches', 'folder'), ('Construction planes', 'folder'), ('Analysis', 'folder'), ('Selection Sets', 'folder'))
     OBJECT_ROLE = QtCore.Qt.UserRole + 2
     body_visibility_changed = QtCore.Signal()
     APPEARANCE_ROLE = QtCore.Qt.UserRole + 3
     OPACITY_ROLE = QtCore.Qt.UserRole + 4
+    SECTION_ROLE = QtCore.Qt.UserRole + 5
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -183,6 +184,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         for name in ('Isometric', 'Top', 'Bottom', 'Front', 'Back', 'Right', 'Left'):
             self._add_command('Named Views', name, name.lower(), 'view_menu')
         self.groups['Selection Sets'].setHidden(True)
+        self._section_rows = {}
+        self.groups['Analysis'].setHidden(True)
         self.document.setExpanded(True)
         self.manager = None
         self.object_rows = {}
@@ -273,12 +276,54 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _show_object_menu(self, position):
         item = self.itemAt(position)
-        menu = self._named_view_menu(item) or self._object_menu(item)
+        menu = self._section_menu(item) or self._named_view_menu(item) or self._object_menu(item)
         if menu is not None:
             try:
                 menu.exec(self.viewport().mapToGlobal(position))
             finally:
                 menu.deleteLater()
+
+    def _section_menu(self, item):
+        if item is None:
+            return None
+        if item is self.groups['Analysis']:
+            actions = [('New Section Analysis…', 'new_section')]
+        elif key := item.data(0, self.SECTION_ROLE):
+            shown = item.checkState(0) == QtCore.Qt.Checked
+            actions = [('Hide' if shown else 'Show', 'section_toggle:' + key),
+                       ('Edit…', 'section_edit:' + key), ('Rename…', 'section_rename:' + key),
+                       ('Delete…', 'section_remove:' + key)]
+        else:
+            return None
+        menu = QtWidgets.QMenu(self)
+        manager = self.manager
+        enabled = manager is not None and manager.current_part is not None and not (
+            manager.interaction_locked or manager.sketch_editing or manager.selecting_sketch_plane)
+        for label, command in actions:
+            action = menu.addAction(label)
+            action.setEnabled(enabled)
+            action.triggered.connect(lambda _checked=False, cmd=command: self.command_requested.emit(cmd))
+        return menu
+
+    def set_section_analyses(self, book):
+        group = self.groups['Analysis']
+        known = {entry.identity for entry in book.entries}
+        with QtCore.QSignalBlocker(self):
+            for identity in tuple(self._section_rows):
+                if identity not in known:
+                    group.removeChild(self._section_rows.pop(identity))
+            for entry in book.entries:
+                item = self._section_rows.get(entry.identity)
+                if item is None:
+                    item = self._add_item(group, entry.name, 'section_analysis')
+                    self._section_rows[entry.identity] = item
+                    item.setData(0, self.SECTION_ROLE, entry.identity)
+                    item.setData(0, QtCore.Qt.UserRole + 1, 'section_edit:' + entry.identity)
+                item.setText(0, entry.name)
+                item.setCheckState(0, QtCore.Qt.Checked if book.active == entry.identity else QtCore.Qt.Unchecked)
+            if book.active and group.childCount() == 1:
+                group.setExpanded(True)
+        self.filter_objects(self.query)
 
     def _named_view_menu(self, item):
         if item is None:
@@ -467,7 +512,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 matches = not words or all(word in (label + ' ' + item.text(0)).casefold() for word in words)
                 item.setHidden(not matches)
                 any_visible |= matches
-            empty_geometry = label in ('Bodies', 'Sketches', 'Construction planes', 'Selection Sets') and not group.childCount()
+            empty_geometry = label in ('Bodies', 'Sketches', 'Construction planes', 'Analysis', 'Selection Sets') and not group.childCount()
             group.setHidden(not any_visible or empty_geometry)
             if words and any_visible:
                 group.setExpanded(True)
@@ -788,6 +833,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             item.setCheckState(0, QtCore.Qt.Checked if any(self.manager.object_visibility.intent(actor) for actor in actors) else QtCore.Qt.Unchecked)
 
     def _visibility_changed(self, item, column):
+        if (section := item.data(0, self.SECTION_ROLE)) is not None:
+            verb = 'show' if item.checkState(0) == QtCore.Qt.Checked else 'hide'
+            self.command_requested.emit(f'section_{verb}:{section}')
+            return
         if self.manager is None or item.data(0, QtCore.Qt.CheckStateRole) is None:
             return
         visible = item.checkState(0) == QtCore.Qt.Checked

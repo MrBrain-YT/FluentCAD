@@ -160,7 +160,8 @@ class ViewControls:
         manager = self.owner.action_manager
         panel = getattr(self.owner, 'panel_inputs', None)
         operation = getattr(self.owner, 'active_operation_dialog', None)
-        locked = manager.interaction_locked and not getattr(operation, 'measure_read_only', False)
+        locked = manager.interaction_locked and not (getattr(operation, 'measure_read_only', False)
+                                                      or getattr(operation, 'scene_read_only', False))
         return not (locked or manager.sketch_editing or manager.pending_sketch
                     or manager.selecting_sketch_plane or getattr(panel, 'active_dialog', None) is not None)
 
@@ -533,6 +534,8 @@ class ViewControls:
         if quad:
             scene.sync()
         self._render_secondary_styles(high_contrast)
+        if (sections := getattr(self.owner, 'section_analysis', None)) is not None:
+            sections.refresh(render=False)
 
     def refresh_display(self):
         self.hybrid_projection.queue()
@@ -730,6 +733,8 @@ class ViewControls:
             result['projection'] = 'orthofaces'
         if appearances := self.owner.model_browser.body_appearance_snapshot():
             result['body_appearances'] = appearances
+        if (sections := getattr(self.owner, 'section_analysis', None)) is not None and (saved := sections.snapshot()):
+            result['section_analyses'] = saved
         if palette := self.owner.model_browser.appearance_palette_snapshot():
             result['appearance_palette'] = palette
         if (increment := self.owner.action_manager.move_increments) != DEFAULT_MOVE_INCREMENTS:
@@ -779,4 +784,6 @@ class ViewControls:
         if not saved_viewports or self.viewport_scene is None:
             self.hybrid_projection.set_enabled(use_hybrid)
         self.sync_projection()
+        if (sections := getattr(self.owner, 'section_analysis', None)) is not None:
+            sections.restore(settings.get('section_analyses'))
         self.owner.apply_timeline_groups()
