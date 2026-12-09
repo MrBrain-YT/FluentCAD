@@ -160,7 +160,7 @@ def apply_theme(window, dark, high_contrast=False):
         QHeaderView::section {{ background: {c['well']}; color: {c['text']}; border: 0; padding: 8px; font-weight: 600; }}
         QFrame#timelineBar {{ background: {c['panel']}; border-top: 1px solid {c['border']}; }}
         QListWidget#solidTimeline {{ background: {c['panel']}; color: {c['text']}; border-left: 1px solid {c['border']}; }}
-        QListWidget#solidTimeline::item {{ padding: 1px 5px; border-right: 1px solid {c['border']}; }}
+        QListWidget#solidTimeline::item {{ padding: 0; border: 0; border-radius: 2px; }}
         QListWidget#solidTimeline::item:hover:!selected {{ background: {c['hover']}; }}
         QSplitter::handle {{ background: {c['border']}; width: 3px; }}
         QStatusBar {{ background: {c['window']}; color: {c['text']}; }}
