@@ -120,7 +120,7 @@ class RadialPage(QtWidgets.QWidget):
 
 class MarkingPopup(QtWidgets.QFrame):
     def __init__(self, parent, commands):
-        super().__init__(parent, QtCore.Qt.Popup | QtCore.Qt.FramelessWindowHint)
+        super().__init__(parent, QtCore.Qt.Popup | QtCore.Qt.FramelessWindowHint | QtCore.Qt.NoDropShadowWindowHint)
         self.commands = commands
         self.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         self.setAttribute(QtCore.Qt.WA_TranslucentBackground)

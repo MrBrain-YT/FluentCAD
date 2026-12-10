@@ -68,6 +68,9 @@ class MarkingMenuTests(unittest.TestCase):
         self.stroke()
         popup = self.gesture.popup
         self.assertTrue(popup.isVisible())
+        # Transparent radial gaps must not acquire a rectangular native shadow.
+        self.assertTrue(popup.windowFlags() & QtCore.Qt.NoDropShadowWindowHint)
+        self.assertTrue(popup.testAttribute(QtCore.Qt.WA_TranslucentBackground))
         self.assertTrue(popup.context_list.isVisible())
         self.assertTrue(popup.radial_buttons[False, SOUTH].isVisible())
         self.assertEqual(popup.context_rows.findChild(QtWidgets.QToolButton, 'markingContextItem').text(), 'Orbit')

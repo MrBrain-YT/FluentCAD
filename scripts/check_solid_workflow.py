@@ -400,6 +400,35 @@ def run(args, scratch):
             info('PASS Sketch Palette audit, reopen, dimension rebuild and ribbon Finish Sketch')
             return
         l.set_standard_view('top')
+        top = m.current_part.bounding_box().max.Z
+        face_point = (-5., -4., top)
+        original_priority = m.scene_priority
+        m.scene_priority = 'face'
+        click(face_point)
+        selected = m.selected_face_id
+        assert selected >= 0 and len(m.selected_face_ids) == 1
+        l.command_actions['sketch'].trigger()
+        process()
+        assert m.sketch_editing and not m.selecting_sketch_plane
+        assert l.tool_tabs.currentWidget() is l.tool_tabs_widgets['sketch']
+        assert m.sketch_plane_support[0] == m.parametric_graph.latest_solid_id
+        QtTest.QTest.mouseMove(l.plotter, pos((-6., -3., top)))
+        process()
+        assert m.hover_target == ('face', selected) and m.hover_actor is not None, m.hover_target
+        key(QtCore.Qt.Key_Escape)
+        assert not m.sketch_editing
+        l.set_standard_view('top')
+        popup = rmb(at=pos(face_point))
+        assert popup is not None and popup.windowFlags() & QtCore.Qt.NoDropShadowWindowHint
+        capture_menu('marking-create-sketch-on-face', popup)
+        popup.radial_buttons[False, SOUTH].click()
+        process()
+        assert m.sketch_editing and not m.selecting_sketch_plane
+        key(QtCore.Qt.Key_Escape)
+        assert not m.sketch_editing and abs(m.current_part.volume - prism) < 1.e-6
+        m.scene_priority = original_priority
+        info('Create Sketch preselection from Solid and marking menu; VTK hover in Sketch passed')
+        l.set_standard_view('top')
         key(QtCore.Qt.Key_F)
         f=l.active_operation_dialog
         assert f is not None

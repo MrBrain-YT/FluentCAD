@@ -2813,17 +2813,14 @@ class LayoutManager:
         else:
             self.set_standard_view(command)
 
-    def start_sketch_on_selected_face(self):
+    def open_sketch_command(self):
         manager = self.action_manager
-        face_id = manager.selected_face_id
-        manager.activate_sketch_mode()
-        try:
-            manager.start_sketch_on_face(face_id)
-        except ValueError as exc:
-            manager.cancel_pending_selection()
-            self.report_status(str(exc))
+        if manager.interaction_locked:
             return
-        self.action_manager_ui.activate_scetch_mode(self.tool_tabs, 'sketch')
+        if manager.sketch_editing:
+            self.action_manager_ui.activate_scetch_mode(self.tool_tabs, 'sketch')
+        elif not manager.selecting_sketch_plane:
+            manager.activate_sketch_mode(use_preselection=True)
 
     def select_project_objects(self, keys):
         if self.action_manager.project_selection.select(keys):
@@ -3793,12 +3790,6 @@ class LayoutManager:
     def create_solid_tab(self):
         tool_bar, top_layout = self.ribbon_layout()
         
-        def open_sketch():
-            if self.action_manager.sketch_editing:
-                self.action_manager_ui.activate_scetch_mode(self.tool_tabs, 'sketch')
-            elif not self.action_manager.selecting_sketch_plane:
-                self.action_manager.activate_sketch_mode()
-            
         extrude = self.open_extrude_command
 
         def revolve():
@@ -3853,7 +3844,7 @@ class LayoutManager:
                 QtWidgets.QMessageBox.warning(self.window, title, str(exc))
 
         self.ribbon_group(top_layout, 'create', "Create", [
-            ("sketch", "Create sketch", open_sketch),
+            ("sketch", "Create sketch", self.open_sketch_command),
             ("extrude", "Extrude", extrude),
             ("revolve", "Revolve", revolve),
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),

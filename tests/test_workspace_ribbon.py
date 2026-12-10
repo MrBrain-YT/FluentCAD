@@ -64,13 +64,13 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertTrue(finish.isHidden())
         self.assertFalse(owner.tool_tabs.isTabVisible(index))
 
-        def select_plane():
+        def select_plane(*, use_preselection):
             manager.selecting_sketch_plane = True
 
         manager.activate_sketch_mode = Mock(side_effect=select_plane)
         owner.command_actions['sketch'].trigger()
         owner.command_actions['sketch'].trigger()
-        manager.activate_sketch_mode.assert_called_once_with()
+        manager.activate_sketch_mode.assert_called_once_with(use_preselection=True)
         self.assertFalse(owner.tool_tabs.isTabVisible(index))
         self.assertTrue(finish.isHidden())
 

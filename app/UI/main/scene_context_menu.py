@@ -141,7 +141,7 @@ def build_scene_context_menu(owner, position):
         command('inspect')
         add('Look at face', owner.look_at_selection, 'view_menu')
         if manager.current_part.faces()[manager.selected_face_id].geom_type.name == 'PLANE':
-            add('Create Sketch on Face', owner.start_sketch_on_selected_face, 'sketch')
+            add('Create Sketch on Face', owner.open_sketch_command, 'sketch')
             add('Hole', commands['hole'], 'hole')
         add('Shell', commands['shell'], 'shell')
         add('Fillet face edges', commands['fillet_faces'], 'fillet')
