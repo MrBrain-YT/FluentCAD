@@ -72,10 +72,10 @@ def run(args, scratch):
         x,y=ren.GetDisplayPoint()[:2]
         width,height=l.plotter.ren_win.GetSize()
         return QtCore.QPoint(round(x*l.plotter.width()/width),round((height-1-y)*l.plotter.height()/height))
-    def click(world):
+    def click(world, mods=QtCore.Qt.NoModifier):
         target=pos(world)
         QtTest.QTest.mouseMove(l.plotter,target)
-        QtTest.QTest.mouseClick(l.plotter,QtCore.Qt.LeftButton,QtCore.Qt.NoModifier,target)
+        QtTest.QTest.mouseClick(l.plotter,QtCore.Qt.LeftButton,mods,target)
         process()
     def key(k, mods=QtCore.Qt.NoModifier):
         window.activateWindow()
@@ -368,6 +368,63 @@ def run(args, scratch):
         key(QtCore.Qt.Key_Y, QtCore.Qt.ControlModifier)
         assert abs(m.current_part.volume - bevel_volume) < 1.e-6
         info('chamfer groups undo/redo', bevel_volume, latest())
+        l.command_actions['hole'].trigger()
+        hole = l.active_operation_dialog
+        assert hole is not None and hole.windowTitle() == 'Hole'
+        assert hole.controls['placement'].currentText() == 'At Point'
+        hole_ok = hole.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        assert not hole_ok.isEnabled()
+        click((.45, .75, upper))
+        assert hole.face_index >= 0, hole.message.text()
+        from UI.model.surface_operations import hole_face_offsets
+        expected = hole_face_offsets(m.current_part.faces()[hole.face_index], (.45, .75, upper))
+        assert abs(hole.controls['offset_u'].value() - expected[0]) < .08
+        assert abs(hole.controls['offset_v'].value() - expected[1]) < .08
+        hole.controls['diameter'].setValue(.8)
+        hole.controls['extent'].setCurrentIndex(hole.controls['extent'].findData('all'))
+        hole.flush_preview()
+        process()
+        assert hole_ok.isEnabled(), hole.message.text()
+        assert 'hole_centers' in m.plotter.actors
+        capture_menu('operation-hole-at-point', l.operation_panel)
+        hole_ok.click();process()
+        point_volume = m.current_part.volume
+        assert abs(point_volume - (bevel_volume - math.pi * .4 ** 2 * 7)) < 1.e-6
+        graph = m.parametric_graph
+        plane = Feature.create('Hole centers plane', 'datum_plane', {'origin': [0, 0, upper]})
+        sketch = Feature.create('Hole centers', 'planar_sketch', {
+            'points': {'A': [-.8, 1.4], 'B': [-.8, -1.4]}, 'entities': [],
+        }, plane.id)
+        m.install_parametric_graph(FeatureGraph([*graph.features, plane, sketch], graph.parameters, previous=graph))
+        m.show_browser_sketch(sketch.id)
+        animations = l.camera_transition.animations_enabled
+        l.camera_transition.animations_enabled = False
+        l.set_standard_view('top')
+        l.camera_transition.animations_enabled = animations
+        process()
+        l.command_actions['hole'].trigger()
+        hole = l.active_operation_dialog
+        hole.controls['placement'].setCurrentIndex(hole.controls['placement'].findData('sketch'))
+        click((0., 0., upper))
+        assert hole.picking_centers, (hole.face_index, hole.picking_geometry, hole.message.text(),
+                                      tuple(l.plotter.camera.GetDirectionOfProjection()), pos((0., 0., upper)))
+        click((-.8, 1.4, upper))
+        click((-.8, -1.4, upper), QtCore.Qt.ControlModifier)
+        assert hole.center_names == ['A', 'B'], hole.center_names
+        hole.controls['diameter'].setValue(.65)
+        hole.controls['depth'].setValue(2.2)
+        hole.flush_preview()
+        process()
+        assert hole.result_shape is not None, hole.message.text()
+        capture_menu('operation-hole-from-sketch', l.operation_panel)
+        hole.accept();process()
+        audited_volume = m.current_part.volume
+        assert abs(audited_volume - (point_volume - 2 * math.pi * (.65 / 2) ** 2 * 2.2)) < 1.e-6
+        key(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+        assert abs(m.current_part.volume - point_volume) < 1.e-6
+        key(QtCore.Qt.Key_Y, QtCore.Qt.ControlModifier)
+        assert abs(m.current_part.volume - audited_volume) < 1.e-6
+        info('hole at point / from sketch undo/redo', audited_volume, latest())
         with patch.object(QtWidgets.QFileDialog,'getSaveFileName',return_value=(str(second),'FluentCAD')):
             assert l.documents.save()
         assert second.is_file() and file.is_file()
@@ -376,14 +433,16 @@ def run(args, scratch):
             l.document_tabs.moveTab(1, 0)
             process()
             assert l.documents.current is original_state and l.documents.index == 0
-            assert abs(m.current_part.volume - bevel_volume) < 1.e-6
+            assert abs(m.current_part.volume - audited_volume) < 1.e-6
             l.document_tabs.moveTab(0, 1)
             process()
             assert l.documents.current is original_state and l.documents.index == 1
         l.documents.close(1);process()
         assert l.documents.open_file(path=second);process()
-        assert abs(m.current_part.volume - bevel_volume) < 1.e-6
-        saved_chamfer = m.parametric_graph.features[-1]
+        assert abs(m.current_part.volume - audited_volume) < 1.e-6
+        graph = m.parametric_graph
+        assert graph.features[-1].parameters['centers']['points'] == ['A', 'B']
+        saved_chamfer = next(step for step in graph.features if step.kind == 'chamfer')
         assert [group['mode'] for group in saved_chamfer.parameters['edge_groups']] == ['two', 'angle']
         l.edit_feature_settings(saved_chamfer);process()
         chamfer_editor = l.active_operation_dialog

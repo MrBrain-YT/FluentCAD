@@ -646,13 +646,15 @@ class OperationHandle:
                     shape = list(shape.solids())[dialog.selected_body]
                 if getattr(dialog, 'kind', None) in ('hole', 'shell') and dialog.face_index >= 0:
                     face = list(manager.current_part.faces())[dialog.face_index]
-                    center = np.asarray(tuple(face.center()), dtype=float)
+                    center = (dialog.hole_center_points()[0] if dialog.kind == 'hole'
+                              else np.asarray(tuple(face.center()), dtype=float))
                     normal = np.asarray(tuple(face.normal_at()), dtype=float)
                     if self.axis == 'radial':
                         reference = np.array([0., 0., 1.]) if abs(normal[2]) < .9 else np.array([0., 1., 0.])
                         direction = np.cross(normal, reference)
                     else:
-                        direction = -normal if dialog.kind == 'hole' else normal
+                        direction = (-normal if dialog.kind == 'hole' and not dialog.controls['flip'].isChecked()
+                                     else normal)
                 else:
                     box = shape.bounding_box()
                     center = np.array([(box.min.X + box.max.X) / 2, (box.min.Y + box.max.Y) / 2,
@@ -675,7 +677,8 @@ class OperationHandle:
     def sync(self, render=True):
         if self.updating:
             return
-        enabled = self.field.isEnabled()
+        allowed = getattr(self.dialog, 'operation_handle_available', lambda: True)
+        enabled = self.field.isEnabled() and allowed()
         self.widget.SetEnabled(enabled)
         if not enabled:
             if self.hit_filter is not None: self.hit_filter.segments.clear()

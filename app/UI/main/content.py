@@ -3763,12 +3763,13 @@ class LayoutManager:
             ("revolve", "Revolve", revolve),
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
+            ("hole", "Hole", lambda: solid_feature("hole")),
             ("box", "Box", lambda: create_primitive("box")),
             ("cylinder", "Cylinder", lambda: create_primitive("cylinder")),
             ("sphere", "Sphere", lambda: create_primitive("sphere")),
             ("cone", "Cone / frustum", lambda: create_primitive("cone")),
             ("torus", "Torus", lambda: create_primitive("torus")),
-        ], {"sketch", "extrude", "revolve", "sweep", "loft"})
+        ], {"sketch", "extrude", "revolve", "sweep", "loft", "hole"})
 
         def transform_model(kind):
             manager = self.action_manager
@@ -3891,7 +3892,6 @@ class LayoutManager:
             ("combine", "Combine", combine),
             ("split_body", "Split Body", split_body),
             ("split_face", "Split Face", split_face),
-            ("hole", "Hole", lambda: solid_feature("hole")),
             ("delete_body", "Delete selected body", delete_selected_body),
             ("compute_all", "Compute All", self.compute_all),
             ("timeline_compute_time", "Timeline Compute Time…", self.show_timeline_compute_time),

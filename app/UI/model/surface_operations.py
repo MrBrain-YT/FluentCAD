@@ -202,6 +202,29 @@ def offset_solid(shape, distance):
     return _validate(cad.offset(shape.solids()[0], amount=distance))
 
 
+def hole_face_frame(face):
+    """The same millimeter frame is used by picking, cutting and rebuilding."""
+    if face.geom_type != cad.GeomType.PLANE:
+        raise ValueError('Select a planar face for the hole.')
+    normal = np.array(tuple(face.normal_at()), dtype=float)
+    center = np.array(tuple(face.center()), dtype=float)
+    reference = np.array([0., 1., 0.]) if abs(normal[1]) < 0.9 else np.array([1., 0., 0.])
+    u = np.cross(normal, reference)
+    u /= np.linalg.norm(u)
+    return center, normal, u, np.cross(normal, u)
+
+
+def hole_face_offsets(face, world):
+    center, normal, u, v = hole_face_frame(face)
+    delta = np.asarray(world, dtype=float) - center
+    if delta.shape != (3,) or not np.isfinite(delta).all():
+        raise ValueError('Click a point on a planar placement face.')
+    projection = center + delta - normal * np.dot(delta, normal)
+    if not face.is_inside(tuple(projection)):
+        raise ValueError('The hole center must lie on the selected face.')
+    return float(np.dot(delta, u)), float(np.dot(delta, v))
+
+
 def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v=0, through_all=False,
                         *, kind='simple', head_diameter=0., head_depth=0., head_angle=90., locations=None,
                         flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False):
@@ -221,14 +244,7 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
     if not np.isfinite([offset_u, offset_v]).all():
         raise ValueError('Position offsets must be finite.')
     face = _face(shape, face_index)
-    if face.geom_type != cad.GeomType.PLANE:
-        raise ValueError('Select a planar face for the hole.')
-    normal = np.array(tuple(face.normal_at()), dtype=float)
-    center = np.array(tuple(face.center()), dtype=float)
-    reference = np.array([0., 1., 0.]) if abs(normal[1]) < 0.9 else np.array([1., 0., 0.])
-    u = np.cross(normal, reference)
-    u /= np.linalg.norm(u)
-    v = np.cross(normal, u)
+    center, normal, u, v = hole_face_frame(face)
     points = [center] if locations is None else [np.asarray(tuple(point), dtype=float) for point in locations]
     if not points or len(points) > 1000:
         raise ValueError('Select between 1 and 1000 hole centers.')

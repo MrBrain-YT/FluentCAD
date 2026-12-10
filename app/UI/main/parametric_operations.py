@@ -70,12 +70,12 @@ def commit_parametric_operation(manager, dialog):
                 params = {'faces': [make_reference(source.id, shape, 'face', i, body_names)
                                     for i in sorted(dialog.face_indices)],
                           'thickness': thickness, 'outside': outside}
+        elif 'hole_kind' in c:
+            params = {'face': reference, **dialog.hole_parameters()}
         else:
             params = {'face': reference, 'diameter': value('diameter'), 'depth': value('depth'),
                       'offset_u': value('offset_u'), 'offset_v': value('offset_v'),
                       'through_all': c['through'].isChecked()}
-            if 'hole_kind' in c:
-                params.update(dialog.hole_parameters())
         if len(shape.solids()) > 1:
             params['body_face'] = reference
     elif kind == 'offset':

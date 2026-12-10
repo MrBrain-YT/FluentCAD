@@ -342,6 +342,121 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, original.volume)
 
+    def open_hole(self):
+        from UI.main.extrude_dialog import SolidFeatureDialog
+
+        owner, manager = self.owner, self.owner.action_manager
+        dialog = SolidFeatureDialog(manager, 'hole', owner.window)
+        owner.show_scene_operation(dialog, 'Hole')
+        return dialog
+
+    def test_hole_at_point_face_picker_extent_and_history(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        dialog = self.open_hole()
+        self.assertEqual(dialog.controls['placement'].currentText(), 'At Point')
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertFalse(ok.isEnabled())
+        face = next(i for i, face in enumerate(original.faces()) if face.normal_at().Z > .99)
+        manager._get_face_under_mouse = Mock(return_value=(face, None))
+        manager.cell_picker = Mock()
+        manager.cell_picker.GetPickPosition.return_value = (2., 1., 3.)
+        manager._on_click()
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(dialog.controls['offset_u'].value(), -2.)
+        self.assertAlmostEqual(dialog.controls['offset_v'].value(), -1.)
+        self.assertFalse(dialog.result_shape.is_inside((2., 1., 1.)))
+        self.assertTrue(dialog.result_shape.is_inside((0., 0., 1.)))
+        self.assertIn('hole_centers', manager.plotter.actors)
+
+        dialog.controls['extent'].setCurrentIndex(dialog.controls['extent'].findData('to'))
+        dialog.flush_preview()
+        self.assertFalse(ok.isEnabled())
+        dialog.depth_button.click()
+        bottom = next(i for i, face in enumerate(original.faces()) if face.normal_at().Z < -.99)
+        manager._get_face_under_mouse.return_value = (bottom, None)
+        manager._on_click()
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        to_volume = dialog.result_shape.volume
+
+        dialog.controls['extent'].setCurrentIndex(dialog.controls['extent'].findData('all'))
+        dialog.flush_preview()
+        self.assertAlmostEqual(dialog.result_shape.volume, to_volume)
+        ok.click()
+        graph = manager.parametric_graph
+        hole = graph.features[-1]
+        self.assertTrue(hole.parameters['through_all'])
+        self.assertNotIn('depth_target', hole.parameters)
+        self.assertAlmostEqual(hole.parameters['offset_u'], -2.)
+        self.assertNotIn('hole_centers', manager.plotter.actors)
+        reopened = FeatureGraph.from_data(graph.to_data())
+        self.assertFalse(reopened.results[hole.id].is_inside((2., 1., 1.)))
+        self.assertTrue(reopened.results[hole.id].is_inside((0., 0., 1.)))
+        owner.edit_feature_settings(hole)
+        editor = owner.active_operation_dialog
+        editor.fields['offset_u',][0].setText('-3.5')
+        editor.accept()
+        self.assertTrue(manager.current_part.is_inside((2., 1., 1.)))
+        self.assertFalse(manager.current_part.is_inside((3.5, 1., 1.)))
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, to_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_hole_from_sketch_no_fallback_and_points_follow_edits(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.owner.action_manager
+        base = manager.parametric_graph.features[0]
+        plane = Feature.create('Top', 'datum_plane', {'origin': [0, 0, 3]})
+        sketch = Feature.create('Centers', 'planar_sketch',
+                                {'points': {'A': [-2, 1], 'B': [2, -1]}, 'entities': []}, plane.id)
+        manager.install_parametric_graph(FeatureGraph([base, plane, sketch]), reset_history=True)
+        manager.show_browser_sketch(sketch.id)
+        self.assertTrue(manager.sketch_spatial_by_feature[sketch.id])
+        shape = manager.current_part
+        face = next(i for i, side in enumerate(shape.faces()) if side.normal_at().Z > .99)
+        manager._get_face_under_mouse = Mock(return_value=(face, None))
+        manager.cell_picker = Mock()
+        manager.cell_picker.GetPickPosition.return_value = (0., 2., 3.)
+        dialog = self.open_hole()
+        manager._on_click()
+        self.assertAlmostEqual(dialog.controls['offset_v'].value(), -2.)
+        dialog.controls['placement'].setCurrentIndex(1)
+        self.assertIsNone(dialog.result_shape)
+        self.assertTrue(dialog.picking_centers)
+        self.assertAlmostEqual(dialog.controls['offset_v'].value(), 0.)
+        renderer = manager.plotter.renderer
+        renderer.ResetCamera()
+
+        def pick(x, y, modifiers):
+            renderer.SetWorldPoint(x, y, 3., 1.)
+            renderer.WorldToDisplay()
+            position = renderer.GetDisplayPoint()[:2]
+            with (patch.object(manager.plotter.iren, 'get_event_position', return_value=position),
+                  patch.object(QtWidgets.QApplication, 'keyboardModifiers', return_value=modifiers)):
+                manager._on_click()
+
+        pick(-2, 1, QtCore.Qt.NoModifier)
+        self.assertEqual(dialog.center_names, ['A'])
+        pick(2, -1, QtCore.Qt.ControlModifier)
+        self.assertEqual(dialog.center_names, ['A', 'B'])
+        self.assertFalse(dialog.result_shape.is_inside((-2., 1., 1.)))
+        self.assertFalse(dialog.result_shape.is_inside((2., -1., 1.)))
+        dialog.controls['placement'].setCurrentIndex(0)
+        self.assertAlmostEqual(dialog.controls['offset_v'].value(), -2.)
+        self.assertFalse(dialog.result_shape.is_inside((0., 2., 1.)))
+        dialog.controls['placement'].setCurrentIndex(1)
+        self.assertEqual(dialog.center_names, ['A', 'B'])
+        dialog.accept()
+        graph = manager.parametric_graph
+        hole = graph.features[-1]
+        self.assertEqual(hole.parameters['centers']['points'], ['A', 'B'])
+        edited = replace(sketch, parameters={'points': {'A': [-3.5, 1], 'B': [2, -1]}, 'entities': []})
+        rebuilt = graph.replacing(edited).results[hole.id]
+        self.assertTrue(rebuilt.is_inside((-2., 1., 1.)))
+        self.assertFalse(rebuilt.is_inside((-3.5, 1., 1.)))
+
     def test_text_focus_and_sketch_mode_do_not_open_solid_fillet(self):
         self.press_f(self.search)
         self.assertEqual(self.search.text(), 'f')
