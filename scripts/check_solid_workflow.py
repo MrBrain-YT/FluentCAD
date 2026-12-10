@@ -18,6 +18,7 @@ def run(args, scratch):
     import vtk
     from UI.main.content import LayoutManager
     from UI.main.marking_menu import EAST, NORTH_EAST, SOUTH
+    from UI.main.ribbon_group import RibbonGroup
 
     QtCore.QSettings.setDefaultFormat(QtCore.QSettings.IniFormat)
     QtCore.QSettings.setPath(QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope, str(scratch / 'settings'))
@@ -85,6 +86,55 @@ def run(args, scratch):
         process()
     def latest():
         return [(e.kind,e.name) for e in m.parametric_graph.features] if m.parametric_graph else None
+    def audit_solid_ribbon():
+        solid = l.tool_tabs_widgets['solid']
+        assert l.tool_tabs.currentWidget() is solid
+        groups = solid.findChildren(RibbonGroup)
+        assert [group.label.property('groupTitle') for group in groups] == [
+            'Create', 'Modify', 'Construct', 'Inspect', 'Select']
+        create, modify, *_ = groups
+        QtTest.QTest.qWait(15)
+        assert all(group.isVisible() for group in groups)
+        assert all(any(button.isVisible() for button in group.buttons.values()) for group in groups)
+        assert solid.horizontalScrollBar().maximum() == 0
+        assert create.buttons['sketch'].isVisible() and modify.buttons['press_pull'].isVisible()
+
+        def hover_pin_command():
+            # Native menu via the caption's mouse route, separate from its
+            # keyboard route for invoking an operation later in the audit.
+            box = create.commands['box']
+            dots = create.menu.options_rect(box).center()
+            QtTest.QTest.mouseMove(create.menu, dots)
+            capture_menu('ribbon-create-menu', create.menu)
+            QtTest.QTest.mouseClick(create.menu, QtCore.Qt.LeftButton, pos=dots)
+            popup = QtWidgets.QApplication.activePopupWidget()
+            assert popup is not create.menu and isinstance(popup, QtWidgets.QMenu)
+            capture_menu('ribbon-pin-options', popup)
+            option = popup.actions()[0]
+            assert option.text() == 'Pin to Toolbar' and not option.isChecked()
+            QtTest.QTest.mouseClick(popup, QtCore.Qt.LeftButton, pos=popup.actionGeometry(option).center())
+            create.menu.close()
+            audit_result.append(True)
+
+        audit_result = []
+        QtCore.QTimer.singleShot(50, hover_pin_command)
+        QtCore.QTimer.singleShot(800, create.menu.close)
+        QtTest.QTest.mouseClick(create.label, QtCore.Qt.LeftButton)
+        assert audit_result
+        assert m.current_part is None and getattr(l, 'active_operation_dialog', None) is None
+        assert l.settings.value('toolbar/solid/create')[-1] == 'box'
+        pins = [button.tool_key for button in create.ordered_buttons()]
+        wide = max(1420, args.width)
+        window.resize(wide, args.height)
+        QtTest.QTest.qWait(20)
+        assert create.buttons['box'].isVisible()
+        window.resize(args.width, args.height)
+        QtTest.QTest.qWait(70)
+        assert pins == [button.tool_key for button in create.ordered_buttons()]
+        assert solid.horizontalScrollBar().maximum() == 0, (solid.viewport().width(), solid.widget().minimumSizeHint(), solid.horizontalScrollBar().maximum())
+        info('Solid ribbon visible pins', [[b.tool_key for b in g.ordered_buttons() if b.isVisible()] for g in groups])
+        return create
+
     try:
         info('startup',window.size(),l.plotter.size(),l.plotter.devicePixelRatioF())
         if capture_dir:
@@ -104,6 +154,7 @@ def run(args, scratch):
             if l.documents.start.isVisible():
                 l.home_button.click()
                 process()
+        solid_create = audit_solid_ribbon() if args.ribbon_audit else None
         design = rmb()
         assert design is not None and design.isVisible() and not design.second
         assert design.radial_buttons[False, NORTH_EAST].isEnabled()
@@ -241,7 +292,22 @@ def run(args, scratch):
             assert not m.sketch_editing and not palette.isVisible()
             capture_shell('sketch-return-solid')
             info('Sketch Palette gestures, two connected linetypes, visibility and finish passed')
-        key(QtCore.Qt.Key_E)
+        if solid_create is None:
+            key(QtCore.Qt.Key_E)
+        else:
+            if m.sketch_editing:
+                QtTest.QTest.mouseClick(l.finish_sketch_button, QtCore.Qt.LeftButton)
+                process()
+            assert l.tool_tabs.currentWidget() is l.tool_tabs_widgets['solid']
+            solid_create.label.setFocus()
+            QtTest.QTest.keyClick(solid_create.label, QtCore.Qt.Key_Down)
+            assert solid_create.menu.isVisible()
+            QtTest.QTest.keyClick(solid_create.menu, QtCore.Qt.Key_Down)
+            QtTest.QTest.keyClick(solid_create.menu, QtCore.Qt.Key_Down)
+            assert solid_create.menu.activeAction() is solid_create.commands['extrude']
+            QtTest.QTest.keyClick(solid_create.menu, QtCore.Qt.Key_Return)
+            process()
+            assert l.last_ribbon_action is solid_create.commands['extrude']
         d=l.active_operation_dialog
         info('extrude',type(d).__name__,m.sketch_editing,latest())
         assert d is not None and not m.sketch_editing
@@ -327,6 +393,10 @@ def run(args, scratch):
             QtTest.QTest.mouseClick(l.finish_sketch_button, QtCore.Qt.LeftButton)
             process()
             assert not m.sketch_editing and m.current_part.volume < prism - 5.
+            if solid_create is not None:
+                assert l.settings.value('toolbar/solid/create')[-1] == 'box'
+                assert l.tool_tabs.currentWidget() is l.tool_tabs_widgets['solid']
+                info('PASS Solid ribbon customization, responsive fitting and Extrude from the panel menu')
             info('PASS Sketch Palette audit, reopen, dimension rebuild and ribbon Finish Sketch')
             return
         l.set_standard_view('top')
@@ -444,7 +514,18 @@ def run(args, scratch):
         straight = [edge for edge in m.current_part.edges()
                     if abs(edge.center().Z - upper) < .002 and abs(edge.length - 6.) < .002]
         assert len(straight) == 2
-        click(tuple(min(straight, key=lambda edge: edge.center().X).center()))
+        def click_chamfer_edge(edge):
+            # Pick on the face side of the silhouette: Qt rounds to whole
+            # logical pixels before VTK's face hit, which can otherwise place
+            # the click just outside the body at fractional DPI.
+            target = pos(tuple(edge.center()))
+            center_x = pos(tuple(m.current_part.center())).x()
+            target.setX(target.x() + (2 if target.x() < center_x else -2))
+            QtTest.QTest.mouseMove(l.plotter, target)
+            QtTest.QTest.mouseClick(l.plotter, QtCore.Qt.LeftButton, pos=target)
+            process()
+
+        click_chamfer_edge(min(straight, key=lambda edge: edge.center().X))
         assert len(chamfer.edge_indices) == 1
         chamfer.mode.setCurrentIndex(chamfer.mode.findData('two'))
         chamfer.distance.setValue(.45)
@@ -453,7 +534,7 @@ def run(args, scratch):
         chamfer.flush_preview()
         assert chamfer_ok.isEnabled(), chamfer.message.text()
         chamfer.set_list.add_button.click()
-        click(tuple(max(straight, key=lambda edge: edge.center().X).center()))
+        click_chamfer_edge(max(straight, key=lambda edge: edge.center().X))
         assert len(chamfer.edge_indices) == 1
         chamfer.mode.setCurrentIndex(chamfer.mode.findData('angle'))
         chamfer.distance.setValue(.5)
@@ -954,6 +1035,7 @@ def main():
     parser.add_argument('--scale', type=float, default=1.)
     parser.add_argument('--interaction-only', action='store_true')
     parser.add_argument('--sketch-palette-audit', action='store_true', help='Exercise Sketch Palette and both Finish Sketch buttons')
+    parser.add_argument('--ribbon-audit', action='store_true', help='Exercise Solid ribbon pinning and menu input')
     parser.add_argument('--dark', action='store_true', help='Use the dark appearance for interactive checks and captures')
     parser.add_argument('--output', help='Optional directory for two sandbox audit documents')
     parser.add_argument('--menu-captures', help='Optional directory for Qt snapshots of menus and operation panels')

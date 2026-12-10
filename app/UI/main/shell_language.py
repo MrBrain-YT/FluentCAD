@@ -5,6 +5,7 @@ from shiboken6 import isValid
 
 _RU = {
     'File': 'Файл', 'Design': 'Модель', 'Solid': 'Тела', 'Sketch': 'Эскиз', 'Create': 'Создание',
+    'DESIGN': 'МОДЕЛЬ', 'Pin to Toolbar': 'Закрепить на панели',
     'Modify': 'Изменение', 'Construct': 'Построения', 'Inspect': 'Проверка', 'Select': 'Выделение',
     'View': 'Вид', 'Timeline': 'История', 'More': 'Ещё', 'All commands': 'Все команды',
     'Local Projects': 'Локальные проекты', 'Recent Projects': 'Недавние проекты',
@@ -257,7 +258,7 @@ class ShellLanguage(QtCore.QObject):
         self.translate_tree(self.owner.window)
         tabs = self.owner.tool_tabs
         for key, title in (('solid', 'Solid'), ('sketch', 'Sketch')):
-            tabs.setTabText(tabs.indexOf(self.owner.tool_tabs_widgets[key]), self.text(title))
+            tabs.setTabText(tabs.indexOf(self.owner.tool_tabs_widgets[key]), self.text(title).upper())
 
     def text(self, original):
         return _RU.get(original, original) if self.locale == 'Russian' else original

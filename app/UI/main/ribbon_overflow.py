@@ -1,7 +1,7 @@
-"""Keep panel menus visible by hiding pins before folding entire panels."""
+"""Preserve the panel menus while fitting as many pinned commands as possible."""
 from PySide6 import QtCore, QtWidgets
 
-from UI.main.ribbon_group import RibbonGroup
+from UI.main.ribbon_group import RibbonCaption, RibbonCommandMenu, RibbonGroup, highlight_ribbon_control
 
 
 class RibbonOverflow(QtCore.QObject):
@@ -10,15 +10,35 @@ class RibbonOverflow(QtCore.QObject):
         self.scroll = scroll
         self.ribbon = ribbon
         self.layout = ribbon.layout()
-        self.button = QtWidgets.QToolButton(ribbon)
-        self.button.setText('More')
+        self.button = RibbonCaption(ribbon)
+        self.button.setText('More  ▾')
         self.button.setProperty('groupLabel', True)
         self.button.setToolTip('More commands')
+        self.button.setAccessibleName('More commands')
+        self.button.setFocusPolicy(QtCore.Qt.StrongFocus)
         self.button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         self.menu = QtWidgets.QMenu(self.button)
         self.button.setMenu(self.menu)
-        self.layout.addWidget(self.button)
+        # Place it before the trailing stretch, rather than at the opposite
+        # edge of the widget or after a temporarily hidden group.
+        self.layout.insertWidget(max(0, self.layout.count() - 1), self.button)
         self.button.hide()
+        self.folded = ()
+        self.panel_menus = {}
+        for group in ribbon.findChildren(RibbonGroup):
+            # A native popup must have one route to its parent menu; reuse the
+            # commands and pin state, not the live caption's QMenu instance.
+            panel = RibbonCommandMenu(group, parent=self.menu)
+            panel.setTitle(group.label.property('groupTitle'))
+            self.panel_menus[group] = panel
+            for command in group.commands.values():
+                panel.addAction(command)
+                command.toggled.connect(self._highlight_more)
+            panel.addSeparator()
+            pinning = panel.addMenu('Pin commands')
+            pinning.menuAction().setProperty('toolbarCustomization', True)
+            for toggle in group.pin_actions.values():
+                pinning.addAction(toggle)
         self.timer = QtCore.QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.update)
@@ -33,6 +53,14 @@ class RibbonOverflow(QtCore.QObject):
     def queue(self):
         if not self.timer.isActive():
             self.timer.start(0)
+
+    def _highlight_more(self, *_args):
+        active = next((a for group in self.folded for a in group.commands.values() if a.isChecked()), None)
+        if bool(self.button.property('currentTool')) != (active is not None):
+            highlight_ribbon_control(self.button, active)
+        name = f'More commands: {active.text()}' if active is not None else 'More commands'
+        if name != self.button.toolTip():
+            self.button.setToolTip(name)
 
     def update(self):
         items = [self.layout.itemAt(i).widget() for i in range(self.layout.count())]
@@ -49,44 +77,54 @@ class RibbonOverflow(QtCore.QObject):
                     separator = None
                 extras = spacing
                 if separator is not None:
-                    extras += separator.sizeHint().width() + spacing
-                width = widget.ribbon_width(compact=False) + extras
-                compact_width = widget.ribbon_width(compact=True) + extras
-                total += width
-                groups.append((widget, separator, width, compact_width))
+                    extras += max(separator.minimumWidth(), separator.sizeHint().width()) + spacing
+                widths = widget.ribbon_widths()
+                total += widths[0] + extras
+                groups.append((widget, separator, widths, extras))
             elif widget.property('role') != 'ribbonSeparator' and not widget.isHidden():
                 total += widget.sizeHint().width() + spacing
         available = self.scroll.viewport().width()
         if available < 1:
             return
-        compact = set()
-        for group, _, width, compact_width in reversed(groups):
-            if total <= available:
-                break
-            if width > compact_width:
-                compact.add(group)
-                total -= width - compact_width
-
-        folded = []
-        if total > available:
+        visible = list(groups)
+        if total > available and visible:
             total += self.button.sizeHint().width() + spacing
-            for group, _, width, compact_width in reversed(groups):
-                if total <= available:
-                    break
-                folded.append(group)
-                total -= compact_width if group in compact else width
-        folded_set = set(folded)
+            while total > available and visible:
+                _, _, widths, extras = visible.pop()
+                total -= widths[0] + extras
+
+        # Allocate one additional pin per panel at a time, in ribbon order.
+        # Removing an entire panel's pins while an adjacent panel keeps six
+        # makes a modest size change disproportionately awkward.
+        counts = {group: 0 for group, _, _, _ in groups}
+        for index in range(1, 1 + max((len(row[2]) - 1 for row in visible), default=0)):
+            for group, _, widths, _ in visible:
+                if index >= len(widths) or counts[group] != index - 1:
+                    continue
+                cost = widths[index] - widths[index - 1]
+                if total + cost <= available:
+                    counts[group] = index
+                    total += cost
+
+        folded = tuple(row[0] for row in groups[len(visible):])
+        if folded != self.folded and self.menu.isVisible():
+            # Close the live popup chain before changing its submenus.
+            for group in self.folded:
+                if self.panel_menus[group].isVisible():
+                    self.panel_menus[group].hide()
+            self.menu.hide()
+        self.folded = folded
         for group, separator, _, _ in groups:
-            visible = group not in folded_set
-            group.setVisible(visible)
-            group.set_compact(group in compact)
+            shown = group not in self.folded
+            group.set_pin_limit(counts[group])
+            group.setVisible(shown)
             if separator is not None:
-                separator.setVisible(visible)
-        menus = [group.menu.menuAction() for group in reversed(folded)]
-        if self.menu.actions() != menus:
+                separator.setVisible(shown)
+        actions = [self.panel_menus[group].menuAction() for group in self.folded]
+        if self.menu.actions() != actions:
             for action in self.menu.actions():
                 self.menu.removeAction(action)
-            for group in reversed(folded):
-                group.menu.setTitle(group.label.property('groupTitle'))
-                self.menu.addMenu(group.menu)
-        self.button.setVisible(bool(folded))
+            for action in actions:
+                self.menu.addAction(action)
+        self.button.setVisible(bool(self.folded))
+        self._highlight_more()

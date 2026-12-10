@@ -161,6 +161,11 @@ def _solid(g, key):
         g.rect(4, 5, 24, 22, fill=LIGHT, radius=5 if key == 'shell_rounded' else 0)
         g.rect(9, 10, 14, 12, fill=SHADE, radius=2 if key == 'shell_rounded' else 0)
         g.arrow((10, 16), (3, 16))
+    elif key == 'press_pull':
+        g.polygon((4, 9), (14, 4), (14, 22), (4, 27), fill=LIGHT)
+        g.polygon((14, 4), (22, 8), (22, 25), (14, 22), fill=MID)
+        g.line((7, 10), (7, 24), color=TEAL, width=2.3)
+        g.arrow((18, 17), (29, 17), color=ACCENT)
     elif key in ('split_face', 'hole', 'shell', 'offset_solid', 'offset_face', 'delete_body'):
         g.cube(16, 5, 10, 12)
         if key == 'split_face':
@@ -480,6 +485,11 @@ def _utility(g, key):
         g.line((22, 8), (12, 16), (22, 24))
         if key in ('timeline_first', 'timeline_last'):
             g.line((7, 8), (7, 24))
+    elif key == 'section_analysis':
+        g.cube(13, 5, 8, 11)
+        g.polygon((16, 7), (27, 3), (27, 22), (16, 28), fill='#ded2ed', color=VIOLET)
+        for y in (12, 17, 22):
+            g.line((17, y + 4), (25, y - 3), color=VIOLET, width=1.)
     elif key == 'draft_analysis':
         g.polygon((8, 24), (12, 9), (24, 9), (28, 24), fill=LIGHT)
         g.line((8, 24), (12, 9), color=ACCENT, width=2.6)
@@ -649,7 +659,7 @@ def _utility(g, key):
 
 SOLID = set('box cylinder sphere cone torus extrude revolve sweep loft combine split_body split_face '
             'fillet fillet_all fillet_selected chamfer chamfer_all chamfer_selected shell offset_solid '
-            'shell_sharp shell_rounded hole hole_point_flat hole_point_angle offset_face delete_body frozen_body view_menu projection'.split())
+            'shell_sharp shell_rounded hole hole_point_flat hole_point_angle press_pull offset_face delete_body frozen_body view_menu projection'.split())
 SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_rectangle circle circle_center_diameter '
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '

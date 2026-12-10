@@ -377,7 +377,7 @@ class LayoutManager:
 
     def configure_ribbon_pins(self):
         settings = getattr(self, 'preferences', {})
-        size = max(18, settings.get('icon_size', 28) - (6 if settings.get('compact') else 0))
+        size = max(18, settings.get('icon_size', 32) - (6 if settings.get('compact') else 0))
         labels = settings.get('ribbon_labels', False)
         for group in self.tool_tabs.findChildren(RibbonGroup):
             group.configure_pins(labels, size)
@@ -2287,7 +2287,7 @@ class LayoutManager:
         ribbon_row.setSpacing(4)
         self.workspace_switcher = QtWidgets.QToolButton(self.workspace_ribbon)
         self.workspace_switcher.setObjectName('workspaceName')
-        self.workspace_switcher.setText('Design')
+        self.workspace_switcher.setText('DESIGN')
         self.workspace_switcher.setAccessibleName('Design workspace')
         self.workspace_switcher.setToolTip('Active workspace and tabs')
         self.workspace_switcher.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
@@ -2307,11 +2307,11 @@ class LayoutManager:
             scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
             scroll.setWidgetResizable(True)
             scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
             scroll.setWidget(ribbon)
             scroll.ribbon_overflow = RibbonOverflow(scroll, ribbon)
             self.tool_tabs_widgets[key] = scroll
-            self.tool_tabs.addTab(scroll, title)
-            scroll.horizontalScrollBar().rangeChanged.connect(self.update_ribbon_height)
+            self.tool_tabs.addTab(scroll, title.upper())
         self.tool_tabs.currentChanged.connect(self.update_ribbon_height)
         self.leave_sketch_workspace()
         self.modeling_layout.addWidget(self.workspace_ribbon)
@@ -2340,8 +2340,6 @@ class LayoutManager:
     def update_ribbon_height(self, *args):
         ribbon = self.tool_tabs.currentWidget()
         if ribbon is not None:
-            bar = ribbon.horizontalScrollBar()
-            scroll_height = bar.sizeHint().height() if bar.maximum() > bar.minimum() else 0
             preferences = getattr(self, 'preferences', {})
             compact = preferences.get('compact')
             target = (84 if compact else 94) if preferences.get('ribbon_labels') else (76 if compact else 82)
@@ -2351,7 +2349,7 @@ class LayoutManager:
             if finish is not None and not finish.isHidden():
                 header_height = max(header_height, finish.sizeHint().height())
             minimum = header_height + ribbon.widget().minimumSizeHint().height()
-            self.tool_tabs.setFixedHeight(max(target, round(target * scale / 100.), minimum) + scroll_height)
+            self.tool_tabs.setFixedHeight(max(target, round(target * scale / 100.), minimum))
 
     def leave_sketch_workspace(self):
         self.tool_tabs.setCurrentWidget(self.tool_tabs_widgets['solid'])
@@ -3840,7 +3838,6 @@ class LayoutManager:
 
         self.ribbon_group(top_layout, 'create', "Create", [
             ("sketch", "Create sketch", open_sketch),
-            ("spatial_sketch", "3D Sketch", self.open_spatial_sketch),
             ("extrude", "Extrude", extrude),
             ("revolve", "Revolve", revolve),
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),
@@ -3851,6 +3848,7 @@ class LayoutManager:
             ("sphere", "Sphere", lambda: create_primitive("sphere")),
             ("cone", "Cone / frustum", lambda: create_primitive("cone")),
             ("torus", "Torus", lambda: create_primitive("torus")),
+            ("spatial_sketch", "3D Sketch", self.open_spatial_sketch),
         ], {"sketch", "extrude", "revolve", "sweep", "loft", "hole"})
 
         def transform_model(kind):
@@ -3959,30 +3957,30 @@ class LayoutManager:
                     QtWidgets.QMessageBox.warning(self.window, "Delete body", str(exc))
 
         self.ribbon_group(top_layout, 'modify', "Modify", [
+            ("press_pull", "Press Pull", self.open_press_pull),
+            ("fillet_selected", "Fillet", lambda: solid_feature("fillet_selected")),
+            ("chamfer_selected", "Chamfer", lambda: solid_feature("chamfer_selected")),
+            ("shell", "Shell", lambda: solid_feature("shell")),
+            ("combine", "Combine", combine),
             ("move", "Move / Copy bodies", lambda: transform_model("move")),
+            ("draft", "Draft", lambda: solid_detail('draft')),
+            ("offset_face", "Offset Face", lambda: solid_detail('press_pull')),
+            ("split_face", "Split Face", split_face),
+            ("split_body", "Split Body", split_body),
             ("scale", "Scale bodies", lambda: transform_model("scale")),
+            ("appearance", "Appearance", lambda: self.open_appearance()),
             ("mirror", "Mirror bodies", lambda: transform_model("mirror")),
             ("rectangular_pattern", "Rectangular pattern", lambda: transform_model("rectangular")),
             ("circular_pattern", "Circular pattern", lambda: transform_model("circular")),
             ("feature_pattern", "Pattern Features", self.open_feature_pattern),
             ("face_pattern", "Pattern Selected Faces", lambda: self.open_feature_pattern(from_faces=True)),
-            ("fillet_selected", "Fillet", lambda: solid_feature("fillet_selected")),
-            ("chamfer_selected", "Chamfer", lambda: solid_feature("chamfer_selected")),
             ("fillet_all", "Fillet all edges", lambda: solid_feature("fillet")),
             ("chamfer_all", "Chamfer all edges", lambda: solid_feature("chamfer")),
-            ("shell", "Shell", lambda: solid_feature("shell")),
             ("offset_solid", "Offset solid", lambda: solid_feature("offset")),
-            ("press_pull", "Press Pull", self.open_press_pull),
-            ("offset_face", "Offset Face", lambda: solid_detail('press_pull')),
-            ("appearance", "Appearance", lambda: self.open_appearance()),
-            ("draft", "Draft", lambda: solid_detail('draft')),
             ("thread", "Thread", lambda: solid_detail('thread')),
             ("emboss", "Emboss", lambda: solid_detail('emboss')),
             ("rib", "Rib", lambda: solid_detail('rib')),
             ("web", "Web", lambda: solid_detail('web')),
-            ("combine", "Combine", combine),
-            ("split_body", "Split Body", split_body),
-            ("split_face", "Split Face", split_face),
             ("delete_body", "Delete selected body", delete_selected_body),
             ("compute_all", "Compute All", self.compute_all),
             ("timeline_compute_time", "Timeline Compute Time…", self.show_timeline_compute_time),
@@ -4177,18 +4175,18 @@ class LayoutManager:
 
         self.ribbon_group(top_layout, 'inspect', "Inspect", [
             ("inspect", "Measure", self.open_measure),
+            ("section_analysis", "Section Analysis", lambda: self.inspect_solid_analysis('section')),
             ("inspect_face", "Measure selected face or profile", inspect_selection),
             ("inspect_model", "Measure model", inspect_model),
             ("inspect_edges", "Measure selected edges", inspect_edges),
             ("inspect_body", "Measure selected body", inspect_selected_body),
-            ("section_analysis", "Section Analysis", lambda: self.inspect_solid_analysis('section')),
             ("interference", "Interference", lambda: self.inspect_solid_analysis('interference')),
             ("center_of_mass", "Center of Mass", lambda: self.inspect_solid_analysis('mass')),
             ("draft_analysis", "Draft Analysis", lambda: self.inspect_solid_analysis('draft')),
             ("zebra_analysis", "Zebra Analysis", lambda: self.inspect_solid_analysis('zebra')),
             ("curvature_analysis", "Curvature Map Analysis", lambda: self.inspect_solid_analysis('curvature')),
             ("comb_analysis", "Curvature Comb Analysis", lambda: self.inspect_solid_analysis('comb')),
-        ], {"inspect"})
+        ], {"inspect", "section_analysis"})
 
         self.ribbon_group(top_layout, 'select', "Select", [
             ("clear_selection", "Clear selection", lambda: self.action_manager.clear_scene_selection()),

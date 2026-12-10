@@ -103,7 +103,7 @@ def apply_theme(window, dark, high_contrast=False):
         }}
         QToolButton#workspaceName {{
             color: {c['text']}; background: {c['well']}; border: 1px solid {c['border']};
-            border-radius: 2px; padding: 11px 22px 11px 9px; font-weight: 600;
+            border-radius: 2px; padding: 11px 22px 11px 9px; font-weight: 600; min-width: 55px;
         }}
         QToolButton#workspaceName:hover, QToolButton#workspaceName:focus {{
             background: {c['hover']}; border-color: {c['tool_border']};
@@ -113,9 +113,13 @@ def apply_theme(window, dark, high_contrast=False):
         QFrame#ribbon {{ background: {c['panel']}; border-bottom: 1px solid {c['border']}; }}
         QToolButton[ribbon="true"] {{ border: 1px solid transparent; border-radius: 3px; padding: 3px; background: transparent; }}
         QToolButton[ribbon="true"]:hover {{ border-color: {c['border']}; background: {c['hover']}; }}
-        QToolButton[groupLabel="true"] {{ color: {c['muted']}; border: 0; background: transparent; padding: 2px 7px; }}
+        QToolButton[groupLabel="true"] {{
+            color: {c['muted']}; border: 1px solid transparent; border-bottom: 2px solid transparent;
+            background: transparent; padding: 2px 5px; letter-spacing: 0.3px;
+        }}
         QToolButton[groupLabel="true"]::menu-indicator {{ image: none; }}
-        QToolButton[groupLabel="true"]:hover {{ color: {c['accent']}; background: {c['hover']}; }}
+        QToolButton[groupLabel="true"]:hover, QToolButton[groupLabel="true"]:focus,
+        QToolButton[ribbon="true"]:focus {{ color: {c['accent']}; background: {c['hover']}; }}
         QToolButton[ribbon="true"][currentTool="true"], QToolButton[groupLabel="true"][currentTool="true"] {{
             color: {c['text']}; background: {c['tool_selection']}; border: 1px solid {c['tool_border']};
             border-bottom: 2px solid {c['tool_border']}; border-radius: 4px;
@@ -129,6 +133,8 @@ def apply_theme(window, dark, high_contrast=False):
         QMenu, QComboBox QAbstractItemView {{ background: {c['field']}; color: {c['text']}; border: 1px solid {c['border']}; }}
         QMenu {{ padding: 4px; }}
         QMenu::item {{ padding: 6px 24px 6px 10px; }}
+        QMenu#ribbonCommandMenu {{ menu-scrollable: 1; }}
+        QMenu#ribbonCommandMenu::item {{ padding: 3px 46px 3px 9px; }}
         QMenu::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
             background: {c['selection']}; color: #ffffff;
         }}

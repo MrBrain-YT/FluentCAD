@@ -14,7 +14,7 @@ PREFERENCES = {
         ('theme', 'Theme', 'system', ('system', 'light', 'dark', 'contrast')),
         ('language', 'Interface language', 'English', ('English', 'Russian')),
         ('text_scale', 'Text scale (%)', 100, (85, 200)),
-        ('icon_size', 'Toolbar icon size', 28, (18, 44)),
+        ('icon_size', 'Toolbar icon size', 32, (18, 44)),
         ('compact', 'Compact toolbar', False, None),
         ('ribbon_labels', 'Show toolbar command names', False, None),
         ('tooltips', 'Show tooltips', True, None),
