@@ -1485,6 +1485,7 @@ class OperationPanelTest(unittest.TestCase):
         viewport.resize(800, 600)
         panel = OperationPanel(viewport)
         layout = QtWidgets.QVBoxLayout(panel)
+        layout.setContentsMargins(1, 1, 1, 1)
         title = QtWidgets.QToolButton()
         title.setCheckable(True)
         title.setChecked(True)
@@ -1495,6 +1496,7 @@ class OperationPanelTest(unittest.TestCase):
         scroll.setWidget(content)
         layout.addWidget(title)
         layout.addWidget(scroll)
+        title.toggled.connect(scroll.setVisible)
         panel.title, panel.content, panel.scroll = title, content, scroll
         panel.navigation_size = lambda: (140, 140)
         navigation = QtCore.QRect(660, 0, 140, 140)
@@ -2173,6 +2175,80 @@ class OperationPanelTest(unittest.TestCase):
         self.assertEqual(dialog.distance.buttonSymbols(), QtWidgets.QAbstractSpinBox.NoButtons)
         dialog.reject()
         viewport.close()
+
+    def test_extrude_and_fillet_keep_footer_and_scrollable_fields_beside_viewcube(self):
+        from UI.main.extrude_dialog import SolidFeatureDialog
+        from UI.main.theme import apply_theme
+
+        for kind in ('Extrude', 'Fillet'):
+            with self.subTest(kind=kind):
+                window = QtWidgets.QMainWindow()
+                self.addCleanup(window.close)
+                render = QtWidgets.QFrame(window)
+                window.setCentralWidget(render)
+                owner = LayoutManager.__new__(LayoutManager)
+                owner.render_container = render
+                owner.show_scene_context_menu = Mock()
+                owner.browser_toggle = QtWidgets.QToolButton(render)
+                owner.view_menu = QtWidgets.QMenu(render)
+                owner.command_actions = {key: owner.view_menu.addAction(key) for key in ('fit', 'projection')}
+                with patch('UI.main.content.QtInteractor', side_effect=lambda parent, **kwargs: QtWidgets.QWidget(parent)):
+                    LayoutManager.add_3d_viewport(owner)
+                theme_before = self.app.palette()
+                self.addCleanup(self.app.setPalette, theme_before)
+                apply_theme(window, dark=kind == 'Fillet')
+                font = window.font()
+                font.setPixelSize(15)
+                window.setFont(font)
+                window.resize(760, 230)
+                window.show()
+                self.app.processEvents()
+
+                manager = ActionManager(Mock(actors={}))
+                if kind == 'Extrude':
+                    dialog = ExtrudeDialog(manager, None)
+                    dialog.direction.setCurrentIndex(dialog.direction.findData('two'))
+                else:
+                    with patch('UI.main.extrude_dialog.create_operation_handles', return_value=None):
+                        dialog = SolidFeatureDialog(manager, 'fillet_selected', edge_indices=[])
+                    dialog.radius_type.setCurrentIndex(1)
+                owner.operation_panel.navigation_size = lambda: (150, 150)
+                owner.show_operation_panel(dialog)
+                owner.operation_panel.host_buttons(dialog)
+                panel = owner.operation_panel
+                for _ in range(4):
+                    self.app.processEvents()
+                cube = QtCore.QRect(owner.viewport.width() - 150, 0, 150, 150)
+                self.assertLess(panel.geometry().right(), cube.left(), panel.geometry())
+                self.assertTrue(owner.viewport.rect().contains(panel.geometry()), panel.geometry())
+                scroll = owner.operation_scroll.verticalScrollBar()
+                self.assertGreater(scroll.maximum(), 0)
+                self.assertGreater(owner.operation_scroll.viewport().height(), 55)
+
+                footer = panel.footer
+                for button in dialog.buttons.buttons():
+                    local = QtCore.QRect(button.mapTo(panel, QtCore.QPoint()), button.size())
+                    self.assertTrue(panel.rect().contains(local), (button.text(), local))
+                footer_position = footer.pos()
+                scroll.setValue(scroll.maximum())
+                self.assertEqual(footer.pos(), footer_position)
+                self.assertIs(dialog.buttons.parentWidget(), footer)
+                owner.operation_title.click()
+                self.app.processEvents()
+                self.assertTrue(owner.operation_scroll.isHidden())
+                self.assertTrue(footer.isVisible())
+                self.assertLess(panel.height(), 90)
+                owner.operation_title.click()
+                window.resize(860, 850)
+                for _ in range(4):
+                    self.app.processEvents()
+                self.assertEqual(panel.geometry().right(), owner.viewport.width() - 13)
+                self.assertEqual(scroll.maximum(), 0)
+                dismissed = Mock()
+                dialog.rejected.connect(dismissed)
+                QtTest.QTest.mouseClick(dialog.buttons.button(QtWidgets.QDialogButtonBox.Cancel), QtCore.Qt.LeftButton)
+                dismissed.assert_called_once_with()
+                panel.return_buttons(dialog)
 
     def test_viewport_mouse_pan_orbit_and_cursor_zoom(self):
         import numpy as np

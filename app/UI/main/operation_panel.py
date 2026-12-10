@@ -29,21 +29,38 @@ class OperationPanel(QtWidgets.QFrame):
             return
         parent = self.parentWidget()
         margin = 12
-        nav_width, nav_height = self.navigation_size()
-        top = margin + max(0, int(nav_height))
-        left_of_navigation = top + 48 > parent.height() - margin
-        available_width = max(1, parent.width() - 2 * margin - (int(nav_width) + margin if left_of_navigation else 0))
-        if left_of_navigation:
-            top = margin
-        available_height = max(1, parent.height() - top - margin)
-        width = min(320, available_width)
+        nav_width, nav_height = (max(0, int(value)) for value in self.navigation_size())
+        margins = self.layout().contentsMargins()
+        below_top = margin + nav_height
+        below_height = parent.height() - below_top - margin
+        side_height = parent.height() - 2 * margin
+        side_width = parent.width() - 3 * margin - nav_width
+        full_width = parent.width() - 2 * margin
+
+        expanded = self.title.isChecked()
         header = max(24, self.title.sizeHint().height())
-        content_height = self.content.sizeHint().height() if self.title.isChecked() else 0
+        content_height = self.content.sizeHint().height() if expanded else 0
         footer_height = self.footer.sizeHint().height() if self.footer is not None and not self.footer.isHidden() else 0
-        height = min(available_height, header + content_height + footer_height + (24 if self.title.isChecked() else 2))
+        chrome = header + footer_height + margins.top() + margins.bottom()
+        desired = chrome + (content_height + 22 if expanded else 0)
+        preferred_width = min(320, max(1, full_width))
+        comfortable_width = min(preferred_width, max(240, self.content.minimumSizeHint().width()))
+        # Prefer the usual right edge. A short canvas can have more useful
+        # room next to the ViewCube than below it. Fit the actual header and
+        # footer before giving the scrolling form the remaining height.
+        row_height = max(24, self.content.fontMetrics().height() + 8)
+        useful_height = min(desired, chrome + 3 * row_height)
+        beside = (below_height < useful_height and side_height > below_height
+                  and side_width >= comfortable_width)
+        if below_height < chrome and side_height >= chrome and side_width >= min(200, preferred_width):
+            beside = True
+        top = margin if beside else below_top
+        available_height = max(1, side_height if beside else below_height)
+        width = min(preferred_width, max(1, side_width)) if beside else preferred_width
+        height = min(available_height, desired)
         if self.property('verticallyCentered'):
             top = max(top, (parent.height() - height) // 2)
-        right = parent.width() - margin - (int(nav_width) + margin if left_of_navigation else 0)
+        right = parent.width() - margin - (nav_width + margin if beside else 0)
         geometry = QtCore.QRect(max(0, right - width), top, width, max(1, height))
         if self.geometry() != geometry:
             self.setGeometry(geometry)
