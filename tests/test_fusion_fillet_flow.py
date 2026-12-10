@@ -181,6 +181,95 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertEqual(manager.selected_edge_indices, set())
         self.assertFalse(manager.graph_undo)
 
+    def test_rule_fillet_command_derives_shared_edges_and_rebuilds_saved_faces(self):
+        from UI.model.rule_fillet import rule_fillet_edges
+        from UI.model.surface_operations import fillet_edge_groups
+
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertFalse(dialog.uses_rule_fillet())
+        dialog.fillet_type.setCurrentIndex(dialog.fillet_type.findData('rule'))
+        rule = dialog.rule_fillet
+        rule.rule.setCurrentIndex(rule.rule.findData('between'))
+        faces = list(original.faces())
+        top = next(i for i, face in enumerate(faces) if face.normal_at().Z > .9)
+        side = next(i for i, face in enumerate(faces) if face.normal_at().Y > .9)
+        manager._get_face_under_mouse = Mock(return_value=(top, None))
+        manager._on_click()
+        self.assertIsNone(dialog.result_shape)
+        rule.inputs[1].button.click()
+        self.assertEqual(rule.active, 1)
+        manager._on_click()
+        self.assertIn('other set', dialog.message.text())
+        manager._get_face_under_mouse.return_value = side, None
+        manager._on_click()
+        self.assertEqual(rule.geometry(), ('between', (top,), (side,)))
+        edges = rule_fillet_edges(original, 'between', (top,), (side,))
+        self.assertEqual(len(edges), 1)
+        dialog.controls['rule_radius'].setValue(.75)
+        dialog.flush_preview()
+        expected = fillet_edge_groups(original, [(edges, .75, None)])
+        self.assertAlmostEqual(dialog.result_shape.volume, expected.volume)
+        self.assertFalse(manager.graph_undo)
+        dlg_ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertTrue(dlg_ok.isEnabled(), dialog.message.text())
+        dlg_ok.click()
+        self.assertIsNone(owner.active_operation_dialog)
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.kind, 'fillet')
+        self.assertNotIn('edges', feature.parameters)
+        self.assertEqual(feature.parameters['rule_fillet']['first'][0]['kind'], 'face')
+        rebuilt = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertAlmostEqual(rebuilt.results[feature.id].volume, expected.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_full_round_command_uses_three_roles_and_undoes_one_exact_feature(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.fillet_type.setCurrentIndex(dialog.fillet_type.findData('full_round'))
+        full = dialog.full_round
+        self.assertFalse(dialog.form.isRowVisible(dialog.controls['value']))
+        self.assertFalse(dialog.form.isRowVisible(dialog.controls['rule_radius']))
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        top, side, opposite, wrong_side = [
+            next(i for i, face in enumerate(original.faces()) if sign * getattr(face.normal_at(), axis) > .9)
+            for axis, sign in [('Z', 1), ('Y', 1), ('Y', -1), ('X', 1)]]
+        manager._get_face_under_mouse = Mock()
+
+        def click(index):
+            manager._get_face_under_mouse.return_value = index, None
+            manager._on_click()
+
+        click(top)
+        click(top)
+        self.assertIn('already used', dialog.message.text())
+        click(side)
+        self.assertFalse(ok.isEnabled())
+        click(wrong_side)
+        self.assertIn('rectangular box', dialog.message.text())
+        self.assertFalse(ok.isEnabled())
+        full.inputs[2].clear_button.click()
+        click(opposite)
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        self.assertEqual(full.faces, [top, side, opposite])
+        preview_volume = dialog.result_shape.volume
+        self.assertLess(preview_volume, original.volume)
+        self.assertFalse(manager.graph_undo)
+        ok.click()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.kind, 'fillet')
+        self.assertEqual(set(feature.parameters), {'full_round'})
+        self.assertTrue(all(ref['kind'] == 'face' for ref in feature.parameters['full_round'].values()))
+        restored = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertAlmostEqual(restored.results[feature.id].volume, preview_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
     def test_radius_type_switches_fields_and_clear_button_empties_selection(self):
         owner, manager = self.owner, self.owner.action_manager
         self.press_f(owner.plotter)

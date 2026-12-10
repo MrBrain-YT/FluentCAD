@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import build123d as cad
 import numpy as np
 
+from UI.model.extrusion_adjacent import AdjacentFaceLimit, extrude_to_adjacent_faces
+
 
 @dataclass(frozen=True)
 class _ThroughBodyLimit:
@@ -108,6 +110,16 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
 
 
 def _extrusion_limit(target, direction, extent, offset, extend):
+    if extend == 'adjacent_faces' and extent == 'to_object':
+        if (not isinstance(target, tuple) or len(target) != 2 or not isinstance(target[0], cad.Solid)
+                or not isinstance(target[1], cad.Face)):
+            raise ValueError('To Adjacent Faces requires a face on a selected solid body.')
+        solid, selected = target
+        matches = [i for i, face in enumerate(solid.faces()) if face.is_same(selected)]
+        if len(matches) != 1:
+            raise ValueError('Could not identify the selected face on its body.')
+        shifted = _offset_extrusion_limit(solid, direction, extent, offset)
+        return AdjacentFaceLimit(shifted, matches[0])
     target = _offset_extrusion_limit(target, direction, extent, offset)
     if extend == 'to_target':
         return target
@@ -286,6 +298,8 @@ def _extrude_through_body(profile, direction, solid):
 
 
 def _extrude_to_object(profile, direction, target):
+    if isinstance(target, AdjacentFaceLimit):
+        return extrude_to_adjacent_faces(profile, direction, target)
     if isinstance(target, _ThroughBodyLimit):
         return _extrude_through_body(profile, direction, target.solid)
     target_body, curved_face = target if isinstance(target, tuple) else (target, None)

@@ -422,6 +422,9 @@ class FeatureGraph:
                     result = build_sketch(source, args.get('entities'), number, args.get('points'), args.get('constraints'),
                                           linked, independent, offsets=args.get('offsets'), corners=args.get('corners'),
                                           mirrors=args.get('mirrors'), patterns=args.get('patterns'))
+                    if 'inline_spatial_curves' in args:
+                        from UI.model.inline_spatial_geometry import with_inline_spatial_geometry
+                        result = with_inline_spatial_geometry(result, args['inline_spatial_curves'])
                 elif feature.kind == 'loft':
                     from UI.model.loft_end_conditions import resolve_loft_support
                     from UI.model.loft_rims import resolve_hole_matches, section_rims
@@ -618,7 +621,8 @@ class FeatureGraph:
                             if target_id in blocked:
                                 blocked[feature.id] = f'Target plane {target_id} is suppressed or blocked.'
                                 continue
-                            target = extrusion_target(selection, base, base_id, body_names.get(base_id), results)
+                            target = extrusion_target(selection, base, base_id, body_names.get(base_id), results,
+                                                      extend=args.get('target_extend', 'to_target'))
                         start = args.get('start')
                         if start:
                             start_id = start.get('feature_id')
@@ -636,7 +640,9 @@ class FeatureGraph:
                             if second_id in blocked:
                                 blocked[feature.id] = f'Opposite target {second_id} is suppressed or blocked.'
                                 continue
-                            second_target = extrusion_target(second_target, base, base_id, body_names.get(base_id), results)
+                            second_target = extrusion_target(
+                                second_target, base, base_id, body_names.get(base_id), results,
+                                extend=args.get('second_target_extend', 'to_target'))
                         result = build_extrusion(profiles, normal, number(args.get('distance', 0)),
                             args.get('operation', 'new_body'), base, number(args.get('offset', 0)),
                             number(args.get('taper', 0)), bool(args.get('symmetric', False)),
@@ -722,7 +728,17 @@ class FeatureGraph:
                         return [resolve_reference(ref, source, feature.input_id,
                                                   body_names=body_names.get(feature.input_id)) for ref in refs]
 
-                    if feature.kind == 'fillet' and 'edge_groups' in args:
+                    if feature.kind == 'fillet' and 'full_round' in args:
+                        from UI.model.full_round_fillet import rebuild_full_round_fillet
+
+                        result = rebuild_full_round_fillet(source, args['full_round'], feature.input_id,
+                                                           body_names.get(feature.input_id))
+                    elif feature.kind == 'fillet' and 'rule_fillet' in args:
+                        from UI.model.rule_fillet import rebuild_rule_fillet
+
+                        result = rebuild_rule_fillet(source, args['rule_fillet'], number(args['radius']),
+                                                     feature.input_id, body_names.get(feature.input_id))
+                    elif feature.kind == 'fillet' and 'edge_groups' in args:
                         groups = args['edge_groups']
                         if not isinstance(groups, list) or not groups or any(
                                 not isinstance(group, dict) for group in groups):

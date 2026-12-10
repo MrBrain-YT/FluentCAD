@@ -26,7 +26,7 @@ def projectable_sketch_curves(sketch):
         return tuple((f'rectangle-{i}', edge) for i, edge in enumerate(sketch.edges()))
     if not hasattr(sketch, 'projectable_curves'):
         return ()
-    return (*sketch.projectable_curves,
+    return (*sketch.projectable_curves, *getattr(sketch, 'inline_spatial_edges', ()),
             *((f'derived:{name}', edge)
               for name, edge in (*sketch.linked_edges, *sketch.detached_edges, *sketch.offset_edges,
                                   *sketch.corner_edges, *sketch.mirror_edges, *sketch.pattern_edges)))

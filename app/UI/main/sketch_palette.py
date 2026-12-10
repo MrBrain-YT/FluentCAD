@@ -3,6 +3,7 @@ from PySide6 import QtCore, QtWidgets
 import vtk
 
 from UI.main.operation_panel import viewport_panel_geometry
+from UI.main.inline_spatial_sketch import InlineSpatialSketch
 
 
 class SketchPalette(QtWidgets.QFrame):
@@ -48,6 +49,8 @@ class SketchPalette(QtWidgets.QFrame):
             form.addWidget(label)
 
         section('Options')
+        self.spatial_editor = InlineSpatialSketch(owner)
+        form.addWidget(self.spatial_editor)
         self.linetype = QtWidgets.QComboBox()
         self.linetype.setAccessibleName('Sketch line type')
         for title, key in (('Normal', 'standard'), ('Construction', 'construction'),
@@ -118,11 +121,6 @@ class SketchPalette(QtWidgets.QFrame):
         footer_layout = QtWidgets.QHBoxLayout(footer)
         footer_layout.setContentsMargins(8, 5, 8, 5)
         footer_layout.setSpacing(8)
-        self.spatial = QtWidgets.QToolButton()
-        self.spatial.setText('3D Sketch…')
-        self.spatial.setToolTip('Finish this sketch and start a separate 3D Sketch')
-        self.spatial.clicked.connect(self.open_spatial)
-        footer_layout.addWidget(self.spatial)
         footer_layout.addStretch()
         self.finish = owner.create_finish_sketch_button()
         footer_layout.addWidget(self.finish)
@@ -139,6 +137,11 @@ class SketchPalette(QtWidgets.QFrame):
                 and event.button() == QtCore.Qt.LeftButton and self.owner.edit_dimension_at(event.position())):
             return True
         event_type = event.type()
+        spatial = self.spatial_editor
+        if (watched is self.owner.plotter and event_type == QtCore.QEvent.KeyPress
+                and event.key() == QtCore.Qt.Key_Alt and not event.isAutoRepeat() and spatial.active):
+            spatial.plane.setCurrentIndex((spatial.plane.currentIndex() + 1) % spatial.plane.count())
+            return True
         viewport_moved = watched is self.owner.viewport and event_type in (QtCore.QEvent.Resize, QtCore.QEvent.Show)
         options_changed = watched is self.options and event_type == QtCore.QEvent.LayoutRequest
         if viewport_moved or options_changed:
@@ -193,6 +196,7 @@ class SketchPalette(QtWidgets.QFrame):
 
     def refresh(self):
         if not self.manager.sketch_editing:
+            self.spatial_editor.reset()
             if self.slice_actor is not None:
                 self.set_slice(False)
             with QtCore.QSignalBlocker(self.flags['slice']):
@@ -211,6 +215,7 @@ class SketchPalette(QtWidgets.QFrame):
         if not self.grid_spacing.hasFocus() or locked:
             with QtCore.QSignalBlocker(self.grid_spacing):
                 self.grid_spacing.setValue(self.manager.grid_step)
+        self.spatial_editor.refresh()
         self.reposition()
 
     def set_display(self, key, visible):
@@ -232,8 +237,3 @@ class SketchPalette(QtWidgets.QFrame):
             actor.SetVisibility(True)
             self.slice_actor = actor
         self.owner.plotter.render()
-
-    def open_spatial(self):
-        self.owner.finish_sketch_button.click()
-        if not self.manager.sketch_editing and not self.manager.interaction_locked:
-            self.owner.open_spatial_sketch()

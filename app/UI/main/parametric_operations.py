@@ -27,6 +27,19 @@ def commit_parametric_operation(manager, dialog):
         kind, params = 'rectangular_pattern', {'count_x': value('nx'), 'count_y': value('ny'), 'spacing_x': value('dx'), 'spacing_y': value('dy')}
     elif kind == 'circular':
         kind, params = 'circular_pattern', {'count': value('count'), 'angle': value('angle'), 'axis': c['axis'].currentText(), 'center': point('p')}
+    elif kind == 'fillet_selected' and getattr(dialog, 'full_round', None) is not None and dialog.uses_full_round():
+        from UI.model.full_round_fillet import full_round_references
+
+        kind = 'fillet'
+        params = {'full_round': full_round_references(
+            dialog.full_round.faces, lambda i: make_reference(source.id, shape, 'face', i, body_names))}
+    elif kind == 'fillet_selected' and getattr(dialog, 'rule_fillet', None) is not None and dialog.uses_rule_fillet():
+        kind = 'fillet'
+        mode, first, second = dialog.rule_fillet.geometry()
+        face_refs = lambda indices: [make_reference(source.id, shape, 'face', index, body_names)
+                                      for index in indices]
+        params = {'radius': value('rule_radius'),
+                  'rule_fillet': {'mode': mode, 'first': face_refs(first), 'second': face_refs(second)}}
     elif kind == 'fillet_selected':
         kind = 'fillet'
         groups = []

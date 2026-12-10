@@ -457,7 +457,7 @@ class LayoutManager:
     def ribbon_session(self):
         manager = self.action_manager
         return (getattr(self, 'active_operation_dialog', None) or manager.sketch_modifier or manager.active_tool
-                or manager.profile_selection_callback or ('sketch plane' if manager.selecting_sketch_plane else None))
+                or getattr(manager, 'inline_spatial_session', None) or manager.profile_selection_callback or ('sketch plane' if manager.selecting_sketch_plane else None))
 
     def set_ribbon_action(self, action, session=None):
         previous = getattr(self, 'active_ribbon_action', None)
@@ -491,6 +491,9 @@ class LayoutManager:
 
     def finish_sketch_interaction(self):
         manager = self.action_manager
+        if (spatial := getattr(manager, 'inline_spatial_session', None)) is not None:
+            spatial.finish()
+            return
         modifier = manager.sketch_modifier
         if modifier is not None:
             panel = getattr(self, 'sketch_modifier_panel', None)
@@ -542,6 +545,10 @@ class LayoutManager:
         if self.stop_sketch_modifier():
             return
         manager = self.action_manager
+        if (spatial := getattr(manager, 'inline_spatial_session', None)) is not None:
+            spatial.stop()
+            self.report_status('3D sketch tool stopped.')
+            return
         if manager.sketch_editing and manager.active_tool is not None:
             self.disable_active_tool(cancel_drawing=True)
             manager.status_callback('Sketch tool stopped.')
@@ -788,7 +795,7 @@ class LayoutManager:
 
     def can_move_history_marker(self):
         manager = self.action_manager
-        return (manager.parametric_graph is not None
+        return (manager.parametric_graph is not None and not getattr(self, '_history_move_open', False)
                 and (self.timeline_preview is not None or not manager.interaction_locked)
                 and not (manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane
                          or manager.profile_selection_callback is not None))
@@ -995,6 +1002,99 @@ class LayoutManager:
         self.action_manager_ui.activate_scetch_mode(self.tool_tabs, 'sketch')
         return True
 
+    def can_insert_timeline_move(self):
+        return bool(self.timeline_preview is not None and self.timeline_preview.solid_id is not None
+                    and self.timeline_preview.actor is not None and self.can_move_history_marker())
+
+    def add_insert_move_action(self, menu):
+        action = menu.addAction(tool_icon('move'), 'Move at Marker…', self.insert_move_at_marker)
+        action.setEnabled(self.can_insert_timeline_move())
+        return action
+
+    def insert_move_at_marker(self):
+        from UI.main.timeline_move_dialog import TimelineMoveDialog
+        if not self.can_insert_timeline_move():
+            return False
+        self.cancel_sketch_face_pick()
+        self.pause_history_playback()
+        preview = self.timeline_preview
+        step = self.timeline_widget.marker_row
+        dialog = TimelineMoveDialog(preview, step, self.action_manager.document_units)
+        self._history_move_open = True
+        self.timeline_widget.setEnabled(False)
+        self.update_timeline_controls()
+        try:
+            result = self.panel_inputs.exec_dialog(dialog)
+        finally:
+            dialog.reset_preview()
+            self.timeline_widget.setEnabled(True)
+            self._history_move_open = False
+            self.update_timeline_controls()
+        if result != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            return False
+        if self.action_manager.parametric_graph is not preview.graph:
+            self.report_status('The model changed while inserting this operation.')
+            return False
+        candidate = dialog.candidate
+        self.history_preview_action.setChecked(False)
+        try:
+            self.action_manager.install_parametric_graph(candidate, preserve_camera=True)
+        except (ValueError, RuntimeError) as exc:
+            self.move_history_marker(step)
+            self.report_status(str(exc))
+            return False
+        self.report_status('Move inserted. Later operations were rebuilt.')
+        return True
+
+    def can_insert_timeline_fillet(self):
+        if not self.can_insert_timeline_move():
+            return False
+        return len(self.timeline_preview.graph.results[self.timeline_preview.solid_id].solids()) == 1
+
+    def add_insert_fillet_action(self, menu):
+        action = menu.addAction(tool_icon('fillet'), 'Fillet at Marker…', self.insert_fillet_at_marker)
+        action.setEnabled(self.can_insert_timeline_fillet())
+        return action
+
+    def insert_fillet_at_marker(self):
+        from UI.main.timeline_fillet_dialog import TimelineFilletDialog
+        if not self.can_insert_timeline_fillet():
+            return False
+        self.cancel_sketch_face_pick()
+        self.pause_history_playback()
+        preview = self.timeline_preview
+        step = self.timeline_widget.marker_row
+        manager = self.action_manager
+        dialog = TimelineFilletDialog(preview, step, manager)
+        self._history_move_open = True
+        self.timeline_widget.setEnabled(False)
+        manager.operation_scene_click = dialog.scene_click
+        preview.set_face_picking(True)
+        self.update_timeline_controls()
+        try:
+            result = self.panel_inputs.exec_dialog(dialog)
+        finally:
+            dialog.reset_preview()
+            preview.set_face_picking(False)
+            manager.operation_scene_click = None
+            self.timeline_widget.setEnabled(True)
+            self._history_move_open = False
+            self.update_timeline_controls()
+        if result != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            return False
+        if manager.parametric_graph is not preview.graph:
+            self.report_status('The model changed while inserting this operation.')
+            return False
+        self.history_preview_action.setChecked(False)
+        try:
+            manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
+        except (ValueError, RuntimeError) as exc:
+            self.move_history_marker(step)
+            self.report_status(str(exc))
+            return False
+        self.report_status('Fillet inserted. Later operations were rebuilt.')
+        return True
+
     def history_preview_context_menu(self, item, position):
         row = self.timeline_widget.row(item)
         menu = QtWidgets.QMenu(self.timeline_widget)
@@ -1005,6 +1105,8 @@ class LayoutManager:
             menu.addSeparator()
         menu.addAction('Roll History Marker Here', lambda: self.move_history_marker(row))
         self.add_insert_sketch_menu(menu)
+        self.add_insert_move_action(menu)
+        self.add_insert_fillet_action(menu)
         menu.addAction('Return to current model', lambda: self.history_preview_action.setChecked(False))
         self.execute_timeline_menu(menu, position)
 
@@ -2637,6 +2739,8 @@ class LayoutManager:
         self.history_preview_action.toggled.connect(self.toggle_history_preview)
         self.history_marker_action = menu.addAction('Scroll to history marker', self.scroll_to_history_marker)
         self.history_insert_sketch_menu = self.add_insert_sketch_menu(menu)
+        self.history_insert_move_action = self.add_insert_move_action(menu)
+        self.history_insert_fillet_action = self.add_insert_fillet_action(menu)
         menu.addSeparator()
 
         self.history_popup_controls = QtWidgets.QWidgetAction(menu)
@@ -2699,6 +2803,10 @@ class LayoutManager:
             menu.setEnabled(previewing and can_preview)
             face = next(action for action in menu.actions() if action.objectName() == 'timelineInsertSketchFace')
             face.setEnabled(self.can_pick_sketch_face())
+        if (action := getattr(self, 'history_insert_move_action', None)) is not None:
+            action.setEnabled(self.can_insert_timeline_move())
+        if (action := getattr(self, 'history_insert_fillet_action', None)) is not None:
+            action.setEnabled(self.can_insert_timeline_fillet())
         with QtCore.QSignalBlocker(self.history_slider):
             self.history_slider.setRange(0, max(0, last))
             self.history_slider.setValue(max(0, position))
@@ -4430,6 +4538,8 @@ class LayoutManager:
         manager = self.action_manager
         if not manager.sketch_editing:
             return
+        if (spatial := getattr(manager, 'inline_spatial_session', None)) is not None and not spatial.finish():
+            return
         self.disable_active_tool()
         try:
             manager.exit_sketch_mode()
@@ -4441,6 +4551,18 @@ class LayoutManager:
         if not manager.profiles and not manager.sketch_spatial_actors:
             manager.status_callback('Sketch finished. Connect the endpoints to create a closed profile.')
 
+    def start_inline_spatial(self, kind):
+        palette = getattr(self, 'sketch_palette', None)
+        if palette is None or not palette.spatial_editor.enabled:
+            return False
+        self.disable_active_tool()
+        try:
+            if palette.spatial_editor.start(kind):
+                self.plotter.setFocus()
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+        return True
+
     def create_scetch_tab(self):
         tool_bar, top_layout = self.ribbon_layout()
         self.sketch_actions = {}
@@ -4451,7 +4573,8 @@ class LayoutManager:
                 QtWidgets.QMessageBox.information(self.window, "Sketch", "Select a sketch plane first.")
                 return
             self.disable_active_tool()
-            self.action_manager.activate_line_mode()
+            if not self.start_inline_spatial('line'):
+                self.action_manager.activate_line_mode()
         def start_circle(*, diameter=False):
             if not self.action_manager.sketch_editing:
                 QtWidgets.QMessageBox.information(self.window, "Sketch", "Select a sketch plane first.")
@@ -4463,7 +4586,8 @@ class LayoutManager:
                 QtWidgets.QMessageBox.information(self.window, "Sketch", "Select a sketch plane first.")
                 return
             self.disable_active_tool()
-            self.action_manager.activate_curve_mode(tangent=tangent)
+            if tangent or not self.start_inline_spatial('arc'):
+                self.action_manager.activate_curve_mode(tangent=tangent)
         def start_ellipse_arc():
             if not self.action_manager.sketch_editing:
                 QtWidgets.QMessageBox.information(self.window, "Sketch", "Select a sketch plane first.")
@@ -4476,7 +4600,8 @@ class LayoutManager:
                 QtWidgets.QMessageBox.information(self.window, 'Sketch', 'Select a sketch plane first.')
                 return
             self.disable_active_tool()
-            self.action_manager.activate_spline_mode(kind)
+            if kind != 'fit_spline' or not self.start_inline_spatial(kind):
+                self.action_manager.activate_spline_mode(kind)
 
         def start_parametric_slot(method):
             try:
@@ -4831,6 +4956,8 @@ class LayoutManager:
 
     def disable_active_tool(self, *, cancel_drawing=False):
         manager = self.action_manager
+        if (spatial := getattr(manager, 'inline_spatial_session', None)) is not None:
+            spatial.stop()
         if getattr(manager, 'sketch_modifier', None) is not None:
             self.stop_sketch_modifier()
         tool = manager.active_tool

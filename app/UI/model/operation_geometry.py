@@ -23,7 +23,7 @@ def resolve_operation_geometry(selection, shape, feature_id, body_names):
     return index, entities[index]
 
 
-def extrusion_target(selection, shape, feature_id=None, body_names=None, results=None):
+def extrusion_target(selection, shape, feature_id=None, body_names=None, results=None, *, extend='to_target'):
     if not selection:
         raise ValueError('Select a target face, body or plane.')
     kind = selection['kind']
@@ -37,7 +37,7 @@ def extrusion_target(selection, shape, feature_id=None, body_names=None, results
     if kind not in ('face', 'body'):
         raise ValueError('Select a target face, body or plane.')
     index, face = resolve_operation_geometry(selection, shape, feature_id, body_names)
-    if kind == 'face' and face.geom_type == cad.GeomType.PLANE:
+    if kind == 'face' and face.geom_type == cad.GeomType.PLANE and extend != 'adjacent_faces':
         return face
     owner = body_index_for_face(shape, index)
     if owner is None:

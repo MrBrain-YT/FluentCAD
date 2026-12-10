@@ -120,10 +120,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
             self.second_target.addItem(label, key)
         self.target_extend = QtWidgets.QComboBox()
         self.second_target_extend = QtWidgets.QComboBox()
-        for field in (self.target_extend, self.second_target_extend):
-            field.addItem('To Body', 'to_target')
-            field.addItem('Through Body', 'through_body')
-            field.setToolTip('Stop at the front surface or pass through to the far surface of the selected body.')
+        self._refresh_extend_options(self.target_extend, 'face')
+        self._refresh_extend_options(self.second_target_extend, 'face')
         self.pick_second = QtWidgets.QPushButton('Select in scene')
         self.second_plane = QtWidgets.QComboBox()
         self.reverse = QtWidgets.QCheckBox('Flip direction')
@@ -339,7 +337,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.target, to_object)
         self.form.setRowVisible(self.pick_target, to_object and not use_plane)
         self.form.setRowVisible(self.target_plane, to_object and use_plane)
-        self.form.setRowVisible(self.target_extend, to_object and self.target.currentData() == 'body')
+        self.form.setRowVisible(self.target_extend, to_object and not use_plane)
         self.form.setRowVisible(self.target_offset, to_object)
         self.target_offset.setEnabled(to_object)
         self.form.setRowVisible(self.reverse, to_object or second_limit)
@@ -350,7 +348,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.second_target, second_limit)
         self.form.setRowVisible(self.pick_second, second_limit and not second_plane)
         self.form.setRowVisible(self.second_plane, second_limit and second_plane)
-        self.form.setRowVisible(self.second_target_extend, second_limit and self.second_target.currentData() == 'body')
+        self.form.setRowVisible(self.second_target_extend, second_limit and not second_plane)
         self.form.setRowVisible(self.second_target_offset, second_limit)
         self.second_target_offset.setEnabled(second_limit)
         self.form.setRowVisible(self.thickness, self.thin.isChecked())
@@ -399,7 +397,29 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.picking_geometry = self.picking_start
         self.update_preview()
 
+    @staticmethod
+    def _refresh_extend_options(field, kind):
+        if field.property('extendTargetKind') == kind:
+            return
+        field.setProperty('extendTargetKind', kind)
+        previous = field.currentData()
+        with QtCore.QSignalBlocker(field):
+            field.clear()
+            if kind == 'face':
+                field.addItem('To Selected Face', 'to_target')
+                field.addItem('To Adjacent Faces', 'adjacent_faces')
+                field.setToolTip('Terminate at the selected face or a connected patch including that face.')
+            elif kind == 'body':
+                field.addItem('To Body', 'to_target')
+                field.addItem('Through Body', 'through_body')
+                field.setToolTip('Stop at the front surface or pass through to the far surface of the selected body.')
+            else:
+                field.addItem('To Plane', 'to_target')
+                field.setToolTip('')
+            field.setCurrentIndex(max(0, field.findData(previous)))
+
     def _opposite_mode_changed(self):
+        self._refresh_extend_options(self.second_target_extend, self.second_target.currentData())
         self.picking_second = self.picking_geometry = False
         if self.second_selection and self.second_selection['kind'] != self.second_target.currentData():
             self.second_selection = self.second_label = None
@@ -416,6 +436,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.update_preview()
 
     def _target_mode_changed(self, *args):
+        self._refresh_extend_options(self.target_extend, self.target.currentData())
         self.picking_geometry = self.picking_start = self.picking_second = False
         if not self.target_selection or self.target_selection['kind'] != self.target.currentData():
             self.target_selection = None
@@ -723,8 +744,9 @@ class ExtrudeDialog(QtWidgets.QDialog):
         if self.extent.currentData() == 'to_object':
             if self.target_offset.value():
                 options['target_offset'] = self.target_offset.value()
-            if self.target.currentData() == 'body' and self.target_extend.currentData() == 'through_body':
-                options['target_extend'] = 'through_body'
+            extend = self.target_extend.currentData()
+            if extend not in (None, 'to_target'):
+                options['target_extend'] = extend
         if mode in ('face', 'plane') and (self.extent.currentData() != 'all' or two):
             start = self.start_selection if mode == 'face' else self.start_plane.currentData()
             if start is None:
@@ -740,8 +762,9 @@ class ExtrudeDialog(QtWidgets.QDialog):
                 options['second_target'] = target
                 if self.second_target_offset.value():
                     options['second_target_offset'] = self.second_target_offset.value()
-                if self.second_target.currentData() == 'body' and self.second_target_extend.currentData() == 'through_body':
-                    options['second_target_extend'] = 'through_body'
+                extend = self.second_target_extend.currentData()
+                if extend not in (None, 'to_target'):
+                    options['second_target_extend'] = extend
         elif self.direction.currentData() == 'symmetric' and self.extent.currentData() != 'distance':
             raise ValueError('Use Distance for a symmetric extrusion.')
         if self.operation.currentData() != 'new_body' and (affected := chosen_body_faces(self.manager, self.affected)):
@@ -1359,6 +1382,14 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.face_button.clicked.connect(self.toggle_face_pick)
             form.addRow('Opening faces', self.face_button)
         if kind == 'fillet_selected':
+            from UI.main.full_round_controls import FullRoundControls
+            from UI.main.rule_fillet_controls import RuleFilletControls
+
+            self.fillet_type = QtWidgets.QComboBox()
+            self.fillet_type.addItem('Fillet', 'edge')
+            self.fillet_type.addItem('Rule Fillet', 'rule')
+            self.fillet_type.addItem('Full Round Fillet', 'full_round')
+            form.addRow('Type', self.fillet_type)
             self.fillet_set_list = FilletSetList(self)
             self.fillet_set_list.selection_changed.connect(self.select_fillet_set)
             self.fillet_set_list.added.connect(self.add_fillet_set)
@@ -1369,6 +1400,12 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.edge_input.setToolTip('Click to edit the active set. Hold Ctrl (Command on Mac) to edit it during preview.')
             allow_clear(self.edge_button, self.clear_edge_pick)
             form.addRow('Edges', self.edge_input)
+            self.rule_fillet = RuleFilletControls(self, form)
+            number('rule_radius', 'Radius', 1., 0.)
+            self.rule_fillet.changed.connect(self.update_preview)
+            self.full_round = FullRoundControls(self, form)
+            self.full_round.changed.connect(self.update_preview)
+            self.fillet_type.currentIndexChanged.connect(self.change_fillet_type)
         if kind in ('fillet', 'fillet_selected'):
             if kind == 'fillet_selected':
                 variable = QtWidgets.QCheckBox(self)
@@ -1524,6 +1561,7 @@ class SolidFeatureDialog(ExtrudeDialog):
     def set_document_units(self, unit):
         super().set_document_units(unit)
         if self.kind == 'fillet_selected':
+            self.controls['rule_radius'].set_length_unit(unit)
             self.radius_points.radius.set_length_unit(unit)
             self._show_fillet_sets()
             self.radius_points.refresh(self.radius_points._selected())
@@ -1567,6 +1605,16 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.fillet_set_list.show_sets(self.fillet_sets, self.active_fillet_set,
                                        lambda value: f'{value / field.length_scale:.4g}{field.suffix()}')
 
+    def uses_rule_fillet(self):
+        return self.fillet_type.currentData() == 'rule'
+
+    def uses_full_round(self):
+        return self.fillet_type.currentData() == 'full_round'
+
+    def change_fillet_type(self):
+        self.picking_geometry = True
+        self.update_preview()
+
     def _fillet_editing_edges(self):
         modifiers = QtWidgets.QApplication.keyboardModifiers()
         return (self.picking_geometry or self.manager.control_modifier_active()
@@ -1578,8 +1626,16 @@ class SolidFeatureDialog(ExtrudeDialog):
 
     def fillet_scene_hover(self):
         manager = self.manager
-        index = manager._edge_at_cursor() if self._fillet_editing_edges() else None
-        target = ('edge', index) if index is not None and self._fillet_other_set(index) is None else None
+        target = None
+        if self._fillet_editing_edges():
+            if self.uses_rule_fillet() or self.uses_full_round():
+                index, _ = manager._get_face_under_mouse()
+                if index >= 0:
+                    target = 'face', index
+            else:
+                index = manager._edge_at_cursor()
+                if index is not None and self._fillet_other_set(index) is None:
+                    target = 'edge', index
         if target != manager.hover_target:
             manager.preview_scene_target(target)
             manager.hover_target = target
@@ -1756,6 +1812,11 @@ class SolidFeatureDialog(ExtrudeDialog):
     def scene_click(self):
         if self.kind == 'fillet_selected':
             if not self._fillet_editing_edges():
+                return
+            if self.uses_rule_fillet() or self.uses_full_round():
+                index, _ = self.manager._get_face_under_mouse()
+                if index >= 0:
+                    (self.full_round if self.uses_full_round() else self.rule_fillet).pick(index)
                 return
             index = self.manager._edge_at_cursor()
             if index is None:
@@ -1949,8 +2010,21 @@ class SolidFeatureDialog(ExtrudeDialog):
         if self.kind == 'chamfer':
             return op.chamfer_all(shape, c['value'].value())
         if self.kind == 'fillet_selected':
-            groups = tuple((tuple(indices), radius, end, points)
-                           for indices, radius, end, points in self.fillet_values())
+            if self.uses_full_round():
+                from UI.model.full_round_fillet import full_round_fillet
+
+                indices = tuple(self.full_round.faces)
+                cached = getattr(self, '_full_round_cache', None)
+                if cached is not None and cached[0] is shape and cached[1] == indices:
+                    return cached[2]
+                result = full_round_fillet(shape, indices)
+                self._full_round_cache = shape, indices, result
+                return result
+            if self.uses_rule_fillet():
+                groups = ((self.rule_fillet.edges(), c['rule_radius'].value(), None, ()),)
+            else:
+                groups = tuple((tuple(indices), radius, end, points)
+                               for indices, radius, end, points in self.fillet_values())
             cache = getattr(self, '_fillet_shape_cache', None)
             if cache is not None and cache[0] is shape and cache[1] == groups:
                 return cache[2]
@@ -2001,6 +2075,8 @@ class SolidFeatureDialog(ExtrudeDialog):
         return cache[1]
 
     def operation_handle_available(self):
+        if self.kind == 'fillet_selected' and (self.uses_rule_fillet() or self.uses_full_round()):
+            return False
         if self.kind != 'hole':
             return True
         return (self.result_shape is not None
@@ -2089,11 +2165,24 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.form.setRowVisible(self.controls['outside'], self.controls['direction'].currentData() == 'both')
         elif self.kind == 'fillet_selected':
             self.manager.clear_scene_hover(render=False)
+            rule = self.uses_rule_fillet()
+            full_round = self.uses_full_round()
+            face_mode = rule or full_round
+            self.rule_fillet.update_fields(rule)
+            self.full_round.update_fields(full_round)
+            self.fillet_set_list.setVisible(not face_mode)
+            for field in (self.edge_input, self.radius_type, self.controls['value']):
+                self.form.setRowVisible(field, not face_mode)
+            self.form.setRowVisible(self.controls['rule_radius'], rule)
             self._save_active_fillet_set()
             self._show_fillet_sets()
             group = self.fillet_sets[self.active_fillet_set]
-            variable = group.variable
-            self._show_radius_points(group, self._fillet_endpoints() if variable else None)
+            variable = group.variable and not face_mode
+            if face_mode:
+                self.radius_points.hide()
+                self._clear_radius_point_labels()
+            else:
+                self._show_radius_points(group, self._fillet_endpoints() if variable else None)
             start = self.form.labelForField(self.controls['value'])
             start.setText('Start Radius' if variable else 'Radius')
             self.controls['end_radius'].setEnabled(variable)
@@ -2106,9 +2195,15 @@ class SolidFeatureDialog(ExtrudeDialog):
             if body is not None and hasattr(self, '_body_original_opacity'):
                 body.GetProperty().SetOpacity(self._body_original_opacity)
                 body.SetVisibility(self._body_original_visibility)
-            if self.picking_geometry and self.edge_indices:
+            edge_indices = () if full_round else self.edge_indices
+            if rule:
+                try:
+                    edge_indices = self.rule_fillet.edges()
+                except ValueError:
+                    edge_indices = ()
+            if self.picking_geometry and edge_indices:
                 self.manager._cache_body_topology()
-                edges = [self.manager._edge_mesh(index) for index in self.edge_indices]
+                edges = [self.manager._edge_mesh(index) for index in edge_indices]
                 self.manager.plotter.add_mesh(pv.merge(edges, merge_points=False), name='fillet_input_edges',
                                               color=self.manager.selection_color, line_width=4, pickable=False,
                                               reset_camera=False, render=False)

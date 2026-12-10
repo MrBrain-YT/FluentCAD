@@ -32,6 +32,8 @@ class ParametricSketch:
     pattern_edges: tuple = ()
     pattern_points: tuple = ()
     pattern_construction_edges: frozenset = frozenset()
+    inline_spatial_edges: tuple = ()
+    inline_spatial_points: tuple = ()
 
     @cached_property
     def projectable_curves(self):

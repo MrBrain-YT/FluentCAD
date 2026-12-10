@@ -704,7 +704,8 @@ class ActionManager():
         return bool(getattr(interactor, 'GetShiftKey', lambda: False)())
 
     def scene_selection_enabled(self):
-        if self.interaction_locked or self.selecting_sketch_plane or self.profile_selection_callback is not None:
+        if (self.interaction_locked or self.selecting_sketch_plane or self.profile_selection_callback is not None
+                or getattr(self, 'inline_spatial_session', None) is not None):
             return False
         if not self.sketch_editing:
             return True
@@ -859,6 +860,9 @@ class ActionManager():
         if self.interaction_locked and self.operation_scene_hover is not None:
             self.operation_scene_hover()
             return
+        if self.sketch_editing and (spatial := getattr(self, 'inline_spatial_session', None)) is not None:
+            spatial.hover()
+            return
         if self.sketch_modifier is not None and not self._selecting_for_sketch_move():
             self.clear_scene_hover()
             if self.control_modifier_active() and not self._selecting_sketch_sources():
@@ -936,6 +940,9 @@ class ActionManager():
             self._select_sketch_plane()
             return
         if self.sketch_editing:
+            if (spatial := getattr(self, 'inline_spatial_session', None)) is not None:
+                spatial.click()
+                return
             if self.sketch_modifier is not None:
                 if self._selecting_sketch_sources() or not self.control_modifier_active():
                     self.clear_scene_hover()
@@ -2200,6 +2207,12 @@ class ActionManager():
                 actor = self.plotter.add_mesh(mesh, color='#94a5af', line_width=1,
                                               pickable=False, reset_camera=False, render=False)
                 self.history_edit_actors.append(actor)
+        for _, edge in sketch.inline_spatial_edges:
+            self.history_edit_actors.append(self.draw_sketch_edge(edge, '#168683', 3, pickable=False))
+        if self.sketch_display['points'] and sketch.inline_spatial_points:
+            actor = self.plotter.add_mesh(pv.PolyData(np.asarray(sketch.inline_spatial_points)), color='#168683',
+                                          point_size=8, pickable=False, reset_camera=False, render=False)
+            self.history_edit_actors.append(actor)
         issues = graph.link_issues.get(self.history_edit_id, {})
         for name, edge in sketch.corner_edges:
             actor = self.draw_sketch_edge(edge, '#087f84', 3)
@@ -2362,6 +2375,9 @@ class ActionManager():
             pass
 
     def _screen_to_sketch_plane(self):
+        return self._screen_to_drawing_plane(self.active_center, self.active_normal)
+
+    def _screen_to_drawing_plane(self, origin, normal):
         x, y = self.plotter.iren.get_event_position()
         renderer = self.plotter.renderer
         points = []
@@ -2372,9 +2388,9 @@ class ActionManager():
             if abs(world[3]) < 1e-12: raise ValueError('Cannot project pointer to the sketch plane.')
             points.append(world[:3] / world[3])
         direction = points[1] - points[0]
-        denominator = np.dot(direction, self.active_normal)
+        denominator = np.dot(direction, normal)
         if abs(denominator) < 1e-12: raise ValueError('View is parallel to the sketch plane.')
-        return points[0] + direction * (np.dot(self.active_center-points[0], self.active_normal) / denominator)
+        return points[0] + direction * (np.dot(origin-points[0], normal) / denominator)
 
     def _finish_history_drag(self, *args):
         name, self.history_drag_name = self.history_drag_name, None
@@ -2628,6 +2644,7 @@ class ActionManager():
         edges = projectable_sketch_curves(sketch)
         points = [tuple(point) for point in (*getattr(sketch, 'linked_points', ()), *getattr(sketch, 'detached_points', ()))]
         points.extend(getattr(sketch, 'spatial_points', ()))
+        points.extend(getattr(sketch, 'inline_spatial_points', ()))
         points.extend(tuple(point) for _, point in (*getattr(sketch, 'mirror_points', ()), *getattr(sketch, 'pattern_points', ())))
         if getattr(sketch, 'constraint_status', None) is not None:
             points.extend(tuple(sketch.plane.from_local_coords((*point, 0.)))
@@ -3492,11 +3509,14 @@ class ActionManager():
             profiles, normal = [self.profiles[i]['face'] for i in indices], self.extrusion_profile_normal(indices[0])
         base_id = self.profile_operation_base()
         names, results = (graph.body_names.get(base_id), graph.results) if graph else (None, None)
-        limit = extrusion_target(target, self.current_part, base_id, names, results) if extent == 'to_object' else None
+        limit = (extrusion_target(target, self.current_part, base_id, names, results,
+                                  extend=options.get('target_extend', 'to_target')) if extent == 'to_object' else None)
         if options.get('start'):
             options['start'] = extrusion_target(options['start'], self.current_part, base_id, names, results)
         if options.get('second_target'):
-            options['second_target'] = extrusion_target(options['second_target'], self.current_part, base_id, names, results)
+            options['second_target'] = extrusion_target(
+                options['second_target'], self.current_part, base_id, names, results,
+                extend=options.get('second_target_extend', 'to_target'))
         if options.get('affected') is not None:
             options['affected'] = affected_bodies(options['affected'], self.current_part, base_id, names)
         return build_extrusion(profiles, normal, amount, operation, self.current_part, offset, taper, symmetric,
