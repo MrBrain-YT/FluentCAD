@@ -754,6 +754,81 @@ def run(args, scratch):
         shell_edit.accept();process()
         assert abs(m.current_part.volume - rounded_volume) < 1.e-6 and 1 in browser.hidden_bodies
         info('multibody Shell, enclosed cavity, visibility, Undo and Timeline', rounded_volume)
+        fifth = scratch / 'Draft-two-sides.fcad'
+        l.new_document_button.click();process()
+        draft_box = Feature.create('Draft block', 'primitive', {'type': 'box', 'dimensions': [10, 8, 6]})
+        m.install_parametric_graph(FeatureGraph([draft_box]))
+
+        def place_view(view):
+            animations = l.camera_transition.animations_enabled
+            l.camera_transition.animations_enabled = False
+            l.set_standard_view(view)
+            l.camera_transition.animations_enabled = animations
+            l.plotter.camera.parallel_projection = True
+            l.plotter.camera.parallel_scale = 8.
+            l.plotter.reset_camera_clipping_range()
+            process()
+
+        def measured_draft(shape):
+            walls = sorted((f for f in shape.faces() if f.normal_at().X > .8), key=lambda f: f.center().Z)
+            return [round(math.degrees(math.asin(face.normal_at().Z)), 6) for face in walls]
+
+        place_view('top')
+        l.command_actions['draft'].trigger();process()
+        draft = l.active_operation_dialog
+        assert draft.windowTitle() == 'Draft' and draft.picking_role == 'pull'
+        click((.3, .4, 3.))
+        assert draft.pull['kind'] == 'face', draft.message.text()
+        assert draft.picking_role == 'faces'
+        place_view('right')
+        click((5., .4, 0.))
+        assert draft.result_shape is not None, draft.message.text()
+        assert measured_draft(draft.result_shape) == [5.]
+        draft.angle_mode.setCurrentIndex(draft.angle_mode.findData('absolute'))
+        draft.flush_preview()
+        assert measured_draft(draft.result_shape) == [5.]
+        capture_menu('draft-fixed-plane', l.operation_panel)
+
+        draft.type.setCurrentIndex(draft.type.findData('parting'))
+        assert draft.picking_role == 'parting_tool'
+        choose_plane = draft.parting_row.findChild(QtWidgets.QToolButton, options=QtCore.Qt.FindDirectChildrenOnly)
+        next(action for action in choose_plane.menu().actions() if action.text() == 'XY').trigger()
+        assert draft.parting_tool['kind'] == 'plane'
+        draft.sides.setCurrentIndex(draft.sides.findData('two'))
+        draft.angles['angle'][0].setValue(10.)
+        draft.angles['second_angle'][0].setValue(6.)
+        draft.flush_preview();process()
+        assert draft.result_shape is not None, draft.message.text()
+        assert measured_draft(draft.result_shape) == [-6., 10.]
+        draft.flip.setChecked(True)
+        draft.flush_preview()
+        assert measured_draft(draft.result_shape) == [-10., 6.]
+        draft.flip.setChecked(False)
+        draft.flush_preview();process()
+        assert draft.handle is not None and draft.operation_handle_available()
+        capture_menu('draft-parting-two-sides', l.operation_panel)
+        draft.accept();process()
+        assert measured_draft(m.current_part) == [-6., 10.]
+        key(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+        assert measured_draft(m.current_part) == [0.]
+        key(QtCore.Qt.Key_Y, QtCore.Qt.ControlModifier)
+        assert measured_draft(m.current_part) == [-6., 10.]
+
+        with patch.object(QtWidgets.QFileDialog,'getSaveFileName',return_value=(str(fifth),'FluentCAD')):
+            assert l.documents.save()
+        l.documents.close(l.documents.index);process()
+        assert l.documents.open_file(path=fifth);process()
+        assert measured_draft(m.current_part) == [-6., 10.]
+        l.edit_feature_settings(m.parametric_graph.features[-1]);process()
+        editor = l.active_operation_dialog
+        assert editor.windowTitle() == 'Edit Draft'
+        editor.sides.setCurrentIndex(editor.sides.findData('symmetric'))
+        editor.flush_preview();process()
+        assert measured_draft(editor.result_shape) == [-10., 10.]
+        capture_menu('timeline-edit-draft', l.operation_panel)
+        editor.accept();process()
+        assert measured_draft(m.current_part) == [-10., 10.]
+        info('draft angle and pull direction, Undo and Timeline', measured_draft(m.current_part))
         info('PASS', 'interaction only' if args.interaction_only else 'interaction and rendered frame')
 
     finally:

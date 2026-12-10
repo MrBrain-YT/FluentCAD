@@ -34,6 +34,7 @@ from UI.main.sketch_palette import SketchPalette
 from UI.main.chamfer_dialog import ChamferDialog
 from UI.main.feature_editor import FeatureEditor
 from UI.main.shell_dialog import ShellDialog
+from UI.main.draft_dialog import DraftDialog
 from UI.main.timeline_widget import (ERROR_ROLE, GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE, TimelineScrollRail,
                                      TimelineList, timeline_control_icon)
 from UI.main.document_tabs import DocumentTabBar, Documents
@@ -1366,7 +1367,9 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
-        if ShellDialog.can_edit(manager.parametric_graph, feature):
+        if DraftDialog.can_edit(manager.parametric_graph, feature):
+            self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature), 'Edit Draft')
+        elif ShellDialog.can_edit(manager.parametric_graph, feature):
             self.show_scene_operation(ShellDialog(manager, self.model_browser, self.window, editing=feature), 'Edit Shell')
         elif SolidDetailDialog.can_edit_on_body(manager.parametric_graph, feature, 'press_pull'):
             self.show_scene_operation(SolidDetailDialog(manager, 'press_pull', self.window, editing=feature),
@@ -2068,7 +2071,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog))
-        scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog))
+        scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         self.tool_tabs.setEnabled(False)
@@ -2107,7 +2110,7 @@ class LayoutManager:
                             raise ValueError('The model changed while repairing sketch references.')
                         manager.finish_history_sketch(dialog.candidate)
                         self.leave_sketch_workspace()
-                    elif isinstance(dialog, (SolidDetailDialog, ReferenceRepairDialog, FeaturePatternDialog, ShellDialog)) and dialog.graph is not None:
+                    elif isinstance(dialog, (SolidDetailDialog, ReferenceRepairDialog, FeaturePatternDialog, ShellDialog, DraftDialog)) and dialog.graph is not None:
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError(f'The model changed. Open {title} again to refresh the selection.')
                         manager.install_parametric_graph(dialog.candidate, allow_empty=isinstance(dialog, ReferenceRepairDialog))
@@ -3816,7 +3819,8 @@ class LayoutManager:
             if kind in ('rib', 'web', 'emboss') and manager.parametric_graph is None:
                 self.report_status('Use a parametric sketch as the source for this operation.')
                 return
-            dialog = SolidDetailDialog(manager, kind, self.window)
+            dialog = (DraftDialog(manager, self.model_browser, self.window) if kind == 'draft'
+                      else SolidDetailDialog(manager, kind, self.window))
             if kind == 'press_pull' and dialog.picking_geometry:
                 self.plotter.setFocus()
             self.show_scene_operation(dialog, SOLID_DETAIL_TITLES[kind])

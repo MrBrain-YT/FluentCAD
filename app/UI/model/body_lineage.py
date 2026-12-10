@@ -38,6 +38,8 @@ def body_names_for_feature(feature, result, results, names, parameters):
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
+    if feature.kind == 'draft' and 'draft_type' in feature.parameters and len(output) == len(input_names):
+        return input_names
     if feature.kind == 'shell' and 'target' in feature.parameters and len(output) == len(input_names):
         # Shell replaces a single body in place without splitting or reordering it.
         return input_names

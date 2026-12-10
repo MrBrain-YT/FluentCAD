@@ -25,8 +25,17 @@ class DocumentRecovery(QtCore.QObject):
         window.installEventFilter(self)
 
     def eventFilter(self, watched, event):
-        if event.type() == QtCore.QEvent.Close:
+        kind = event.type()
+        if kind == QtCore.QEvent.Close:
             self.capture()
+        elif not event.spontaneous():
+            # A real hide follows an accepted window close, after the snapshot
+            # but before the viewport can be destroyed. A canceled close has
+            # no hide event, and minimizing must not stop periodic recovery.
+            if kind == QtCore.QEvent.Hide:
+                self.timer.stop()
+            elif kind == QtCore.QEvent.Show:
+                self.timer.start()
         return super().eventFilter(watched, event)
 
     def capture(self):

@@ -853,8 +853,9 @@ class FeatureGraph:
                     from UI.model.solid_details import rebuild_detail
                     dependencies = {ref[0] for ref in args.get('curves', ())}
                     dependencies.update(ref['sketch_id'] for ref in args.get('profiles', ()))
-                    if args.get('neutral', {}).get('feature_id'):
-                        dependencies.add(args['neutral']['feature_id'])
+                    for key in ('neutral', 'pull', 'parting_tool'):
+                        if (ref := args.get(key)) and ref.get('feature_id'):
+                            dependencies.add(ref['feature_id'])
                     if feature.id in dependencies or dependencies - seen:
                         raise ValueError('An operation source is missing or comes later in the timeline.')
                     if dependencies - results.keys():
