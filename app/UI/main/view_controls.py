@@ -52,7 +52,9 @@ class ViewControls:
                                                  self._camera_commands_allowed)
         owner.model_browser.body_visibility_changed.connect(self.refresh_model_style)
         self.menu = owner.view_menu
-        first = self.menu.actions()[0] if self.menu.actions() else None
+        self.menu.setToolTipsVisible(True)
+        other_actions = tuple(self.menu.actions())
+        first = other_actions[0] if other_actions else None
         self.projection_menu = QtWidgets.QMenu('Camera', self.menu)
         self.projection_options = {}
         group = QtGui.QActionGroup(self.projection_menu)
@@ -83,8 +85,7 @@ class ViewControls:
             self.style_actions[key] = action
         self.style_menu.addSeparator()
         self.dim_edges_action = self.style_menu.addAction('Hidden Edge Dimming…', self.edit_hidden_edges)
-        self.style_menu.aboutToShow.connect(
-            lambda: self.dim_edges_action.setEnabled(self._camera_commands_allowed()))
+        self.style_menu.aboutToShow.connect(self.sync_visual_style)
         self.environment = EnvironmentControls(owner, self.menu, first, self._environment_changed)
         self.environment.menu.aboutToShow.connect(self._sync_environment_commands)
         self.graphics = GraphicsMenu(owner, self.menu, first)
@@ -111,9 +112,14 @@ class ViewControls:
         self.set_origin_axes(True)
         self.axes_action.toggled.connect(owner.plotter.render)
 
-        self.named_menu = self.menu.addMenu('Named Views')
+        self.menu.addSeparator()
+        self.more_view_menu = self.menu.addMenu('More View Commands')
+        for action in other_actions:
+            self.more_view_menu.addAction(action)
+            self.menu.removeAction(action)
+        self.named_menu = self.more_view_menu.addMenu('Named Views')
         self.named_menu.aboutToShow.connect(self.refresh_named_menu)
-        home = self.menu.addMenu('Home View')
+        home = self.more_view_menu.addMenu('Home View')
         self.home_options = self._add_home_commands(home)
         home.aboutToShow.connect(lambda: self._sync_home_commands(self.home_options))
         self.cube_menu = None
@@ -137,7 +143,7 @@ class ViewControls:
                 self.cube_sizes[size] = action
             self.cube_menu.aboutToShow.connect(self._sync_cube_menu)
             cube.menuRequested.connect(self.cube_menu.popup)
-        self.menu.addAction('Orbit around selection', self.center_on_selection)
+        self.more_view_menu.addAction('Orbit around selection', self.center_on_selection)
         self.menu.addSeparator()
         self.full_screen = CanvasFullScreen(
             owner.window, lambda title: owner.shell_language.text(title) if hasattr(owner, 'shell_language') else title)
@@ -165,12 +171,12 @@ class ViewControls:
         self.active_camera_menu = self.viewport_menu.addMenu('Active View: Camera')
         self.active_camera_menu.addActions(self.projection_menu.actions())
         self.active_camera_menu.aboutToShow.connect(self.sync_projection)
-        self.active_style_menu.aboutToShow.connect(
-            lambda: self.dim_edges_action.setEnabled(self._camera_commands_allowed()))
+        self.active_style_menu.aboutToShow.connect(self.sync_visual_style)
         self.copy_viewport_style_action = self.viewport_menu.addAction('Apply Style to All Views',
                                                                        self.copy_active_style)
 
         self.viewport_menu.aboutToShow.connect(self.sync_viewport_menu)
+        self.menu.aboutToShow.connect(self.sync_display_menu)
         self.sync_viewport_menu()
         self.set_display(self.display)
 
@@ -484,6 +490,21 @@ class ViewControls:
         if (documents := getattr(self.owner, 'documents', None)) is not None:
             documents.refresh()
         return True
+
+    def sync_display_menu(self):
+        active = self._active_display_pane()
+        local = f'Applies to the active view: {active.title()}' if active is not None else 'Applies to this view'
+        self.style_menu.menuAction().setToolTip(local)
+        self.projection_menu.menuAction().setToolTip(local)
+        for menu in (self.environment.menu, self.graphics.preset_menu, self.graphics.effects_menu, self.visibility_menu):
+            menu.menuAction().setToolTip('Applies to all views')
+        self.sync_visual_style()
+        self.sync_projection()
+        self._sync_environment_commands()
+
+    def sync_visual_style(self):
+        self.sync_display_actions()
+        self.dim_edges_action.setEnabled(self._camera_commands_allowed())
 
     def sync_display_actions(self):
         for key, action in self.style_actions.items():

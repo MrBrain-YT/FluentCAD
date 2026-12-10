@@ -16,6 +16,8 @@ class _Secondary:
     renderer: object
     mirror: ViewportActorMirror
     camera_stamp: int = -1
+    light_stamp: tuple | None = None
+    lights: tuple = ()
 
 
 def read_pane_camera(camera):
@@ -178,8 +180,8 @@ class MultiViewScene:
         pane = self.pane_for(point, logical_size)
         return pane is not None and self.activate(pane.key)
 
-    def _settings_for(self, target):
-        source = self.primary
+    def _settings_for(self, pane, lights, light_stamp):
+        source, target = self.primary, pane.renderer
         target.SetBackground(*source.GetBackground())
         target.SetBackground2(*source.GetBackground2())
         target.SetGradientBackground(source.GetGradientBackground())
@@ -187,6 +189,20 @@ class MultiViewScene:
         target.SetUseDepthPeeling(source.GetUseDepthPeeling())
         target.SetMaximumNumberOfPeels(source.GetMaximumNumberOfPeels())
         target.SetOcclusionRatio(source.GetOcclusionRatio())
+        if pane.light_stamp == light_stamp:
+            return
+        # Camera/head lights must not be shared objects: VTK updates each
+        # light against its renderer's camera while rendering that pane.
+        if pane.light_stamp is None or tuple(key for key, stamp in pane.light_stamp[1]) != tuple(
+                key for key, stamp in light_stamp[1]):
+            target.RemoveAllLights()
+            pane.lights = tuple(vtk.vtkLight() for _ in lights)
+            for light in pane.lights:
+                target.AddLight(light)
+        for original, mirror in zip(lights, pane.lights):
+            mirror.DeepCopy(original)
+        target.SetAutomaticLightCreation(light_stamp[0] and not lights)
+        pane.light_stamp = light_stamp
 
     def _aspect(self, renderer):
         width, height = renderer.GetSize()
@@ -235,8 +251,11 @@ class MultiViewScene:
         self._sync_camera_centers()
         actors = {key: actor for key, actor in sources.items() if key not in self.excluded_geometry}
         actors.update(self.extra_geometry())
+        lights = tuple(self.primary.GetLights())
+        light_stamp = (bool(self.primary.GetAutomaticLightCreation()),
+                       tuple((light.GetAddressAsString(''), light.GetMTime()) for light in lights))
         for pane in self.secondary.values():
-            self._settings_for(pane.renderer)
+            self._settings_for(pane, lights, light_stamp)
             changed = pane.mirror.sync(actors)
             if changed:
                 self.after_mirror_sync(pane.renderer, pane.mirror)

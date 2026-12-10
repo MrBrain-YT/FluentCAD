@@ -222,6 +222,7 @@ _RU = {
     'Subdivisions': 'Число подразделений', 'Sketch Snap Increment': 'Шаг привязки эскиза',
     'Sketch Snap Increment…': 'Шаг привязки эскиза…',
     'Use the default sketch increment': 'Использовать шаг из общих настроек',
+    'More View Commands': 'Другие команды вида',
     'ViewCube Size': 'Размер куба навигации', 'Automatic': 'Автоматически',
     'Tiny': 'Очень маленький', 'Small': 'Маленький', 'Normal': 'Обычный', 'Large': 'Большой',
     'Compute All': 'Пересчитать всё',

@@ -92,6 +92,25 @@ class ViewportNavigationBarTest(unittest.TestCase):
                 self.assertTrue(all(control.button.isVisible() for control in bar.controls.values()))
         self.assertEqual(self.fit.call_count, 2)
 
+    def test_display_menu_opens_above_button_on_click_and_keyboard(self):
+        owner = self.owner
+        menu = owner.view_menu
+        menu.addAction('Visual Style')
+        menu.addAction('Camera')
+        button = owner.navigation.controls['display'].button
+        top = button.mapToGlobal(QtCore.QPoint()).y()
+        QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
+        self.app.processEvents()
+        self.assertTrue(menu.isVisible())
+        self.assertLess(menu.geometry().bottom(), top)
+        menu.close()
+        self.assertFalse(button.isDown())
+        QtTest.QTest.keyClick(button, QtCore.Qt.Key_Space)
+        self.app.processEvents()
+        self.assertTrue(menu.isVisible())
+        self.assertLess(menu.geometry().bottom(), top)
+        menu.close()
+
     def test_overflow_indicates_hidden_active_command_and_clears_on_escape(self):
         owner = self.owner
         bar = owner.navigation

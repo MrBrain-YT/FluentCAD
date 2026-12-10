@@ -132,6 +132,40 @@ class RenderedMultiViewTest(unittest.TestCase):
         self.controls.copy_active_style()
         self.assertFalse(any(o.installed for o in self.controls.secondary_overlays.values()))
 
+    def test_environment_clones_lights_and_applies_effects_across_panes(self):
+        self.controls.set_viewport_layout('quad')
+        self.controls.environment.actions['photo_booth'].trigger()
+        self.scene.sync()
+        primary = self.plotter.renderer
+        source = tuple(primary.GetLights())
+        self.assertGreater(len(source), 1)
+        for pane in self.scene.secondary.values():
+            copies = tuple(pane.renderer.GetLights())
+            self.assertEqual(len(copies), len(source))
+            np.testing.assert_allclose(pane.renderer.GetBackground(), primary.GetBackground())
+            for light, copy in zip(source, copies):
+                self.assertNotEqual(light.GetAddressAsString(''), copy.GetAddressAsString(''))
+                self.assertEqual(light.GetLightType(), copy.GetLightType())
+                self.assertAlmostEqual(light.GetIntensity(), copy.GetIntensity())
+                np.testing.assert_allclose(light.GetDiffuseColor(), copy.GetDiffuseColor())
+            previous_copies = [copy.GetAddressAsString('') for copy in copies]
+            source[0].SetIntensity(source[0].GetIntensity() + 0.125)
+            self.scene.sync()
+            self.assertEqual(previous_copies, [copy.GetAddressAsString('') for copy in pane.renderer.GetLights()])
+            self.assertAlmostEqual(source[0].GetIntensity(), pane.lights[0].GetIntensity())
+        self.owner.preferences = {}
+        self.owner.settings = Mock()
+        self.controls.graphics.presets['Performance'].trigger()
+        self.scene.sync()
+        self.assertFalse(primary.GetUseFXAA() or primary.GetUseDepthPeeling())
+        for pane in self.scene.secondary.values():
+            self.assertFalse(pane.renderer.GetUseFXAA() or pane.renderer.GetUseDepthPeeling())
+            self.assertEqual(pane.renderer.GetMaximumNumberOfPeels(), 4)
+        self.controls.environment.actions['theme'].trigger()
+        self.scene.sync()
+        self.assertEqual(primary.GetLights().GetNumberOfItems(),
+                         self.scene.secondary['top'].renderer.GetLights().GetNumberOfItems())
+
     def test_active_style_and_projection_are_local_and_shared_depth_mask_survives_focus(self):
         from UI.main.display_edge_overlay import NO_TRIANGLE_WIRE
         self.controls.set_viewport_layout('quad')

@@ -18,6 +18,54 @@ def chrome_button(icon, title, callback=None):
     return button
 
 
+class AboveCanvasMenuButton(QtWidgets.QToolButton):
+    """Keep the display menu above the bottom bar, inside the same screen."""
+
+    def _popup_position(self, size):
+        origin = self.mapToGlobal(QtCore.QPoint())
+        if (screen := self.screen()) is not None:
+            available = screen.availableGeometry()
+            x = max(available.left(), min(origin.x(), available.right() - size.width() + 1))
+            y = max(available.top(), min(origin.y() - size.height(), available.bottom() - size.height() + 1))
+            return QtCore.QPoint(x, y)
+        return origin - QtCore.QPoint(0, size.height())
+
+    def open_menu(self):
+        menu = self.menu()
+        if menu is None or menu.isVisible():
+            return
+        menu.ensurePolished()
+        self.setDown(True)
+        menu.popup(self._popup_position(menu.sizeHint()))
+        # A style can resize the menu during aboutToShow. Pin its final
+        # rectangle instead of leaving part of it across the toolbar.
+        self.pin_menu()
+
+    def pin_menu(self):
+        if self.isDown() and (menu := self.menu()) is not None and menu.isVisible():
+            menu.move(self._popup_position(menu.size()))
+
+    def mousePressEvent(self, event):
+        if event.button() == QtCore.Qt.LeftButton:
+            event.accept()
+            self.open_menu()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == QtCore.Qt.LeftButton:
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (QtCore.Qt.Key_Space, QtCore.Qt.Key_Down, QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+            event.accept()
+            self.open_menu()
+            return
+        super().keyPressEvent(event)
+
+
 @dataclass
 class NavigationControl:
     button: QtWidgets.QToolButton
@@ -54,8 +102,16 @@ class ViewportNavigation(QtWidgets.QFrame):
         parent.installEventFilter(self)
 
     def add_control(self, identity, icon, title, *, callback=None, checkable=False,
-                    menu=None, tooltip=None, section=False):
-        button = chrome_button(icon, tooltip or title)
+                    menu=None, tooltip=None, section=False, above=False):
+        if above and menu is not None and callback is None:
+            button = AboveCanvasMenuButton()
+            button.setProperty('chrome', True)
+            button.setIcon(tool_icon(icon))
+            button.setToolTip(tooltip or title)
+            menu.aboutToHide.connect(lambda: button.setDown(False))
+            button.clicked.connect(button.open_menu)
+        else:
+            button = chrome_button(icon, tooltip or title)
         action = None
         if menu is None or callback is not None:
             action = QtGui.QAction(tool_icon(icon), title, self)
@@ -144,4 +200,7 @@ class ViewportNavigation(QtWidgets.QFrame):
         self.adjustSize()
         self.move(max(0, (viewport.width() - self.width()) // 2),
                   max(0, viewport.height() - self.height() - 7))
+        for control in controls:
+            if isinstance(control.button, AboveCanvasMenuButton):
+                control.button.pin_menu()
         self.raise_()

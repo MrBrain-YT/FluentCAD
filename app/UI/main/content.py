@@ -3182,7 +3182,8 @@ class LayoutManager:
         self.fit_button = navigation.add_control('fit', 'fit', 'Fit', menu=self.fit_menu,
                                                 callback=self.run_recent_fit_option)
         self.refresh_fit_menu()
-        navigation.add_control('display', 'nav_display', 'Display Settings', menu=self.view_menu, section=True)
+        navigation.add_control('display', 'nav_display', 'Display Settings',
+                               menu=self.view_menu, section=True, above=True)
         self.navigation_grid_menu = QtWidgets.QMenu('Grid and Snaps', navigation)
         navigation.add_control('grid', 'grid', 'Grid and Snaps', menu=self.navigation_grid_menu)
         self.viewport_layout_menu = QtWidgets.QMenu('Viewports', navigation)
