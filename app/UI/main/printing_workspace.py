@@ -1,14 +1,12 @@
-"""Local 3D-print preparation: choose a slicer and hand over a STEP, never print."""
+"""Full-size local slicer viewport and automatic STEP handoff."""
 from pathlib import Path
-from queue import Empty, SimpleQueue
 import sys
-from threading import Thread
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.slicer_host import NativeSlicerHost
+from UI.main.slicer_preferences import BackgroundTask, configured_slicers, scan_slicers
 from UI.model import slicer_catalog as catalog
-from UI.model.slicer_discovery import find_system_slicers, usable_executable
 from UI.model.slicer_handoff import export_slicer_step, project_paths
 
 
@@ -18,472 +16,437 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.owner = owner
         self.setAcceptDrops(True)
         self.setObjectName('printingWorkspace')
-        self.task = None
-        self.task_timer = QtCore.QTimer(self)
-        self.task_timer.setInterval(50)
-        self.task_timer.timeout.connect(self.poll_work)
-        self.last_exports = ()
-        try:
-            self.root = catalog.installation_root()
-        except OSError:
-            self.root = None
-        self.pending_paths = ()
         self.detected = {}
-        self.discovery = None
-        self.discovery_timer = QtCore.QTimer(self)
-        self.discovery_timer.setInterval(50)
-        self.discovery_timer.timeout.connect(self.poll_discovery)
+        self.pending_paths = ()
+        self.failed_paths = ()
+        self.last_exports = ()
+        self._hosts = {}
+        self._waiting_models = {}
+        self._launched = set()
+        self._active_exe = ''
+        self._launch_errors = {}
+        self._dragging = False
+        self._auto_fallback = not bool(owner.settings.value('printing/slicer', '', str))
+        self.vendor = owner.settings.value('printing/slicer', 'orca', str)
+        if self.vendor not in catalog.SLICERS:
+            self.vendor = 'orca'
+        self.root = None
+        self.scan = BackgroundTask(self)
+        self.scan.completed.connect(self.discovery_ready)
+        self.scan.failed.connect(lambda _: self.update_empty())
+        self.export = BackgroundTask(self)
+        self.export.completed.connect(self.export_batch_ready)
+        self.export.failed.connect(self.export_failed)
+        # STEP files belong to the vendor active when the drop was accepted.
+        self._export_target = ('', '')
+
+        self.toolbar = QtWidgets.QFrame()
+        self.toolbar.setObjectName('printingToolbar')
+        self.toolbar.hide()
+        controls = QtWidgets.QHBoxLayout(self.toolbar)
+        controls.setContentsMargins(2, 0, 10, 0)
+        controls.setSpacing(8)
+        self.slicers = QtWidgets.QToolButton()
+        self.slicers.setObjectName('printingSlicerSwitcher')
+        self.slicers.setAccessibleName(self.text('Active slicer'))
+        self.slicers.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.slicers.setMenu(QtWidgets.QMenu(self.slicers))
+        self.slicers.menu().aboutToShow.connect(self.refresh_vendor_menu)
+        controls.addWidget(self.slicers)
+        self.use_current = QtWidgets.QToolButton()
+        self.use_current.setText(self.text('Send current model'))
+        self.use_current.setProperty('chrome', True)
+        self.use_current.clicked.connect(self.send_current)
+        controls.addWidget(self.use_current)
+        controls.addStretch(1)
+        self.drop_target = QtWidgets.QLabel(self.text('Drop .fcad here'))
+        self.drop_target.setObjectName('printingDropTarget')
+        self.drop_target.setToolTip(self.text('Drop a project from your file manager here'))
+        self.drop_target.setAlignment(QtCore.Qt.AlignCenter)
+        self.drop_target.setMinimumWidth(132)
+        self.drop_target.setStyleSheet('QLabel {border: 1px dashed palette(mid); border-radius: 4px; padding: 3px 8px;}')
+        self.drop_target.setAcceptDrops(True)
+        self.drop_target.installEventFilter(self)
+        controls.addWidget(self.drop_target)
+        self.more = QtWidgets.QToolButton()
+        self.more.setText('⋯')
+        self.more.setProperty('chrome', True)
+        self.more.setAccessibleName(self.text('Project transfer options'))
+        self.more.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        actions = QtWidgets.QMenu(self.more)
+        self.send_active = actions.addAction(self.text('Send current model'), self.send_current)
+        actions.addAction(self.text('Choose .fcad…'), self.choose_paths)
+        self.show_exports = actions.addAction(self.text('Show exported STEP'), self.reveal_exports)
+        self.copy_exports = actions.addAction(self.text('Copy STEP file paths'), self.copy_export_paths)
+        self.resend = actions.addAction(self.text('Send last STEP again'), self.resend_exports)
+        self.retry = actions.addAction(self.text('Retry failed projects'), self.retry_failed)
+        self.clear = actions.addAction(self.text('Clear project queue'), self.clear_queue)
+        self.restart = actions.addAction(self.text('Open slicer again'), self.restart_slicer)
+        actions.addSeparator()
+        actions.addAction(self.text('3D Printing settings…'), self.open_settings)
+        self.more.setMenu(actions)
+        controls.addWidget(self.more)
 
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(24, 16, 24, 20)
-        controls = QtWidgets.QHBoxLayout()
-        label = QtWidgets.QLabel('Slicer')
-        self.slicers = QtWidgets.QComboBox()
-        label.setBuddy(self.slicers)
-        for key, slicer in catalog.SLICERS.items():
-            self.slicers.addItem(slicer.label, key)
-        controls.addWidget(label)
-        controls.addWidget(self.slicers)
-        self.installed = QtWidgets.QComboBox()
-        self.installed.setAccessibleName('Installed slicer version')
-        controls.addWidget(self.installed)
-        self.configure = QtWidgets.QPushButton('Choose or install…')
-        controls.addWidget(self.configure)
-        controls.addStretch()
-        layout.addLayout(controls)
-
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.viewport = QtWidgets.QStackedWidget()
+        self.viewport.setFrameShape(QtWidgets.QFrame.NoFrame)
+        layout.addWidget(self.viewport, 1)
+        empty = QtWidgets.QWidget()
+        empty_layout = QtWidgets.QVBoxLayout(empty)
+        empty_layout.setContentsMargins(16, 16, 16, 16)
+        empty_layout.addStretch()
+        self.empty_title = QtWidgets.QLabel()
+        font = self.empty_title.font()
+        font.setPointSizeF(max(11., font.pointSizeF() * 1.35))
+        font.setBold(True)
+        self.empty_title.setFont(font)
+        self.empty_title.setAlignment(QtCore.Qt.AlignCenter)
+        empty_layout.addWidget(self.empty_title)
         self.notice = QtWidgets.QLabel()
+        self.notice.setAlignment(QtCore.Qt.AlignCenter)
         self.notice.setWordWrap(True)
-        layout.addWidget(self.notice)
-        self.installer = QtWidgets.QGroupBox('Install or locate a slicer')
-        install = QtWidgets.QGridLayout(self.installer)
-        self.releases = QtWidgets.QComboBox()
-        self.releases.setAccessibleName('Official slicer version')
-        self.check = QtWidgets.QPushButton('Find official versions')
-        self.install = QtWidgets.QPushButton('Install this version')
-        self.downloads = QtWidgets.QPushButton('Official downloads…')
-        self.locate = QtWidgets.QPushButton(self.text('Locate installed slicer…'))
-        self.detect = QtWidgets.QPushButton(self.text('Find installed slicers'))
-        install.addWidget(self.detect, 1, 0)
-        install.addWidget(self.releases, 0, 0)
-        install.addWidget(self.check, 0, 1)
-        install.addWidget(self.install, 0, 2)
-        install.addWidget(self.downloads, 1, 1)
-        install.addWidget(self.locate, 1, 2)
-        install.setColumnStretch(0, 1)
-        layout.addWidget(self.installer)
+        empty_layout.addWidget(self.notice)
+        self.configure = QtWidgets.QPushButton(self.text('3D Printing settings…'))
+        self.configure.clicked.connect(self.open_settings)
+        empty_layout.addWidget(self.configure, 0, QtCore.Qt.AlignHCenter)
+        empty_layout.addStretch()
+        self.empty = empty
+        self.viewport.addWidget(empty)
 
-        drop_area = QtWidgets.QGroupBox('3D Printing')
-        drop_layout = QtWidgets.QVBoxLayout(drop_area)
-        drop_layout.addStretch()
-        drop_label = QtWidgets.QLabel('Drop a .fcad project here from Explorer or Local Projects.\n'
-                                      'FluentCAD creates a separate STEP and opens it in the chosen slicer.')
-        drop_label.setAlignment(QtCore.Qt.AlignCenter)
-        drop_label.setWordWrap(True)
-        drop_layout.addWidget(drop_label)
-        actions = QtWidgets.QHBoxLayout()
-        actions.addStretch()
-        self.use_current = QtWidgets.QPushButton('Send current model')
-        self.choose_project = QtWidgets.QPushButton('Choose .fcad…')
-        self.open_slicer = QtWidgets.QPushButton('Open slicer')
-        self.show_exports = QtWidgets.QPushButton('Show exported STEP')
-        self.use_pending = QtWidgets.QPushButton('Send queued project')
-        self.show_exports.setEnabled(False)
-        for action in (self.use_current, self.choose_project, self.open_slicer, self.show_exports, self.use_pending):
-            actions.addWidget(action)
-        actions.addStretch()
-        drop_layout.addLayout(actions)
-        self.result = QtWidgets.QLabel('FluentCAD does not start printing automatically.')
-        self.result.setAlignment(QtCore.Qt.AlignCenter)
+        self.result = QtWidgets.QLabel()
+        self.result.setObjectName('printingTransferStatus')
+        self.result.setContentsMargins(8, 3, 8, 3)
         self.result.setWordWrap(True)
-        drop_layout.addWidget(self.result)
-        drop_layout.addStretch()
-        layout.addWidget(drop_area, 1)
-
-        self.native_host = NativeSlicerHost(self)
-        self.native_executable = None
-        self.embed = QtWidgets.QCheckBox('Embed slicer window (experimental)')
-        self.embed.setChecked(owner.settings.value('printing/embed_window', True, bool))
-        self.embed.setVisible(self.native_host.supported)
-        native_actions = QtWidgets.QHBoxLayout()
-        native_actions.addStretch()
-        native_actions.addWidget(self.embed)
-        self.detach = QtWidgets.QPushButton('Move slicer to a separate window')
-        self.detach.hide()
-        native_actions.addWidget(self.detach)
-        native_actions.addStretch()
-        drop_layout.insertLayout(drop_layout.indexOf(self.result), native_actions)
-        layout.addWidget(self.native_host, 1)
-        self.detach.clicked.connect(self.detach_slicer)
-        self.embed.toggled.connect(self.embed_changed)
-        self.native_host.state_changed.connect(self.native_state_changed)
+        self.result.hide()
+        layout.addWidget(self.result)
+        self.status_timer = QtCore.QTimer(self)
+        self.status_timer.setSingleShot(True)
+        self.status_timer.timeout.connect(self.result.hide)
         owner.window.installEventFilter(self)
-        self.drop_area = drop_area
 
-        self.slicers.currentIndexChanged.connect(self.change_slicer)
-        self.installed.currentIndexChanged.connect(self.installation_selected)
-        self.releases.currentIndexChanged.connect(self.sync_controls)
-        self.configure.clicked.connect(self.toggle_installer)
-        self.check.clicked.connect(self.find_versions)
-        self.install.clicked.connect(self.install_version)
-        self.downloads.clicked.connect(self.open_downloads)
-        self.locate.clicked.connect(self.locate_executable)
-        self.detect.clicked.connect(self.detect_again)
-        self.use_current.clicked.connect(self.send_current)
-        self.choose_project.clicked.connect(self.choose_paths)
-        self.open_slicer.clicked.connect(lambda: self.launch())
-        self.show_exports.clicked.connect(self.reveal_exports)
-        self.use_pending.clicked.connect(self.send_pending)
-        preferred = owner.settings.value('printing/slicer', '', str)
-        if (index := self.slicers.findData(preferred)) >= 0:
-            self.slicers.setCurrentIndex(index)
-        self.change_slicer()
-        self.find_installed(initial=True)
+        listing = getattr(getattr(owner, 'data_panel', None), 'projects', None)
+        if listing is not None and hasattr(listing, 'project_drag_started'):
+            listing.project_drag_started.connect(lambda: self.capture_drag(True))
+            listing.project_drag_finished.connect(lambda: self.capture_drag(False))
+        self.update_empty()
 
     def text(self, value):
         language = getattr(self.owner, 'shell_language', None)
         return language.text(value) if language is not None else value
 
-    def key(self):
-        return self.slicers.currentData()
-
-    def settings_key(self):
-        return f'printing/executable/{self.key()}'
-
-    def change_slicer(self):
-        self.releases.clear()
-        self.owner.settings.setValue('printing/slicer', self.key())
-        self.refresh_installed()
-        self.installer.setVisible(self.installed.count() == 0)
-        self.sync_controls()
-
-    def installation_selected(self):
-        if executable := self.installed.currentData():
-            self.owner.settings.setValue(f'printing/selected/{self.key()}', executable)
-        self.sync_controls()
-
-    def refresh_installed(self, chosen=None):
-        selected = chosen or self.owner.settings.value(f'printing/selected/{self.key()}', '', str)
-        blocker = QtCore.QSignalBlocker(self.installed)
-        self.installed.clear()
-        managed = catalog.installed_slicers(self.root, self.key(), platform_name=sys.platform) if self.root is not None else ()
-        for version, path in managed:
-            self.installed.addItem(str(version), str(path))
-        external = usable_executable(self.owner.settings.value(self.settings_key(), '', str))
-        if external is not None and self.installed.findData(str(external)) == -1:
-            self.installed.addItem(f'{self.text("Selected installation")} · {external.name}', str(external))
-            self.installed.setItemData(self.installed.count() - 1, str(external), QtCore.Qt.ToolTipRole)
-        for path in self.detected.get(self.key(), ()):
-            if self.installed.findData(str(path)) < 0:
-                self.installed.addItem(f'{self.text("Found on this computer")} · {path.name}', str(path))
-                self.installed.setItemData(self.installed.count() - 1, str(path), QtCore.Qt.ToolTipRole)
-        for preferred in (selected, external):
-            if preferred and (index := self.installed.findData(str(preferred))) >= 0:
-                self.installed.setCurrentIndex(index)
-                break
-        blocker.unblock()
-        self.sync_controls()
-
-    def detect_again(self):
-        self.find_installed(initial=False)
-
-    def find_installed(self, *, initial):
-        if self.discovery is not None:
-            return
-        results = SimpleQueue()
-        self.discovery = results, initial, self.key()
-        self.detect.setEnabled(False)
-        if not initial:
-            self.result.setText(self.text('Looking for installed slicers…'))
-
-        def scan():
-            found = {}
-            for key in catalog.SLICERS:
-                try:
-                    found[key] = find_system_slicers(key)
-                except (OSError, ValueError):
-                    found[key] = ()
-            results.put(found)
-
-        Thread(target=scan, daemon=True).start()
-        self.discovery_timer.start()
-
-    def poll_discovery(self):
-        results, initial, starting_key = self.discovery
+    def setup_root(self):
         try:
-            self.detected = results.get_nowait()
-        except Empty:
+            self.root = catalog.installation_root()
+        except OSError:
+            self.root = None
+
+    def activate(self):
+        self.refresh_environment()
+        self.ensure_running()
+
+    def refresh_environment(self):
+        self.setup_root()
+        self.scan.start(lambda _: scan_slicers())
+        self.update_empty()
+
+    def discovery_ready(self, found):
+        self.detected = found
+        if self._auto_fallback:
+            self._auto_fallback = False
+            if not self.selected_executable():
+                self.vendor = next((key for key in catalog.SLICERS if self.selected_executable(key)), self.vendor)
+        self.update_empty()
+        if self.isVisible():
+            self.ensure_running()
+            self.drain_queue()
+
+    def open_settings(self):
+        self.owner.open_preferences('3D Printing')
+
+    def options(self, vendor=None):
+        return configured_slicers(self.owner.settings, self.root, vendor or self.vendor, self.detected)
+
+    def selected_executable(self, vendor=None):
+        return self.options(vendor)[1]
+
+    def refresh_vendor_menu(self):
+        menu = self.slicers.menu()
+        menu.clear()
+        for key, slicer in catalog.SLICERS.items():
+            action = menu.addAction(slicer.label, lambda _checked=False, key=key: self.select_vendor(key))
+            action.setCheckable(True)
+            action.setChecked(key == self.vendor)
+
+    def select_vendor(self, vendor):
+        if vendor not in catalog.SLICERS:
             return
-        self.discovery_timer.stop()
-        self.discovery = None
-        self.detect.setEnabled(True)
-        self.refresh_installed()
-        if not self.installed.count() and self.key() == starting_key and self.task is None:
-            alternative = next((key for key, paths in self.detected.items() if paths), None)
-            if alternative is not None:
-                self.slicers.setCurrentIndex(self.slicers.findData(alternative))
-        if self.installed.count() and self.task is None:
-            self.installer.hide()
-        if not initial:
-            self.result.setText(self.text('Installed slicers found. Choose an application above.')
-                                if any(self.detected.values()) else
-                                self.text('No installed slicers found. Select the program file manually.'))
-        self.sync_controls()
+        self._auto_fallback = False
+        self.vendor = vendor
+        self.owner.settings.setValue('printing/slicer', vendor)
+        self.update_empty()
+        self.ensure_running()
+        self.drain_queue()
 
-    def sync_controls(self):
-        if not hasattr(self, 'use_current'):
-            return
-        ready = bool(self.installed.currentData())
-        busy = self.task is not None
-        self.slicers.setEnabled(not busy)
-        for control in (self.configure, self.check, self.locate, self.installed,
-                        self.choose_project, self.use_current, self.releases):
-            control.setEnabled(not busy)
-        self.open_slicer.setEnabled(ready and not busy)
-        self.use_pending.setVisible(bool(self.pending_paths))
-        self.use_pending.setEnabled(ready and not busy)
-        release = self.releases.currentData()
-        self.install.setEnabled(not busy and self.root is not None
-                                and bool(release and release.is_portable))
-        self.downloads.setText(self.text('Download this official version…'
-                               if release and not release.is_portable else 'Official downloads…'))
-        language = getattr(getattr(self.owner, 'shell_language', None), 'locale', '')
-        requirement = ('Вам необходимо установить слайсер или указать установленный.'
-                       if language == 'Russian' else 'Install a slicer or locate an existing installation.')
-        text = self.text('Choose a project or send the current committed model.') if ready else requirement
-        if not ready and self.root is None:
-            text += ' ' + self.text('No writable installation folder. Locate an existing installation.')
-        if self.pending_paths:
-            text += ' ' + self.text('Queued files: {count}.').format(count=len(self.pending_paths))
-        self.notice.setText(text)
-
-    def toggle_installer(self):
-        self.installer.setVisible(self.installer.isHidden())
-
-    def work(self, callback, completed):
-        if self.task is not None:
-            return False
-        results = SimpleQueue()
-
-        def run():
-            try:
-                results.put((True, callback()))
-            except Exception as error:
-                results.put((False, str(error)))
-
-        # No worker touches a Qt object. A daemon can exit with the process;
-        # installation uses an unpublished staging directory until verified.
-        self.task = results, completed
-        Thread(target=run, daemon=True).start()
-        self.task_timer.start()
-        self.sync_controls()
-        return True
-
-    def poll_work(self):
-        results, completed = self.task
-        try:
-            succeeded, result = results.get_nowait()
-        except Empty:
-            return
-        self.task_timer.stop()
-        self.task = None
-        self.sync_controls()
-        if succeeded:
-            completed(result)
+    def update_empty(self):
+        slicer = catalog.SLICERS[self.vendor].label
+        self.slicers.setText(slicer)
+        self.empty_title.setText(slicer)
+        exe = self.selected_executable()
+        ready = bool(exe)
+        host = self._hosts.get(exe)
+        self.configure.setVisible(not ready and self.scan.pending is None)
+        if not ready:
+            label = 'Looking for installed slicers…' if self.scan.pending else 'Install or locate this slicer in Preferences.'
+        elif exe in self._launch_errors:
+            label = self._launch_errors[exe]
+        elif sys.platform != 'win32' or (exe in self._launched and host is not None and not host.active):
+            label = 'The slicer opens in a separate window. Drop a .fcad project here to send it.'
         else:
-            self.result.setText(result)
+            label = 'Starting the slicer…'
+        self.notice.setText(self.text(label))
+        self.use_current.setEnabled(ready and self.export.pending is None)
+        self.send_active.setEnabled(self.use_current.isEnabled())
+        self.show_exports.setEnabled(bool(self.last_exports))
+        self.copy_exports.setEnabled(bool(self.last_exports))
+        self.resend.setEnabled(bool(self.last_exports) and ready and self.export.pending is None)
+        self.retry.setEnabled(bool(self.failed_paths) and self.export.pending is None)
+        self.clear.setEnabled(bool(self.pending_paths))
+        self.restart.setEnabled(ready and not any(
+            host.active for exe, host in self._hosts.items() if exe == self._active_exe
+        ))
 
-    def find_versions(self):
-        key = self.key()
-        self.result.setText('Looking up official releases…')
-        self.work(lambda: catalog.discover_releases(key), self.versions_ready)
+    def status(self, message):
+        self.result.setText(self.text(message))
+        self.result.show()
+        self.status_timer.start(6500)
 
-    def versions_ready(self, versions):
-        self.releases.clear()
-        for release in versions:
-            suffix = 'portable' if release.is_portable else 'vendor installer'
-            self.releases.addItem(f'{release.version} · {suffix}', release)
-        self.result.setText('Choose an official portable release, or use the vendor installer.'
-                            if versions else 'No managed release found. Use Official downloads or Locate installed slicer.')
+    def host_for(self, executable):
+        if executable not in self._hosts:
+            host = NativeSlicerHost(self.viewport)
+            self.viewport.addWidget(host)
+            # Waiting shows the small placeholder, not a second application window.
+            host.state_changed.connect(lambda state, path=executable: self.native_state_changed(path, state))
+            self._hosts[executable] = host
+        return self._hosts[executable]
 
-    def install_version(self):
-        release = self.releases.currentData()
-        if self.root is None or release is None or not release.is_portable:
+    def native_state_changed(self, exe, state):
+        if state == 'closed':
+            self._launched.discard(exe)
+        if exe == self._active_exe:
+            if state == 'embedded' and not self._dragging:
+                self.viewport.setCurrentWidget(self._hosts[exe])
+            elif state in ('fallback', 'closed') and not self._dragging:
+                self.viewport.setCurrentWidget(self.empty)
+                self.notice.setText(self.text('Slicer is in a separate window.' if state == 'fallback' else
+                                              'The slicer window was closed.'))
+            elif state == 'detach_failed':
+                self.status('Close the slicer before closing FluentCAD.')
+        if state in ('embedded', 'fallback', 'closed'):
+            if waiting := self._waiting_models.pop(exe, None):
+                vendor, paths = waiting
+                self.launch(exe, vendor, paths, wait_for_window=False)
+
+    def ensure_running(self):
+        if not self.isVisible():
             return
-        key = self.key()
-        root = self.root
-        self.result.setText(f'Downloading and verifying {release.version}…')
-        self.work(lambda: catalog.install_portable(key, release, root, platform_name=sys.platform), self.installation_ready)
+        executable = self.selected_executable()
+        self._active_exe = executable
+        self.update_empty()
+        host = self._hosts.get(executable)
+        self.viewport.setCurrentWidget(host if host and host.session and not self._dragging else self.empty)
+        if executable and executable not in self._launched and not self.pending_paths and self.export.pending is None:
+            self.launch(executable, self.vendor)
 
-    def installation_ready(self, path):
-        self.refresh_installed(path)
-        self.installation_selected()
-        self.result.setText('Portable slicer installed. Open it or send a STEP when ready.')
-
-    def open_downloads(self):
-        # A selected vendor version may have a direct official installer.
-        # Qt only opens the URL; neither FluentCAD nor the worker runs it.
-        release = self.releases.currentData()
-        url = (release.download_url if release and not release.is_portable
-               else catalog.SLICERS[self.key()].official_url)
-        QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
-
-    def locate_executable(self):
-        suffix = 'Applications (*.exe)' if sys.platform == 'win32' else 'Applications and AppImages (*)'
-        value, _ = QtWidgets.QFileDialog.getOpenFileName(self, self.text('Locate installed slicer…'), '', suffix)
-        if not value:
-            return
-        path = usable_executable(value)
-        if path is None:
-            self.result.setText(self.text('Select an executable application for this operating system.'))
-            return
-        self.owner.settings.setValue(self.settings_key(), str(path))
-        self.owner.settings.setValue(f'printing/selected/{self.key()}', str(path))
-        self.refresh_installed(path)
-        self.installer.hide()
-        self.result.setText(self.text('Selected installation') + f': {path.name}.')
-
-    def embed_changed(self, enabled):
-        self.owner.settings.setValue('printing/embed_window', enabled)
-        if not enabled:
-            self.detach_slicer()
-
-    def native_state_changed(self, state):
-        messages = {
-            'waiting': 'Waiting for the slicer window…',
-            'embedded': 'Slicer embedded. Drop .fcad files in the FluentCAD area above it.',
-            'fallback': 'Could not embed this slicer window. It remains in a separate window.',
-            'closed': 'The slicer window was closed.',
-            'detach_failed': 'Could not detach the slicer. Close its window or try again.',
-        }
-        active = state in ('waiting', 'embedded', 'detach_failed')
-        self.detach.setVisible(active)
-        self.layout().setStretchFactor(self.drop_area, 0 if self.native_host.session is not None else 1)
-        self.result.setText(self.text(messages[state]))
-
-    def detach_slicer(self):
-        if self.native_host.active and self.native_host.release():
-            self.native_executable = None
-            self.detach.hide()
-            self.layout().setStretchFactor(self.drop_area, 1)
-            self.result.setText(self.text('Slicer is in a separate window.'))
-
-    def eventFilter(self, watched, event):
-        if watched is self.owner.window and event.type() == QtCore.QEvent.Close and self.native_host.active:
-            if not self.native_host.release():
-                event.ignore()
-                return True
-        return super().eventFilter(watched, event)
-
-    def hideEvent(self, event):
-        super().hideEvent(event)
-        if not event.spontaneous():
-            self.detach_slicer()
-
-    def launch(self, models=()):
-        exe = self.installed.currentData()
-        if not exe or not Path(exe).is_file():
-            self.installer.show()
-            self.result.setText('Install a slicer or locate an existing installation first.')
-            return False
-        reuse = self.native_host.active and self.native_executable == exe
-        if reuse and not models:
+    def launch(self, exe, vendor, models=(), *, wait_for_window=True):
+        host = self.host_for(exe)
+        if models and wait_for_window and host.active and host.session is None:
+            _, queued = self._waiting_models.get(exe, (vendor, ()))
+            self._waiting_models[exe] = vendor, tuple(dict.fromkeys((*queued, *models)))
+            self.status('The slicer is starting. STEP will be sent when it is ready.')
             return True
-        if not reuse and self.native_host.active:
-            self.detach_slicer()
+        if models and host.send_models(vendor, exe, models):
+            self.status('STEP sent to the active slicer.')
+            return True
+        if not models and exe in self._launched:
+            return True
+        if not exe or not Path(exe).is_file():
+            self.status('Install or locate this slicer in Preferences.')
+            return False
         try:
             started, pid = QtCore.QProcess.startDetached(exe, [str(p) for p in models], str(Path(exe).parent))
         except (OSError, RuntimeError) as error:
-            self.result.setText(f'Could not open the slicer: {error}')
+            self._launch_errors[exe] = str(error)
+            self.status(str(error))
+            self.update_empty()
             return False
         if not started:
-            self.result.setText('Could not open the slicer. Check the executable, or import the exported STEP manually.')
+            label = 'Could not open the slicer. You can import the exported STEP manually.'
+            self._launch_errors[exe] = label
+            self.status(label)
+            self.update_empty()
             return False
-        if not reuse and self.isVisible() and self.embed.isChecked() and self.native_host.watch(pid):
-            self.native_executable = exe
-            return True
-        if reuse and models:
-            message = 'STEP sent. If it did not appear here, check the separate slicer window or import the STEP manually.'
-        elif models:
-            message = 'Sent the STEP to the slicer. If it did not appear, import the exported STEP manually.'
-        else:
-            message = 'Started the slicer in a separate window.'
-        self.result.setText(self.text(message))
+        self._launch_errors.pop(exe, None)
+        self._launched.add(exe)
+        if host.supported and not host.active:
+            host.watch(pid)
+        self.update_empty()
+        if models:
+            self.status('STEP sent. If it did not appear, use Show exported STEP to import it manually.')
         return True
 
     def choose_paths(self):
-        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, 'Choose FluentCAD project', '', 'FluentCAD (*.fcad)')
-        if paths:
-            self.send_paths(paths)
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, self.text('Choose .fcad…'), '', 'FluentCAD (*.fcad)')
+        self.send_paths(paths)
 
     def send_paths(self, paths):
         paths = project_paths(paths)
         if not paths:
-            self.result.setText('Choose an existing .fcad project.')
+            return False
+        self.pending_paths = tuple(dict.fromkeys((*self.pending_paths, *paths)))
+        self.drain_queue()
+        return True
+
+    def drain_queue(self):
+        exe = self.selected_executable()
+        if not self.pending_paths or self.export.pending is not None or not self.isVisible():
             return
-        if self.task is not None:
-            self.result.setText('Wait for the current task before sending more files.')
+        if not exe:
+            self.status('Project queued. Locate a slicer in Preferences and it will be sent automatically.')
             return
-        if not self.installed.currentData():
-            self.pending_paths = paths
-            self.installer.show()
-            self.sync_controls()
-            self.result.setText('Install or locate a slicer to continue with the dropped project.')
-            return
-        self.result.setText('Preparing STEP from the saved project…')
-        self.work(lambda: tuple(export_slicer_step(project=path) for path in paths), self.finish_export)
+        paths, self.pending_paths = self.pending_paths, ()
+        self._export_target = exe, self.vendor
+        self.status('Preparing STEP from the saved project…')
+        self.export.start(lambda _: PrintingWorkspace.export_batch(paths))
+        self.update_empty()
 
     def send_current(self):
         manager = self.owner.action_manager
         if (manager.sketch_editing or manager.selecting_sketch_plane or manager.interaction_locked
                 or getattr(self.owner, 'timeline_preview', None) is not None):
-            self.result.setText('Finish the open command and return to the end of the Timeline first.')
+            self.status('Finish the open command and return to the end of the Timeline first.')
+            return
+        exe = self.selected_executable()
+        if not exe or self.export.pending is not None:
             return
         part = manager.current_part
         if part is None:
-            self.result.setText('Create a solid body before sending the current model.')
+            self.status('Create a solid body before sending the current model.')
             return
-        if not self.installed.currentData():
-            self.installer.show()
-            self.sync_controls()
-            self.result.setText('Install or locate a slicer, then send the current model again.')
-            return
-        if self.task is not None:
-            return
-        name = self.owner.documents.current.title
         try:
-            # Keep live scene geometry on the owner thread. The saved-file
-            # path is safe to export independently in the background.
-            output = export_slicer_step(solid=part, name=name)
+            output = export_slicer_step(solid=part, name=self.owner.documents.current.title)
         except (ValueError, OSError, RuntimeError) as error:
-            self.result.setText(str(error))
+            self.status(str(error))
             return
+        self._export_target = exe, self.vendor
         self.finish_export((output,))
 
-    def send_pending(self):
-        if not self.pending_paths or not self.installed.currentData() or self.task is not None:
-            return
-        paths, self.pending_paths = self.pending_paths, ()
-        self.sync_controls()
-        self.send_paths(paths)
+    @staticmethod
+    def export_batch(paths):
+        outputs, failures = [], []
+        for path in paths:
+            try:
+                outputs.append(export_slicer_step(project=path))
+            except Exception as error:
+                failures.append((path, str(error)))
+        return tuple(outputs), tuple(failures)
+
+    def export_batch_ready(self, result):
+        paths, failures = result
+        if failures:
+            self.failed_paths = tuple(dict.fromkeys((*self.failed_paths, *(p for p, _ in failures))))
+        if paths:
+            self.last_exports = paths
+            self.launch(*self._export_target, models=paths)
+        if failures:
+            path, error = failures[0]
+            self.status(self.text('Could not export {file}: {error}').format(file=path.name, error=error))
+        self.update_empty()
+        self.drain_queue()
 
     def finish_export(self, paths):
         self.last_exports = paths
-        self.show_exports.setEnabled(bool(paths))
-        self.launch(paths)
+        self.launch(*self._export_target, models=paths)
+        self.update_empty()
+        self.drain_queue()
+
+    def export_failed(self, error):
+        self.status(error)
+        self.update_empty()
+        self.drain_queue()
 
     def reveal_exports(self):
         if self.last_exports:
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(self.last_exports[-1].parent)))
 
+    def copy_export_paths(self):
+        if self.last_exports:
+            QtWidgets.QApplication.clipboard().setText('\n'.join(str(path) for path in self.last_exports))
+            self.status('STEP paths copied.')
+
+    def resend_exports(self):
+        if self.last_exports and (exe := self.selected_executable()):
+            self.launch(exe, self.vendor, self.last_exports)
+
+    def retry_failed(self):
+        paths, self.failed_paths = self.failed_paths, ()
+        self.send_paths(paths)
+        self.update_empty()
+
+    def clear_queue(self):
+        self.pending_paths = ()
+        self.status('Project queue cleared.')
+        self.update_empty()
+
+    def restart_slicer(self):
+        if exe := self.selected_executable():
+            host = self._hosts.get(exe)
+            if host is None or not host.active:
+                self._launched.discard(exe)
+                self.ensure_running()
+
+    def capture_drag(self, enabled):
+        if enabled and not self.isVisible():
+            return
+        host = self._hosts.get(self._active_exe)
+        self._dragging = enabled
+        if host is not None and hasattr(host, 'set_drop_capture'):
+            host.set_drop_capture(enabled)
+        if enabled:
+            self.viewport.setCurrentWidget(self.empty)
+            self.empty_title.setText(self.text('Release to send the project'))
+            self.notice.setText(self.text('FluentCAD exports STEP and sends it to the selected slicer.'))
+            self.configure.hide()
+        elif self.isVisible():
+            self.ensure_running()
+
     def dragEnterEvent(self, event):
-        if any(url.isLocalFile() and url.path().casefold().endswith('.fcad') for url in event.mimeData().urls()):
+        mime = event.mimeData()
+        if any(url.isLocalFile() and url.path().casefold().endswith('.fcad') for url in mime.urls()):
             event.setDropAction(QtCore.Qt.CopyAction)
             event.accept()
 
     def dropEvent(self, event):
-        paths = project_paths(url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile())
-        if paths:
+        if self.send_paths(url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()):
             event.setDropAction(QtCore.Qt.CopyAction)
             event.accept()
-            self.send_paths(paths)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.use_current.setVisible(event.size().width() >= 610)
+
+    def eventFilter(self, watched, event):
+        if watched is self.drop_target:
+            if event.type() == QtCore.QEvent.DragEnter:
+                self.dragEnterEvent(event)
+                return event.isAccepted()
+            if event.type() == QtCore.QEvent.Drop:
+                self.dropEvent(event)
+                return event.isAccepted()
+        if watched is self.owner.window and event.type() == QtCore.QEvent.Close:
+            for host in tuple(self._hosts.values()):
+                if host.active and not host.release():
+                    event.ignore()
+                    return True
+        return super().eventFilter(watched, event)

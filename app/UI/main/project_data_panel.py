@@ -9,6 +9,9 @@ from UI.main.project_workspaces import ExampleWorkspace, new_project_file, renam
 
 
 class ProjectFileList(QtWidgets.QListWidget):
+    project_drag_started = QtCore.Signal()
+    project_drag_finished = QtCore.Signal()
+
     def startDrag(self, supported_actions):
         urls = []
         for item in self.selectedItems():
@@ -20,7 +23,11 @@ class ProjectFileList(QtWidgets.QListWidget):
             mime.setUrls(urls)
             drag = QtGui.QDrag(self)
             drag.setMimeData(mime)
-            drag.exec(QtCore.Qt.CopyAction)
+            self.project_drag_started.emit()
+            try:
+                drag.exec(QtCore.Qt.CopyAction)
+            finally:
+                self.project_drag_finished.emit()
 
 
 class ProjectDataPanel(QtWidgets.QFrame):

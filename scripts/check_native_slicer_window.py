@@ -61,6 +61,17 @@ app.exec()
         session = host.session
         assert session is not None, 'The fixture was not embedded'
         assert host.backend.parent(session.handle) == host.host_handle, 'Wrong native parent'
+        # Exercise the same native move that a custom title bar can request.
+        # The host must keep its existing child and restore the viewport rect.
+        origin = host.backend.types.POINT(0, 0)
+        assert host.backend.client_to_screen(host.host_handle, ctypes.byref(origin))
+        assert host.backend.position(session.handle, None, 57, 48, 620, 420, 0x0014)
+        QtTest.QTest.qWait(400)
+        rect = host.backend.types.RECT()
+        assert host.backend.rect(session.handle, ctypes.byref(rect))
+        assert (rect.left, rect.top) == (origin.x, origin.y), 'Slicer frame moved out of the viewport'
+        assert host.set_drop_capture(True), 'Could not expose the FluentCAD drop target'
+        assert host.set_drop_capture(False), 'Could not restore the embedded viewport'
         assert host.release(), 'The fixture did not detach'
         assert not host.backend.parent(session.handle), 'The fixture still has a native parent'
         assert child.poll() is None, 'Detaching incorrectly stopped the fixture process'

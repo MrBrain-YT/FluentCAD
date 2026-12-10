@@ -227,7 +227,16 @@ def _zip_parts(info):
     return parts
 
 
-def _extract_portable(source, target):
+class InstallCancelled(RuntimeError):
+    pass
+
+
+def _check_cancelled(cancelled):
+    if cancelled and cancelled():
+        raise InstallCancelled('Slicer installation cancelled.')
+
+
+def _extract_portable(source, target, cancelled=None):
     with ZipFile(source) as bundle:
         entries = bundle.infolist()
         if len(entries) > MAX_MEMBERS or sum(info.file_size for info in entries) > MAX_EXTRACTED:
@@ -235,6 +244,7 @@ def _extract_portable(source, target):
         seen = {}
         extraction = []
         for info in entries:
+            _check_cancelled(cancelled)
             parts = _zip_parts(info)
             key = tuple(part.casefold() for part in parts)
             # Validate case-insensitive Windows conflicts, including parents
@@ -250,6 +260,7 @@ def _extract_portable(source, target):
             seen[key] = (tuple(parts), info.is_dir(), True)
             extraction.append((info, parts))
         for info, parts in extraction:
+            _check_cancelled(cancelled)
             path = target.joinpath(*parts)
             if info.is_dir():
                 path.mkdir(parents=True, exist_ok=True)
@@ -257,6 +268,7 @@ def _extract_portable(source, target):
             path.parent.mkdir(parents=True, exist_ok=True)
             with bundle.open(info) as inp, path.open('xb') as out:
                 while data := inp.read(CHUNK):
+                    _check_cancelled(cancelled)
                     out.write(data)
 
 
@@ -290,8 +302,10 @@ def installed_slicers(root, slicer_key, *, platform_name='win32'):
                         reverse=True))
 
 
-def install_portable(slicer_key, release, root, *, platform_name='win32'):
+def install_portable(slicer_key, release, root, *, platform_name='win32', progress=None, cancelled=None):
     """Download, verify and unpack an official release without executing it."""
+    report = progress or (lambda *args: None)
+    _check_cancelled(cancelled)
     slicer = SLICERS[slicer_key]
     kind = _asset_type(slicer_key, release.filename, _architecture(), platform_name)
     if (not (kind == 'appimage' or (kind == 'portable' and slicer.managed_portable))
@@ -314,15 +328,21 @@ def install_portable(slicer_key, release, root, *, platform_name='win32'):
         staging = Path(work)
         archive = staging / 'official-download'
         checksum, received = hashlib.sha256(), 0
+        report('download', 0, release.size)
         with _open_official(release.download_url) as response, archive.open('xb') as output:
             while data := response.read(CHUNK):
+                _check_cancelled(cancelled)
                 received += len(data)
                 if received > release.size:
                     raise ValueError('The slicer download exceeded its declared size.')
                 checksum.update(data)
                 output.write(data)
+                report('download', received, release.size)
+        _check_cancelled(cancelled)
+        report('verify')
         if received != release.size or checksum.hexdigest() != release.sha256:
             raise ValueError('The slicer download failed its SHA-256 integrity check.')
+        report('install')
         extracted = staging / 'files'
         extracted.mkdir()
         if kind == 'appimage':
@@ -334,7 +354,8 @@ def install_portable(slicer_key, release, root, *, platform_name='win32'):
             archive.replace(image)
             image.chmod(0o755)
         else:
-            _extract_portable(archive, extracted)
+            _extract_portable(archive, extracted, cancelled)
+        _check_cancelled(cancelled)
         executable = _executable(slicer, extracted, platform_name)
         if executable is None:
             raise ValueError('The portable archive does not contain one recognized slicer executable.')

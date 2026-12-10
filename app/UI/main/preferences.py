@@ -77,7 +77,7 @@ def preference_values(settings):
 
 
 class PreferencesDialog(QtWidgets.QDialog):
-    def __init__(self, owner):
+    def __init__(self, owner, initial_page=None):
         super().__init__(owner.window)
         self.owner = owner
         self.fields = {}
@@ -108,6 +108,11 @@ class PreferencesDialog(QtWidgets.QDialog):
             form.addRow(reset)
             self.tabs.addTab(page, section.title())
         self.add_shortcuts()
+        from UI.main.slicer_preferences import SlicerPreferencesPage
+        self.slicer_page = SlicerPreferencesPage(owner)
+        printing_index = self.tabs.addTab(self.slicer_page, self.slicer_page.text('3D Printing'))
+        if initial_page == '3D Printing':
+            self.tabs.setCurrentIndex(printing_index)
         self.message = QtWidgets.QLabel()
         self.message.setProperty('role', 'error')
         self.message.setWordWrap(True)
@@ -223,6 +228,23 @@ class PreferencesDialog(QtWidgets.QDialog):
         self.message.clear()
         return True
 
+    def _finish_slicer_work(self):
+        if self.slicer_page.operation != 'install':
+            return True
+        self.tabs.setCurrentWidget(self.slicer_page)
+        self.slicer_page.status.setText(self.slicer_page.text('Wait for the slicer installation to finish.'))
+        return False
+
+    def reject(self):
+        if self._finish_slicer_work():
+            super().reject()
+
+    def closeEvent(self, event):
+        if self._finish_slicer_work():
+            super().closeEvent(event)
+        else:
+            event.ignore()
+
     def accept(self):
-        if self.apply():
+        if self._finish_slicer_work() and self.apply():
             super().accept()

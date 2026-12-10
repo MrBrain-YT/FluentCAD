@@ -67,8 +67,13 @@ class SlicerCatalogTest(unittest.TestCase):
         payload = bundle([('Orca/Resources/settings.json', b'{}'), ('Orca/orca-slicer.exe', b'fixture, never executed')])
         with tempfile.TemporaryDirectory() as tmp, patch.object(catalog, '_architecture', return_value='x64'), \
                 patch.object(catalog, '_open_official', return_value=BytesIO(payload)) as download:
-            root = Path(tmp)
-            installed = catalog.install_portable('orca', orca(payload), root)
+            root = Path(tmp).resolve()
+            reports = []
+            installed = catalog.install_portable('orca', orca(payload), root,
+                                                 progress=lambda *args: reports.append(args))
+            self.assertEqual(reports, [('download', 0, len(payload)),
+                                       ('download', len(payload), len(payload)),
+                                       ('verify',), ('install',)])
             self.assertEqual(installed, root / 'orca' / 'v2.5.3' / 'Orca' / 'orca-slicer.exe')
             self.assertEqual(installed.read_bytes(), b'fixture, never executed')
             self.assertEqual(catalog.installed_slicers(root, 'orca'), (('v2.5.3', installed),))
@@ -79,13 +84,29 @@ class SlicerCatalogTest(unittest.TestCase):
         payload = bundle([('Orca/orca-slicer.exe', b'fixture')])
         with tempfile.TemporaryDirectory() as tmp, patch.object(catalog, '_architecture', return_value='x64'), \
                 patch.object(catalog, '_open_official', return_value=BytesIO(payload)):
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             old = root / 'orca' / 'v2.5.2'
             old.mkdir(parents=True)
             (old / 'orca-slicer.exe').write_bytes(b'preserve this')
             with self.assertRaisesRegex(ValueError, 'SHA-256'):
                 catalog.install_portable('orca', orca(payload, sha='0' * 64), root)
             self.assertEqual(list((root / 'orca').iterdir()), [old])
+
+    def test_cancelled_download_leaves_no_managed_or_partial_installation(self):
+        payload = bundle([('Orca/orca-slicer.exe', b'fixture')])
+        cancel = False
+
+        def progress(stage, done=0, total=0):
+            nonlocal cancel
+            if stage == 'download' and done:
+                cancel = True
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(catalog, '_architecture', return_value='x64'), \
+                patch.object(catalog, '_open_official', return_value=BytesIO(payload)):
+            root = Path(tmp).resolve()
+            with self.assertRaises(catalog.InstallCancelled):
+                catalog.install_portable('orca', orca(payload), root, progress=progress, cancelled=lambda: cancel)
+            self.assertEqual(list((root / 'orca').iterdir()), [])
 
     def test_archive_cannot_escape_or_alias_windows_paths(self):
         link = ZipInfo('Orca/link')
@@ -144,7 +165,7 @@ class SlicerCatalogTest(unittest.TestCase):
         selected, = catalog._parse_releases('orca', [release('v2.5.3', [meta])], 'x64', 'linux')
         with tempfile.TemporaryDirectory() as tmp, patch.object(catalog, '_architecture', return_value='x64'), \
                 patch.object(catalog, '_open_official', return_value=BytesIO(payload)):
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             image = catalog.install_portable('orca', selected, root, platform_name='linux')
             self.assertEqual(image.read_bytes(), payload)
             self.assertTrue(image.stat().st_mode & 0o111)

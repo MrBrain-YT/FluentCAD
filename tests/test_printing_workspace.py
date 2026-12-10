@@ -1,9 +1,10 @@
-"""3D Printing entry point, local drop and non-destructive STEP handoff."""
+"""Automatic slicer lifecycle, drag and drop, preferences and STEP handoff."""
 from functools import partial
 import os
 from pathlib import Path
 import sys
 import tempfile
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -15,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from UI.main.content import LayoutManager
+from UI.main.preferences import PreferencesDialog, preference_values
 from UI.main.project_data_panel import ProjectFileList
 from UI.model.ActionManager import ActionManager
 from UI.model.slicer_handoff import export_slicer_step, project_paths
@@ -29,30 +31,31 @@ class PrintingWorkspaceTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.directory = Path(temporary.name)
-        self.exe = self.directory / ('OrcaSlicer.exe' if sys.platform == 'win32' else 'orca-slicer')
-        self.exe.touch()
-        self.exe.chmod(0o755)
-        self.detected = {}
-        self.enterContext(patch('UI.main.printing_workspace.find_system_slicers',
-                                side_effect=lambda key: self.detected.get(key, ())))
-        self.installations = []
+        self.directory = Path(temporary.name).resolve()
+        self.exe = self.make_exe('orca-slicer')
+        self.bambu = self.make_exe('bambu-studio')
+        self.installed = {}
+        self.system = {}
+        self.enterContext(patch('UI.main.printing_workspace.scan_slicers', side_effect=lambda: dict(self.system)))
+        self.enterContext(patch('UI.main.slicer_preferences.scan_slicers', side_effect=lambda: dict(self.system)))
         self.enterContext(patch('UI.main.printing_workspace.catalog.installation_root', return_value=self.directory))
-        self.enterContext(patch('UI.main.printing_workspace.catalog.installed_slicers',
-                                side_effect=lambda root, key, **kwargs: tuple(self.installations) if key == 'orca' else ()))
+        self.enterContext(patch('UI.main.slicer_preferences.catalog.installed_slicers',
+                                side_effect=lambda root, key, **kwargs: self.installed.get(key, ())))
         self.enterContext(patch('UI.main.printing_workspace.export_slicer_step',
                                 new=partial(export_slicer_step, export_root=self.directory / 'exports')))
+        self.launch = self.enterContext(patch.object(QtCore.QProcess, 'startDetached', return_value=(True, 0)))
 
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
-        self.addCleanup(owner.window.close)
+        self.addCleanup(self.close_window, owner.window)
         owner.central_widget = QtWidgets.QWidget()
         owner.window.setCentralWidget(owner.central_widget)
         owner.main_layout = owner.get_main_layout()
         owner.tool_tabs_widgets, owner.command_actions, owner.global_actions = {}, {}, []
+        owner.shortcut_registry = {}
         owner.action_manager = ActionManager(None)
         owner.settings = QtCore.QSettings(str(self.directory / 'settings.ini'), QtCore.QSettings.IniFormat)
-        owner.preferences = {}
+        owner.preferences = preference_values(owner.settings)
         owner.documents = SimpleNamespace(current=SimpleNamespace(title='An open model'), refresh=Mock())
         owner.add_timeline = Mock()
         owner.add_workspace()
@@ -63,97 +66,217 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.app.processEvents()
         self.owner = owner
 
+    def close_window(self, window):
+        window.close()
+        window.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(window, QtCore.QEvent.DeferredDelete)
+
+    def make_exe(self, name):
+        path = self.directory / (name + '.exe' if sys.platform == 'win32' else name)
+        path.touch()
+        path.chmod(0o755)
+        return path.resolve()
+
+    def wait(self, ready):
+        for _ in range(120):
+            self.app.processEvents()
+            if ready():
+                return
+            QtTest.QTest.qWait(20)
+        self.fail('Background printing operation did not complete')
+
     def enter(self):
         owner = self.owner
         owner.refresh_workspace_menu()
         action = next(a for a in owner.workspace_switcher.menu().actions() if a.text() == '3D Printing')
         action.trigger()
         self.app.processEvents()
-        return owner.printing_workspace
+        printing = owner.printing_workspace
+        self.wait(lambda: printing.scan.pending is None)
+        return printing
 
     def snapshot(self):
         path = self.directory / 'Separate test model.fcad'
         save_snapshot(path, cad.Box(2, 3, 5), [], [])
         return path
 
-    def test_enter_design_switch_and_inactive_model_is_untouched(self):
+    def test_enter_auto_launches_switcher_is_left_of_slicer_and_design_stays_untouched(self):
+        self.installed['orca'] = [('v2.3', self.exe)]
         owner = self.owner
         live = cad.Box(2, 2, 2)
         owner.action_manager.current_part = live
-        self.installations = [('v2.3', self.exe)]
         printing = self.enter()
         self.assertTrue(printing.isVisible())
+        self.assertTrue(printing.toolbar.isVisible())
         self.assertTrue(owner.render_container.isHidden())
+        self.assertLess(owner.workspace_switcher.x(), printing.toolbar.x())
         self.assertTrue(owner.timeline_strip.isHidden())
+        self.launch.assert_called_once_with(str(self.exe), [], str(self.exe.parent))
         owner.refresh_workspace_menu()
         next(a for a in owner.workspace_switcher.menu().actions() if a.text() == 'Design').trigger()
         self.assertTrue(printing.isHidden())
+        self.assertTrue(printing.toolbar.isHidden())
         self.assertFalse(owner.render_container.isHidden())
-        self.assertFalse(owner.timeline_strip.isHidden())
         self.assertIs(owner.action_manager.current_part, live)
+        self.enter()
+        self.launch.assert_called_once()
 
-    def test_drop_from_sidebar_queues_without_install_then_exports_step(self):
+    def test_selecting_a_slicer_on_toolbar_launches_it(self):
+        self.installed['orca'] = [('v2.3', self.exe)]
+        self.installed['bambu'] = [('v2.9', self.bambu)]
+        printing = self.enter()
+        printing.refresh_vendor_menu()
+        next(a for a in printing.slicers.menu().actions() if a.text() == 'Bambu Studio').trigger()
+        self.assertEqual(self.owner.settings.value('printing/slicer'), 'bambu')
+        self.assertEqual(printing.slicers.text(), 'Bambu Studio')
+        self.launch.assert_called_with(str(self.bambu), [], str(self.bambu.parent))
+
+    def test_drop_from_sidebar_queues_then_automatically_sends_step(self):
         path = self.snapshot()
         original = path.read_bytes()
         active = cad.Box(2, 2, 2)
         self.owner.action_manager.current_part = active
         printing = self.enter()
-        self.assertTrue(printing.installer.isVisible())
-        listing = ProjectFileList()
+        self.assertTrue(printing.configure.isVisible())
+        listing = self.owner.data_panel.projects
         item = QtWidgets.QListWidgetItem(path.stem, listing)
         item.setData(QtCore.Qt.UserRole, str(path))
         listing.setCurrentItem(item)
-        with patch('UI.main.project_data_panel.QtGui.QDrag') as drag:
-            listing.startDrag(QtCore.Qt.CopyAction)
+
+        def drop(*_):
+            self.assertTrue(printing._dragging)
             mime = drag.return_value.setMimeData.call_args.args[0]
-            self.assertEqual(mime.urls()[0].toLocalFile(), str(path))
-        event = QtGui.QDropEvent(QtCore.QPointF(30, 30), QtCore.Qt.CopyAction, mime,
-                                 QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
-        with patch.object(QtCore.QProcess, 'startDetached', return_value=(True, 123)) as launch:
+            self.assertEqual(Path(mime.urls()[0].toLocalFile()).resolve(), path.resolve())
+            event = QtGui.QDropEvent(QtCore.QPointF(30, 30), QtCore.Qt.CopyAction, mime,
+                                     QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
             printing.dropEvent(event)
             self.assertTrue(event.isAccepted())
-            self.assertEqual(printing.pending_paths, (path.resolve(),))
-            launch.assert_not_called()
-            self.installations.append(('v2.3', self.exe))
-            printing.refresh_installed()
-            printing.use_pending.click()
-            for _ in range(100):
-                QtTest.QTest.qWait(20)
-                if printing.last_exports:
-                    break
-            self.assertTrue(printing.last_exports, printing.result.text())
-            step, = printing.last_exports
-            launch.assert_called_once_with(str(self.exe), [str(step)], str(self.exe.parent))
+
+        with patch('UI.main.project_data_panel.QtGui.QDrag') as drag:
+            drag.return_value.exec.side_effect = drop
+            listing.startDrag(QtCore.Qt.CopyAction)
+            self.assertFalse(printing._dragging)
+        self.assertEqual(printing.pending_paths, (path.resolve(),))
+        self.launch.assert_not_called()
+        self.installed['orca'] = [('v2.3', self.exe)]
+        printing.refresh_environment()
+        self.wait(lambda: bool(printing.last_exports))
+        step, = printing.last_exports
+        self.launch.assert_called_once_with(str(self.exe), [str(step)], str(self.exe.parent))
         self.assertEqual(step.suffix, '.stp')
         self.assertAlmostEqual(cad.import_step(step).volume, 30.)
         self.assertEqual(path.read_bytes(), original)
         self.assertIs(self.owner.action_manager.current_part, active)
+        printing.copy_export_paths()
+        self.assertEqual(self.app.clipboard().text(), str(step))
+        printing.resend_exports()
+        self.assertEqual(self.launch.call_count, 2)
 
-    def test_send_current_never_uses_saved_or_preview_geometry(self):
-        self.installations = [('v2.3', self.exe)]
+    def test_active_host_gets_the_step_without_starting_a_second_instance(self):
+        self.installed['orca'] = [('v2.3', self.exe)]
         printing = self.enter()
+        host = printing.host_for(str(self.exe))
         self.owner.action_manager.current_part = cad.Box(1, 2, 3)
-        with patch.object(QtCore.QProcess, 'startDetached', return_value=(True, 123)) as launch:
+        with patch.object(host, 'send_models', return_value=True) as deliver:
             self.owner.timeline_preview = object()
             printing.send_current()
-            launch.assert_not_called()
+            deliver.assert_not_called()
             self.owner.timeline_preview = None
             printing.send_current()
-            launch.assert_called_once()
         step, = printing.last_exports
+        deliver.assert_called_once_with('orca', str(self.exe), (step,))
+        self.launch.assert_called_once()
         self.assertAlmostEqual(cad.import_step(step).volume, 6.)
 
-    def test_no_writable_managed_folder_still_offers_manual_slicer(self):
-        with patch('UI.main.printing_workspace.catalog.installation_root',
-                   side_effect=OSError('Read only')):
-            printing = self.enter()
-        self.assertTrue(printing.isVisible())
-        self.assertIsNone(printing.root)
-        self.assertTrue(printing.locate.isEnabled())
-        self.assertFalse(printing.install.isEnabled())
-        self.assertIn('No writable installation folder', printing.notice.text())
+    def test_project_drop_while_slicer_is_starting_waits_for_the_open_window(self):
+        self.installed['orca'] = [('v2.3', self.exe)]
+        printing = self.enter()
+        host = printing.host_for(str(self.exe))
+        host.process_id = 123
+        with patch.object(host, 'send_models', return_value=True) as deliver:
+            printing.send_paths([self.snapshot()])
+            self.wait(lambda: printing.export.pending is None)
+            self.launch.assert_called_once()
+            deliver.assert_not_called()
+            self.assertIn(str(self.exe), printing._waiting_models)
+            printing.native_state_changed(str(self.exe), 'embedded')
+            deliver.assert_called_once()
+            self.assertNotIn(str(self.exe), printing._waiting_models)
+        host.process_id = 0
 
-    def test_switching_to_printing_suspends_hidden_cad_shortcuts(self):
+    def test_valid_project_still_sends_if_a_batch_contains_a_broken_file(self):
+        self.installed['orca'] = [('v2.3', self.exe)]
+        printing = self.enter()
+        valid = self.snapshot()
+        broken = self.directory / 'Broken.fcad'
+        broken.write_text('broken input')
+        printing.send_paths([broken, valid])
+        self.wait(lambda: printing.export.pending is None)
+        step, = printing.last_exports
+        self.assertEqual(printing.failed_paths, (broken.resolve(),))
+        self.assertEqual(self.launch.call_args.args[1], [str(step)])
+        self.assertTrue(printing.retry.isEnabled())
+        broken.write_bytes(valid.read_bytes())
+        printing.retry_failed()
+        self.wait(lambda: printing.export.pending is None)
+        self.assertEqual(printing.failed_paths, ())
+        self.assertEqual(printing.last_exports[0].stem, 'Broken')
+
+    def test_preferences_owns_manual_selection_and_canonicalizes_windows_paths(self):
+        printing = self.enter()
+        dialog = PreferencesDialog(self.owner, '3D Printing')
+        self.addCleanup(dialog.deleteLater)
+        page = dialog.slicer_page
+        self.assertIs(dialog.tabs.currentWidget(), page)
+        self.assertFalse(printing.isAncestorOf(page))
+        manual = self.make_exe('Custom application')
+        with patch.object(QtWidgets.QFileDialog, 'getOpenFileName', return_value=(str(manual), '')):
+            page.choose()
+        self.assertEqual(Path(self.owner.settings.value('printing/executable/orca')).resolve(), manual)
+        self.assertFalse(self.owner.settings.contains('printing/executable/bambu'))
+        self.launch.assert_not_called()
+        printing.refresh_environment()
+        self.wait(lambda: bool(self.launch.call_count))
+        self.launch.assert_called_once_with(str(manual), [], str(manual.parent))
+
+    def test_preferences_download_progress_and_installed_selection(self):
+        from UI.model.slicer_catalog import Release
+        dialog = PreferencesDialog(self.owner, '3D Printing')
+        self.addCleanup(dialog.deleteLater)
+        page = dialog.slicer_page
+        release = Release('v1.2.3', 'https://example.invalid/mock', True, 'mock', 'sha', 100)
+        page.releases.addItem('Mock official version', release)
+        self.assertTrue(page.install.isEnabled())
+        called = []
+        advance = Event()
+        self.addCleanup(advance.set)
+
+        def install(key, selected, root, *, platform_name, progress, cancelled):
+            called.append((key, selected, root))
+            progress('download', 250, 1000)
+            if not advance.wait(timeout=10):
+                raise RuntimeError('Test did not release the installer')
+            progress('verify')
+            progress('install')
+            return self.exe
+
+        with patch('UI.main.slicer_preferences.catalog.install_portable', side_effect=install):
+            page.download()
+            self.wait(lambda: page.progress.maximum() == 1000 and page.progress.value() >= 225)
+            self.assertFalse(dialog._finish_slicer_work())
+            advance.set()
+            self.wait(lambda: page.task.pending is None)
+        self.assertEqual(called, [('orca', release, self.directory)])
+        self.assertEqual(page.progress.value(), 1000)
+        self.assertEqual(self.owner.settings.value('printing/selected/orca'), str(self.exe))
+
+    def test_first_open_automatically_uses_existing_other_vendor(self):
+        self.system['bambu'] = (self.bambu,)
+        printing = self.enter()
+        self.assertEqual(printing.vendor, 'bambu')
+        self.launch.assert_called_once_with(str(self.bambu), [], str(self.bambu.parent))
+
+    def test_printing_suspends_hidden_cad_shortcuts(self):
         owner = self.owner
         edit = QtGui.QShortcut(QtGui.QKeySequence('Ctrl+Z'), owner.window)
         data = QtGui.QShortcut(QtGui.QKeySequence('Ctrl+Alt+P'), owner.window)
@@ -167,42 +290,8 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.assertTrue(edit.isEnabled())
         self.assertTrue(data.isEnabled())
 
-    def test_first_open_finds_an_existing_other_vendor_without_launching_it(self):
-        found = self.directory / ('bambu-studio.exe' if sys.platform == 'win32' else 'bambu-studio')
-        found.touch()
-        found.chmod(0o755)
-        self.detected['bambu'] = (found,)
-        with patch.object(QtCore.QProcess, 'startDetached') as launch:
-            printing = self.enter()
-            for _ in range(50):
-                QtTest.QTest.qWait(20)
-                if printing.discovery is None:
-                    break
-            self.assertEqual(printing.key(), 'bambu')
-            self.assertEqual(printing.installed.currentData(), str(found))
-            self.assertTrue(printing.installer.isHidden())
-            launch.assert_not_called()
-
-    def test_manual_executable_is_saved_per_slicer(self):
-        printing = self.enter()
-        manual = self.directory / ('Custom application.exe' if sys.platform == 'win32' else 'Custom application')
-        manual.touch()
-        manual.chmod(0o755)
-        with patch.object(QtWidgets.QFileDialog, 'getOpenFileName', return_value=(str(manual), '')):
-            printing.locate_executable()
-        self.assertEqual(printing.installed.currentData(), str(manual))
-        self.assertEqual(self.owner.settings.value('printing/executable/orca'), str(manual))
-        printing.slicers.setCurrentIndex(printing.slicers.findData('bambu'))
-        self.assertEqual(printing.installed.count(), 0)
-        printing.slicers.setCurrentIndex(printing.slicers.findData('orca'))
-        self.assertEqual(printing.installed.currentData(), str(manual))
-
-    def test_existing_local_project_paths_only(self):
+    def test_project_list_filters_and_deduplicates_files(self):
         path = self.snapshot()
         other = self.directory / 'ignored.stp'
         other.touch()
         self.assertEqual(project_paths((path, path, other, self.directory / 'missing.fcad')), (path.resolve(),))
-
-
-if __name__ == '__main__':
-    unittest.main()

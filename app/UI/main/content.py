@@ -307,8 +307,14 @@ class LayoutManager:
         self.shortcut_registry[name] = shortcut, default
         return shortcut
 
-    def open_preferences(self):
-        PreferencesDialog(self).exec()
+    def open_preferences(self, section=None):
+        dialog = PreferencesDialog(self, section if isinstance(section, str) else None)
+        dialog.exec()
+        printing = getattr(self, 'printing_workspace', None)
+        if printing is not None and printing.isVisible():
+            printing.refresh_environment()
+            printing.ensure_running()
+        dialog.deleteLater()
 
     def apply_preferences(self, settings, keys, *, persist=True):
         self.preferences = dict(settings)
@@ -2492,6 +2498,7 @@ class LayoutManager:
         self.workspace_switcher.setMenu(workspace_menu)
         ribbon_row.addWidget(self.workspace_switcher, 0, QtCore.Qt.AlignVCenter)
         ribbon_row.addWidget(self.tool_tabs, 1)
+        self.workspace_ribbon_row = ribbon_row
         self.finish_sketch_button = self.create_finish_sketch_button()
         self.tool_tabs.setCornerWidget(self.finish_sketch_button, QtCore.Qt.TopRightCorner)
         for key, title, ribbon in (('solid', 'Solid', self.create_solid_tab()),
@@ -2552,6 +2559,7 @@ class LayoutManager:
             self.printing_workspace = PrintingWorkspace(self)
             self.printing_workspace.hide()
             self.modeling_layout.addWidget(self.printing_workspace, 1)
+            self.workspace_ribbon_row.addWidget(self.printing_workspace.toolbar, 1)
         if self.printing_workspace.isHidden():
             # Window-scoped CAD commands must not edit a hidden model.
             available = {'Cancel', 'Open Project', 'Save Project', 'Save Project As', 'New Project',
@@ -2565,12 +2573,15 @@ class LayoutManager:
         self.tool_tabs.hide()
         self.workspace_switcher.setText('3D PRINTING')
         self.workspace_switcher.setAccessibleName('3D Printing workspace')
+        self.printing_workspace.toolbar.show()
         self.printing_workspace.show()
+        self.printing_workspace.activate()
         return True
 
     def leave_printing_workspace(self):
         if self.printing_workspace is not None:
             self.printing_workspace.hide()
+            self.printing_workspace.toolbar.hide()
         for shortcut, enabled in self._printing_shortcuts:
             shortcut.setEnabled(enabled)
         self._printing_shortcuts = ()

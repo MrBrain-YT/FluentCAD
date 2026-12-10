@@ -1,5 +1,6 @@
 """Optional Windows hosting for a slicer we launched, with a reversible fallback."""
 from dataclasses import dataclass
+from pathlib import Path
 import sys
 import time
 
@@ -12,6 +13,28 @@ class _NativeWindow:
     pid: int
     style: int
     rect: tuple[int, int, int, int]
+
+
+def _local_step_args(executable, paths):
+    """Match the upstream single-instance parser; only existing local STEP files."""
+    try:
+        exe = Path(executable).resolve(strict=True)
+        models = tuple(Path(path).resolve(strict=True) for path in paths)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+    if (not models or not exe.is_file() or exe.suffix.casefold() != '.exe'
+            or any(not item.is_file() or item.suffix.casefold() not in ('.step', '.stp') for item in models)):
+        return None
+
+    def quoted(value):
+        # Both slicers decode v2.x single-instance messages as a semicolon
+        # separated, C-style quoted argument list (first token ignored).
+        text = str(value).replace(chr(92), chr(92) * 2).replace('"', chr(92) + '"')
+        text = text.replace(chr(13), chr(92) + 'r').replace(chr(10), chr(92) + 'n')
+        return '"' + text + '"'
+
+    result = ';'.join(quoted(value) for value in (exe, *models))
+    return result if len(result) <= 32768 else None
 
 
 class Win32WindowApi:
@@ -48,6 +71,15 @@ class Win32WindowApi:
         self.parent = bind('GetParent', w.HWND, w.HWND)
         self.rect = bind('GetWindowRect', w.BOOL, w.HWND, c.POINTER(w.RECT))
         self.client_rect = bind('GetClientRect', w.BOOL, w.HWND, c.POINTER(w.RECT))
+        self.client_to_screen = bind('ClientToScreen', w.BOOL, w.HWND, c.POINTER(w.POINT))
+        self.show_window = bind('ShowWindowAsync', w.BOOL, w.HWND, c.c_int)
+        self.window_class = bind('GetClassNameW', c.c_int, w.HWND, w.LPWSTR, c.c_int)
+        self.get_property = bind('GetPropW', w.HANDLE, w.HWND, w.LPCWSTR)
+        self.event_callback = c.WINFUNCTYPE(None, w.HANDLE, w.DWORD, w.HWND, w.LONG, w.LONG,
+                                             w.DWORD, w.DWORD)
+        self.hook_events = bind('SetWinEventHook', w.HANDLE, w.DWORD, w.DWORD, w.HMODULE,
+                               self.event_callback, w.DWORD, w.DWORD, w.DWORD)
+        self.unhook_events = bind('UnhookWinEvent', w.BOOL, w.HANDLE)
         suffix = 'LongPtrW' if c.sizeof(c.c_void_p) == 8 else 'LongW'
         self.style = bind(f'GetWindow{suffix}', c.c_ssize_t, w.HWND, c.c_int)
         self.set_style = bind(f'SetWindow{suffix}', c.c_ssize_t, w.HWND, c.c_int, c.c_ssize_t)
@@ -116,14 +148,72 @@ class Win32WindowApi:
         self.resize(parent, original, frame=True)
         return original
 
+    def hosted_by(self, parent, window):
+        return self.belongs_to(window.handle, window.pid) and self.parent(window.handle) == parent
+
     def resize(self, parent, window, *, frame=False):
-        if not self.belongs_to(window.handle, window.pid) or self.parent(window.handle) != parent:
+        if not self.hosted_by(parent, window):
             return False
         rect = self.types.RECT()
         if not self.client_rect(parent, self.ctypes.byref(rect)):
             return False
-        return bool(self.position(window.handle, None, 0, 0, max(1, rect.right), max(1, rect.bottom),
+        width, height = max(1, rect.right), max(1, rect.bottom)
+        if not frame:
+            origin = self.types.POINT(0, 0)
+            area = self.types.RECT()
+            if (self.client_to_screen(parent, self.ctypes.byref(origin))
+                    and self.rect(window.handle, self.ctypes.byref(area))
+                    and (area.left, area.top, area.right, area.bottom)
+                    == (origin.x, origin.y, origin.x + width, origin.y + height)):
+                return True
+        return bool(self.position(window.handle, None, 0, 0, width, height,
                                   self._FRAME_ONLY if frame else self._NO_ACTIVATE))
+
+    def watch_position(self, window, changed):
+        # WINEVENT_OUTOFCONTEXT receives a notification in FluentCAD's Qt
+        # event thread. No code or window procedure is installed in the slicer.
+        @self.event_callback
+        def observed(_hook, _event, hwnd, object_id, child_id, _thread_id, _when):
+            if hwnd == window.handle and object_id == 0 and child_id == 0:
+                changed()
+
+        # EVENT_OBJECT_LOCATIONCHANGE; limit the hook to our launched process.
+        handle = self.hook_events(0x800B, 0x800B, None, observed, window.pid, 0, 0)
+        return (handle, observed) if handle else None  # Keep the ctypes callback alive.
+
+    def stop_watching_position(self, registration):
+        if registration is not None:
+            self.unhook_events(registration[0])
+
+    def set_drop_capture(self, parent, window, active):
+        if not self.hosted_by(parent, window):
+            return False
+        return bool(self.show_window(window.handle, 0 if active else 4))  # SW_HIDE / SW_SHOWNOACTIVATE
+
+    def send_models(self, parent, window, vendor, executable, paths):
+        if vendor not in ('orca', 'bambu') or not self.hosted_by(parent, window):
+            return False
+        c, w = self.ctypes, self.types
+        name = c.create_unicode_buffer(256)
+        if (not self.window_class(window.handle, name, len(name)) or name.value != 'wxWindowNR'
+                or not self.get_property(window.handle, 'Instance_Hash_Minor')
+                or not self.get_property(window.handle, 'Instance_Hash_Major')):
+            return False
+        command = _local_step_args(executable, paths)
+        if not command:
+            return False
+
+        class CopyData(c.Structure):
+            _fields_ = [('kind', c.c_size_t), ('length', w.DWORD), ('data', c.c_void_p)]
+
+        value = c.create_unicode_buffer(command)
+        message = CopyData(1, c.sizeof(value), c.cast(value, c.c_void_p))
+        result = c.c_size_t()
+        sent = self.ping(window.handle, 0x004A, parent, c.addressof(message), 0x0003, 500, c.byref(result))
+        # wxWidgets handles the registered callback but normally returns
+        # its default zero LRESULT. Only the API return confirms delivery;
+        # the slicer may still show its own import dialog afterwards.
+        return bool(sent)
 
     def detach(self, parent, window):
         hwnd = window.handle
@@ -161,6 +251,16 @@ class NativeSlicerHost(QtWidgets.QFrame):
         self.candidate = 0
         self.stable_polls = 0
         self.deadline = 0.
+        self.position_registration = None
+        self.drop_capture = False
+        self.drop_hint = QtWidgets.QLabel('Drop .fcad here', self)
+        self.drop_hint.setAlignment(QtCore.Qt.AlignCenter)
+        self.drop_hint.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.drop_hint.hide()
+        QtWidgets.QVBoxLayout(self).addWidget(self.drop_hint)
+        self.pin_timer = QtCore.QTimer(self)
+        self.pin_timer.setSingleShot(True)
+        self.pin_timer.timeout.connect(self.pin_window)
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(200)
         self.timer.timeout.connect(self.poll)
@@ -191,6 +291,8 @@ class NativeSlicerHost(QtWidgets.QFrame):
                 self.session = None
                 self.release()
                 self.state_changed.emit('closed')
+            else:
+                self.pin_window()  # Also works when the hook is unavailable.
             return
         if not self.process_id:
             return
@@ -206,6 +308,7 @@ class NativeSlicerHost(QtWidgets.QFrame):
                 self.session = session
                 self.show()
                 self.backend.resize(self.host_handle, session)
+                self.position_registration = self.backend.watch_position(session, self.schedule_pin)
                 self.state_changed.emit('embedded')
                 return
             self.release()
@@ -214,15 +317,45 @@ class NativeSlicerHost(QtWidgets.QFrame):
             self.release()
             self.state_changed.emit('fallback')
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if self.session is not None:
+    def schedule_pin(self):
+        if self.session is not None and not self.pin_timer.isActive():
+            self.pin_timer.start(0)
+
+    def pin_window(self):
+        if self.session is not None and self.isVisible() and not self.drop_capture:
             self.backend.resize(self.host_handle, self.session)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.pin_window()
+
+    def set_drop_capture(self, enabled):
+        enabled = bool(enabled)
+        if self.session is None or self.drop_capture == enabled:
+            return False
+        if not self.backend.set_drop_capture(self.host_handle, self.session, enabled):
+            return False
+        self.drop_capture = enabled
+        self.drop_hint.setVisible(enabled)
+        if not enabled:
+            self.pin_window()
+        return True
+
+    def send_models(self, vendor, executable, paths):
+        return bool(self.session and self.backend.send_models(self.host_handle, self.session, vendor, executable, paths))
+
     def release(self):
+        if self.drop_capture:
+            self.set_drop_capture(False)
         if self.session is not None and not self.backend.detach(self.host_handle, self.session):
             self.state_changed.emit('detach_failed')
             return False
+        if self.backend is not None:
+            self.backend.stop_watching_position(self.position_registration)
+        self.position_registration = None
+        self.drop_capture = False
+        self.drop_hint.hide()
+        self.pin_timer.stop()
         self.timer.stop()
         self.session = None
         self.process_id = 0
