@@ -225,10 +225,30 @@ def hole_face_offsets(face, world):
     return float(np.dot(delta, u)), float(np.dot(delta, v))
 
 
+HOLE_DRILL_POINTS = (('Flat', 'flat'), ('Angle', 'angle'))
+DEFAULT_HOLE_TIP_ANGLE = 118.
+
+
+def hole_drill_point_available(*, through_all=False, target=None, designation=None):
+    return not through_all and target is None and designation is None
+
+
+def hole_tip_length(diameter, angle):
+    if not math.isfinite(angle) or not 0 < angle < 180:
+        raise ValueError('Tip angle must be between 0 and 180 degrees.')
+    return diameter / (2 * math.tan(math.radians(angle / 2)))
+
+
 def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v=0, through_all=False,
                         *, kind='simple', head_diameter=0., head_depth=0., head_angle=90., locations=None,
-                        flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False):
+                        flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False,
+                        drill_point='flat', tip_angle=DEFAULT_HOLE_TIP_ANGLE):
     _body(shape)
+    if drill_point not in ('flat', 'angle'):
+        raise ValueError('Choose Flat or Angle for the drill point.')
+    angled = drill_point == 'angle'
+    if angled and not hole_drill_point_available(through_all=through_all, target=target, designation=designation):
+        raise ValueError('An angled drill point requires an unthreaded Distance hole.')
     preset = None
     if designation is not None:
         from UI.model.metric_threads import metric_thread
@@ -262,7 +282,7 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
         if not through_all and target is None and head_depth >= depth:
             raise ValueError('Head depth must be less than the hole depth.')
     inward = normal if flip else -normal
-    if kind == 'simple' and locations is None and not flip and target is None and preset is None:
+    if kind == 'simple' and not angled and locations is None and not flip and target is None and preset is None:
         point = center + u * offset_u + v * offset_v
         if not face.is_inside(tuple(point)):
             raise ValueError('Hole center must lie on the selected face.')
@@ -280,6 +300,7 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
             raise ValueError('The depth limit is parallel to the hole.')
         if alignment < 0:
             end_plane = -end_plane
+    tip_length = hole_tip_length(diameter, tip_angle) if angled else 0.
     tools = []
     centers = []
     for location in points:
@@ -290,6 +311,12 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
         centers.append(plane.origin)
         if end_plane is None:
             tools.append(cad.Solid.make_cylinder(diameter / 2, depth, plane))
+            if angled:
+                # Depth measures to the full-diameter shoulder. The cone extends
+                # past that shoulder, along the same axis as the bore.
+                shoulder = plane.origin + plane.z_dir * depth
+                tip_plane = cad.Plane(origin=shoulder, z_dir=plane.z_dir)
+                tools.append(cad.Solid.make_cone(diameter / 2, 0., tip_length, tip_plane))
         else:
             from UI.model.solid_operations import _extrude_to_object
             axial = end_plane.z_dir.dot(plane.z_dir)

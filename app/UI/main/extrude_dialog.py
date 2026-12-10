@@ -9,8 +9,10 @@ from UI.main.extrude_handle import ExtrudeHandle, MoveAxisHandles, ParameterHand
 from UI.main.scene_pick_field import allow_clear
 from UI.main.icons import tool_icon
 from UI.main.fillet_sets import FilletSet, FilletSetList, RadiusPoints
+from UI.model.document_units import LENGTH_UNITS
 from UI.model.fillet_radius_law import radius_point_endpoints
 from UI.model.hole_position_refs import hole_reference_distance, hole_reference_offsets
+from UI.model.surface_operations import DEFAULT_HOLE_TIP_ANGLE, HOLE_DRILL_POINTS, hole_drill_point_available, hole_tip_length
 from UI.main.operation_fields import OperationType, SelectionInput, compact_form, operation_heading
 
 
@@ -1365,18 +1367,14 @@ class SolidFeatureDialog(ExtrudeDialog):
                 number(f'reference_{index + 1}', f'Distance {index + 1}', 0.)
             number('offset_u', 'Position U', 0.)
             number('offset_v', 'Position V', 0.)
+            form.addRow(operation_heading('Shape Settings'))
             choice('extent', 'Extents', [('Distance', 'distance'), ('To', 'to'), ('All', 'all')])
             self.controls['extent'].currentIndexChanged.connect(self.change_hole_depth)
             self.depth_input = SelectionInput('end face', self.toggle_depth_pick, self.clear_hole_depth_target)
             self.depth_button = self.depth_input.button
             form.addRow('End Face', self.depth_input)
-            number('depth', 'Depth', 5., 0.)
             choice('hole_kind', 'Hole Type', [('Simple', 'simple'), ('Counterbore', 'counterbore'),
                                              ('Countersink', 'countersink')])
-            number('diameter', 'Diameter', 2., 0.)
-            number('head_diameter', 'Head diameter', 4., 0.)
-            number('head_depth', 'Head depth', 1., 0.)
-            number('head_angle', 'Countersink angle', 90., 0., 180.)
             flip = QtWidgets.QCheckBox('Flip direction')
             flip.toggled.connect(self.request_preview)
             self.controls['flip'] = flip
@@ -1384,6 +1382,22 @@ class SolidFeatureDialog(ExtrudeDialog):
             from UI.model.metric_threads import METRIC_THREADS
             choice('designation', 'Thread', [('Unthreaded', None), *((preset.label, name)
                                                                   for name, preset in METRIC_THREADS.items())])
+            drill = OperationType(*[(label, tool_icon(f'hole_point_{value}')) for label, value in HOLE_DRILL_POINTS])
+            drill.setAccessibleName('Drill Point')
+            drill.changed.connect(self.request_preview)
+            self.controls['drill_point'] = drill
+            form.addRow('Drill Point', drill)
+            number('depth', 'Depth', 5., 0.)
+            number('diameter', 'Diameter', 2., 0.)
+            number('tip_angle', 'Tip Angle', DEFAULT_HOLE_TIP_ANGLE, .001, 179.999)
+            number('head_diameter', 'Head diameter', 4., 0.)
+            number('head_depth', 'Head depth', 1., 0.)
+            number('head_angle', 'Countersink angle', 90., 0., 180.)
+            self.controls['tip_angle'].setSuffix('°')
+            self.tip_depth = QtWidgets.QLabel()
+            self.tip_depth.setProperty('role', 'muted')
+            self.tip_depth.setToolTip('Measures from the placement face to the tip, along the hole axis.')
+            form.addRow('Total Depth', self.tip_depth)
             choice('tolerance', 'Thread class', [('6H', '6H'), ('6G', '6G')])
             for key, label, default in [('modeled', 'Modeled thread', False), ('left', 'Left hand thread', False)]:
                 field = QtWidgets.QCheckBox(label)
@@ -1465,6 +1479,9 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.radius_points.radius.set_length_unit(unit)
             self._show_fillet_sets()
             self.radius_points.refresh(self.radius_points._selected())
+
+        elif self.kind == 'hole' and self.angled_drill_point():
+            self.update_total_hole_depth(unit)
 
     def _fillet_endpoints(self):
         if len(self.edge_indices) != 1:
@@ -1824,6 +1841,17 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.picking_geometry = self.picking_depth
         self.update_preview()
 
+    def angled_drill_point(self):
+        c = self.controls
+        return (c['drill_point'].group.checkedId() == 1
+                and c['extent'].currentData() == 'distance'
+                and hole_drill_point_available(designation=c['designation'].currentData()))
+
+    def update_total_hole_depth(self, unit):
+        c = self.controls
+        total = c['depth'].value() + hole_tip_length(c['diameter'].value(), c['tip_angle'].value())
+        self.tip_depth.setText(f'{total / LENGTH_UNITS[unit]:.4f} {unit}')
+
     def hole_parameters(self):
         c = self.controls
         sketch_mode = self.hole_mode == 'sketch'
@@ -1840,6 +1868,8 @@ class SolidFeatureDialog(ExtrudeDialog):
             if self.depth_target is None:
                 raise ValueError('Select the hole end face in the scene.')
             params['depth_target'] = self.depth_target
+        if self.angled_drill_point():
+            params.update(drill_point='angle', tip_angle=c['tip_angle'].value())
         if designation := c['designation'].currentData():
             params.update(designation=designation, tolerance=c['tolerance'].currentData(),
                           modeled=c['modeled'].isChecked(), left=c['left'].isChecked())
@@ -1940,6 +1970,15 @@ class SolidFeatureDialog(ExtrudeDialog):
             threaded = self.controls['designation'].currentData() is not None
             self.controls['depth'].setEnabled(extent == 'distance')
             self.form.setRowVisible(self.controls['depth'], extent == 'distance')
+            point_available = extent == 'distance' and not threaded
+            angled = self.angled_drill_point()
+            self.form.setRowVisible(self.controls['drill_point'], point_available)
+            self.form.setRowVisible(self.controls['tip_angle'], angled)
+            self.form.setRowVisible(self.tip_depth, angled)
+            depth = self.controls['depth']
+            depth.setToolTip('Depth to the full-diameter shoulder, not to the tip.' if angled else '')
+            if angled:
+                self.update_total_hole_depth(self.manager.document_units)
             self.form.setRowVisible(self.depth_input, extent == 'to')
             self.depth_input.set_selection('End face selected' if self.depth_target else 'Select',
                                            self.depth_target is not None, picking=self.picking_depth)

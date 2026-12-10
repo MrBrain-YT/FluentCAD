@@ -530,7 +530,16 @@
   Параллельные опоры отклоняются. В Timeline сохраняются ссылки, а не
   мировые координаты: при изменении ширины блока отверстие сохраняет
   отступ. Если ребро потеряно при изменении топологии, требуется перевыбор.
-- Пока нет Drill Point. [Эталон Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/GUID-3A76B269-8C8D-437B-8F4A-85D0B2BBA492.htm).
+- Drill Point → Flat или Angle. Для Angle глубина Depth измеряется
+  до конца цилиндра полного диаметра; полный угол конуса по умолчанию 118°.
+  Total Depth показывает расстояние до вершины конуса по оси отверстия.
+  Работает с Simple, Counterbore и Countersink в режиме Distance без резьбы.
+  To, All и резьба пока сохраняют прежнюю геометрию без конуса.
+  При редактировании в Timeline можно поменять Flat/Angle и угол; старые
+  файлы без настройки остаются плоскими. На сечении отверстия Ø4 × 5 с углом
+  90° цилиндр заканчивается на глубине 5 мм, вершина — на 7 мм.
+  [Справка Autodesk](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/GUID-3A76B269-8C8D-437B-8F4A-85D0B2BBA492.htm),
+  [уточнение измерения глубины](https://forums.autodesk.com/t5/fusion-design-validate-document/drill-point-depth-control/m-p/5637827).
 
 ### Browser и ViewCube
 

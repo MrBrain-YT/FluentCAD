@@ -151,6 +151,12 @@ def _solid(g, key):
         g.cube(10, 6, 7, 11)
         g.cube(23, 10, 6, 11, top='#ded2ed', left='#c3a9dc', right='#9f7cbe')
         g.line((21, 4), (13, 28), color=ACCENT, dashed=True)
+    elif key in ('hole_point_flat', 'hole_point_angle'):
+        # Cross section: a bore enters the top of a solid block.
+        g.rect(5, 6, 22, 20, fill=LIGHT)
+        bottom = ((21, 20), (16, 24), (11, 20)) if key == 'hole_point_angle' else ((21, 21), (11, 21))
+        g.polygon((11, 6), (21, 6), *bottom, fill=SHADE)
+        g.line((16, 3), (16, 24), color=ACCENT, width=1., dashed=True)
     elif key in ('split_face', 'hole', 'shell', 'offset_solid', 'delete_body'):
         g.cube(16, 5, 10, 12)
         if key == 'split_face':
@@ -637,7 +643,7 @@ def _utility(g, key):
 
 SOLID = set('box cylinder sphere cone torus extrude revolve sweep loft combine split_body split_face '
             'fillet fillet_all fillet_selected chamfer chamfer_all chamfer_selected shell offset_solid '
-            'hole delete_body frozen_body view_menu projection'.split())
+            'hole hole_point_flat hole_point_angle delete_body frozen_body view_menu projection'.split())
 SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_rectangle circle circle_center_diameter '
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '

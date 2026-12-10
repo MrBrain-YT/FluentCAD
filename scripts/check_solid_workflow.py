@@ -385,6 +385,8 @@ def run(args, scratch):
         hole.flush_preview()
         process()
         assert hole_ok.isEnabled(), hole.message.text()
+        assert not hole.form.isRowVisible(hole.controls['drill_point'])
+        assert 'drill_point' not in hole.hole_parameters()
         assert 'hole_centers' in m.plotter.actors
         cut_face = m.current_part.faces()[hole.face_index]
         left = min(cut_face.edges(), key=lambda edge: edge.center().X)
@@ -431,13 +433,27 @@ def run(args, scratch):
         assert hole.center_names == ['A', 'B'], hole.center_names
         hole.controls['diameter'].setValue(.65)
         hole.controls['depth'].setValue(2.2)
+        drill_point = hole.controls['drill_point']
+        assert not hole.form.isRowVisible(hole.controls['tip_angle'])
+        drill_point.group.button(1).click()
+        hole.flush_preview()
+        assert hole.form.isRowVisible(hole.controls['tip_angle'])
+        assert hole.controls['tip_angle'].value() == 118.
+        hole.controls['tip_angle'].setValue(90.)
+        hole.flush_preview()
+        assert hole.tip_depth.text() == '2.5250 mm'
+        hole.controls['extent'].setCurrentIndex(hole.controls['extent'].findData('all'))
+        hole.flush_preview()
+        assert not hole.form.isRowVisible(drill_point) and 'drill_point' not in hole.hole_parameters()
+        hole.controls['extent'].setCurrentIndex(hole.controls['extent'].findData('distance'))
         hole.flush_preview()
         process()
         assert hole.result_shape is not None, hole.message.text()
-        capture_menu('operation-hole-from-sketch', l.operation_panel)
+        capture_menu('operation-hole-drill-point', l.operation_panel)
         hole.accept();process()
         audited_volume = m.current_part.volume
-        assert abs(audited_volume - (point_volume - 2 * math.pi * (.65 / 2) ** 2 * 2.2)) < 1.e-6
+        bore_area = 2 * math.pi * (.65 / 2) ** 2
+        assert abs(audited_volume - (point_volume - bore_area * (2.2 + .325 / 3))) < 1.e-6
         key(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
         assert abs(m.current_part.volume - point_volume) < 1.e-6
         key(QtCore.Qt.Key_Y, QtCore.Qt.ControlModifier)
@@ -459,7 +475,24 @@ def run(args, scratch):
         assert l.documents.open_file(path=second);process()
         assert abs(m.current_part.volume - audited_volume) < 1.e-6
         graph = m.parametric_graph
-        assert graph.features[-1].parameters['centers']['points'] == ['A', 'B']
+        sketch_hole = graph.features[-1]
+        assert sketch_hole.parameters['centers']['points'] == ['A', 'B']
+        assert sketch_hole.parameters['drill_point'] == 'angle' and sketch_hole.parameters['tip_angle'] == 90.
+        l.edit_feature_settings(sketch_hole);process()
+        drill_editor = l.active_operation_dialog
+        angle_field = drill_editor.fields[('tip_angle',)][0]
+        assert drill_editor.form.isRowVisible(angle_field)
+        angle_field.setText('120')
+        drill_editor.refresh();process()
+        tip_height = .325 / math.tan(math.radians(60))
+        edited_volume = point_volume - bore_area * (2.2 + tip_height / 3)
+        assert abs(drill_editor.result_shape.volume - edited_volume) < 1.e-6
+        capture_menu('timeline-edit-hole-drill-point', l.operation_panel)
+        drill_editor.accept();process()
+        assert abs(m.current_part.volume - edited_volume) < 1.e-6
+        key(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+        assert abs(m.current_part.volume - audited_volume) < 1.e-6
+        graph = m.parametric_graph
         reference_hole = next(step for step in graph.features if step.kind == 'hole')
         assert len(reference_hole.parameters['position_references']) == 2
         l.edit_feature_settings(reference_hole);process()

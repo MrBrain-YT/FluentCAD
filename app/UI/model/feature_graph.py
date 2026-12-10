@@ -24,7 +24,8 @@ from UI.model.sketch_links import freeze_sketch_geometry, rebuild_sketch_link, r
 from UI.model.parametric_sketch import ParametricSketch, build_sketch
 from UI.model.chamfer_operations import ChamferSpec, chamfer_groups
 from UI.model.hole_position_refs import hole_reference_offsets, resolve_hole_reference
-from UI.model.surface_operations import fillet_edge_groups, fillet_edges, chamfer_edges, shell_faces, hole_at_face_center, hole_locations, offset_solid
+from UI.model.surface_operations import (DEFAULT_HOLE_TIP_ANGLE, fillet_edge_groups, fillet_edges, chamfer_edges,
+                                         shell_faces, hole_at_face_center, hole_locations, offset_solid)
 
 
 class RebuildError(ValueError):
@@ -783,13 +784,16 @@ class FeatureGraph:
                                                                         feature.input_id, names)],
                                            number(record['distance'])) for record in references]
                             offsets = hole_reference_offsets(source.faces()[indices[0]], offsets, dimensions)
+                        drill_point = args.get('drill_point', 'flat')
+                        tip_angle = number(args.get('tip_angle', DEFAULT_HOLE_TIP_ANGLE)) if drill_point == 'angle' else DEFAULT_HOLE_TIP_ANGLE
                         result = hole_at_face_center(source, indices[0], number(args['diameter']), number(args['depth']),
                             *offsets, bool(args.get('through_all', False)),
                             kind=args.get('hole_kind', 'simple'), head_diameter=number(args.get('head_diameter', 0)),
                             head_depth=number(args.get('head_depth', 0)), head_angle=number(args.get('head_angle', 90)),
                             locations=hole_locations(results, centers), flip=bool(args.get('flip', False)), target=target,
                             designation=args.get('designation'), tolerance=args.get('tolerance'),
-                            modeled=bool(args.get('modeled', True)), left=bool(args.get('left')))
+                            modeled=bool(args.get('modeled', True)), left=bool(args.get('left')),
+                            drill_point=drill_point, tip_angle=tip_angle)
                 elif feature.kind == 'combine':
                     from UI.model.combine_bodies import rebuild_combine
 
