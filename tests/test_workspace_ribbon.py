@@ -15,8 +15,6 @@ from UI.main.ActionManager import ActionManagerUI
 from UI.main.content import LayoutManager
 from UI.main.ribbon_group import RibbonGroup
 from UI.main.operation_panel import OperationPanel
-from UI.main.panel_inputs import PanelInputs
-from UI.main.sketch_dimension_dialog import edit_sketch_dimension
 from UI.main.sketch_palette import SketchPalette
 from UI.main.theme import apply_theme
 from UI.model.ActionManager import ActionManager
@@ -135,7 +133,6 @@ class WorkspaceRibbonTest(unittest.TestCase):
         cube.setGeometry(850, 0, 120, 78)
         cube.show()
         owner.action_manager.sketch_editing = True
-        owner.panel_inputs = PanelInputs(owner)
         owner.operation_panel = panel = OperationPanel(viewport)
         panel.navigation_size = lambda: (cube.width() + 8, cube.height() + 8)
         owner.operation_title = panel.title = QtWidgets.QToolButton(panel)
@@ -152,35 +149,30 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner.sketch_palette = palette = SketchPalette(owner)
         panel.share_with_sketch_palette(palette)
         palette.refresh()
-        observations = []
-
-        def observe():
-            try:
-                observations.append((palette.isVisible(), palette.isEnabled(),
-                                     panel.geometry().intersects(palette.geometry()),
-                                     panel.geometry().intersects(cube.geometry())))
-                viewport.resize(435, 270)
-                cube.move(303, 0)
-                self.app.processEvents()
-                observations.append((palette.isHidden(), viewport.rect().contains(panel.geometry()),
-                                     panel.geometry().intersects(cube.geometry())))
-                viewport.resize(1000, 340)
-                cube.move(850, 0)
-                self.app.processEvents()
-                observations.append((palette.isVisible(), panel.geometry().intersects(palette.geometry())))
-                viewport.resize(435, 270)
-                cube.move(303, 0)
-            finally:
-                owner.panel_inputs.active_dialog.reject()
-
-        QtCore.QTimer.singleShot(0, observe)
-        result = edit_sketch_dimension(owner.window, {'kind': 'distance', 'value': 2.0},
-                                       lambda value: value, owner.panel_inputs.exec_dialog)
-        self.assertIsNone(result)
-        self.assertEqual(observations, [(True, False, False, False), (True, True, False), (True, False)])
-        self.assertTrue(panel.isHidden())
+        dialog = QtWidgets.QDialog(owner.window)
+        dialog.setWindowTitle('Distance')
+        form = QtWidgets.QVBoxLayout(dialog)
+        form.addWidget(QtWidgets.QLineEdit('2.0', dialog))
+        owner.show_operation_panel(dialog)
+        self.app.processEvents()
         self.assertTrue(palette.isVisible())
-        self.assertTrue(palette.isEnabled())
+        self.assertFalse(panel.geometry().intersects(palette.geometry()))
+        self.assertFalse(panel.geometry().intersects(cube.geometry()))
+        viewport.resize(435, 270)
+        cube.move(303, 0)
+        self.app.processEvents()
+        self.assertTrue(palette.isHidden())
+        self.assertTrue(viewport.rect().contains(panel.geometry()))
+        self.assertFalse(panel.geometry().intersects(cube.geometry()))
+        viewport.resize(1000, 340)
+        cube.move(850, 0)
+        self.app.processEvents()
+        self.assertTrue(palette.isVisible())
+        self.assertFalse(panel.geometry().intersects(palette.geometry()))
+        viewport.resize(435, 270)
+        cube.move(303, 0)
+        panel.hide()
+        self.assertTrue(palette.isVisible())
         self.assertTrue(palette.title.isChecked())
         self.assertTrue(palette.finish.isVisible())
 

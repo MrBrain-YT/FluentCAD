@@ -250,6 +250,7 @@ def run(args, scratch):
         QtCore.QTimer.singleShot(80,lambda:accept_dimension(6))
         click((5.,4.,0.))
         assert dimension_panel_layouts == [(False, True, True)], dimension_panel_layouts
+        assert l.sketch_palette.isEnabled()
         assert next(f for f in m.history_edit_graph.features if f.id == m.history_edit_id).parameters.get('constraints')
         key(QtCore.Qt.Key_Escape)
         if args.sketch_palette_audit:
