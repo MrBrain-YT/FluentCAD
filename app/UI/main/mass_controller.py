@@ -89,7 +89,7 @@ class MassController:
         operation = getattr(self.owner, 'active_operation_dialog', None)
         return not manager.interaction_locked or operation is self.editor or getattr(operation, 'measure_read_only', False)
 
-    def refresh(self):
+    def refresh(self, *, render=True):
         points, statuses = {}, {}
         if self.book.entries or self.editor is not None:
             self.update_source()
@@ -122,7 +122,7 @@ class MassController:
         if self._rows != statuses:
             self._rows = statuses
             self.browser.set_mass_analyses(self.book, statuses)
-        if self.markers.assign(points):
+        if self.markers.assign(points) and render:
             self._plotter.render()
 
     def pick(self):

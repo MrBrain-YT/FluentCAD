@@ -169,6 +169,7 @@ _RU = {
         'Плотность используется только в этом анализе и не связана с внешним видом тела.',
     'Some saved bodies cannot be found. Reselect the bodies to repair this analysis.':
         'Некоторые сохранённые тела не найдены. Заново выберите тела для анализа.',
+    'Analysis saved. Show it from the Analysis folder.': 'Анализ сохранён. Его можно показать в папке «Анализ».',
     'Saved bodies cannot be resolved. Edit to reselect them.': 'Сохранённые тела не найдены. Откройте анализ и выберите их заново.',
     'The marker is hidden because at least one selected body is hidden.': 'Маркер скрыт, потому что одно из выбранных тел скрыто.',
     'No density assigned. Showing the volume centroid.': 'Плотность не задана. Показан геометрический центр объёма.',

@@ -73,7 +73,7 @@ class MeasureOverlay:
         self.clear(render=False)
         self.last = signature
         for index, target in enumerate(targets):
-            if target is not None and (target.kind != 'vertex' or result is not None):
+            if target is not None and target.kind != 'vertex':
                 actor = self._draw_target(f'selection_{index}', target, _ENDPOINT[index])
                 if actor is not None:
                     self.actors[f'selection_{index}'] = actor
@@ -149,23 +149,35 @@ class MeasureOverlay:
         actor = self.plotter.add_mesh(
             mesh, name=f'measure_{key}', color=color, lighting=False,
             opacity=(.24 if hover else .38) if target.kind in ('body', 'face') else 1.,
-            point_size=10., line_width=3. if hover else 4., render_points_as_spheres=True,
+            point_size=self._point_size(), line_width=3. if hover else 4., render_points_as_spheres=True,
             pickable=False, reset_camera=False, render=False)
         actor.UseBoundsOff()
+        self._bias_overlay(actor)
+        return actor
+
+    def _point_size(self):
+        scale = getattr(self.plotter, 'devicePixelRatioF', None)
+        return 13. * max(1., scale() if callable(scale) else 1.)
+
+    @staticmethod
+    def _bias_overlay(actor):
         mapper = actor.GetMapper()
-        # The highlight reuses the visible faces. Bias coincident polygons
-        # and edges towards the viewer without moving their CAD coordinates.
+        if mapper is None:
+            return
+        # CAD vertices may sit exactly on the surface; the point sprites
+        # need their own depth offset, not just the line and polygon bias.
         mapper.SetResolveCoincidentTopologyToPolygonOffset()
         mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-2., -2.)
         mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-2., -2.)
-        return actor
+        mapper.SetRelativeCoincidentTopologyPointOffsetParameter(-24.)
 
     def _draw_point(self, key, point, color):
         actor = self.plotter.add_mesh(pv.PolyData(np.asarray([point], dtype=float)),
-                                      name=f'measure_{key}', color=color, point_size=10.,
+                                      name=f'measure_{key}', color=color, point_size=self._point_size(),
                                       render_points_as_spheres=True, lighting=False,
                                       pickable=False, reset_camera=False, render=False)
         actor.UseBoundsOff()
+        self._bias_overlay(actor)
         self.actors[key] = actor
 
     def emphasize(self, key):

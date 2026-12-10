@@ -14,7 +14,7 @@ from UI.model.measure_geometry import PairMeasurement
 
 class MeasureOverlayTest(unittest.TestCase):
     def setUp(self):
-        self.plotter = Mock(add_mesh=Mock(side_effect=lambda *_args, **_kw: vtk.vtkActor()))
+        self.plotter = Mock(devicePixelRatioF=Mock(return_value=1.), add_mesh=Mock(side_effect=lambda *_args, **_kw: vtk.vtkActor()))
         self.overlay = MeasureOverlay(self.plotter)
         self.result = PairMeasurement(5., (1., 1., 1.), (4., 5., 1.), xyz_delta_mm=(3., 4., 0.))
 

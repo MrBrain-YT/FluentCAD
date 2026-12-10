@@ -131,6 +131,8 @@ class SurfaceWorkspaceTest(unittest.TestCase):
     def test_command_first_draft_body_and_planar_canvas_direction(self):
         before = self.manager.project_selection.keys()
         graph = self.manager.parametric_graph
+        main = self.plotter.actors['main_part']
+        original = self.plotter.screenshot().copy()
         self.assertTrue(self.layout.inspect_solid_analysis('draft'))
         dialog = self.layout.active_operation_dialog
         self.assertEqual(dialog.chosen, set())
@@ -149,13 +151,20 @@ class SurfaceWorkspaceTest(unittest.TestCase):
         dialog.low.setValue(-25.)
         dialog.high.setValue(20.)
         dialog.opacity.setValue(64)
+        dialog.flush()
+        self.assertIsNotNone(self.controller.overlay.actor)
+        self.assertFalse(np.array_equal(self.plotter.screenshot(), original))
         dialog.accept()
         book = self.controller.book
-        analysis = book.find(book.active)
+        self.assertIsNone(book.active)
+        analysis, = book.entries
         self.assertEqual(analysis.settings.scale.low, -25.)
         self.assertEqual(analysis.settings.opacity, .64)
         np.testing.assert_allclose(analysis.settings.direction, (0., 0., -1.))
-        self.assertIsNotNone(self.controller.overlay.actor)
+        self.assertIsNone(self.controller.overlay.actor)
+        self.assertNotIn('surface_analysis_overlay', self.plotter.actors)
+        self.assertIs(self.plotter.actors['main_part'], main)
+        np.testing.assert_array_equal(self.plotter.screenshot(), original)
         self.assertIs(self.manager.parametric_graph, graph)
         self.assertEqual(self.manager.graph_undo, [])
         self.assertEqual(self.manager.project_selection.keys(), before)
@@ -175,12 +184,13 @@ class SurfaceWorkspaceTest(unittest.TestCase):
         dialog.repeats.setValue(38)
         dialog.accept()
         book = self.controller.book
-        entry = book.find(book.active)
+        self.assertIsNone(book.active)
+        entry, = book.entries
+        self.assertIsNone(self.controller.overlay.actor)
         self.assertIsNotNone(entry.settings.locked)
         self.assertEqual(entry.settings.repeats, 38)
         row = self.browser._surface_rows[entry.identity]
-        row.setCheckState(0, QtCore.Qt.Unchecked)
-        self.assertIsNone(self.controller.overlay.actor)
+        self.assertEqual(row.checkState(0), QtCore.Qt.Unchecked)
         row.setCheckState(0, QtCore.Qt.Checked)
         self.assertIsNotNone(self.controller.overlay.actor)
         self.assertTrue(self.controller.edit(entry.identity))
@@ -190,6 +200,10 @@ class SurfaceWorkspaceTest(unittest.TestCase):
         self.assertEqual(self.controller.overlay.settings.repeats, 22)
         self.layout.cancel_selection()
         self.assertEqual(self.controller.overlay.settings.repeats, 38)
+        self.assertTrue(self.controller.edit(entry.identity))
+        self.layout.active_operation_dialog.accept()
+        self.assertIsNone(self.controller.book.active)
+        self.assertIsNone(self.controller.overlay.actor)
         self.assertIsNone(self.browser.body_target_picker)
         self.assertIsNone(self.manager.operation_scene_click)
         self.assertEqual(self.manager.project_selection.keys(), before)

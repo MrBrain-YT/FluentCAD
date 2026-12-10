@@ -23,8 +23,11 @@ class SurfaceSettingsTest(unittest.TestCase):
         camera.SetViewUp(0., 0., 1.)
         frame = StripeFrame.capture(camera)
         one = SurfaceBook().add('draft', ['a-body'], draft)
+        self.assertIsNone(one.active)
+        one = one.show(one.entries[0].identity)
         book = one.add('zebra', ['a-body'], ZebraSettings(False, 100, .75, True, frame))
-        self.assertEqual(book.active, book.entries[-1].identity)
+        self.assertEqual(book.active, one.active)
+        book = book.show(book.entries[-1].identity)
         self.assertEqual(book.entries[0].settings.direction, (0., -1., 0.))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'surface.fcad'

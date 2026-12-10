@@ -160,6 +160,48 @@ class RenderedMeasureTest(unittest.TestCase):
         self.assertIsNone(layout.active_operation_dialog)
         self.assertEqual(manager.selected_face_ids, {0})
 
+    def test_point_feedback_is_visible_on_front_surface_and_clears(self):
+        import vtk
+
+        layout, manager = self.layout, self.manager
+        self.native.show(auto_close=False)
+        self.addCleanup(self.close_active)
+
+        def center_matches(expected):
+            frame = self.native.screenshot(return_img=True)[..., :3].astype(int)
+            x, y = self.native.iren.interactor.GetEventPosition()
+            row = frame.shape[0] - 1 - y
+            region = frame[row - 3:row + 4, x - 3:x + 4]
+            return np.count_nonzero(np.max(np.abs(region - expected), axis=2) < 32)
+
+        def verify_depth_bias(actor):
+            units = vtk.reference(0.)
+            actor.GetMapper().GetRelativeCoincidentTopologyPointOffsetParameter(units)
+            self.assertLess(float(units), 0.)
+            self.assertFalse(actor.GetPickable())
+
+        # Exercise the actual BREP vertex picker as well as an exact
+        # model-derived point coincident with the middle of a front face.
+        for point, co_planar in (((-3., -2., 1.5), False), ((0., 0., 1.5), True)):
+            with self.subTest(point=point):
+                world = tuple(self.center + point)
+                layout.mass_analysis = Mock(pick=Mock(return_value=world)) if co_planar else None
+                self.assertTrue(layout.open_measure())
+                dialog = layout.active_operation_dialog
+                dialog.mode.setCurrentIndex(dialog.mode.findData('vertex'))
+                self.move(point)
+                manager._on_hover()
+                verify_depth_bias(self.native.actors['measure_hover'])
+                self.assertGreater(center_matches((233, 239, 255)), 18)
+                manager._on_click()
+                self.assertEqual(dialog.targets[0].identity, world)
+                self.assertNotIn('measure_hover', self.native.actors)
+                verify_depth_bias(self.native.actors['measure_point_0'])
+                self.assertGreater(center_matches((73, 212, 170)), 18)
+                layout.cancel_selection()
+                self.assertFalse(any(name.startswith('measure_') for name in self.native.actors))
+                self.assertEqual(center_matches((73, 212, 170)), 0)
+
     def test_real_promoted_panes_measure_orthogonal_faces_and_share_annotations(self):
         layout, manager = self.layout, self.manager
         scene = MultiViewScene(self.native)

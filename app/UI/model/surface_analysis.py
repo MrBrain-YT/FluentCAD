@@ -285,7 +285,9 @@ class SurfaceBook:
         taken = {item.name.casefold() for item in self.entries}
         name = next(f'{label} {i}' for i in range(1, _MAX_ENTRIES + 1) if f'{label} {i}'.casefold() not in taken)
         entry = SurfaceEntry(uuid4().hex, name, kind, bodies, settings)
-        return SurfaceBook((*self.entries, entry), entry.identity)
+        # Adding a saved result is not a request to display it. Leave any
+        # analysis explicitly shown in the Browser unchanged.
+        return SurfaceBook((*self.entries, entry), self.active)
 
     def edit(self, identity, **updates):
         if self.find(identity) is None:

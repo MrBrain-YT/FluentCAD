@@ -220,10 +220,15 @@ class SurfaceController:
                 refs, settings = dialog.saved_targets
                 try:
                     book = (self.book.add(mode, refs, settings, self.text(NAMES[mode])) if entry is None
-                            else self.book.edit(identity, targets=refs, settings=settings).show(identity))
+                            else self.book.edit(identity, targets=refs, settings=settings).show(identity, False))
                     self.install(book)
                 except ValueError as exc:
                     self.owner.report_status(self.text(str(exc)))
+                else:
+                    self.owner.report_status(self.text('Analysis saved. Show it from the Analysis folder.'))
+                    return
+            # Cancel discards the preview and restores an analysis only if
+            # it was already displayed before opening the editor.
             self.refresh()
 
         dialog.finished.connect(finish)

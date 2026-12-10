@@ -152,6 +152,45 @@ class LiveSectionPanelTest(unittest.TestCase):
         self.addCleanup(fixture.close_active)
         self.plotter.show(auto_close=False)
 
+    def test_center_of_mass_marker_follows_section_visibility_without_another_command(self):
+        from PySide6 import QtCore, QtWidgets
+        from UI.main.mass_controller import MassController
+
+        mass = self.layout.mass_analysis = MassController(self.layout)
+        self.addCleanup(lambda: mass.markers.assign({}))
+        self.assertTrue(self.layout.inspect_solid_analysis('mass'))
+        editor = self.layout.active_operation_dialog
+        self.fixture.move((0., 0., 1.5))
+        self.manager._on_click()
+        editor.accept()
+        identity = mass.book.entries[0].identity
+        self.assertIn(identity, mass.markers.points)
+        self.assertTrue(self.layout.inspect_solid_analysis('section'))
+        section = self.layout.active_operation_dialog
+        self.fixture.move((0., 0., 1.5))
+        self.manager._on_click()
+        section.offset.setValue(-2.)
+        section.flush_preview()
+        section.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+        saved = self.sections.book.visible
+        self.assertIsNotNone(saved)
+        self.assertLess(self.sections.visual.plane.EvaluateFunction(self.fixture.center), 0)
+        self.assertNotIn(identity, mass.markers.points)
+        row = next(self.browser.groups['Analysis'].child(i)
+                   for i in range(self.browser.groups['Analysis'].childCount())
+                   if self.browser.groups['Analysis'].child(i).text(0) == saved.name)
+        row.setCheckState(0, QtCore.Qt.Unchecked)
+        self.assertIn(identity, mass.markers.points)
+        row.setCheckState(0, QtCore.Qt.Checked)
+        self.assertNotIn(identity, mass.markers.points)
+        state = self.sections.snapshot()
+        self.browser.command_requested.emit('section_remove:' + saved.identity)
+        self.assertIn(identity, mass.markers.points)
+        self.sections.restore(state)
+        self.assertNotIn(identity, mass.markers.points)
+        self.sections.restore(None)
+        self.assertIn(identity, mass.markers.points)
+
     def test_select_through_real_body_accept_edit_hide_and_delete_from_browser(self):
         from PySide6 import QtCore, QtWidgets
 

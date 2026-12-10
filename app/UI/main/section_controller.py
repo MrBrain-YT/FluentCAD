@@ -44,12 +44,12 @@ class SectionController:
 
     def restore(self, data):
         self.close_handles()
-        self.visual.clear(render=False)
+        cleared = self.visual.clear(render=False)
         self._surface = self._topology = None
         self._pieces = ()
         self.book = SectionBook.load(data)
         self.browser.set_section_analyses(self.book)
-        self.refresh()
+        self.refresh(force=cleared)
 
     def install(self, book):
         self.book = book
@@ -277,11 +277,11 @@ class SectionController:
                 if (actor := pane.mirror.actor('main_part')) is not None:
                     yield actor.GetMapper()
 
-    def refresh(self, *, render=True):
+    def refresh(self, *, render=True, force=False):
         actors = getattr(self.plotter, 'actors', None)
         current = self._current() if actors is not None else None
         main = actors.get('main_part') if current is not None else None
-        changed = False
+        changed = force
         if main is None or not main.GetVisibility():
             for overlay in self._overlays():
                 changed = overlay.set_section_plane(None) or changed
@@ -292,7 +292,10 @@ class SectionController:
                 changed = overlay.set_section_plane(self.visual.plane) or changed
             changed = self.visual.refresh(main, self._visible_bodies(main), settings.orient(plane), settings,
                                           extra_mappers=tuple(self._linework()), render=False) or changed
-        if changed and (surface := getattr(self.owner, 'surface_analysis', None)) is not None:
-            surface.refresh(render=False)
+        if changed:
+            if (surface := getattr(self.owner, 'surface_analysis', None)) is not None:
+                surface.refresh(render=False)
+            if (mass := getattr(self.owner, 'mass_analysis', None)) is not None:
+                mass.refresh(render=False)
         if render and changed and actors is not None:
             self.plotter.render()

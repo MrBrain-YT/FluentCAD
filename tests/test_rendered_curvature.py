@@ -64,7 +64,9 @@ class CurvatureWorkspaceTest(unittest.TestCase):
             self.plotter.render()
             self.assertEqual(evaluate.call_count, 1)
             dialog.accept()
-            self.assertEqual(self.controller.book.find(self.controller.book.active).settings.mode, 'maximum')
+            self.assertIsNone(self.controller.book.active)
+            self.assertIsNone(self.controller.overlay.actor)
+            self.assertEqual(self.controller.book.entries[0].settings.mode, 'maximum')
 
     def test_comb_real_edge_pick_scale_cache_and_browser_visibility(self):
         self.install(cad.Cylinder(4., 4.))
@@ -89,13 +91,15 @@ class CurvatureWorkspaceTest(unittest.TestCase):
             self.assertEqual(sample.call_count, 2)
             self.assertEqual(references.call_count, 1)
             dialog.accept()
-        identity = self.controller.book.active
-        self.assertIsNotNone(identity)
+        self.assertIsNone(self.controller.book.active)
+        identity = self.controller.book.entries[0].identity
         row = self.browser._surface_rows[identity]
-        row.setCheckState(0, QtCore.Qt.Unchecked)
+        self.assertEqual(row.checkState(0), QtCore.Qt.Unchecked)
         self.assertNotIn(COMB_ACTOR, self.plotter.actors)
         row.setCheckState(0, QtCore.Qt.Checked)
         self.assertIn(COMB_ACTOR, self.plotter.actors)
+        row.setCheckState(0, QtCore.Qt.Unchecked)
+        self.assertNotIn(COMB_ACTOR, self.plotter.actors)
 
     def test_comb_geometry_never_connects_tip_across_invalid_or_break(self):
         a = CurvatureTooth((0.,0.,0.), (0.,1.,0.))
@@ -114,11 +118,12 @@ class CurvatureWorkspaceTest(unittest.TestCase):
         map_panel = self.layout.active_operation_dialog
         map_panel.select_all()
         map_panel.accept()
-        map_id = self.controller.book.active
+        map_id = self.controller.book.entries[0].identity
         self.assertTrue(self.layout.inspect_solid_analysis('comb'))
         self.click((4., 0., 2.))
         self.layout.active_operation_dialog.accept()
-        comb_id = self.controller.book.active
+        comb_id = self.controller.book.entries[1].identity
+        self.assertIsNone(self.controller.book.active)
         self.assertNotEqual(map_id, comb_id)
         saved = self.controller.snapshot()
         self.controller.restore(None)
@@ -131,9 +136,50 @@ class CurvatureWorkspaceTest(unittest.TestCase):
         viewport.activate('right')
         self.plotter.render()
         for pane in viewport.secondary.values():
+            self.assertIsNone(pane.mirror.actor(COMB_ACTOR))
+            self.assertIsNone(pane.mirror.actor('surface_analysis_overlay'))
+        self.browser._surface_rows[comb_id].setCheckState(0, QtCore.Qt.Checked)
+        viewport.sync()
+        for pane in viewport.secondary.values():
             self.assertIsNotNone(pane.mirror.actor(COMB_ACTOR))
         self.browser._surface_rows[map_id].setCheckState(0, QtCore.Qt.Checked)
         viewport.sync()
         for pane in viewport.secondary.values():
             self.assertIsNone(pane.mirror.actor(COMB_ACTOR))
             self.assertIsNotNone(pane.mirror.actor('surface_analysis_overlay'))
+
+
+    def test_surface_previews_clear_on_save_and_cancel_in_every_pane(self):
+        from UI.model.multi_view_scene import MultiViewScene
+
+        self.install(cad.Cylinder(4., 4.))
+        viewport = MultiViewScene(self.plotter)
+        self.addCleanup(viewport.close)
+        viewport.set_layout('quad')
+        for mode, name in (('draft', 'surface_analysis_overlay'), ('zebra', 'surface_analysis_overlay'),
+                           ('curvature', 'surface_analysis_overlay'), ('comb', COMB_ACTOR)):
+            for save in (False, True):
+                with self.subTest(mode=mode, save=save):
+                    entries = len(self.controller.book.entries)
+                    self.assertTrue(self.layout.inspect_solid_analysis(mode))
+                    dialog = self.layout.active_operation_dialog
+                    if mode == 'comb':
+                        self.click((4., 0., 2.))
+                    else:
+                        dialog.select_all()
+                    dialog.flush()
+                    viewport.sync()
+                    self.assertIn(name, self.plotter.actors)
+                    for pane in viewport.secondary.values():
+                        self.assertIsNotNone(pane.mirror.actor(name))
+                    if save:
+                        dialog.accept()
+                    else:
+                        self.layout.cancel_selection()
+                    viewport.sync()
+                    self.assertIsNone(self.layout.active_operation_dialog)
+                    self.assertIsNone(self.controller.book.active)
+                    self.assertEqual(len(self.controller.book.entries), entries + int(save))
+                    self.assertNotIn(name, self.plotter.actors)
+                    for pane in viewport.secondary.values():
+                        self.assertIsNone(pane.mirror.actor(name))
