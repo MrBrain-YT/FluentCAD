@@ -6,6 +6,7 @@ from threading import Event, Thread
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.main.slicer_transfer_format import TRANSFER_POLICIES, TRANSFER_SETTING, transfer_policy
 from UI.model import slicer_catalog as catalog
 from UI.model.slicer_discovery import find_system_slicers, usable_executable
 from UI.model.slicer_processes import executable_is_running
@@ -121,6 +122,14 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
         intro.setWordWrap(True)
         layout.addWidget(intro)
         form = QtWidgets.QFormLayout()
+        self.transfer_policy = QtWidgets.QComboBox()
+        self.transfer_policy.setObjectName('slicerTransferPolicy')
+        for mode, title in TRANSFER_POLICIES:
+            self.transfer_policy.addItem(self.text(title), mode)
+        self.transfer_policy.setCurrentIndex(self.transfer_policy.findData(transfer_policy(owner.settings)))
+        self.transfer_policy.setToolTip(self.text('Automatic formats do not open the transfer dialog.'))
+        form.addRow(self.text('Transfer format'), self.transfer_policy)
+        form.addRow(QtWidgets.QLabel(self.text('Slicer installation')))
         self.slicers = QtWidgets.QComboBox()
         for key, slicer in catalog.SLICERS.items():
             self.slicers.addItem(slicer.label, key)
@@ -183,6 +192,9 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
         self.install.clicked.connect(self.download)
         self.downloads.clicked.connect(self.open_vendor)
         self.family_changed()
+
+    def apply_transfer_policy(self):
+        self.owner.settings.setValue(TRANSFER_SETTING, self.transfer_policy.currentData())
 
     def text(self, value):
         language = getattr(self.owner, 'shell_language', None)

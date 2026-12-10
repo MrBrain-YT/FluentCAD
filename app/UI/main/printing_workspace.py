@@ -6,6 +6,7 @@ import sys
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.slicer_host import NativeSlicerHost
+from UI.main.slicer_transfer_format import TransferFormatDialog, transfer_policy
 from UI.main.slicer_icons import slicer_icon
 from UI.main.slicer_shutdown import SlicerShutdown
 from UI.main.slicer_preferences import BackgroundTask, configured_slicers, scan_slicers
@@ -23,9 +24,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.detected = {}
         self._managed = {}
         self._pending_modes = {}
-        self.transfer_mode = owner.settings.value('printing/transfer_mode', 'step', str)
-        if self.transfer_mode not in ('step', 'color'):
-            self.transfer_mode = 'step'
+        self._transfer_dialog = None
         self.pending_paths = ()
         self.failed_paths = ()
         self.last_exports = ()
@@ -94,21 +93,6 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.more.setAccessibleName(self.text('Project transfer options'))
         self.more.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         actions = QtWidgets.QMenu(self.more)
-        self.format_menu = actions.addMenu(self.text('Transfer format'))
-        self.format_group = QtGui.QActionGroup(self.format_menu)
-        self.format_group.setExclusive(True)
-        self.format_actions = {}
-        for mode, title in (('step', 'Plain STEP'), ('color', 'Color 3MF')):
-            action = self.format_menu.addAction(self.text(title))
-            action.setCheckable(True)
-            action.setToolTip(self.text('Export geometry only without color conversion.'
-                                        if mode == 'step' else
-                                        'Preserve appearance colors when the slicer supports them.'))
-            self.format_group.addAction(action)
-            action.triggered.connect(lambda _checked=False, mode=mode: self.set_transfer_mode(mode))
-            self.format_actions[mode] = action
-        self.update_transfer_format_label()
-        actions.addSeparator()
         self.send_active = actions.addAction(self.text('Send current model'), self.send_current)
         actions.addAction(self.text('Choose .fcad…'), self.choose_paths)
         self.show_exports = actions.addAction(self.text('Show exported files'), self.reveal_exports)
@@ -224,17 +208,34 @@ class PrintingWorkspace(QtWidgets.QFrame):
     def selected_executable(self, vendor=None):
         return self.options(vendor)[1]
 
-    def set_transfer_mode(self, mode):
-        if mode not in self.format_actions:
-            return
-        self.transfer_mode = mode
-        self.owner.settings.setValue('printing/transfer_mode', mode)
-        self.update_transfer_format_label()
+    def request_transfer_format(self, transfer):
+        if self._transfer_dialog is not None:
+            return False
+        policy = transfer_policy(self.owner.settings)
+        if policy != 'ask':
+            transfer(policy)
+            return True
 
-    def update_transfer_format_label(self):
-        action = self.format_actions[self.transfer_mode]
-        action.setChecked(True)
-        self.format_menu.setTitle(f"{self.text('Transfer format')}: {action.text()}")
+        dialog = TransferFormatDialog(self, self.text)
+        self._transfer_dialog = dialog
+
+        def finish(result):
+            self._transfer_dialog = None
+            mode = dialog.selected_format()
+            dialog.deleteLater()
+            if result == QtWidgets.QDialog.Accepted and self.isVisible():
+                transfer(mode)
+
+        def show_dialog():
+            if self.isVisible():
+                dialog.open()
+            else:
+                dialog.reject()
+
+        dialog.finished.connect(finish)
+        # Open after the native/Qt drop handler releases its drag surface.
+        QtCore.QTimer.singleShot(0, dialog, show_dialog)
+        return True
 
     def select_vendor(self, vendor):
         if vendor not in catalog.SLICERS:
@@ -407,10 +408,13 @@ class PrintingWorkspace(QtWidgets.QFrame):
         paths = project_paths(paths)
         if not paths:
             return False
+        return self.request_transfer_format(lambda mode: self.queue_paths(paths, mode))
+
+    def queue_paths(self, paths, mode):
         self.pending_paths = tuple(dict.fromkeys((*self.pending_paths, *paths)))
-        self._pending_modes.update((path, self.transfer_mode) for path in paths)
+        for path in paths:
+            self._pending_modes.setdefault(path, mode)
         self.drain_queue()
-        return True
 
     def drain_queue(self):
         exe = self.selected_executable()
@@ -419,9 +423,9 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if not exe:
             self.status('Project queued. Locate a slicer in Preferences and it will be sent automatically.')
             return
-        mode = self._pending_modes.get(self.pending_paths[0], self.transfer_mode)
+        mode = self._pending_modes[self.pending_paths[0]]
         count = next((i for i, path in enumerate(self.pending_paths)
-                      if self._pending_modes.get(path, self.transfer_mode) != mode), len(self.pending_paths))
+                      if self._pending_modes[path] != mode), len(self.pending_paths))
         paths, self.pending_paths = self.pending_paths[:count], self.pending_paths[count:]
         for path in paths:
             self._pending_modes.pop(path, None)
@@ -431,7 +435,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.export.start(lambda _: PrintingWorkspace.export_batch(paths, vendor, mode))
         self.update_empty()
 
-    def send_current(self):
+    def current_transfer_context(self):
         manager = self.owner.action_manager
         if (manager.sketch_editing or manager.selecting_sketch_plane or manager.interaction_locked
                 or getattr(self.owner, 'timeline_preview', None) is not None):
@@ -444,7 +448,17 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if part is None:
             self.status('Create a solid body before sending the current model.')
             return
-        mode = self.transfer_mode
+        return exe, part
+
+    def send_current(self):
+        if self.current_transfer_context() is not None:
+            self.request_transfer_format(self.export_current)
+
+    def export_current(self, mode):
+        context = self.current_transfer_context()
+        if context is None:
+            return
+        exe, part = context
         browser = getattr(self.owner, 'model_browser', None) if mode == 'color' else None
         appearances = browser.body_appearance_snapshot() if browser is not None else ()
         labels = deepcopy(browser.body_labels) if browser is not None else ()
@@ -515,9 +529,18 @@ class PrintingWorkspace(QtWidgets.QFrame):
             self.launch(exe, self.vendor, self.last_exports)
 
     def retry_failed(self):
-        paths, self.failed_paths = self.failed_paths, ()
-        self.send_paths(paths)
-        self.update_empty()
+        failed = self.failed_paths
+        paths = project_paths(failed)
+        if not paths:
+            self.status('No failed project files were found.')
+            return
+
+        def retry(mode):
+            self.failed_paths = tuple(p for p in self.failed_paths if p not in paths)
+            self.queue_paths(paths, mode)
+            self.update_empty()
+
+        self.request_transfer_format(retry)
 
     def clear_queue(self):
         self.pending_paths = ()

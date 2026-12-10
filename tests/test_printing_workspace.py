@@ -55,6 +55,7 @@ class PrintingWorkspaceTest(unittest.TestCase):
         owner.shortcut_registry = {}
         owner.action_manager = ActionManager(None)
         owner.settings = QtCore.QSettings(str(self.directory / 'settings.ini'), QtCore.QSettings.IniFormat)
+        owner.settings.setValue('printing/transfer_mode', 'step')
         owner.preferences = preference_values(owner.settings)
         owner.documents = SimpleNamespace(current=SimpleNamespace(title='An open model'), refresh=Mock())
         owner.add_timeline = Mock()
@@ -229,17 +230,15 @@ class PrintingWorkspaceTest(unittest.TestCase):
     def test_current_appearance_sends_a_color_3mf_without_resaving_document(self):
         self.installed['orca'] = [('v2.3', self.exe)]
         printing = self.enter()
-        self.assertTrue(printing.format_actions['step'].isChecked())
-        printing.format_actions['color'].trigger()
-        self.assertTrue(printing.format_actions['color'].isChecked())
-        self.assertEqual(self.owner.settings.value('printing/transfer_mode'), 'color')
+        self.owner.settings.setValue('printing/transfer_mode', 'color')
         self.owner.action_manager.current_part = cad.Box(1, 2, 3)
         self.owner.model_browser = SimpleNamespace(
             body_appearance_snapshot=lambda: [{'body': 'live-body', 'color': '#ca3522'}],
             body_labels=[{'id': 'live-body', 'name': 'Live part'}],
             _current_body_ids=lambda: ['live-body'],
         )
-        printing.send_current()
+        printing.send_active.trigger()
+        self.assertIsNone(printing._transfer_dialog)
         self.wait(lambda: printing.export.pending is None)
         color_file, = printing.last_exports
         self.assertEqual(color_file.suffix, '.3mf')
@@ -254,9 +253,9 @@ class PrintingWorkspaceTest(unittest.TestCase):
         body = cad.Box(2, 3, 5)
         save_snapshot(colored, body, [], [],
                       view={'body_appearances': [{'body': describe_body(body), 'color': '#198e91'}]})
-        printing.format_actions['color'].trigger()
+        self.owner.settings.setValue('printing/transfer_mode', 'color')
         printing.send_paths([colored])
-        printing.format_actions['step'].trigger()
+        self.owner.settings.setValue('printing/transfer_mode', 'step')
         self.installed['orca'] = [('v2.3', self.exe)]
         printing.refresh_environment()
         self.wait(lambda: bool(printing.last_exports))
@@ -285,6 +284,102 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.wait(lambda: printing.export.pending is None)
         self.assertEqual(printing.failed_paths, ())
         self.assertEqual(printing.last_exports[0].stem, 'Broken')
+
+    def test_ask_opens_after_drop_once_for_the_batch_and_cancel_does_not_export(self):
+        self.owner.settings.remove('printing/transfer_mode')
+        self.installed['orca'] = [('v2.3', self.exe)]
+        printing = self.enter()
+        first = self.snapshot()
+        second = first.with_name('Another model.fcad')
+        second.write_bytes(first.read_bytes())
+        mime = QtCore.QMimeData()
+        mime.setUrls([QtCore.QUrl.fromLocalFile(str(path)) for path in (first, second)])
+        event = QtGui.QDropEvent(QtCore.QPointF(5, 6), QtCore.Qt.CopyAction, mime,
+                                 QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+
+        printing.capture_drag(True)
+        self.assertIsNone(printing._transfer_dialog)
+        printing.dropEvent(event)
+        self.assertTrue(event.isAccepted())
+        picker = printing._transfer_dialog
+        self.assertTrue(picker.isHidden())
+        self.assertFalse(printing.pending_paths)
+        self.assertIsNone(printing.export.pending)
+        printing.capture_drag(False)
+
+        self.wait(picker.isVisible)
+        self.assertEqual(picker.windowTitle(), 'Transfer format')
+        QtTest.QTest.keyClick(picker, QtCore.Qt.Key_Escape)
+        self.assertIsNone(printing._transfer_dialog)
+        self.assertFalse(printing.pending_paths)
+        self.assertFalse(printing.last_exports)
+        self.launch.assert_called_once()  # initial slicer launch only
+
+        printing.dropEvent(event)
+        picker = printing._transfer_dialog
+        self.wait(picker.isVisible)
+        self.assertTrue(picker.format_buttons['step'].isChecked())
+        picker.send.click()
+        self.wait(lambda: len(printing.last_exports) == 2)
+        self.assertEqual([path.suffix for path in printing.last_exports], ['.stp', '.stp'])
+        self.assertEqual(self.launch.call_count, 2)
+        self.assertFalse(self.owner.settings.contains('printing/transfer_mode'))
+
+    def test_choose_color_once_for_the_current_model_without_changing_policy(self):
+        self.owner.settings.setValue('printing/transfer_mode', 'ask')
+        self.installed['orca'] = [('v2.3', self.exe)]
+        printing = self.enter()
+        self.owner.action_manager.current_part = cad.Box(1, 2, 3)
+        self.owner.model_browser = SimpleNamespace(
+            body_appearance_snapshot=lambda: [{'body': 'live-body', 'color': '#ca3522'}],
+            body_labels=[{'id': 'live-body', 'name': 'Live part'}],
+            _current_body_ids=lambda: ['live-body'],
+        )
+        printing.send_active.trigger()
+        picker = printing._transfer_dialog
+        self.wait(picker.isVisible)
+        picker.format_buttons['color'].click()
+        picker.send.click()
+        self.wait(lambda: bool(printing.last_exports))
+        self.assertEqual(printing.last_exports[0].suffix, '.3mf')
+        self.assertEqual(self.owner.settings.value('printing/transfer_mode'), 'ask')
+        printing.send_active.trigger()
+        new_picker = printing._transfer_dialog
+        self.wait(new_picker.isVisible)
+        self.assertTrue(new_picker.format_buttons['step'].isChecked())
+        new_picker.cancel.click()
+
+    def test_preferences_apply_no_color_without_reentering_printing(self):
+        self.owner.settings.setValue('printing/transfer_mode', 'ask')
+        self.installed['orca'] = [('v2.3', self.exe)]
+        printing = self.enter()
+        dialog = PreferencesDialog(self.owner, '3D Printing')
+        self.addCleanup(dialog.deleteLater)
+        field = dialog.slicer_page.transfer_policy
+        self.assertEqual(field.currentData(), 'ask')
+        field.setCurrentIndex(field.findData('step'))
+        dialog.reject()
+        self.assertEqual(self.owner.settings.value('printing/transfer_mode'), 'ask')
+
+        with patch.object(self.owner, 'apply_preferences'):
+            self.assertTrue(dialog.apply())
+        self.assertEqual(self.owner.settings.value('printing/transfer_mode'), 'step')
+        self.assertTrue(printing.send_paths([self.snapshot()]))
+        self.assertIsNone(printing._transfer_dialog)
+        self.wait(lambda: bool(printing.last_exports))
+        self.assertEqual(printing.last_exports[0].suffix, '.stp')
+
+    def test_cancel_retry_keeps_failed_project_available(self):
+        self.owner.settings.setValue('printing/transfer_mode', 'ask')
+        printing = self.enter()
+        project = self.snapshot()
+        printing.failed_paths = (project,)
+        printing.retry_failed()
+        picker = printing._transfer_dialog
+        self.wait(picker.isVisible)
+        picker.cancel.click()
+        self.assertEqual(printing.failed_paths, (project,))
+        self.assertFalse(printing.pending_paths)
 
     def test_preferences_owns_manual_selection_and_canonicalizes_windows_paths(self):
         printing = self.enter()

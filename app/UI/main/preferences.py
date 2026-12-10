@@ -225,6 +225,7 @@ class PreferencesDialog(QtWidgets.QDialog):
                 reverse[key] = name
             keys[name] = key
         self.owner.apply_preferences(settings, keys)
+        self.slicer_page.apply_transfer_policy()
         self.message.clear()
         return True
 

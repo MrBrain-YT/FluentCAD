@@ -48,7 +48,8 @@ class ProjectListDragTests(unittest.TestCase):
             ole.assert_not_called()
         self.assertEqual(self.overlay.count(), 0)
         self.assertEqual(self.drops.count(), 1)
-        self.assertEqual(self.drops.at(0), [(str(self.file),)])
+        paths, = self.drops.at(0)
+        self.assertEqual(tuple(Path(path) for path in paths), (self.file,))
 
     def test_drop_outside_and_lost_capture_cancel_without_sending(self):
         self.list.internal_drop_available = lambda: True
