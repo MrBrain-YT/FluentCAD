@@ -130,7 +130,29 @@ def apply_theme(window, dark, high_contrast=False):
         QFrame[role="navigationSeparator"] {{ background: {c['border']}; }}
         QRubberBand#zoomWindowBand {{ border: 1px solid {c['tool_border']}; background: transparent; }}
         #sketchPrecisionEditor QLabel {{ color: {c['text']}; }}
-        QFrame#markingMenu, QFrame#selectionSummary {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 8px; }}
+        QFrame#markingMenu {{ background: transparent; border: 0; }}
+        QToolButton#markingCommand, QToolButton#markingHub {{
+            background: {c['well']}; color: {c['text']}; border: 1px solid {c['border']};
+            border-radius: 3px; padding: 4px 7px; min-width: 0; min-height: 18px;
+        }}
+        QToolButton#markingHub {{ padding: 1px 6px; }}
+        QWidget#markingContextRows {{ background: {c['panel']}; }}
+        QScrollArea#markingContext {{ border: 1px solid {c['border']}; background: {c['panel']}; }}
+        QToolButton#markingContextItem {{
+            color: {c['text']}; background: {c['panel']}; border: 1px solid transparent;
+            border-radius: 2px; padding: 3px 6px; text-align: left; min-width: 0; min-height: 18px;
+        }}
+        QToolButton#markingContextItem::menu-indicator {{ image: none; }}
+        QToolButton#markingCommand:hover, QToolButton#markingCommand[pointerSector="true"],
+        QToolButton#markingHub:hover, QToolButton#markingContextItem:hover,
+        QToolButton#markingCommand:focus, QToolButton#markingHub:focus, QToolButton#markingContextItem:focus {{
+            border-color: {c['tool_border']}; background: {c['hover']};
+        }}
+        QToolButton#markingCommand:disabled, QToolButton#markingContextItem:disabled {{
+            border-color: {c['border']}; color: {c['muted']}; background: {c['panel']};
+        }}
+        QFrame#markingDivider {{ color: {c['border']}; }}
+        QFrame#selectionSummary {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 8px; }}
         QFrame#startPanel, QFrame#sketchPalette {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 7px; }}
         QLabel#startPanelTitle {{ font-weight: 700; font-size: 19px; }}
         QFrame#timelineDropIndicator {{ background: {c['tool_border']}; }}

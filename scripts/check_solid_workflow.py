@@ -13,9 +13,10 @@ from unittest.mock import patch
 
 
 def run(args, scratch):
-    from PySide6 import QtCore, QtTest, QtWidgets
+    from PySide6 import QtCore, QtGui, QtTest, QtWidgets
     import vtk
     from UI.main.content import LayoutManager
+    from UI.main.marking_menu import EAST, NORTH_EAST, SOUTH
 
     QtCore.QSettings.setDefaultFormat(QtCore.QSettings.IniFormat)
     QtCore.QSettings.setPath(QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope, str(scratch / 'settings'))
@@ -35,6 +36,25 @@ def run(args, scratch):
     window.show()
     app.processEvents()
     m=l.action_manager
+    capture_dir = Path(args.menu_captures).resolve() if args.menu_captures else None
+    if capture_dir:
+        capture_dir.mkdir(parents=True, exist_ok=True)
+
+    def capture_menu(name, popup):
+        if capture_dir:
+            assert popup.grab().save(str(capture_dir / f'{name}.png'))
+
+    def rmb(*steps, at=None):
+        target = at if at is not None else l.plotter.rect().center()
+        right = QtCore.Qt.RightButton
+        QtTest.QTest.mousePress(l.plotter, right, pos=target)
+        for dx, dy in steps[:-1]:
+            QtTest.QTest.mouseMove(l.plotter, target + QtCore.QPoint(dx, dy))
+        end = target + QtCore.QPoint(*steps[-1]) if steps else target
+        QtTest.QTest.mouseRelease(l.plotter, right, pos=end)
+        app.processEvents()
+        return l.marking_gesture.popup
+
     def info(*x): print(*x,flush=True)
     def process(): app.processEvents()
     def pos(world):
@@ -59,7 +79,16 @@ def run(args, scratch):
         return [(e.kind,e.name) for e in m.parametric_graph.features] if m.parametric_graph else None
     try:
         info('startup',window.size(),l.plotter.size(),l.plotter.devicePixelRatioF())
-        l.command_actions['sketch'].trigger()
+        design = rmb()
+        assert design is not None and design.isVisible() and not design.second
+        assert design.radial_buttons[False, NORTH_EAST].isEnabled()
+        if capture_dir:
+            option = design.radial_buttons[False, NORTH_EAST]
+            position = QtCore.QPointF(option.rect().center())
+            app.sendEvent(option, QtGui.QEnterEvent(position, position,
+                                                    QtCore.QPointF(option.mapToGlobal(position.toPoint()))))
+            capture_menu('marking-design', design)
+        design.radial_buttons[False, SOUTH].click()
         process()
         l.set_standard_view('top')
         l.plotter.camera.parallel_projection=True
@@ -70,7 +99,15 @@ def run(args, scratch):
         assert m.sketch_editing
         l.plotter.camera.parallel_scale=14.
         l.plotter.reset_camera_clipping_range()
-        key(QtCore.Qt.Key_R)
+        sketch_menu = rmb()
+        assert sketch_menu is not None and sketch_menu.commands.sketch is not None
+        sketch_menu.radial_buttons[False, SOUTH].click()
+        process()
+        assert sketch_menu.second and sketch_menu.radial_buttons[True, NORTH_EAST].isEnabled()
+        capture_menu('marking-sketch', sketch_menu)
+        QtTest.QTest.keyClick(sketch_menu.hub, QtCore.Qt.Key_Escape)
+        process()
+        rmb((0, 21), (31, -15))
         assert m.active_tool is not None
         click((-9.,-6.,0.))
         click((9.,6.,0.))
@@ -106,8 +143,27 @@ def run(args, scratch):
         d.distance.setValue(8.)
         d.flush_preview()
         assert d.result_shape is not None
-        d.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+        confirm = rmb()
+        assert confirm is not None and confirm.radial_buttons[False, EAST].isEnabled()
+        capture_menu('marking-confirm', confirm)
+        QtTest.QTest.keyClick(confirm.hub, QtCore.Qt.Key_Escape)
         process()
+        assert l.active_operation_dialog is d, 'Esc must close the marking menu before cancelling the operation.'
+        rmb((50, 0))
+        assert l.active_operation_dialog is None
+        if capture_dir:
+            def snapshot_timeline(menu, position):
+                labels = [action.text() for action in menu.actions() if not action.isSeparator()]
+                assert labels[0] == 'Create Selection Set' and 'Find in Browser' in labels, labels
+                menu.popup(l.timeline_widget.viewport().mapToGlobal(position))
+                process()
+                capture_menu('timeline-extrude', menu)
+                menu.hide()
+                return None
+            graph = m.parametric_graph
+            index = next(i for i, feature in enumerate(graph.features) if feature.kind == 'extrude')
+            with patch.object(l, 'execute_timeline_menu', snapshot_timeline):
+                l.parametric_context_menu(index, QtCore.QPoint(30, 0))
         prism=m.current_part.volume
         assert abs(prism - (18.*12.-3.141592653589793*9.)*8.) < 20.0
         info('extruded volume',prism,latest())
@@ -239,6 +295,7 @@ def main():
     parser.add_argument('--scale', type=float, default=1.)
     parser.add_argument('--interaction-only', action='store_true')
     parser.add_argument('--output', help='Optional directory for two sandbox audit documents')
+    parser.add_argument('--menu-captures', help='Optional directory for Qt snapshots of the marking menus')
     args = parser.parse_args()
     if not .75 <= args.scale <= 2. or args.width < 600 or args.height < 500:
         parser.error('Choose a window of at least 600×500 and a scale between 0.75 and 2.')

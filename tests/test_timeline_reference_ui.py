@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -314,20 +315,33 @@ class TimelineReferenceTest(unittest.TestCase):
         self.assertFalse(owner.timeline_widget.item(3).isHidden())
         self.assertEqual(owner.timeline_widget.marker_row, 3)
 
+    def test_create_body_feature_finds_its_exact_browser_identity_not_a_prefix(self):
+        owner, _, extrusion = self.layout()
+        owner.model_browser = SimpleNamespace(object_rows={('body', 0): object(), ('body', 1): object()})
+        graph = SimpleNamespace(latest_solid_id='later', body_names={
+            'later': (f'body:{extrusion.id}other', f'body:{extrusion.id}'),
+        })
+        self.assertEqual(owner.timeline_browser_key(extrusion, graph), ('body', 1))
+
     def test_context_menu_places_edit_rename_and_marker_in_reference_order(self):
         owner, sketch, _ = self.layout()
-        order = []
+        order, advanced = [], []
 
         def choose_profile(menu, _position):
             order.extend(action.text() for action in menu.actions() if not action.isSeparator())
+            more = next(action.menu() for action in menu.actions() if action.text() == 'More Timeline Actions')
+            advanced.extend(action.text() for action in more.actions())
             return next(action for action in menu.actions() if action.text() == 'Edit Profile Sketch')
 
         owner.edit_project_sketch = Mock()
         with (patch.object(owner, 'execute_timeline_menu', choose_profile),
+              patch.object(owner, 'can_edit_feature', return_value=True),
               patch.object(QtWidgets.QMessageBox, 'warning') as warning):
             owner.parametric_context_menu(2, QtCore.QPoint())
             self.assertFalse(warning.called, warning.call_args)
         self.assertEqual(order[:5], ['Edit Feature', 'Edit Profile Sketch', 'Rename', 'Delete', 'Roll History Marker Here'])
+        self.assertEqual(order.count('Edit Feature'), 1)
+        self.assertIn('Edit Feature Settings…', advanced)
         owner.edit_project_sketch.assert_called_once_with(sketch)
 
 

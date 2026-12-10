@@ -25,7 +25,7 @@ from UI.model.timeline_timing import profile_timeline
 from UI.main.mouse_navigation import MouseNavigation
 from UI.main.scene_selection import SceneSelectionGesture
 from UI.main.marking_menu import MarkingGesture
-from UI.main.scene_context_menu import build_scene_context_menu
+from UI.main.scene_context_menu import build_scene_context_menu, sketch_level_available
 from UI.main.selection_summary import SelectionSummary
 from UI.main.command_palette import CommandPalette
 from UI.main.ribbon_overflow import RibbonOverflow
@@ -145,7 +145,8 @@ class LayoutManager:
         self.mouse_navigation.mode_changed.connect(self.sync_navigation_mode)
         self.scene_selection = SceneSelectionGesture(self.plotter, self.action_manager)
         self.marking_gesture = MarkingGesture(self.plotter, lambda pos: build_scene_context_menu(self, pos),
-                                              enabled=lambda: self.timeline_preview is None)
+                                              enabled=lambda: self.timeline_preview is None,
+                                              has_sketch_level=lambda: sketch_level_available(self))
         self.action_manager_ui = ActionManagerUI(self.tool_tabs_widgets)
         self.action_manager.timeline_callback = self.refresh_timeline
         self.refresh_timeline()
@@ -1150,18 +1151,23 @@ class LayoutManager:
         find_browser = menu.addAction(tool_icon('browser'), 'Find in Browser') if browser_key else None
         shape = self.timeline_feature_shape(feature, graph)
         find_window = menu.addAction(tool_icon('fit'), 'Find in Window') if shape is not None else None
-        edits = [action for action in (operation_action, loft_action, split_face_action, combine_action, thread_action,
-                                       pattern_action, sketch_action, feature_action, edit_profile) if action is not None]
-        if edits:
-            edits[0].setObjectName('timelineEditFeature')
-        if edits and edits[0] in (operation_action, loft_action, split_face_action, combine_action, pattern_action):
-            edits[0].setText('Edit Feature')
-            edits[0].setIcon(tool_icon(feature.kind))
+        specialized = next((action for action in (operation_action, loft_action, split_face_action,
+                                                   combine_action, thread_action, pattern_action, sketch_action)
+                            if action is not None), None)
+        primary_edit = specialized or feature_action
+        extra_settings = feature_action if specialized is not None else None
+        if primary_edit is not None:
+            primary_edit.setObjectName('timelineEditFeature')
+            primary_edit.setText('Edit Feature')
+            primary_edit.setIcon(tool_icon(feature.kind))
+        if extra_settings is not None:
+            extra_settings.setText('Edit Feature Settings…')
+        edits = [action for action in (primary_edit, edit_profile) if action is not None]
         groups = [[selection_set] if selection_set is not None else [], edits + [rename_action, delete],
                   [show_result, *([convert] if convert is not None else []), *suppression_actions],
                   [action for action in (find_browser, find_window) if action is not None]]
         advanced = QtWidgets.QMenu('More Timeline Actions', menu)
-        for action in (grouping.menuAction(), relink_action, fallback_action, profiles_action,
+        for action in (grouping.menuAction(), extra_settings, relink_action, fallback_action, profiles_action,
                        reselect_action, repair_action, edit_action, left_action, right_action):
             if action is not None:
                 menu.removeAction(action)
@@ -1302,8 +1308,9 @@ class LayoutManager:
             if key in rows:
                 return key
         names = graph.body_names.get(graph.latest_solid_id, ())
+        identity = f'body:{feature.id}'
         for index, name in enumerate(names):
-            if name and name.startswith(f'body:{feature.id}:') and ('body', index) in rows:
+            if name and (name == identity or name.startswith(identity + ':')) and ('body', index) in rows:
                 return ('body', index)
         return None
 
