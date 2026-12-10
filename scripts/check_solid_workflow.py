@@ -599,6 +599,87 @@ def run(args, scratch):
         if not args.interaction_only:
             frame = l.plotter.screenshot()
             assert int(frame.max()) - int(frame.min()) > 35, 'No usable rendered viewport image'
+        # A separate rounded solid validates a real Press Pull pick, not just
+        # a patched selection callback or geometry that happens to be planar.
+        from UI.model.geometry_references import make_reference
+        third = scratch / 'Offset-chain.fcad'
+        l.new_document_button.click();process()
+        rounded_box = Feature.create('Rounded audit block', 'primitive', {'type': 'box', 'dimensions': [12, 8, 6]})
+        source_graph = FeatureGraph([rounded_box])
+        box_shape = source_graph.results[rounded_box.id]
+        refs = [make_reference(rounded_box.id, box_shape, 'edge', i, source_graph.body_names[rounded_box.id])
+                for i, edge in enumerate(box_shape.edges()) if abs(edge.tangent_at(.5).Z) > .999]
+        rounds = Feature.create('Side rounds', 'fillet', {'edges': refs, 'radius': 2}, rounded_box.id)
+        m.install_parametric_graph(FeatureGraph([rounded_box, rounds], previous=source_graph))
+        animations = l.camera_transition.animations_enabled
+        l.camera_transition.animations_enabled = False
+        l.set_standard_view('right')
+        l.camera_transition.animations_enabled = animations
+        l.plotter.camera.parallel_projection = True
+        l.plotter.camera.parallel_scale = 7.
+        l.plotter.reset_camera_clipping_range()
+        process()
+        original_volume = m.current_part.volume
+
+        def expected_volume(d):
+            return (12 + 2*d) * (8 + 2*d) * 6 - (4 - math.pi) * (2+d)**2 * 6
+
+        key(QtCore.Qt.Key_Q)
+        assert l.active_operation_dialog.windowTitle() == 'Press Pull'
+        click((6., 0., 0.))
+        offset = l.active_operation_dialog
+        assert offset.windowTitle() == 'Offset Face' and len(offset.indices) == 1
+        assert offset.controls['tangent_chain'].isChecked()
+        assert len(offset.included_faces) == 8 and 'offset_face_chain' in m.plotter.actors
+        assert offset.result_shape is not None, offset.message.text()
+        assert offset.handle is not None and offset.operation_handle_available()
+        center, direction = offset.operation_handle_frame()
+        assert abs(center[0] - 6.) < 1.e-6 and direction[0] > .99
+        assert abs(offset.result_shape.volume - expected_volume(1.)) < 1.e-6
+        offset.controls['tangent_chain'].setChecked(False)
+        offset.flush_preview()
+        assert len(offset.included_faces) == 1 and offset.result_shape is not None
+        assert abs(offset.result_shape.volume - expected_volume(1.)) > 1.
+        offset.face_picker.button.click()
+        click((6., 0., 0.))
+        assert not offset.indices and 'offset_face_chain' not in m.plotter.actors
+        click((6., 0., 0.))
+        offset.controls['tangent_chain'].setChecked(True)
+        offset.controls['distance'].setValue(.75)
+        offset.flush_preview();process()
+        assert len(offset.included_faces) == 8 and offset.result_shape is not None, offset.message.text()
+        assert abs(offset.result_shape.volume - expected_volume(.75)) < 1.e-6
+        capture_menu('offset-face-tangent-chain', l.operation_panel)
+        offset.accept();process()
+        assert 'offset_face_chain' not in m.plotter.actors and not m.interaction_locked
+        assert abs(m.current_part.volume - expected_volume(.75)) < 1.e-6
+        key(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+        assert abs(m.current_part.volume - original_volume) < 1.e-6
+        key(QtCore.Qt.Key_Y, QtCore.Qt.ControlModifier)
+        assert abs(m.current_part.volume - expected_volume(.75)) < 1.e-6
+
+        with patch.object(QtWidgets.QFileDialog,'getSaveFileName',return_value=(str(third),'FluentCAD')):
+            assert l.documents.save()
+        assert third.is_file()
+        l.documents.close(l.documents.index);process()
+        assert l.documents.open_file(path=third);process()
+        graph = m.parametric_graph
+        step = graph.features[-1]
+        assert step.kind == 'press_pull' and step.parameters['tangent_chain'] and len(step.parameters['faces']) == 1
+        assert abs(m.current_part.volume - expected_volume(.75)) < 1.e-6
+        l.edit_feature_settings(step);process()
+        editor = l.active_operation_dialog
+        assert editor.windowTitle() == 'Edit Offset Face' and len(editor.included_faces) == 8
+        editor.controls['distance'].setValue(-.5)
+        editor.flush_preview();process()
+        assert editor.result_shape is not None, editor.message.text()
+        assert abs(editor.result_shape.volume - expected_volume(-.5)) < 1.e-6
+        capture_menu('timeline-edit-offset-face', l.operation_panel)
+        editor.accept();process()
+        assert abs(m.current_part.volume - expected_volume(-.5)) < 1.e-6
+        key(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+        assert abs(m.current_part.volume - expected_volume(.75)) < 1.e-6
+        info('press pull tangent chain, Undo and Timeline', m.current_part.volume)
         info('PASS', 'interaction only' if args.interaction_only else 'interaction and rendered frame')
 
     finally:

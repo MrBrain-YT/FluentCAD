@@ -1365,7 +1365,11 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
-        self.show_scene_operation(FeatureEditor(self, feature), 'Edit Feature')
+        if SolidDetailDialog.can_edit_on_body(manager.parametric_graph, feature, 'press_pull'):
+            self.show_scene_operation(SolidDetailDialog(manager, 'press_pull', self.window, editing=feature),
+                                      'Edit Offset Face')
+        else:
+            self.show_scene_operation(FeatureEditor(self, feature), 'Edit Feature')
 
     def open_reference_repair(self, feature):
         self.show_scene_operation(ReferenceRepairDialog(self.action_manager, feature, self.window), 'Reselect Geometry')
@@ -3805,7 +3809,10 @@ class LayoutManager:
             if kind in ('rib', 'web', 'emboss') and manager.parametric_graph is None:
                 self.report_status('Use a parametric sketch as the source for this operation.')
                 return
-            self.show_scene_operation(SolidDetailDialog(manager, kind, self.window), SOLID_DETAIL_TITLES[kind])
+            dialog = SolidDetailDialog(manager, kind, self.window)
+            if kind == 'press_pull' and dialog.picking_geometry:
+                self.plotter.setFocus()
+            self.show_scene_operation(dialog, SOLID_DETAIL_TITLES[kind])
 
         def combine():
             manager = self.action_manager
@@ -3883,6 +3890,7 @@ class LayoutManager:
             ("shell", "Shell", lambda: solid_feature("shell")),
             ("offset_solid", "Offset solid", lambda: solid_feature("offset")),
             ("press_pull", "Press Pull", self.open_press_pull),
+            ("offset_face", "Offset Face", lambda: solid_detail('press_pull')),
             ("appearance", "Appearance", lambda: self.open_appearance()),
             ("draft", "Draft", lambda: solid_detail('draft')),
             ("thread", "Thread", lambda: solid_detail('thread')),

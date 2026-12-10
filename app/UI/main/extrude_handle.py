@@ -625,7 +625,9 @@ class OperationHandle:
 
     def geometry(self):
         manager, dialog = self.dialog.manager, self.dialog
-        if isinstance(self.axis, str) and self.axis == 'revolve':
+        if callable(frame := getattr(dialog, 'operation_handle_frame', None)):
+            center, direction = map(lambda value: np.asarray(value, dtype=float), frame())
+        elif isinstance(self.axis, str) and self.axis == 'revolve':
             center, direction = manager.revolution_axis_geometry(dialog.index, dialog.current_axis())
             center = np.asarray(center, dtype=float)
         else:

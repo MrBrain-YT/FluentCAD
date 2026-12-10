@@ -157,7 +157,7 @@ def _solid(g, key):
         bottom = ((21, 20), (16, 24), (11, 20)) if key == 'hole_point_angle' else ((21, 21), (11, 21))
         g.polygon((11, 6), (21, 6), *bottom, fill=SHADE)
         g.line((16, 3), (16, 24), color=ACCENT, width=1., dashed=True)
-    elif key in ('split_face', 'hole', 'shell', 'offset_solid', 'delete_body'):
+    elif key in ('split_face', 'hole', 'shell', 'offset_solid', 'offset_face', 'delete_body'):
         g.cube(16, 5, 10, 12)
         if key == 'split_face':
             g.line((11, 12.5), (21, 7.5), color=ACCENT, width=2.4)
@@ -167,7 +167,9 @@ def _solid(g, key):
         elif key == 'shell':
             g.polygon((9, 10), (16, 6.5), (23, 10), (16, 13.5), fill='#355e80')
             g.line((10, 10), (16, 12), (22, 10), color=LIGHT, width=1)
-        elif key == 'offset_solid':
+        elif key in ('offset_solid', 'offset_face'):
+            if key == 'offset_face':
+                g.polygon((16, 16), (26, 11), (26, 23), (16, 28), fill=LIGHT, color=TEAL)
             g.arrow((22, 15), (29, 11))
         else:
             g.line((9, 7), (25, 24), color=RED, width=2.6)
@@ -643,7 +645,7 @@ def _utility(g, key):
 
 SOLID = set('box cylinder sphere cone torus extrude revolve sweep loft combine split_body split_face '
             'fillet fillet_all fillet_selected chamfer chamfer_all chamfer_selected shell offset_solid '
-            'hole hole_point_flat hole_point_angle delete_body frozen_body view_menu projection'.split())
+            'hole hole_point_flat hole_point_angle offset_face delete_body frozen_body view_menu projection'.split())
 SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_rectangle circle circle_center_diameter '
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
