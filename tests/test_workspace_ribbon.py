@@ -14,6 +14,9 @@ from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from UI.main.ActionManager import ActionManagerUI
 from UI.main.content import LayoutManager
 from UI.main.ribbon_group import RibbonGroup
+from UI.main.operation_panel import OperationPanel
+from UI.main.panel_inputs import PanelInputs
+from UI.main.sketch_dimension_dialog import edit_sketch_dimension
 from UI.main.sketch_palette import SketchPalette
 from UI.main.theme import apply_theme
 from UI.model.ActionManager import ActionManager
@@ -121,6 +124,65 @@ class WorkspaceRibbonTest(unittest.TestCase):
         palette.title.click()
         QtTest.QTest.mouseClick(palette.finish, QtCore.Qt.LeftButton)
         owner.finish_current_sketch.assert_called_once_with()
+
+    def test_dimension_editor_and_palette_share_wide_canvas_and_never_overlap(self):
+        owner = self.workspace(width=1160)
+        owner.viewport = viewport = QtWidgets.QWidget(owner.window)
+        viewport.setGeometry(0, 40, 1000, 340)
+        viewport.show()
+        owner.plotter = QtWidgets.QWidget(viewport)
+        owner.navigation_cube = cube = QtWidgets.QWidget(viewport)
+        cube.setGeometry(850, 0, 120, 78)
+        cube.show()
+        owner.action_manager.sketch_editing = True
+        owner.panel_inputs = PanelInputs(owner)
+        owner.operation_panel = panel = OperationPanel(viewport)
+        panel.navigation_size = lambda: (cube.width() + 8, cube.height() + 8)
+        owner.operation_title = panel.title = QtWidgets.QToolButton(panel)
+        panel.title.setCheckable(True)
+        owner.operation_content = panel.content = QtWidgets.QWidget()
+        owner.operation_scroll = panel.scroll = QtWidgets.QScrollArea(panel)
+        QtWidgets.QVBoxLayout(panel.content)
+        panel.scroll.setWidget(panel.content)
+        panel.scroll.setWidgetResizable(True)
+        box = QtWidgets.QVBoxLayout(panel)
+        box.addWidget(panel.title)
+        box.addWidget(panel.scroll)
+        panel.hide()
+        owner.sketch_palette = palette = SketchPalette(owner)
+        panel.share_with_sketch_palette(palette)
+        palette.refresh()
+        observations = []
+
+        def observe():
+            try:
+                observations.append((palette.isVisible(), palette.isEnabled(),
+                                     panel.geometry().intersects(palette.geometry()),
+                                     panel.geometry().intersects(cube.geometry())))
+                viewport.resize(435, 270)
+                cube.move(303, 0)
+                self.app.processEvents()
+                observations.append((palette.isHidden(), viewport.rect().contains(panel.geometry()),
+                                     panel.geometry().intersects(cube.geometry())))
+                viewport.resize(1000, 340)
+                cube.move(850, 0)
+                self.app.processEvents()
+                observations.append((palette.isVisible(), panel.geometry().intersects(palette.geometry())))
+                viewport.resize(435, 270)
+                cube.move(303, 0)
+            finally:
+                owner.panel_inputs.active_dialog.reject()
+
+        QtCore.QTimer.singleShot(0, observe)
+        result = edit_sketch_dimension(owner.window, {'kind': 'distance', 'value': 2.0},
+                                       lambda value: value, owner.panel_inputs.exec_dialog)
+        self.assertIsNone(result)
+        self.assertEqual(observations, [(True, False, False, False), (True, True, False), (True, False)])
+        self.assertTrue(panel.isHidden())
+        self.assertTrue(palette.isVisible())
+        self.assertTrue(palette.isEnabled())
+        self.assertTrue(palette.title.isChecked())
+        self.assertTrue(palette.finish.isVisible())
 
     def test_solid_panels_keep_menus_and_some_pins_when_narrow(self):
         owner = self.workspace(1600)

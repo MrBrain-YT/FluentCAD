@@ -3,6 +3,10 @@ from PySide6 import QtCore, QtWidgets
 
 
 class OperationPanel(QtWidgets.QFrame):
+    visibility_changed = QtCore.Signal()
+    preferred_width = 320
+    edge_margin = 12
+
     def __init__(self, parent):
         super().__init__(parent)
         self.setObjectName('operationPanel')
@@ -12,6 +16,7 @@ class OperationPanel(QtWidgets.QFrame):
         self.footer = None
         self.hosted_buttons = None
         self.navigation_size = lambda: (0, 0)
+        self.right_reserve = lambda: 0
         self._layout_timer = QtCore.QTimer(self)
         self._layout_timer.setSingleShot(True)
         self._layout_timer.timeout.connect(self.reposition)
@@ -24,11 +29,23 @@ class OperationPanel(QtWidgets.QFrame):
             self.queue_reposition()
         return super().eventFilter(watched, event)
 
+    def share_with_sketch_palette(self, palette):
+        self.right_reserve = lambda: 0 if palette.isHidden() else palette.width() + self.edge_margin
+        self.visibility_changed.connect(palette.reposition)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.visibility_changed.emit()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.visibility_changed.emit()
+
     def reposition(self):
         if not self.title or not self.content or not self.scroll:
             return
         parent = self.parentWidget()
-        margin = 12
+        margin = self.edge_margin
         nav_width, nav_height = (max(0, int(value)) for value in self.navigation_size())
         margins = self.layout().contentsMargins()
         below_top = margin + nav_height
@@ -43,7 +60,7 @@ class OperationPanel(QtWidgets.QFrame):
         footer_height = self.footer.sizeHint().height() if self.footer is not None and not self.footer.isHidden() else 0
         chrome = header + footer_height + margins.top() + margins.bottom()
         desired = chrome + (content_height + 22 if expanded else 0)
-        preferred_width = min(320, max(1, full_width))
+        preferred_width = min(self.preferred_width, max(1, full_width))
         comfortable_width = min(preferred_width, max(240, self.content.minimumSizeHint().width()))
         # Prefer the usual right edge. A short canvas can have more useful
         # room next to the ViewCube than below it. Fit the actual header and
@@ -61,6 +78,13 @@ class OperationPanel(QtWidgets.QFrame):
         if self.property('verticallyCentered'):
             top = max(top, (parent.height() - height) // 2)
         right = parent.width() - margin - (nav_width + margin if beside else 0)
+        if (reserve := self.right_reserve()) > 0:
+            # The palette is already at the right edge. Reserve its footprint
+            # plus the gutter; keep clear of the cube even in a short view.
+            right = parent.width() - margin - max(reserve, nav_width + margin)
+            width = min(preferred_width, max(1, right - margin))
+            height = min(max(1, side_height), desired)
+            top = max(margin, (parent.height() - height) // 2) if self.property('verticallyCentered') else margin
         geometry = QtCore.QRect(max(0, right - width), top, width, max(1, height))
         if self.geometry() != geometry:
             self.setGeometry(geometry)

@@ -2759,6 +2759,7 @@ class LayoutManager:
         self.operation_panel.hide()
         if hasattr(self, 'action_manager'):
             self.sketch_palette = SketchPalette(self)
+            self.operation_panel.share_with_sketch_palette(self.sketch_palette)
 
     def run_browser_command(self, command):
         if command in ('new_draft', 'new_zebra', 'new_curvature', 'new_comb'):

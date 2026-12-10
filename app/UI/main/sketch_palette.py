@@ -145,8 +145,8 @@ class SketchPalette(QtWidgets.QFrame):
         owner = self.owner
         viewport = owner.viewport
         operation = getattr(owner, 'operation_panel', None)
-        expanded = self.title.isChecked() and (operation is None or operation.isHidden())
-        self.title.setArrowType(QtCore.Qt.DownArrow if self.title.isChecked() else QtCore.Qt.RightArrow)
+        expanded = self.title.isChecked()
+        self.title.setArrowType(QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow)
         self.scroll.setVisible(expanded)
         self.footer.setVisible(expanded)
         cube = getattr(owner, 'navigation_cube', None)
@@ -161,7 +161,19 @@ class SketchPalette(QtWidgets.QFrame):
             width = self.title.sizeHint().width() + 12
         self.setGeometry(max(0, viewport.width() - width - 12), max(0, min(y, viewport.height() - height - 12)),
                          width, height)
-        self.raise_()
+        shares = True
+        if operation is not None and not operation.isHidden():
+            nav_width, _ = operation.navigation_size()
+            reserved = max(width, nav_width)
+            min_canvas_width = 160
+            shares = viewport.width() >= reserved + operation.preferred_width + 3 * operation.edge_margin + min_canvas_width
+        # When both won't fit, make space for the editor without modifying
+        # the user's expanded/collapsed setting or the sketch canvas layout.
+        self.setVisible(self.manager.sketch_editing and shares)
+        if not self.isHidden():
+            self.raise_()
+        if operation is not None and not operation.isHidden():
+            operation.queue_reposition()
 
     def refresh(self):
         if not self.manager.sketch_editing:
@@ -183,7 +195,6 @@ class SketchPalette(QtWidgets.QFrame):
         if not self.grid_spacing.hasFocus() or locked:
             with QtCore.QSignalBlocker(self.grid_spacing):
                 self.grid_spacing.setValue(self.manager.grid_step)
-        self.show()
         self.reposition()
 
     def set_display(self, key, visible):

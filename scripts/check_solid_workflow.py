@@ -230,16 +230,26 @@ def run(args, scratch):
         if modifier.pending is None:
             click((2.12,2.12,0.))
         assert modifier.pending is not None
+        dimension_panel_layouts = []
         def accept_dimension(value):
             d=l.panel_inputs.active_dialog
             if d is None:
                 QtCore.QTimer.singleShot(30,lambda:accept_dimension(value))
                 return
+            palette_widget = l.sketch_palette
+            operation = l.operation_panel
+            dimension_panel_layouts.append((
+                palette_widget.isVisible() and operation.geometry().intersects(palette_widget.geometry()),
+                l.viewport.rect().contains(operation.geometry()),
+                not palette_widget.isEnabled(),
+            ))
+            capture_menu('sketch-dimension-editor', operation)
             field=d.findChildren(QtWidgets.QLineEdit)[0]
             field.setText(str(value))
             QtTest.QTest.keyClick(field,QtCore.Qt.Key_Return)
         QtCore.QTimer.singleShot(80,lambda:accept_dimension(6))
         click((5.,4.,0.))
+        assert dimension_panel_layouts == [(False, True, True)], dimension_panel_layouts
         assert next(f for f in m.history_edit_graph.features if f.id == m.history_edit_id).parameters.get('constraints')
         key(QtCore.Qt.Key_Escape)
         if args.sketch_palette_audit:
