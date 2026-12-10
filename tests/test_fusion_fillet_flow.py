@@ -120,6 +120,67 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, original.volume)
 
+    def test_locked_preview_ctrl_adds_and_removes_real_edges_without_reopening_picker(self):
+        owner, manager = self.owner, self.owner.action_manager
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (0, 0, 30), (0, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 7
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        iren = plotter.iren.interactor
+
+        def point(y, *, ctrl=False):
+            renderer = plotter.renderer
+            renderer.SetWorldPoint(0., y, 3., 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            iren.SetEventPosition(round(x), round(y))
+            iren.SetControlKey(int(ctrl))
+
+        point(3.96)
+        manager._on_hover()
+        self.assertIsNotNone(manager.hover_actor)
+        manager._on_click()
+        first, = dialog.edge_indices
+        dialog.controls['value'].setValue(.6)
+        dialog.flush_preview()
+        original_preview = dialog.result_shape
+        dialog.toggle_edge_pick()
+        self.assertFalse(dialog.picking_geometry)
+        self.assertIs(dialog.result_shape, original_preview)
+
+        point(-3.96)
+        manager._on_hover()
+        self.assertIsNone(manager.hover_actor)
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, [first])
+
+        point(-3.96, ctrl=True)
+        manager._on_hover()
+        self.assertIsNotNone(manager.hover_actor)
+        manager._on_click()
+        self.assertEqual(len(dialog.edge_indices), 2)
+        self.assertLess(dialog.result_shape.volume, original_preview.volume)
+        self.assertFalse(dialog.picking_geometry)
+
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, [first])
+        self.assertAlmostEqual(dialog.result_shape.volume, original_preview.volume)
+        self.assertAlmostEqual(dialog.controls['value'].value(), .6)
+        point(3.96, ctrl=True)
+        manager._on_hover()
+        self.assertIsNotNone(manager.hover_actor)
+        dialog.reject()
+        self.assertIsNone(manager.hover_actor)
+        self.assertIsNone(manager.operation_scene_hover)
+        self.assertIsNone(manager.operation_scene_click)
+        self.assertEqual(manager.selected_edge_indices, set())
+        self.assertFalse(manager.graph_undo)
+
     def test_radius_type_switches_fields_and_clear_button_empties_selection(self):
         owner, manager = self.owner, self.owner.action_manager
         self.press_f(owner.plotter)

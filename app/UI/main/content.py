@@ -91,6 +91,7 @@ class LayoutManager:
         self.global_actions = []
         self.document_path = None
         self.timeline_preview = None
+        self._insert_sketch_return = None
         self.timeline_groups = []
         self.window = window
         self.central_widget = central_widget
@@ -543,8 +544,10 @@ class LayoutManager:
             self.leave_sketch_workspace()
         elif not cancelled and manager.sketch_editing:
             draft, saved = manager.history_edit_graph, manager.parametric_graph
+            insertion = getattr(self, '_insert_sketch_return', None)
+            saved_draft = insertion[2] if insertion is not None else saved.to_data() if saved is not None else None
             changed = bool((manager.get_current_sketch_data() or {}).get('sketch_func')) or (
-                draft is not None and (saved is None or draft.to_data() != saved.to_data()))
+                draft is not None and draft.to_data() != saved_draft)
             if changed and QtWidgets.QMessageBox.question(self.window, 'Discard sketch edits',
                     'Discard the edits made to this sketch?', QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
                     QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
@@ -917,6 +920,29 @@ class LayoutManager:
             return None
         return self.timeline_feature_editor(feature, graph, from_preview=True)
 
+    def add_insert_sketch_menu(self, menu):
+        submenu = menu.addMenu(tool_icon('sketch'), 'Insert Sketch at Marker')
+        for origin in ('XY', 'XZ', 'YZ'):
+            submenu.addAction(origin, lambda _checked=False, plane=origin: self.insert_origin_sketch_at_marker(plane))
+        return submenu
+
+    def insert_origin_sketch_at_marker(self, origin):
+        if self.timeline_preview is None or not self.can_move_history_marker():
+            return False
+        manager = self.action_manager
+        original = manager.parametric_graph
+        step = self.timeline_widget.marker_row
+        self.history_preview_action.setChecked(False)
+        try:
+            manager.insert_origin_sketch(step, origin)
+        except (ValueError, RuntimeError) as exc:
+            self.move_history_marker(step)
+            self.report_status(str(exc))
+            return False
+        self._insert_sketch_return = original, step, manager.history_edit_graph.to_data()
+        self.action_manager_ui.activate_scetch_mode(self.tool_tabs, 'sketch')
+        return True
+
     def history_preview_context_menu(self, item, position):
         row = self.timeline_widget.row(item)
         menu = QtWidgets.QMenu(self.timeline_widget)
@@ -926,6 +952,7 @@ class LayoutManager:
             edit.triggered.connect(lambda: self.edit_from_history_preview(item))
             menu.addSeparator()
         menu.addAction('Roll History Marker Here', lambda: self.move_history_marker(row))
+        self.add_insert_sketch_menu(menu)
         menu.addAction('Return to current model', lambda: self.history_preview_action.setChecked(False))
         self.execute_timeline_menu(menu, position)
 
@@ -1794,6 +1821,7 @@ class LayoutManager:
             surface.restore(None)
         manager = self.action_manager
         state = state or {}
+        self._insert_sketch_return = None
         self.history_preview_action.setChecked(False)
         self.set_navigation_mode(None)
         self.disable_active_tool()
@@ -2143,6 +2171,10 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
+        fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
+        if fillet_hover:
+            manager.clear_scene_hover(render=False)
+            manager.operation_scene_hover = dialog.fillet_scene_hover
         self.tool_tabs.setEnabled(False)
         if hasattr(self, 'model_commands'):
             self.model_commands.setEnabled(False)
@@ -2154,6 +2186,8 @@ class LayoutManager:
             manager.interaction_locked = False
             if scene_pick:
                 manager.operation_scene_click = None
+            if fillet_hover:
+                manager.operation_scene_hover = None
             self.tool_tabs.setEnabled(True)
             if hasattr(self, 'model_commands'):
                 self.model_commands.setEnabled(True)
@@ -2363,6 +2397,11 @@ class LayoutManager:
         self.tool_tabs.setCurrentWidget(self.tool_tabs_widgets['solid'])
         self.tool_tabs.setTabVisible(self.tool_tabs.indexOf(self.tool_tabs_widgets['sketch']), False)
         self.update_tool_state()
+        if (insertion := getattr(self, '_insert_sketch_return', None)) is not None:
+            self._insert_sketch_return = None
+            graph, step, _ = insertion
+            if self.action_manager.parametric_graph is graph:
+                self.move_history_marker(step)
 
     def add_application_bar(self):
         bar = QtWidgets.QFrame()
@@ -2541,6 +2580,7 @@ class LayoutManager:
         self.history_preview_action.setToolTip('Show the selected timeline step. Esc returns to the current model.')
         self.history_preview_action.toggled.connect(self.toggle_history_preview)
         self.history_marker_action = menu.addAction('Scroll to history marker', self.scroll_to_history_marker)
+        self.history_insert_sketch_menu = self.add_insert_sketch_menu(menu)
         menu.addSeparator()
 
         self.history_popup_controls = QtWidgets.QWidgetAction(menu)
@@ -2599,6 +2639,8 @@ class LayoutManager:
         self.history_popup_controls.setEnabled(can_preview)
         position = self.timeline_widget.marker_row
         self.history_marker_action.setEnabled(self.timeline_widget.marker_item(position) is not None)
+        if (menu := getattr(self, 'history_insert_sketch_menu', None)) is not None:
+            menu.setEnabled(previewing and can_preview)
         with QtCore.QSignalBlocker(self.history_slider):
             self.history_slider.setRange(0, max(0, last))
             self.history_slider.setValue(max(0, position))

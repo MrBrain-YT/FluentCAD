@@ -100,6 +100,83 @@ class TimelineRollbackEditTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertEqual(manager.parametric_graph.to_data(), original)
 
+    def initialize_sketch_workspace(self, owner):
+        from UI.main.ActionManager import ActionManagerUI
+        solid, sketch = QtWidgets.QWidget(), QtWidgets.QWidget()
+        owner.tool_tabs.addTab(solid, 'Solid')
+        owner.tool_tabs.addTab(sketch, 'Sketch')
+        owner.tool_tabs.setTabVisible(owner.tool_tabs.indexOf(sketch), False)
+        owner.tool_tabs_widgets = {'solid': solid, 'sketch': sketch}
+        owner.action_manager_ui = ActionManagerUI(owner.tool_tabs_widgets)
+
+    def test_insert_sketch_at_marker_keeps_later_features_and_is_undoable(self):
+        owner, base, final = self.layout()
+        self.initialize_sketch_workspace(owner)
+        manager = owner.action_manager
+        graph = manager.parametric_graph
+        original = graph.to_data()
+        original_volume = manager.current_part.volume
+        owner.move_history_marker(1)
+        self.assertTrue(owner.history_insert_sketch_menu.isEnabled())
+        owner.history_insert_sketch_menu.actions()[0].trigger()
+        self.assertIsNone(owner.timeline_preview)
+        self.assertTrue(manager.sketch_editing)
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertIs(owner.tool_tabs.currentWidget(), owner.tool_tabs_widgets['sketch'])
+        ref = manager.plotter.actors['history_sketch_reference']
+        self.assertFalse(ref.GetPickable())
+        self.assertFalse(manager.plotter.actors['main_part'].GetVisibility())
+        self.assertAlmostEqual(ref.mapper.dataset.volume, graph.results[base.id].volume, places=4)
+        sketch_id = manager.history_edit_id
+        candidate = manager.history_edit_graph
+        candidate.edit(sketch_id, parameters={
+            'points': {'a': [0, 0], 'b': [2, 0]}, 'entities': [{'type': 'line', 'points': ['a', 'b']}],
+        })
+        with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+            owner.finish_current_sketch()
+        warning.assert_not_called()
+        self.assertFalse(manager.sketch_editing)
+        self.assertIsNone(owner.timeline_preview)
+        self.assertNotIn('history_sketch_reference', manager.plotter.actors)
+        self.assertEqual(manager.parametric_graph.features[2].id, sketch_id)
+        self.assertEqual(manager.parametric_graph.features[-1].id, final.id)
+        self.assertAlmostEqual(manager.current_part.volume, original_volume)
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), original)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(manager.parametric_graph.features[2].id, sketch_id)
+
+    def test_cancel_inserted_sketch_restores_history_marker_without_history_change(self):
+        owner, base, _ = self.layout()
+        self.initialize_sketch_workspace(owner)
+        manager = owner.action_manager
+        graph = manager.parametric_graph
+        owner.move_history_marker(1)
+        self.assertTrue(owner.insert_origin_sketch_at_marker('XZ'))
+        self.assertEqual(tuple(manager.active_normal), (0., 1., 0.))
+        with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.Yes) as question:
+            owner.cancel_selection()
+        question.assert_not_called()
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertFalse(manager.sketch_editing)
+        self.assertIsNotNone(owner.timeline_preview)
+        self.assertEqual(owner.timeline_widget.marker_row, 1)
+        self.assertEqual(owner.timeline_preview.solid_id, base.id)
+        self.assertNotIn('history_sketch_reference', manager.plotter.actors)
+        self.assertFalse(manager.graph_undo)
+        owner.move_history_marker(3)
+
+    def test_insertion_rejects_references_to_future_steps(self):
+        base = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': [2, 3, 4]})
+        graph = FeatureGraph([base])
+        scale = Feature.create('Scale', 'scale', {'factor': 2}, base.id)
+        with self.assertRaisesRegex(ValueError, 'later step'):
+            graph.inserting(0, [scale])
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            graph.inserting(1, [base])
+        self.assertEqual(graph.features, (base,))
+
     def test_future_and_unavailable_features_do_not_offer_an_editor(self):
         owner, _, _ = self.layout()
         owner.move_history_marker(1)

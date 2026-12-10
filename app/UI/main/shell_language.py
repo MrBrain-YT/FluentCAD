@@ -21,6 +21,7 @@ _RU = {
     'Select a face or a sketch profile.': 'Выберите грань или профиль эскиза.',
     'Select a body by clicking one of its faces.': 'Щёлкните по грани нужного тела.',
     'Scroll to history marker': 'Перейти к маркеру истории',
+    'Insert Sketch at Marker': 'Вставить эскиз у маркера',
     'Playback speed': 'Скорость воспроизведения', 'Timeline position': 'Позиция в истории',
     'Pause': 'Пауза', 'Preview history': 'Просмотр истории', 'Return to model': 'Вернуться к модели',
     'Timeline Compute Time': 'Время пересчёта истории', 'Timeline Compute Time…': 'Время пересчёта истории…',

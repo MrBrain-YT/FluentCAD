@@ -112,6 +112,7 @@ class ActionManager():
         self.history_drag_start = None
         self.sketch_plane_support = None
         self._sketch_hidden_body = None
+        self._insert_sketch_body = None
         self.graph_undo = []
         self.graph_redo = []
         self.legacy_migration_redo = None
@@ -1515,7 +1516,17 @@ class ActionManager():
             self.parametric_sketch_id = None
             self.create_profile_mesh()
 
-    def start_history_sketch(self, feature_id, *, draft_graph=None, is_new=False):
+    def insert_origin_sketch(self, step, origin):
+        graph = self.parametric_graph
+        if graph is None or origin not in ORIGIN_NORMALS:
+            raise ValueError('Choose a model history marker and an origin plane.')
+        plane = Feature.create('Sketch plane', 'datum_plane', {'normal': list(ORIGIN_NORMALS[origin])})
+        sketch = Feature.create('Sketch', 'planar_sketch', {'entities': []}, plane.id)
+        candidate = graph.inserting(step, (plane, sketch))
+        solid = graph.results.get(graph.solid_id_at(step))
+        self.start_history_sketch(sketch.id, draft_graph=candidate, is_new=True, reference_solid=solid)
+
+    def start_history_sketch(self, feature_id, *, draft_graph=None, is_new=False, reference_solid=None):
         if self.sketch_editing or self.pending_sketch or self.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current sketch first.')
         if self.parametric_graph is None and draft_graph is None:
@@ -1559,6 +1570,10 @@ class ActionManager():
             self._sketch_hidden_body = body, body.GetVisibility()
             body.SetVisibility(False)
         try:
+            if reference_solid is not None:
+                self._insert_sketch_body = self.plotter.add_mesh(
+                    b123d_to_pro_mesh(reference_solid), name='history_sketch_reference',
+                    color='#9aa9b9', opacity=.35, pickable=False, reset_camera=False, render=False)
             self.align_camera_to_normal(self.active_normal)
             self.update_grid_lod()
             self.render_history_sketch()
@@ -2458,12 +2473,18 @@ class ActionManager():
         self.history_edit_graph = candidate
         self.render_history_sketch()
 
+    def _remove_insert_sketch_reference(self):
+        if self._insert_sketch_body is not None:
+            self.plotter.remove_actor(self._insert_sketch_body, render=False)
+            self._insert_sketch_body = None
+
     def finish_history_sketch(self, candidate=None):
         self.stop_sketch_modifier()
         feature_id = self.history_edit_id
         if candidate is None:
             candidate = self.merged_history_graph()
         self.install_parametric_graph(candidate, allow_empty=True)
+        self._remove_insert_sketch_reference()
         self._sketch_hidden_body = None
         self.sketch_link_preselection.clear()
         self.clear_history_sketch_actors()
@@ -2493,6 +2514,7 @@ class ActionManager():
         self.sketch_link_preselection.clear()
         feature_id = self.history_edit_id
         was_new = self.history_origin_is_new
+        self._remove_insert_sketch_reference()
         self.clear_history_sketch_actors()
         self.plotter.remove_actor('sketch_grid')
         if self.constraint_glyph_actor is not None:

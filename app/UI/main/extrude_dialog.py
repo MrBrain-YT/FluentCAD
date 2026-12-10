@@ -1349,6 +1349,7 @@ class SolidFeatureDialog(ExtrudeDialog):
             layout.addWidget(self.fillet_set_list)
             self.edge_input = SelectionInput('edges', self.toggle_edge_pick, self.clear_edge_pick)
             self.edge_button = self.edge_input.button
+            self.edge_input.setToolTip('Click to edit the active set. Hold Ctrl (Command on Mac) to edit it during preview.')
             allow_clear(self.edge_button, self.clear_edge_pick)
             form.addRow('Edges', self.edge_input)
         if kind in ('fillet', 'fillet_selected'):
@@ -1549,6 +1550,23 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.fillet_set_list.show_sets(self.fillet_sets, self.active_fillet_set,
                                        lambda value: f'{value / field.length_scale:.4g}{field.suffix()}')
 
+    def _fillet_editing_edges(self):
+        modifiers = QtWidgets.QApplication.keyboardModifiers()
+        return (self.picking_geometry or self.manager.control_modifier_active()
+                or bool(modifiers & (QtCore.Qt.ControlModifier | QtCore.Qt.MetaModifier)))
+
+    def _fillet_other_set(self, index):
+        return next((i for i, group in enumerate(self.fillet_sets)
+                     if i != self.active_fillet_set and index in group.edges), None)
+
+    def fillet_scene_hover(self):
+        manager = self.manager
+        index = manager._edge_at_cursor() if self._fillet_editing_edges() else None
+        target = ('edge', index) if index is not None and self._fillet_other_set(index) is None else None
+        if target != manager.hover_target:
+            manager.preview_scene_target(target)
+            manager.hover_target = target
+
     def toggle_edge_pick(self):
         self.picking_geometry = not self.picking_geometry or not self.edge_indices
         self.update_preview()
@@ -1563,6 +1581,7 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.manager.plotter.remove_actor('hole_centers', render=False)
             self.manager.plotter.remove_actor('hole_reference_edges', render=False)
         if self.kind == 'fillet_selected':
+            self.manager.clear_scene_hover(render=False)
             self.manager.plotter.remove_actor('fillet_input_edges', render=False)
             self._clear_radius_point_labels()
             body = self.preview_body()
@@ -1719,18 +1738,19 @@ class SolidFeatureDialog(ExtrudeDialog):
 
     def scene_click(self):
         if self.kind == 'fillet_selected':
-            if not self.picking_geometry:
+            if not self._fillet_editing_edges():
                 return
             index = self.manager._edge_at_cursor()
             if index is None:
                 return
-            other = next((i for i, group in enumerate(self.fillet_sets)
-                          if i != self.active_fillet_set and index in group.edges), None)
+            other = self._fillet_other_set(index)
             if other is not None:
                 self.message.setText(f'That edge is already in selection set {other + 1}.')
                 return
             if index in self.edge_indices:
                 self.edge_indices.remove(index)
+                if not self.edge_indices:
+                    self.picking_geometry = True
             else:
                 self.edge_indices.append(index)
                 self.edge_indices.sort()
@@ -2051,6 +2071,7 @@ class SolidFeatureDialog(ExtrudeDialog):
         elif self.kind == 'shell':
             self.form.setRowVisible(self.controls['outside'], self.controls['direction'].currentData() == 'both')
         elif self.kind == 'fillet_selected':
+            self.manager.clear_scene_hover(render=False)
             self._save_active_fillet_set()
             self._show_fillet_sets()
             group = self.fillet_sets[self.active_fillet_set]
@@ -2077,7 +2098,9 @@ class SolidFeatureDialog(ExtrudeDialog):
         if self.kind == 'shell':
             label = f'{len(self.face_indices)} selected' if self.face_indices else 'Select in scene'
             self.face_button.setText(f'Done · {label}' if self.picking_geometry else label)
-        self._update_common_preview(live_geometry=self.kind == 'fillet_selected' and self.picking_geometry)
+        # Keep the canonical edge picker available even when ordinary
+        # clicks are locked in preview; Ctrl/Command can still edit the set.
+        self._update_common_preview(live_geometry=self.kind == 'fillet_selected')
         if self.kind == 'hole':
             self._show_hole_centers()
         if self.picking_centers and (self.result_shape is not None or not self.center_names):
