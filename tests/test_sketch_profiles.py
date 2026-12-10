@@ -330,6 +330,26 @@ class ExtrusionOperationsTest(unittest.TestCase):
         self.assertGreater(result.volume, 16)
         self.assertLess(result.volume, 17)
 
+    def test_to_object_offset_translates_the_limit_without_moving_the_profile(self):
+        profile = Face.make_rect(2, 2)
+        normal = (0, 0, 1)
+        body = Box(6, 6, 4).moved(Pos(0, 0, -6))
+        shifted = build_extrusion(profile, normal, 0, extent='to_object', target=body,
+                                  target_offset=2., reverse=True)
+        self.assertAlmostEqual(shifted.bounding_box().min.Z, -6)
+        self.assertAlmostEqual(shifted.bounding_box().max.Z, 0)
+        self.assertAlmostEqual(body.bounding_box().max.Z, -4)
+
+        cylinder = Cylinder(4, 8).moved(Rot(90, 0, 0)).moved(Pos(0, 0, 8))
+        face = next(item for item in cylinder.faces() if item.geom_type.name == 'CYLINDER')
+        original = build_extrusion(profile, normal, 0, extent='to_object', target=(cylinder, face))
+        moved = build_extrusion(profile, normal, 0, extent='to_object', target=(cylinder, face),
+                                target_offset=1.5)
+        self.assertAlmostEqual(moved.volume - original.volume, 6., places=5)
+        self.assertTrue(any(item.geom_type.name == 'CYLINDER' for item in moved.faces()))
+        with self.assertRaisesRegex(ValueError, 'ahead'):
+            build_extrusion(profile, normal, 0, extent='to_object', target=Plane((0, 0, 4)), target_offset=-5.)
+
     def setUp(self):
         self.body = Box(4, 4, 4, align=(Align.CENTER, Align.CENTER, Align.MIN))
         self.face = Face.make_rect(2, 2, Plane(origin=(0, 0, 4)))

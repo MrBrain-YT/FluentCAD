@@ -628,7 +628,9 @@ class FeatureGraph:
                             wall=args.get('wall', 'symmetric'),
                             affected=affected_bodies(args.get('affected'), base, base_id, body_names.get(base_id)),
                             second_extent=args.get('second_extent'), second_target=second_target,
-                            distance_measurement=args.get('distance_measurement', 'half'))
+                            distance_measurement=args.get('distance_measurement', 'half'),
+                            target_offset=number(args.get('target_offset', 0)),
+                            second_target_offset=number(args.get('second_target_offset', 0)))
                     else:
                         sketch_axis = args.get('sketch_axis')
                         if 'axis_selection' in args:

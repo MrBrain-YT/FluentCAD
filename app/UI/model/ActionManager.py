@@ -3192,6 +3192,18 @@ class ActionManager():
             self.selected_profile_index = None
             self.selected_profile_indices.clear()
 
+    def sole_visible_extrusion_profile(self):
+        """Return one visible, pickable sketch profile, never a hidden or temporary face."""
+        only = None
+        for index, profile in enumerate(self.profiles):
+            actor = self.plotter.actors.get(profile['name'])
+            if profile.get('temporary') or actor is None or not actor.GetVisibility() or not actor.GetPickable():
+                continue
+            if only is not None:
+                return None
+            only = index
+        return only
+
     def extrusion_profile_indices(self):
         if self.selected_profile_index is None:
             return ()

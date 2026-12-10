@@ -9,7 +9,7 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
                     offset=0.0, taper=0.0, symmetric=False, second_distance=None, extent="distance",
                     target=None, reverse=False, *, start=None, second_taper=None, thickness=None,
                     wall='symmetric', affected=None, second_extent=None, second_target=None,
-                    distance_measurement='half'):
+                    distance_measurement='half', target_offset=0., second_target_offset=0.):
     if distance_measurement not in ('half', 'whole'):
         raise ValueError('Unknown symmetric extrusion measurement.')
     if distance_measurement == 'whole':
@@ -30,6 +30,9 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
     if not -89.0 < taper < 89.0:
         raise ValueError('Taper must be between -89 and 89 degrees.')
     normal /= length
+    direction = -normal if reverse else normal
+    target = _offset_extrusion_limit(target, direction, extent, target_offset)
+    second_target = _offset_extrusion_limit(second_target, -direction, second_extent, second_target_offset)
     if thickness is not None:
         profiles = thin_extrusion_profiles(profiles, normal, thickness, wall)
     origin = profiles[0].center()
@@ -53,7 +56,6 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
     if second_taper is not None and not -89 < second_taper < 89:
         raise ValueError('Opposite taper must be between −89 and 89 degrees.')
     if oblique_start is not None:
-        direction = -normal if reverse else normal
         if symmetric or second_extent is not None or second_distance is not None:
             if extent == 'distance' and distance <= 0 or second_distance is not None and second_distance <= 0:
                 raise ValueError('Two-sided distances must both be positive.')
@@ -72,7 +74,6 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
         if (extent == 'distance' and distance <= 0 or second_extent == 'distance'
                 and (second_distance is None or second_distance <= 0)):
             raise ValueError('Two-sided distances must both be positive.')
-        direction = -normal if reverse else normal
         tools = []
         for profile in profiles:
             shifted = profile.translate(tuple(normal * offset))
@@ -85,7 +86,6 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
             raise ValueError('To Object requires a one-sided extrusion with no taper.')
         if target is None:
             raise ValueError('Select a target face, body or plane.')
-        direction = -normal if reverse else normal
         tools = [_extrude_to_object(profile.moved(cad.Location(tuple(normal * offset))), direction, target)
                  for profile in profiles]
     else:
@@ -97,6 +97,22 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
     if len(tools) > 1:
         tool = _solid_result(tool.fuse(*tools[1:]))
     return combine_solid(tool, operation, current_part, affected)
+
+
+def _offset_extrusion_limit(target, direction, extent, offset):
+    """Move the end reference along this side's extrusion direction."""
+    if not math.isfinite(offset):
+        raise ValueError('The target offset must be finite.')
+    if not offset:
+        return target
+    if extent != 'to_object' or target is None:
+        raise ValueError('Select a To Object target before setting its offset.')
+    move = cad.Vector(direction) * offset
+    if isinstance(target, cad.Plane):
+        return cad.Plane(target.origin + move, x_dir=target.x_dir, z_dir=target.z_dir)
+    if isinstance(target, tuple):
+        return tuple(shape.translate(move) for shape in target)
+    return target.translate(move)
 
 
 def _independent_side(profile, direction, distance, extent, target, taper, operation, shape):

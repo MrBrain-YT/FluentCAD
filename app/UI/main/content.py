@@ -3779,7 +3779,13 @@ class LayoutManager:
             indices = manager.extrusion_profile_indices()
         sketches = [identity for kind, identity in manager.project_selection.outlines if kind == 'sketch']
         target = manager.selected_extrusion_target() if indices else None
-        dialog = ExtrudeDialog(manager, indices, self.window, target=target, curves=curves)
+        automatic_profile = None
+        if not (indices or curves or sketches) and manager.selected_face_id < 0:
+            automatic_profile = manager.sole_visible_extrusion_profile()
+            if automatic_profile is not None:
+                indices = (automatic_profile,)
+        dialog = ExtrudeDialog(manager, indices, self.window, target=target, curves=curves,
+                               automatic_profile=automatic_profile)
         if not (indices or curves) and len(sketches) == 1:
             dialog.choose_sketch(sketches[0])
         self.show_scene_operation(dialog, 'Extrude')

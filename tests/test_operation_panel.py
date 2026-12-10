@@ -2442,6 +2442,132 @@ class OperationPanelTest(unittest.TestCase):
         graph.set_parameters({'height': 8, 'radius': 1.5})
         self.assertAlmostEqual(graph.results[feature.id].volume, 160 + 7 * 3.25 * math.pi)
 
+    def test_extrude_auto_selects_only_one_visible_profile_and_cancel_clears_it(self):
+        import math
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        plane = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Profiles', 'planar_sketch', {
+            'points': {'left': [-5, 0], 'right': [5, 0]},
+            'entities': [{'type': 'circle', 'center': 'left', 'radius': 1},
+                         {'type': 'circle', 'center': 'right', 'radius': 2}],
+        }, plane.id)
+        owner = self.solid_ribbon_owner(FeatureGraph([plane, sketch]))
+        manager = owner.action_manager
+        manager.show_parametric_profiles(sketch.id)
+        profiles = manager.profiles
+        small = min(range(len(profiles)), key=lambda i: profiles[i]['face'].area)
+        large = 1 - small
+        small_actor = manager.plotter.actors[profiles[small]['name']]
+        large_actor = manager.plotter.actors[profiles[large]['name']]
+
+        owner.command_actions['extrude'].trigger()
+        self.assertEqual(owner.active_operation_dialog.indices, ())
+        owner.active_operation_dialog.reject()
+
+        manager.object_visibility.set(small_actor, 'sketch', False)
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.indices, (large,))
+        self.assertEqual(manager.selected_profile_indices, [large])
+        self.assertAlmostEqual(dialog.result_shape.volume, 40 * math.pi)
+        self.assertFalse(small_actor.GetVisibility())
+        dialog.reject()
+        self.assertEqual(manager.extrusion_profile_indices(), ())
+        self.assertFalse(small_actor.GetVisibility())
+
+        # Manually selecting a profile takes precedence and is not reset
+        # as if it were the automatic selection.
+        manager.object_visibility.set(small_actor, 'sketch', True)
+        manager._select_profile(picked_actor=small_actor)
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.indices, (small,))
+        dialog.reject()
+        self.assertEqual(manager.extrusion_profile_indices(), (small,))
+
+        manager.selected_profile_indices.clear()
+        manager._refresh_profile_selection()
+        manager.object_visibility.set_hidden({'sketch'})
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.indices, ())
+        self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        dialog.reject()
+
+        manager.object_visibility.set_hidden(set())
+        small_actor.PickableOff()
+        self.assertTrue(large_actor.GetVisibility())
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.indices, (large,))
+        dialog.accept()
+        graph = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertEqual(graph.features[-1].kind, 'extrude')
+        self.assertAlmostEqual(graph.results[graph.features[-1].id].volume, 40 * math.pi)
+
+    def test_extrude_two_object_offsets_are_independent_and_survive_timeline_edit(self):
+        import math
+        from UI.main.profile_operation_history import ProfileOperationHistory
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        base = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Profile', 'planar_sketch', {
+            'points': {'center': [0, 0]},
+            'entities': [{'type': 'circle', 'center': 'center', 'radius': 2}],
+        }, base.id)
+        front = Feature.create('Above', 'datum_plane', {'origin': [0, 0, 'height']})
+        back = Feature.create('Below', 'datum_plane', {'origin': [0, 0, -6]})
+        owner = self.solid_ribbon_owner(FeatureGraph([base, sketch, front, back], {'height': 9, 'gap': 2}))
+        manager = owner.action_manager
+        manager.show_parametric_profiles(sketch.id)
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+
+        def choose(combo, value):
+            index = combo.findData(value)
+            self.assertGreaterEqual(index, 0)
+            combo.setCurrentIndex(index)
+
+        choose(dialog.direction, 'two')
+        choose(dialog.extent, 'to_object')
+        choose(dialog.target, 'plane')
+        choose(dialog.target_plane, {'kind': 'plane', 'feature_id': front.id})
+        choose(dialog.second_extent, 'to_object')
+        choose(dialog.second_target, 'plane')
+        choose(dialog.second_plane, {'kind': 'plane', 'feature_id': back.id})
+        dialog.target_offset.load_parameter('gap', manager.parametric_graph.values_for())
+        dialog.second_target_offset.setValue(-1.5)
+        dialog.flush_preview()
+        self.assertTrue(dialog.form.isRowVisible(dialog.target_offset))
+        self.assertTrue(dialog.form.isRowVisible(dialog.second_target_offset))
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+        bounds = dialog.result_shape.bounding_box()
+        self.assertAlmostEqual(bounds.min.Z, -4.5)
+        self.assertAlmostEqual(bounds.max.Z, 11)
+        self.assertAlmostEqual(dialog.result_shape.volume, 62 * math.pi)
+
+        dialog.accept()
+        rebuilt = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        feature = rebuilt.features[-1]
+        self.assertEqual(feature.parameters['target_offset'], 'gap')
+        self.assertEqual(feature.parameters['second_target_offset'], -1.5)
+        rebuilt.set_parameters({'height': 10, 'gap': 3})
+        self.assertAlmostEqual(rebuilt.results[feature.id].bounding_box().max.Z, 13)
+        self.assertAlmostEqual(rebuilt.results[feature.id].bounding_box().min.Z, -4.5)
+
+        history = ProfileOperationHistory(manager, manager.parametric_graph.features[-1])
+        edit = history.dialog(owner.window)
+        self.addCleanup(edit.close)
+        self.assertEqual(edit.target_offset.stored_expression(), 'gap')
+        self.assertAlmostEqual(edit.second_target_offset.value(), -1.5)
+        edit.second_target_offset.setValue(2.)
+        edit.flush_preview()
+        edited = history.rebuild_with(edit)
+        self.assertAlmostEqual(edited.results[feature.id].bounding_box().min.Z, -8.)
+        self.assertAlmostEqual(edited.results[feature.id].bounding_box().max.Z, 11.)
+        edit.reject()
+
     def test_extrude_accepts_text_and_the_panel_surrounding_it(self):
         from UI.model.feature_graph import Feature, FeatureGraph, sketch_profile_index
 
