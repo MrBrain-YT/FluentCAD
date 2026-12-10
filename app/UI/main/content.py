@@ -2832,15 +2832,7 @@ class LayoutManager:
                 self.focus_timeline_feature(name.split(':', 2)[1])
 
     def focus_timeline_feature(self, feature_id):
-        for index in range(1, self.timeline_widget.count()):
-            item = self.timeline_widget.item(index)
-            if item.data(QtCore.Qt.UserRole) == feature_id:
-                if item.isHidden():
-                    group = next(group for group in self.timeline_groups if feature_id in group['features'])
-                    self.toggle_timeline_group(group)
-                self.timeline_widget.setCurrentRow(index)
-                self.timeline_widget.scrollToItem(item)
-                return
+        return self.reveal_timeline_feature(feature_id)
 
     def edit_dimension_at(self, position):
         manager = self.action_manager

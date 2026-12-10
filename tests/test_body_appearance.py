@@ -327,6 +327,27 @@ class AppearancePanelTest(unittest.TestCase):
         self.browser.set_body_appearances([])
         self.assertFalse(actor.GetMapper().GetScalarVisibility())
 
+    def test_body_eye_drops_hidden_picks_but_keeps_unrelated_exact_face_and_edge(self):
+        manager = self.manager
+        manager._cache_body_topology()
+        manager._canonical_body_mesh = self.actor.mapper.dataset
+        a, b = self.part.solids()
+        face_a = manager._body_faces.index(a.faces()[0])
+        face_b = manager._body_faces.index(b.faces()[0])
+        edge_a = manager._body_edges.index(a.edges()[0])
+        edge_b = manager._body_edges.index(b.edges()[0])
+        point_a, point_b = tuple(a.vertices()[0].center()), tuple(b.vertices()[0].center())
+        manager.selected_face_ids.update((face_a, face_b))
+        manager.selected_edge_indices.update((edge_a, edge_b))
+        manager._toggle_vertex(point_a, render=False)
+        manager._toggle_vertex(point_b, render=False)
+        self.browser.set_object_visibility({('body', 1): False})
+        self.assertEqual(manager.selected_face_ids, {face_a})
+        self.assertEqual(manager.selected_edge_indices, {edge_a})
+        self.assertEqual(set(manager.selected_vertices), {point_a})
+        self.browser.set_object_visibility({('body', 0): False})
+        self.assertFalse(manager.selected_face_ids or manager.selected_edge_indices or manager.selected_vertices)
+
     def test_filter_and_explicit_browser_context_action(self):
         self.browser.object_command_requested.connect(self.owner.run_browser_object_command)
         row = self.browser.object_rows[('body', 1)]

@@ -217,7 +217,7 @@ def apply_theme(window, dark, high_contrast=False):
         QToolButton#modelBrowserHeaderButton:focus {{ background: {c['hover']}; border-color: {c['tool_border']}; }}
         QToolButton#modelBrowserHeaderButton::menu-indicator {{ image: none; }}
         QToolButton#modelBrowserTitle {{ background: {c['well']}; color: {c['text']}; border: 0;
-            border-bottom: 1px solid {c['border']}; text-align: left; padding: 4px 7px; font-weight: 600; }}
+            text-align: left; padding: 3px 5px; }}
         QFrame#modelBrowserPanel QLineEdit {{ border: 0; border-bottom: 1px solid {c['border']}; padding: 3px 6px; }}
         QToolButton#modelBrowserTitle:hover, QTreeWidget#modelBrowser::item:hover:!selected {{ background: {c['hover']}; }}
         QToolButton#modelBrowserTitle:focus {{ outline: 1px solid {c['accent']}; }}

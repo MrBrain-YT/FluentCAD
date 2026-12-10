@@ -1216,6 +1216,34 @@ class ActionManager():
         self._clear_highlight(render=False)
         self.clear_selected_edges(render=render)
 
+    def retain_visible_body_selection(self, actor):
+        """Body visibility changes the rendered cells, not the canonical topology."""
+        self.clear_scene_hover(render=False)
+        if not (self.selected_face_ids or self.selected_edge_indices or self.selected_vertices):
+            return
+        if not actor.GetVisibility():
+            self.clear_body_selection(render=False)
+            return
+        faces = self._face_cache.present_faces(actor.mapper.dataset)
+        if not faces:
+            self.clear_body_selection(render=False)
+            return
+        self.selected_face_ids.intersection_update(faces)
+        self._highlight_selected_faces(self.selected_face_id, render=False)
+        missing_edges = self.selected_edge_indices.copy()
+        missing_points = set(self.selected_vertices)
+        for face_id in faces:
+            if not (missing_edges or missing_points):
+                break
+            edges, points = self._body_face_geometry(face_id)
+            missing_edges.difference_update(edges)
+            missing_points.difference_update(points)
+        if missing_edges:
+            self.selected_edge_indices.difference_update(missing_edges)
+            self.redraw_selected_edges(render=False)
+        for point in missing_points:
+            self._toggle_vertex(point, render=False)
+
     def selected_body_index(self):
         if self.current_part is None:
             return None

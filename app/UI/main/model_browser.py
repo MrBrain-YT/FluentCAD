@@ -28,10 +28,10 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         self.title.setText('Browser')
         self.title.setCheckable(True)
         self.title.setChecked(True)
-        self.title.setArrowType(QtCore.Qt.DownArrow)
         self.title.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
         self.title.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         self.title.setAccessibleName('Expand or collapse project browser')
+        self.title.setIconSize(QtCore.QSize(12, 12))
         header = QtWidgets.QFrame(self)
         header.setObjectName('modelBrowserHeader')
         header_layout = QtWidgets.QHBoxLayout(header)
@@ -66,6 +66,7 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         menu.addAction('Collapse All', lambda: self._set_all_expanded(False))
         self.tree_menu_button.setMenu(menu)
         self.title.toggled.connect(self._toggle_tree)
+        self._sync_title_icon()
         self.tree.itemExpanded.connect(self.reposition)
         self.tree.itemCollapsed.connect(self.reposition)
         self.tree.tree_changed.connect(self.reposition)
@@ -125,11 +126,36 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         self.tree.document.setExpanded(True)
         item.parent().setExpanded(True)
         self.tree.setCurrentItem(item, 0, QtCore.QItemSelectionModel.NoUpdate)
+        self.tree.mark_revealed(item)
         self.tree.scrollToItem(item, QtWidgets.QAbstractItemView.PositionAtCenter)
         return True
 
+    def _sync_title_icon(self):
+        icon = QtGui.QIcon()
+        open_ = self.title.isChecked()
+        color = self.palette().color(QtGui.QPalette.ButtonText)
+        for size in (12, 24, 36):
+            pixmap = QtGui.QPixmap(size, size)
+            pixmap.fill(QtCore.Qt.transparent)
+            with QtGui.QPainter(pixmap) as painter:
+                painter.setRenderHint(QtGui.QPainter.Antialiasing)
+                painter.scale(size / 12, size / 12)
+                painter.setBrush(color)
+                painter.setPen(QtCore.Qt.NoPen)
+                for x in (1, 6):
+                    points = [(x, 6), (x + 4, 3), (x + 4, 9)] if open_ else [
+                        (x, 3), (x + 4, 6), (x, 9)]
+                    painter.drawPolygon(QtGui.QPolygon([QtCore.QPoint(a, b) for a, b in points]))
+            icon.addPixmap(pixmap)
+        self.title.setIcon(icon)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QtCore.QEvent.PaletteChange and hasattr(self, 'title'):
+            self._sync_title_icon()
+
     def _toggle_tree(self, expanded):
-        self.title.setArrowType(QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow)
+        self._sync_title_icon()
         self.tree.setVisible(expanded)
         self.search.setVisible(expanded and self.search_toggle.isChecked())
         self.reposition()
@@ -180,8 +206,21 @@ class ModelBrowserPanel(QtWidgets.QFrame):
 
 
 class VisibilityDelegate(QtWidgets.QStyledItemDelegate):
+    @staticmethod
+    def eye_rect(option):
+        return option.widget.style().subElementRect(QtWidgets.QStyle.SE_ItemViewItemCheckIndicator,
+                                                    option, option.widget)
+
     def paint(self, painter, option, index):
         super().paint(painter, option, index)
+        tree = self.parent()
+        if tree.revealed_index == index:
+            painter.save()
+            color = option.palette.color(QtGui.QPalette.HighlightedText if
+                                         option.state & QtWidgets.QStyle.State_Selected else QtGui.QPalette.Link)
+            painter.setPen(QtGui.QPen(color, 1, QtCore.Qt.DashLine))
+            painter.drawRect(option.rect.adjusted(1, 1, -2, -2))
+            painter.restore()
         color_value = index.data(ModelBrowser.APPEARANCE_ROLE)
         if color_value:
             item = QtWidgets.QStyleOptionViewItem(option)
@@ -199,24 +238,36 @@ class VisibilityDelegate(QtWidgets.QStyledItemDelegate):
             return
         item = QtWidgets.QStyleOptionViewItem(option)
         self.initStyleOption(item, index)
-        indicator = item.widget.style().subElementRect(QtWidgets.QStyle.SE_ItemViewItemCheckIndicator, item, item.widget)
-        center = indicator.center()
+        indicator = self.eye_rect(item)
+        if not indicator.isValid():
+            return
+        center = QtCore.QPoint(indicator.center().x(), option.rect.center().y())
         shown = state != QtCore.Qt.Unchecked.value
         mixed = state == QtCore.Qt.PartiallyChecked.value
         role = QtGui.QPalette.HighlightedText if item.state & QtWidgets.QStyle.State_Selected else (
-            QtGui.QPalette.Link if shown else QtGui.QPalette.PlaceholderText)
+            QtGui.QPalette.Text if shown else QtGui.QPalette.PlaceholderText)
         color = item.palette.color(role)
+        enabled = tree.visibility_editable()
+        hovered = enabled and tree.hover_eye_index == index
+        if not enabled:
+            color.setAlpha(110)
         painter.save()
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
         painter.translate(center)
+        if hovered:
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.setBrush(item.palette.color(QtGui.QPalette.Midlight))
+            painter.drawRoundedRect(QtCore.QRectF(-9, -9, 18, 18), 2, 2)
+            painter.setBrush(QtCore.Qt.NoBrush)
+            color = item.palette.color(QtGui.QPalette.Text)
         pen = QtGui.QPen(color)
         pen.setWidthF(1.2)
         pen.setCapStyle(QtCore.Qt.RoundCap)
         painter.setPen(pen)
         painter.setBrush(QtCore.Qt.NoBrush)
-        outline = QtGui.QPainterPath(QtCore.QPointF(-7, 0))
-        outline.quadTo(0, -8, 7, 0)
-        outline.quadTo(0, 8, -7, 0)
+        outline = QtGui.QPainterPath(QtCore.QPointF(-6, 0))
+        outline.quadTo(0, -7, 6, 0)
+        outline.quadTo(0, 7, -6, 0)
         painter.drawPath(outline)
         if mixed:
             painter.drawLine(QtCore.QPointF(-2, 0), QtCore.QPointF(2, 0))
@@ -233,8 +284,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     tree_changed = QtCore.Signal()
     command_requested = QtCore.Signal(str)
     object_command_requested = QtCore.Signal(str, object)
-    GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'view_menu'), ('Origin', 'plane'),
-              ('Bodies', 'box'), ('Sketches', 'folder'), ('Construction planes', 'folder'), ('Analysis', 'folder'), ('Selection Sets', 'folder'))
+    GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'folder'), ('Origin', 'folder'),
+              ('Bodies', 'folder'), ('Sketches', 'folder'), ('Construction planes', 'folder'),
+              ('Analysis', 'folder'), ('Selection Sets', 'folder'))
     OBJECT_ROLE = QtCore.Qt.UserRole + 2
     body_visibility_changed = QtCore.Signal()
     APPEARANCE_ROLE = QtCore.Qt.UserRole + 3
@@ -251,8 +303,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.setUniformRowHeights(True)
-        self.setIndentation(14)
-        self.setIconSize(QtCore.QSize(16, 16))
+        self.setIndentation(17)
+        self.setIconSize(QtCore.QSize(15, 15))
+        self.setMouseTracking(True)
+        self.revealed_index = QtCore.QPersistentModelIndex()
+        self.hover_eye_index = QtCore.QPersistentModelIndex()
+        self.pressed_eye_index = QtCore.QPersistentModelIndex()
+        self.eating_eye_release = False
         self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.setTextElideMode(QtCore.Qt.ElideMiddle)
         self.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -301,46 +358,52 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.itemDoubleClicked.connect(self._run_command)
         self.customContextMenuRequested.connect(self._show_object_menu)
 
+    def visibility_editable(self):
+        manager = self.manager
+        return self.body_target_picker is None and (manager is None or not (
+            manager.interaction_locked or manager.sketch_editing or manager.selecting_sketch_plane
+            or manager.pending_sketch or manager.profile_selection_callback is not None))
+
     def _object_menu(self, item):
         key = item.data(0, self.OBJECT_ROLE) if item is not None else None
         if key is None or self.manager is None:
             return None
         key = tuple(key)
-        manager = self.manager
-        editable = not (manager.interaction_locked or manager.sketch_editing or manager.selecting_sketch_plane
-                        or manager.pending_sketch or manager.profile_selection_callback is not None)
+        kind = key[0]
+        graph = self.manager.parametric_graph
+        editable = self.visibility_editable()
         menu = QtWidgets.QMenu(self)
-        rename = menu.addAction('Rename…')
-        rename.setEnabled(editable)
-        rename.triggered.connect(lambda: self.object_command_requested.emit('rename', key))
+
+        def command(label, name, icon=None, available=True):
+            action = menu.addAction(tool_icon(icon), label) if icon else menu.addAction(label)
+            action.setEnabled(editable and available)
+            action.triggered.connect(lambda: self.object_command_requested.emit(name, key))
+
+        if kind in ('sketch', 'legacy_sketch'):
+            feature = next((feat for feat in graph.features if feat.id == key[1]), None) if graph else None
+            command('Edit Sketch', 'edit_sketch', 'sketch', feature is not None and feature.id in graph.results
+                    and feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch'))
+        command('Rename…', 'rename')
+        if kind == 'body':
+            command('Appearance…', 'appearance', 'appearance')
         if item.data(0, QtCore.Qt.CheckStateRole) is not None:
             shown = item.checkState(0) == QtCore.Qt.Checked
-            visibility = menu.addAction('Hide' if shown else 'Show')
-            visibility.setEnabled(editable)
-            visibility.triggered.connect(lambda: self._set_object_checked(key, not shown))
-        if key[0] == 'body':
-            for label, command in (('Appearance…', 'appearance'), ('Isolate', 'isolate'), ('Zoom to body', 'focus')):
-                action = menu.addAction(label)
-                action.setEnabled(editable)
-                action.triggered.connect(lambda _checked=False, command=command: self.object_command_requested.emit(command, key))
+            menu.addSeparator()
+            action = menu.addAction('Hide' if shown else 'Show')
+            action.setEnabled(editable)
+            action.triggered.connect(lambda: self._set_object_checked(key, not shown))
+        if kind == 'body':
             self._add_opacity_menu(menu, key, editable)
-        if manager.parametric_graph is not None and key[0] in ('body', 'sketch'):
-            timeline = menu.addAction('Find in Timeline')
-            timeline.setEnabled(editable)
-            timeline.triggered.connect(lambda: self.object_command_requested.emit('timeline', key))
-        if key[0] in ('sketch', 'legacy_sketch'):
+            command('Isolate', 'isolate')
+        if kind == 'body' or graph is not None and kind in ('sketch', 'datum'):
             menu.addSeparator()
-            edit = menu.addAction('Edit Sketch')
-            graph = manager.parametric_graph
-            feature = next((feature for feature in graph.features if feature.id == key[1]), None) if graph else None
-            edit.setEnabled(editable and feature is not None and feature.id in graph.results
-                            and feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch'))
-            edit.triggered.connect(lambda: self.object_command_requested.emit('edit_sketch', key))
-        if key[0] != 'origin':
+            if kind == 'body':
+                command('Find in Window', 'focus', 'fit')
+            if graph is not None:
+                command('Find in Timeline', 'timeline')
+        if kind != 'origin':
             menu.addSeparator()
-            delete = menu.addAction('Delete…')
-            delete.setEnabled(editable)
-            delete.triggered.connect(lambda: self.object_command_requested.emit('delete', key))
+            command('Delete…', 'delete', 'delete_body')
         return menu
 
     def _add_opacity_menu(self, menu, key, editable):
@@ -659,6 +722,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.object_rows[key] = item
 
     def filter_objects(self, text):
+        if text != self.query:
+            self.mark_revealed(None)
+            self._hover_eye(None)
         self.query = text
         words = text.casefold().split()
         if words and self.unfiltered_expansion is None:
@@ -732,39 +798,109 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self.scrollToItem(first)
 
     def selectionCommand(self, index, event=None):
-        if (event is not None and event.type() in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease)
-                and self._is_visibility_hit(index, event.position().toPoint())):
+        if (isinstance(event, QtGui.QMouseEvent) and event.button() == QtCore.Qt.RightButton
+                and self.selectionModel() is not None and self.selectionModel().isSelected(index)):
             return QtCore.QItemSelectionModel.NoUpdate
         return super().selectionCommand(index, event)
 
-    def _is_visibility_hit(self, index, pos):
+    def eye_rect(self, index):
         if index.data(QtCore.Qt.CheckStateRole) is None:
-            return False
+            return QtCore.QRect()
         option = QtWidgets.QStyleOptionViewItem()
         self.initViewItemOption(option)
         option.widget = self
         option.rect = self.visualRect(index)
         self.itemDelegate().initStyleOption(option, index)
-        rect = self.style().subElementRect(QtWidgets.QStyle.SE_ItemViewItemCheckIndicator, option, self)
-        return rect.contains(pos)
+        rect = VisibilityDelegate.eye_rect(option)
+        if rect.isValid():
+            return QtCore.QRect(rect.left(), option.rect.top(), rect.width(), option.rect.height())
+        return QtCore.QRect()
+
+    def _update_marker(self, attribute, index):
+        previous = getattr(self, attribute)
+        current = QtCore.QPersistentModelIndex(index) if index is not None else QtCore.QPersistentModelIndex()
+        if previous != current:
+            setattr(self, attribute, current)
+            for changed in (previous, current):
+                if changed.isValid():
+                    self.viewport().update(self.visualRect(QtCore.QModelIndex(changed)))
+
+    def mark_revealed(self, item):
+        self._update_marker('revealed_index', self.indexFromItem(item) if item is not None else None)
+
+    def _hover_eye(self, index):
+        self._update_marker('hover_eye_index', index)
+        self.viewport().setCursor(QtCore.Qt.PointingHandCursor if index is not None and self.visibility_editable()
+                                  else QtCore.Qt.ArrowCursor)
+
+    def viewportEvent(self, event):
+        if event.type() == QtCore.QEvent.Leave:
+            self._hover_eye(None)
+        elif event.type() == QtCore.QEvent.ToolTip:
+            index = self.indexAt(event.pos())
+            if self.eye_rect(index).contains(event.pos()):
+                state = index.data(QtCore.Qt.CheckStateRole)
+                action = 'Hide' if state == QtCore.Qt.Checked.value else 'Show'
+                text = f'{action} {index.data()}' if self.visibility_editable() else 'Visibility is unavailable during this operation.'
+                QtWidgets.QToolTip.showText(event.globalPos(), text, self.viewport())
+                return True
+        return super().viewportEvent(event)
+
+    def mouseMoveEvent(self, event):
+        pos = event.position().toPoint()
+        index = self.indexAt(pos)
+        self._hover_eye(index if self.eye_rect(index).contains(pos) else None)
+        if not self.eating_eye_release:
+            super().mouseMoveEvent(event)
 
     def mousePressEvent(self, event):
         pos = event.position().toPoint()
         index = self.indexAt(pos)
-        if self.body_target_picker is not None and self._is_visibility_hit(index, pos):
+        if event.button() == QtCore.Qt.LeftButton and self.eye_rect(index).contains(pos):
+            self.eating_eye_release = True
+            self.pressed_eye_index = QtCore.QPersistentModelIndex(index)
             event.accept()
             return
+        self.mark_revealed(None)
         select_object = (event.button() == QtCore.Qt.LeftButton and event.modifiers() == QtCore.Qt.NoModifier
                          and index.data(self.OBJECT_ROLE) is not None and len(self.selectedItems()) == 1
-                         and self.selectionModel().isSelected(index) and not self._is_visibility_hit(index, pos))
+                         and self.selectionModel().isSelected(index))
         super().mousePressEvent(event)
         if select_object:
             self._select_in_scene()
 
-    def keyPressEvent(self, event):
-        if self.body_target_picker is not None and event.key() == QtCore.Qt.Key_Space:
+    def mouseReleaseEvent(self, event):
+        if self.eating_eye_release and event.button() == QtCore.Qt.LeftButton:
+            pos = event.position().toPoint()
+            index = self.indexAt(pos)
+            if (self.visibility_editable() and index == self.pressed_eye_index
+                    and self.eye_rect(index).contains(pos)):
+                item = self.itemFromIndex(index)
+                state = item.checkState(0)
+                item.setCheckState(0, QtCore.Qt.Unchecked if state == QtCore.Qt.Checked else QtCore.Qt.Checked)
+            self.eating_eye_release = False
+            self.pressed_eye_index = QtCore.QPersistentModelIndex()
             event.accept()
             return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        pos = event.position().toPoint()
+        if event.button() == QtCore.Qt.LeftButton and self.eye_rect(self.indexAt(pos)).contains(pos):
+            self.eating_eye_release = True
+            self.pressed_eye_index = QtCore.QPersistentModelIndex()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == QtCore.Qt.Key_Space and (item := self.currentItem()) is not None:
+            if item.data(0, QtCore.Qt.CheckStateRole) is not None:
+                if self.visibility_editable():
+                    state = item.checkState(0)
+                    item.setCheckState(0, QtCore.Qt.Unchecked if state == QtCore.Qt.Checked else QtCore.Qt.Checked)
+                event.accept()
+                return
         super().keyPressEvent(event)
 
     def _refresh_geometry(self, manager):
@@ -1199,4 +1335,4 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     self._body_actor.mapper.SetInputData(mesh)
                 self._body_actor.SetVisibility(bool(mesh.n_cells))
         self._update_body_coloring()
-        self.manager.clear_body_selection(render=False)
+        self.manager.retain_visible_body_selection(self._body_actor)
