@@ -67,7 +67,11 @@ app.exec()
             QtTest.QTest.qWait(50)
         session = host.session
         assert session is not None, 'The fixture was not embedded'
-        assert host.backend.parent(session.handle) == host.host_handle, 'Wrong native parent'
+        native_parent = host.backend.parent(session.handle)
+        assert native_parent == host.host_handle == int(host.winId()), (
+            f'Wrong native parent: child={session.handle}, actual={native_parent}, '
+            f'original host={host.host_handle}, current host={int(host.winId())}'
+        )
         user = ctypes.WinDLL('user32', use_last_error=True)
         hit_child = user.ChildWindowFromPointEx
         hit_child.restype, hit_child.argtypes = win.HWND, (win.HWND, win.POINT, win.UINT)

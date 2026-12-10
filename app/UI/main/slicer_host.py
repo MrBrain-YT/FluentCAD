@@ -424,6 +424,10 @@ class NativeSlicerHost(QtWidgets.QFrame):
                 self.session = None
                 self.release()
                 self.state_changed.emit('closed')
+            elif not self.backend.hosted_by(self.host_handle, self.session):
+                # If the foreign application recreated or detached its frame,
+                # don't keep presenting an empty embedded viewport as active.
+                self.fallback(self.session.handle)
             else:
                 self.pin_window()  # Also works when the hook is unavailable.
             return
@@ -435,25 +439,34 @@ class NativeSlicerHost(QtWidgets.QFrame):
         else:
             self.candidate, self.stable_polls = handle, 0
         if self.stable_polls >= 2:
+            # Finalize the Qt native hierarchy before a foreign HWND is
+            # attached. Showing the host or promoting a late caption widget
+            # to native can otherwise rearrange that hierarchy after SetParent.
+            self.show()
             self.host_handle = int(self.winId())
+            if self.vendor:
+                self.prepare_caption_cover()
+                self.host_handle = int(self.winId())
             session = self.backend.embed(self.host_handle, handle, self.process_id)
             if session is not None:
                 self.session = session
-                self.show()
                 self.backend.resize(self.host_handle, session)
                 self.position_registration = self.backend.watch_position(session, self.schedule_pin)
                 self.caption_size = (self.backend.caption_profile(self.host_handle, session, self.vendor)
                                      if self.vendor else None)
                 self.pin_caption_cover()
-                self.state_changed.emit('embedded')
-                return
-            self.backend.maximize_separate(handle, self.process_id)
-            self.release()
-            self.state_changed.emit('fallback')
+                if self.backend.hosted_by(self.host_handle, session):
+                    self.state_changed.emit('embedded')
+                    return
+            self.fallback(handle)
         elif time.monotonic() >= self.deadline:
+            self.fallback(handle)
+
+    def fallback(self, handle):
+        pid = self.process_id
+        if self.release():
             if handle:
-                self.backend.maximize_separate(handle, self.process_id)
-            self.release()
+                self.backend.maximize_separate(handle, pid)
             self.state_changed.emit('fallback')
 
     def schedule_pin(self):
@@ -473,14 +486,6 @@ class NativeSlicerHost(QtWidgets.QFrame):
             if self.caption_cover is not None:
                 self.caption_cover.hide()
             return
-        if self.caption_cover is None:
-            cover = QtWidgets.QLabel(self)
-            cover.setObjectName('embeddedSlicerCaptionCover')
-            cover.setAccessibleName('Embedded slicer window controls hidden')
-            cover.setAttribute(QtCore.Qt.WA_DontCreateNativeAncestors)
-            cover.setFocusPolicy(QtCore.Qt.NoFocus)
-            cover.setStyleSheet('background-color: #262e30; border: 0;')
-            self.caption_cover = cover
         width, height = self.caption_size
         width, height = min(width, self.width()), min(height, self.height())
         rect = QtCore.QRect(self.width() - width, 0, width, height)
@@ -489,6 +494,18 @@ class NativeSlicerHost(QtWidgets.QFrame):
         if self.caption_cover.isHidden():
             self.caption_cover.show()
         self.backend.raise_host_child(self.host_handle, self.session, self.caption_handle())
+
+    def prepare_caption_cover(self):
+        if self.caption_cover is None:
+            cover = QtWidgets.QLabel(self)
+            cover.setObjectName('embeddedSlicerCaptionCover')
+            cover.setAccessibleName('Embedded slicer window controls hidden')
+            cover.setAttribute(QtCore.Qt.WA_DontCreateNativeAncestors)
+            cover.setFocusPolicy(QtCore.Qt.NoFocus)
+            cover.setStyleSheet('background-color: #262e30; border: 0;')
+            cover.hide()
+            self.caption_cover = cover
+            self.caption_handle()
 
     def caption_handle(self):
         # QWidget.winId() promotes this specific overlay to a native child.
@@ -527,6 +544,11 @@ class NativeSlicerHost(QtWidgets.QFrame):
         if not self.isVisible():
             return False
         handle = self.drop_surface_handle()
+        tool = self.drop_surface.windowHandle()
+        owner = self.window().windowHandle()
+        if tool is not None and owner is not None and tool.transientParent() != owner:
+            tool.setTransientParent(owner)
+            handle = self.drop_surface_handle()
         if not (self.backend.configure_drop_surface(self.host_handle, self.session, handle)
                 and self.backend.position_drop_surface(self.host_handle, self.session, handle)):
             return False

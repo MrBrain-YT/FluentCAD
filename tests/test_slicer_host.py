@@ -40,6 +40,7 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.backend.embed.return_value = self.window
         self.backend.detach.return_value = True
         self.backend.belongs_to.return_value = True
+        self.backend.hosted_by.return_value = True
         self.owner = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(self.owner)
         self.host = HostWithFakeId(self.owner, backend=self.backend)
@@ -105,6 +106,17 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.host.poll()
         self.assertEqual(monitor.at(2), ['closed'])
         self.backend.detach.assert_not_called()
+
+    def test_lost_native_parent_falls_back_instead_of_showing_an_empty_viewport(self):
+        monitor = QtTest.QSignalSpy(self.host.state_changed)
+        self.host.watch(123)
+        self.poll_stable()
+        self.backend.hosted_by.return_value = False
+        self.host.poll()
+        self.assertEqual(monitor.at(2), ['fallback'])
+        self.backend.detach.assert_called_once_with(42, self.window)
+        self.backend.maximize_separate.assert_called_once_with(456, 123)
+        self.assertFalse(self.host.active)
 
     def test_drag_capture_preserves_foreign_window_and_receives_local_project(self):
         monitor = QtTest.QSignalSpy(self.host.state_changed)
@@ -205,7 +217,22 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.backend.caption_profile.return_value = None
         self.assertTrue(self.host.watch(123, vendor='orca'))
         self.poll_stable()
-        self.assertIsNone(self.host.caption_cover)
+        self.assertTrue(self.host.caption_cover.isHidden())
+
+    def test_native_caption_is_created_before_foreign_window_is_attached(self):
+        self.backend.caption_profile.return_value = (106, 30)
+        with patch.object(self.host, 'caption_handle', wraps=self.host.caption_handle) as caption:
+            def embed(parent, handle, pid):
+                caption.assert_called_once()
+                self.assertTrue(self.host.caption_cover.isHidden())
+                self.assertTrue(self.host.isVisible())
+                self.assertEqual((parent, handle, pid), (42, 456, 123))
+                return self.window
+
+            self.backend.embed.side_effect = embed
+            self.assertTrue(self.host.watch(123, vendor='orca'))
+            self.poll_stable()
+            self.assertTrue(self.host.caption_cover.isVisible())
 
     def test_small_borderless_window_is_found_and_maximize_does_not_target_splash_or_neighbors(self):
         class Rect(ctypes.Structure):
