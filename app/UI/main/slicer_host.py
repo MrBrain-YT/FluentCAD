@@ -130,6 +130,7 @@ class Win32WindowApi:
                              c.c_int, c.c_int, c.c_int, c.c_int, w.UINT)
         self.awareness = bind('GetWindowDpiAwarenessContext', c.c_void_p, w.HWND)
         self.same_awareness = bind('AreDpiAwarenessContextsEqual', w.BOOL, c.c_void_p, c.c_void_p)
+        self.post = bind('PostMessageW', w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
         self.ping = bind('SendMessageTimeoutW', c.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM,
                          w.UINT, w.UINT, c.POINTER(c.c_size_t))
 
@@ -137,12 +138,12 @@ class Win32WindowApi:
         process = self.types.DWORD()
         return bool(self.process(handle, self.ctypes.byref(process)) and process.value == pid)
 
-    def find_window(self, pid):
+    def find_window(self, pid, *, closing=False):
         candidates = []
 
         @self.enum_callback
         def visit(hwnd, _):
-            if (not self.belongs_to(hwnd, pid) or not self.visible(hwnd) or self.iconic(hwnd)
+            if (not self.belongs_to(hwnd, pid) or not self.visible(hwnd) or (not closing and self.iconic(hwnd))
                     or self.parent(hwnd) or self.style(hwnd, -20) & 0x00000080):  # WS_EX_TOOLWINDOW
                 return True
             rect = self.types.RECT()
@@ -154,12 +155,20 @@ class Win32WindowApi:
                 # Allow small real frames without accidentally taking a splash.
                 main_frame = ((style & self._CAPTION) == self._CAPTION and bool(style & self._SYSTEM_MENU)
                               or bool(style & self._THICKFRAME and style & self._SYSTEM_BUTTONS))
-                if (width >= 480 and height >= 320) or (main_frame and width >= 240 and height >= 180):
+                if (closing and main_frame) or (not closing and (
+                    (width >= 480 and height >= 320) or (main_frame and width >= 240 and height >= 180)
+                )):
                     candidates.append((int(main_frame), width * height, int(hwnd)))
             return True
 
         self.enumerate(visit, 0)
         return max(candidates, default=(0, 0, 0))[2]
+
+    def close_detached(self, pid):
+        hwnd = self.find_window(pid, closing=True)
+        # Recheck at delivery, and never reach other application instances.
+        return bool(hwnd and self.belongs_to(hwnd, pid) and not self.parent(hwnd)
+                    and self.post(hwnd, 0x0010, 0, 0))  # WM_CLOSE, not termination
 
     def maximize_separate(self, hwnd, pid):
         # If docking cannot apply, restore a useful starting size only for

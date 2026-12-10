@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.slicer_host import NativeSlicerHost
 from UI.main.slicer_icons import slicer_icon
+from UI.main.slicer_shutdown import SlicerShutdown
 from UI.main.slicer_preferences import BackgroundTask, configured_slicers, scan_slicers
 from UI.model import slicer_catalog as catalog
 from UI.model.slicer_handoff import export_slicer_transfer, project_paths
@@ -137,6 +138,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.status_timer = QtCore.QTimer(self)
         self.status_timer.setSingleShot(True)
         self.status_timer.timeout.connect(self.result.hide)
+        self.shutdown = SlicerShutdown(owner.window, self.text, self.release_slicers, self.close_slicer_process)
         owner.window.installEventFilter(self)
 
         listing = getattr(getattr(owner, 'data_panel', None), 'projects', None)
@@ -242,6 +244,20 @@ class PrintingWorkspace(QtWidgets.QFrame):
             self._hosts[executable] = host
         return self._hosts[executable]
 
+    def release_slicers(self):
+        # Detach before WM_CLOSE so the slicer's own save dialog can be
+        # reached even when its host is hidden in the Design workspace.
+        for host in tuple(self._hosts.values()):
+            if host.active and not host.release():
+                return False
+        return True
+
+    def close_slicer_process(self, pid):
+        for host in self._hosts.values():
+            if host.backend is not None and host.backend.close_detached(pid):
+                return True
+        return False
+
     def native_state_changed(self, exe, state):
         if state == 'closed':
             self._launched.discard(exe)
@@ -275,6 +291,8 @@ class PrintingWorkspace(QtWidgets.QFrame):
             self.launch(executable, self.vendor)
 
     def launch(self, exe, vendor, models=(), *, wait_for_window=True):
+        if self.shutdown.waiting:
+            return False
         host = self.host_for(exe)
         if models and wait_for_window and host.active and host.session is None:
             _, queued = self._waiting_models.get(exe, (vendor, ()))
@@ -305,6 +323,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self._launch_errors.pop(exe, None)
         self._launched.add(exe)
         if pid > 0:
+            self.shutdown.record(exe, pid)
             previous = self._processes.get(exe, ())
             self._processes[exe] = {active for active in previous if pid_is_running(active)} | {pid}
         if host.supported and not host.active:
@@ -490,8 +509,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
                 self.dropEvent(event)
                 return event.isAccepted()
         if watched is self.owner.window and event.type() == QtCore.QEvent.Close:
-            for host in tuple(self._hosts.values()):
-                if host.active and not host.release():
-                    event.ignore()
-                    return True
+            if not self.shutdown.may_close():
+                event.ignore()
+                return True
         return super().eventFilter(watched, event)

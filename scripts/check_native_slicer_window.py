@@ -36,6 +36,7 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
     from PySide6 import QtTest, QtWidgets
     from UI.main.slicer_host import NativeSlicerHost
+    from UI.main.slicer_shutdown import WindowsSlicerProcesses
 
     app = QtWidgets.QApplication([])
     parent = QtWidgets.QWidget()
@@ -53,7 +54,10 @@ window.resize(365, 250)
 window.show()
 app.exec()
 '''])
+    registry = WindowsSlicerProcesses()
     try:
+        assert registry.record(sys.executable, child.pid), 'The launched process was not verified'
+        assert registry.live_pids() == {child.pid}
         # This Qt fixture is not a vendor slicer. Reuse the known custom
         # caption geometry to verify the real Win32 input hit target.
         host.backend.caption_profile = lambda *_: (106, 30)
@@ -119,8 +123,12 @@ app.exec()
         assert host.release(), 'The fixture did not detach'
         assert not host.backend.parent(session.handle), 'The fixture still has a native parent'
         assert child.poll() is None, 'Detaching incorrectly stopped the fixture process'
-        print('PASS: embedded, hid window controls, pinned, detached, and preserved a real child process.')
+        assert host.backend.close_detached(child.pid), 'Could not post a graceful close to the owned fixture'
+        child.wait(timeout=10)
+        assert not registry.live_pids(), 'Graceful close did not clear the owned process'
+        print('PASS: embedded, pinned, detected native drops, detached and gracefully closed the owned fixture.')
     finally:
+        registry.dispose()
         host.release()
         if child.poll() is None:
             child.terminate()  # This is our disposable test process only.
