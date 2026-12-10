@@ -229,6 +229,10 @@ class PrintingWorkspaceTest(unittest.TestCase):
     def test_current_appearance_sends_a_color_3mf_without_resaving_document(self):
         self.installed['orca'] = [('v2.3', self.exe)]
         printing = self.enter()
+        self.assertTrue(printing.format_actions['step'].isChecked())
+        printing.format_actions['color'].trigger()
+        self.assertTrue(printing.format_actions['color'].isChecked())
+        self.assertEqual(self.owner.settings.value('printing/transfer_mode'), 'color')
         self.owner.action_manager.current_part = cad.Box(1, 2, 3)
         self.owner.model_browser = SimpleNamespace(
             body_appearance_snapshot=lambda: [{'body': 'live-body', 'color': '#ca3522'}],
@@ -242,6 +246,27 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.assertEqual(self.launch.call_args.args[1], [str(color_file)])
         self.assertEqual(len(tuple(color_file.parent.glob('*.stp'))), 1)
         self.assertEqual(self.owner.action_manager.current_part.volume, 6.)
+
+    def test_queued_file_keeps_its_drop_format_even_when_setting_changes(self):
+        from UI.model.body_visibility import describe_body
+        printing = self.enter()
+        colored = self.directory / 'Already queued.fcad'
+        body = cad.Box(2, 3, 5)
+        save_snapshot(colored, body, [], [],
+                      view={'body_appearances': [{'body': describe_body(body), 'color': '#198e91'}]})
+        printing.format_actions['color'].trigger()
+        printing.send_paths([colored])
+        printing.format_actions['step'].trigger()
+        self.installed['orca'] = [('v2.3', self.exe)]
+        printing.refresh_environment()
+        self.wait(lambda: bool(printing.last_exports))
+        self.assertEqual(printing.last_exports[0].suffix, '.3mf')
+        plain = self.directory / 'Dropped with STEP selected.fcad'
+        plain.write_bytes(colored.read_bytes())
+        printing.send_paths([plain])
+        self.wait(lambda: printing.export.pending is None)
+        self.assertEqual(printing.last_exports[0].suffix, '.stp')
+        self.assertEqual(len(tuple(printing.last_exports[0].parent.iterdir())), 1)
 
     def test_valid_project_still_sends_if_a_batch_contains_a_broken_file(self):
         self.installed['orca'] = [('v2.3', self.exe)]

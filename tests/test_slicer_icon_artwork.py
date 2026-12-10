@@ -63,7 +63,7 @@ class SlicerArtworkTest(unittest.TestCase):
             path = root / ('orca-slicer.exe' if sys.platform == 'win32' else 'orca-slicer')
             path.touch()
             path.chmod(0o755)
-            workspace.discovery_ready({'orca': (path,)})
+            workspace.discovery_ready(({'orca': (path,)}, {}))
             self.assertTrue(orca.property('slicerInstalled'))
             self.assertEqual(max_alpha(orca.icon().pixmap(32).toImage()), 255)
             self.assertTrue(bam.isEnabled())

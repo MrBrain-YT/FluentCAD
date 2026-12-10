@@ -1,5 +1,6 @@
 """Versioned snapshots of solid geometry and session undo/redo history."""
 import io
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -234,9 +235,8 @@ def validate_visibility(value):
     return result
 
 
-def load_snapshot(path, include_planes=False, include_timeline=False, include_feature_graph=False,
-                  include_graph_history=False, include_visibility=False, *, include_units=False,
-                  include_sketch_draft=False, include_view=False):
+@contextmanager
+def _snapshot_archive(path):
     try:
         with zipfile.ZipFile(path, 'r') as archive:
             entries = archive.infolist()
@@ -244,57 +244,90 @@ def load_snapshot(path, include_planes=False, include_timeline=False, include_fe
                     sum(entry.file_size for entry in entries) > MAX_TOTAL_BYTES or
                     len({entry.filename for entry in entries}) != len(entries)):
                 raise ValueError('Snapshot archive is too large or contains duplicate entries.')
+
             def read(name):
                 info = archive.getinfo(name)
                 if info.file_size > MAX_ENTRY_BYTES:
                     raise ValueError('Snapshot entry is too large.')
                 return archive.read(info)
+
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
                     or manifest.get('version') != 1):
                 raise ValueError('Unsupported model snapshot format or version.')
-            plane_data = validate_planes(manifest.get('planes', []))
-            has_current = manifest.get('has_current', True)
-            if type(has_current) is not bool or has_current != ('current.brep' in archive.namelist()):
-                raise ValueError('Invalid current geometry in model snapshot.')
-            current = _read_shape(read('current.brep')) if has_current else None
-            histories = []
-            for name in ('undo', 'redo'):
-                flags = manifest.get(name)
-                if not isinstance(flags, list) or len(flags) > MAX_HISTORY or not all(type(x) is bool for x in flags):
-                    raise ValueError('Invalid model history.')
-                histories.append([_read_shape(read(f'{name}/{i}.brep')) if present else None
-                                  for i, present in enumerate(flags)])
-            timeline_data = validate_timeline(manifest.get('timeline'), len(histories[0]), len(histories[1]))
-            graph = None
-            graph_data = manifest.get('feature_graph')
-            if graph_data is not None and (include_feature_graph or not has_current):
-                graph = FeatureGraph.from_data(graph_data)
-            draft = manifest.get('sketch_draft')
-            if draft is not None and (include_sketch_draft or not has_current and graph is None):
-                draft = validate_sketch_draft(draft, previous=graph)
-            if not has_current:
-                if graph is not None and (graph.latest_solid is not None or any(histories)):
-                    raise ValueError('Inconsistent parametric document without a solid.')
-                if graph is None and draft is None and not any(shape is not None for history in histories for shape in history):
-                    raise ValueError('A snapshot without a solid must contain model history.')
-            result = (current, histories[0], histories[1])
-            if include_planes:
-                result += (plane_data,)
-            if include_timeline:
-                result += (timeline_data,)
-            if include_feature_graph:
-                result += (graph,)
-            if include_graph_history:
-                result += (validate_graph_history(manifest.get('graph_history')),)
-            if include_visibility:
-                result += (validate_visibility(manifest['visibility']) if 'visibility' in manifest else None,)
-            if include_units:
-                result += (validate_units(manifest.get('units', 'mm')),)
-            if include_sketch_draft:
-                result += (draft,)
-            if include_view:
-                result += (validate_document_view(manifest.get('view')),)
-            return result
+            yield manifest, read, archive
     except (zipfile.BadZipFile, KeyError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ValueError('Invalid or damaged model snapshot.') from exc
+
+
+def _snapshot_current(manifest, read, archive):
+    has_current = manifest.get('has_current', True)
+    if type(has_current) is not bool or has_current != ('current.brep' in archive.namelist()):
+        raise ValueError('Invalid current geometry in model snapshot.')
+    return _read_shape(read('current.brep')) if has_current else None
+
+
+def load_slicer_snapshot(path, *, include_appearance):
+    """Read only the current geometry and the requested slicer metadata."""
+    with _snapshot_archive(path) as (manifest, read, archive):
+        current = _snapshot_current(manifest, read, archive)
+        if current is None or not include_appearance:
+            return current, [], [], None
+        view = validate_document_view(manifest.get('view'))
+        appearances = view.get('body_appearances', [])
+        visibility = validate_visibility(manifest.get('visibility'))
+        labels = visibility.get('body_labels', [])
+        graph = None
+        if manifest.get('feature_graph') is not None and (
+            any(isinstance(entry['body'], str) for entry in appearances)
+            or any('id' in entry for entry in labels)
+        ):
+            graph = FeatureGraph.from_data(manifest['feature_graph'])
+        return current, appearances, labels, graph
+
+
+def load_snapshot(path, include_planes=False, include_timeline=False, include_feature_graph=False,
+                  include_graph_history=False, include_visibility=False, *, include_units=False,
+                  include_sketch_draft=False, include_view=False):
+    with _snapshot_archive(path) as (manifest, read, archive):
+        plane_data = validate_planes(manifest.get('planes', []))
+        current = _snapshot_current(manifest, read, archive)
+        has_current = current is not None
+        histories = []
+        for name in ('undo', 'redo'):
+            flags = manifest.get(name)
+            if not isinstance(flags, list) or len(flags) > MAX_HISTORY or not all(type(x) is bool for x in flags):
+                raise ValueError('Invalid model history.')
+            histories.append([_read_shape(read(f'{name}/{i}.brep')) if present else None
+                              for i, present in enumerate(flags)])
+        timeline_data = validate_timeline(manifest.get('timeline'), len(histories[0]), len(histories[1]))
+        graph = None
+        graph_data = manifest.get('feature_graph')
+        if graph_data is not None and (include_feature_graph or not has_current):
+            graph = FeatureGraph.from_data(graph_data)
+        draft = manifest.get('sketch_draft')
+        if draft is not None and (include_sketch_draft or not has_current and graph is None):
+            draft = validate_sketch_draft(draft, previous=graph)
+        if not has_current:
+            if graph is not None and (graph.latest_solid is not None or any(histories)):
+                raise ValueError('Inconsistent parametric document without a solid.')
+            if graph is None and draft is None and not any(shape is not None for history in histories for shape in history):
+                raise ValueError('A snapshot without a solid must contain model history.')
+        result = (current, histories[0], histories[1])
+        if include_planes:
+            result += (plane_data,)
+        if include_timeline:
+            result += (timeline_data,)
+        if include_feature_graph:
+            result += (graph,)
+        if include_graph_history:
+            result += (validate_graph_history(manifest.get('graph_history')),)
+        if include_visibility:
+            result += (validate_visibility(manifest['visibility']) if 'visibility' in manifest else None,)
+        if include_units:
+            result += (validate_units(manifest.get('units', 'mm')),)
+        if include_sketch_draft:
+            result += (draft,)
+        if include_view:
+            result += (validate_document_view(manifest.get('view')),)
+        return result

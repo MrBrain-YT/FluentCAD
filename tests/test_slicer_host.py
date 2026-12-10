@@ -144,6 +144,24 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.host.release()
         self.backend.stop_watching_position.assert_called_with(registration)
 
+    def test_ole_capture_polls_without_moving_or_raising_native_surfaces(self):
+        self.backend.caption_profile.return_value = (106, 30)
+        self.host.watch(123, vendor='orca')
+        self.poll_stable()
+        self.assertTrue(self.host.set_drop_capture(True))
+        self.backend.resize.reset_mock()
+        self.backend.raise_host_child.reset_mock()
+        self.backend.position_drop_surface.reset_mock()
+        for _ in range(100):
+            self.host.schedule_pin()
+            self.host.poll()
+        self.assertFalse(self.host.pin_timer.isActive())
+        self.backend.resize.assert_not_called()
+        self.backend.raise_host_child.assert_not_called()
+        self.backend.position_drop_surface.assert_not_called()
+        self.assertTrue(self.host.set_drop_capture(False))
+        self.backend.resize.assert_called_once_with(self.host.host_handle, self.window)
+
     def test_unsupported_transparent_capture_never_hides_the_slicer(self):
         self.backend.configure_drop_surface.return_value = False
         self.host.watch(123)

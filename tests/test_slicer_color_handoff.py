@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -107,8 +108,11 @@ class SlicerColorHandoffTest(unittest.TestCase):
         self.assertEqual(importer.model.GetMeshObjects().Count(), 2)
 
     def test_outlet_demo_orca_has_all_fifteen_parts_and_eight_original_colors(self):
+        from UI.model import slicer_handoff
         project = ROOT / 'example' / 'FluentCAD-Euro-Socket-Demo.fcad'
-        path = export_slicer_transfer(project=project, vendor='orca', export_root=self.directory)
+        with patch.object(slicer_handoff, 'describe_body', wraps=slicer_handoff.describe_body) as measured:
+            path = export_slicer_transfer(project=project, vendor='orca', export_root=self.directory)
+        self.assertEqual(measured.call_count, 15)
         self.assertTrue(path.name.endswith('.published.3mf'))
         root, colors, parts, config = inspect_3mf(path)
         self.assertEqual(len(parts), 15)
@@ -125,6 +129,20 @@ class SlicerColorHandoffTest(unittest.TestCase):
             self.assertFalse(any(name.endswith('.gcode') for name in archive.namelist()))
         step = next(path.parent.glob('*.stp'))
         self.assertEqual(len(cad.import_step(step).solids()), 15)
+
+    def test_plain_step_does_not_read_undo_geometry_or_apply_colors(self):
+        from UI.model.body_visibility import describe_body
+        from UI.model import snapshot
+        body = cad.Box(2, 2, 2)
+        source = self.directory / 'Colored body.fcad'
+        save_snapshot(source, body, [cad.Box(1, 2, 2)] * 4, [],
+                      view={'body_appearances': [{'body': describe_body(body), 'color': '#198e91'}]})
+        with patch.object(snapshot, '_read_shape', wraps=snapshot._read_shape) as read_shape:
+            out = export_slicer_transfer(project=source, mode='step', export_root=self.directory)
+        self.assertEqual(read_shape.call_count, 1)
+        self.assertEqual(out.suffix, '.stp')
+        self.assertNotIn('COLOUR_RGB', out.read_text(encoding='ascii'))
+        self.assertEqual(tuple(out.parent.iterdir()), (out,))
 
     def test_uncolored_body_stays_on_exact_step_workflow(self):
         part = cad.Box(2, 2, 2)

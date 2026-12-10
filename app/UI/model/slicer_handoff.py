@@ -10,7 +10,7 @@ from UI.model.body_appearance import DEFAULT_BODY_COLOR, resolve_body_appearance
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.export import export_body
 from UI.model.slicer_color_3mf import write_slicer_color_3mf
-from UI.model.snapshot import load_snapshot
+from UI.model.snapshot import load_slicer_snapshot
 
 
 def project_paths(paths):
@@ -49,7 +49,13 @@ def _saved_body_ids(part, graph):
 
 def _body_records(solid, appearances, labels, ids):
     bodies = list(solid.solids())
-    colors = resolve_body_appearances(appearances, bodies, ids)
+    # Geometric references are often present for every color and label.
+    # Measure each solid once, rather than recalculating OCCT bounds,
+    # topology and volume for every appearance-to-body comparison.
+    need_geometry = any(isinstance(entry['body'], dict) for entry in appearances) or any(
+        'reference' in entry for entry in labels)
+    descriptions = tuple(describe_body(body) for body in bodies) if need_geometry else None
+    colors = resolve_body_appearances(appearances, bodies, ids, descriptions=descriptions)
     indices = {}
     for entry in labels:
         if 'id' in entry:
@@ -58,7 +64,7 @@ def _body_records(solid, appearances, labels, ids):
             index = ids.index(entry['id'])
         else:
             try:
-                index = resolve_body_reference(entry['reference'], bodies)
+                index = resolve_body_reference(entry['reference'], bodies, descriptions=descriptions)
             except ValueError:
                 continue
         indices[index] = entry['name']
@@ -66,31 +72,25 @@ def _body_records(solid, appearances, labels, ids):
                  for index, body in enumerate(bodies))
 
 
-def _snapshot_model(project):
+def _snapshot_model(project, include_appearance):
     paths = project_paths((project,))
     if not paths:
         raise ValueError('Choose an existing .fcad project.')
     path = paths[0]
-    # Geometric/legacy overrides need no assembly replay. Only a stable
-    # graph identity needs the independent feature names recreated.
-    solid, _, _, visibility, view = load_snapshot(path, include_visibility=True, include_view=True)
-    appearances = view.get('body_appearances', [])
-    labels = (visibility or {}).get('body_labels', [])
-    ids = []
-    if solid is not None and (any(isinstance(entry['body'], str) for entry in appearances)
-                              or any('id' in entry for entry in labels)):
-        _, _, _, graph = load_snapshot(path, include_feature_graph=True)
-        ids = _saved_body_ids(solid, graph)
+    solid, appearances, labels, graph = load_slicer_snapshot(path, include_appearance=include_appearance)
+    ids = _saved_body_ids(solid, graph) if graph is not None else []
     return solid, path.stem, appearances, labels, ids
 
 
 def _export(*, project=None, solid=None, name='FluentCAD', export_root=None,
-            appearances=(), labels=(), body_ids=(), vendor=None):
+            appearances=(), labels=(), body_ids=(), vendor=None, mode='color'):
+    if mode not in ('step', 'color'):
+        raise ValueError('Unknown slicer transfer format.')
     if project is not None:
-        solid, name, appearances, labels, body_ids = _snapshot_model(project)
+        solid, name, appearances, labels, body_ids = _snapshot_model(project, include_appearance=mode == 'color')
     if solid is None or not solid.solids():
         raise ValueError('Create and finish a solid body before sending a model to a slicer.')
-    records = _body_records(solid, appearances, labels, list(body_ids))
+    records = _body_records(solid, appearances, labels, list(body_ids)) if mode == 'color' else ()
     if export_root is not None:
         export_root = Path(export_root)
         export_root.mkdir(parents=True, exist_ok=True)
@@ -101,7 +101,11 @@ def _export(*, project=None, solid=None, name='FluentCAD', export_root=None,
         # applied only to these new wrappers, never to the live model.
         has_colors = any(color for _, _, color in records)
         exact = solid
-        if has_colors or labels:
+        if mode == 'step':
+            # Strip Python/XCAF appearance wrappers without rebuilding or
+            # tessellating the geometry.
+            exact = cad.Compound(solid.wrapped) if isinstance(solid, cad.Compound) else cad.Solid(solid.wrapped)
+        if records and (has_colors or labels):
             children = []
             for body, label, color in records:
                 child = cad.Solid(body.wrapped, label=label)

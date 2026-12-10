@@ -12,6 +12,91 @@ class ProjectFileList(QtWidgets.QListWidget):
     project_drag_started = QtCore.Signal()
     project_drag_finished = QtCore.Signal()
 
+    internal_paths_dropped = QtCore.Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.internal_drop_available = None
+        self.internal_drop_target = None
+        self._internal_drag_paths = ()
+        self._internal_drag_accepted = None
+        QtWidgets.QApplication.instance().applicationStateChanged.connect(self._stop_inactive_drag)
+
+    def _stop_inactive_drag(self, state):
+        if state != QtCore.Qt.ApplicationActive:
+            self._finish_internal_drag()
+
+    def _try_internal_drag(self, paths):
+        if (not self.internal_drop_available or not self.internal_drop_target
+                or not self.internal_drop_available()):
+            return False
+        # The press began in this list inside FluentCAD. Native mouse capture
+        # keeps receiving pointer events over the foreign HWND until release,
+        # without an OLE drag operation or a translucent GPU overlay.
+        viewport = self.viewport()
+        viewport.grabMouse()
+        if QtWidgets.QWidget.mouseGrabber() is not viewport:
+            return False
+        self._internal_drag_paths = tuple(paths)
+        self._update_internal_drag(QtGui.QCursor.pos())
+        return True
+
+    def _update_internal_drag(self, point):
+        accepted = bool(self.internal_drop_target(point))
+        if accepted != self._internal_drag_accepted:
+            self._internal_drag_accepted = accepted
+            self.viewport().setCursor(QtCore.Qt.DragCopyCursor if accepted else QtCore.Qt.ForbiddenCursor)
+
+    def _finish_internal_drag(self, point=None):
+        if not getattr(self, "_internal_drag_paths", ()):
+            return
+        paths, self._internal_drag_paths = self._internal_drag_paths, ()
+        self._internal_drag_accepted = None
+        viewport = self.viewport()
+        viewport.unsetCursor()
+        if QtWidgets.QWidget.mouseGrabber() is viewport:
+            viewport.releaseMouse()
+        self.setState(QtWidgets.QAbstractItemView.State.NoState)
+        if point is not None and self.internal_drop_target(point):
+            self.internal_paths_dropped.emit(paths)
+
+    def mouseMoveEvent(self, event):
+        if not getattr(self, "_internal_drag_paths", ()):
+            super().mouseMoveEvent(event)
+            return
+        if not event.buttons() & QtCore.Qt.LeftButton:
+            self._finish_internal_drag()
+        else:
+            self._update_internal_drag(event.globalPosition().toPoint())
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if not getattr(self, "_internal_drag_paths", ()):
+            super().mouseReleaseEvent(event)
+            return
+        if event.button() == QtCore.Qt.LeftButton:
+            self._finish_internal_drag(event.globalPosition().toPoint())
+        event.accept()
+
+    def event(self, event):
+        if (event.type() == QtCore.QEvent.ShortcutOverride and getattr(self, '_internal_drag_paths', ())
+                and event.key() == QtCore.Qt.Key_Escape):
+            event.accept()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if self._internal_drag_paths and event.key() == QtCore.Qt.Key_Escape:
+            self._finish_internal_drag()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def viewportEvent(self, event):
+        if event.type() in (QtCore.QEvent.UngrabMouse, QtCore.QEvent.Hide):
+            self._finish_internal_drag()
+        return super().viewportEvent(event)
+
     def startDrag(self, supported_actions):
         urls = []
         for item in self.selectedItems():
@@ -19,6 +104,8 @@ class ProjectFileList(QtWidgets.QListWidget):
             if value and Path(value).is_file() and Path(value).suffix.casefold() == '.fcad':
                 urls.append(QtCore.QUrl.fromLocalFile(value))
         if urls:
+            if self._try_internal_drag(url.toLocalFile() for url in urls):
+                return
             mime = QtCore.QMimeData()
             mime.setUrls(urls)
             drag = QtGui.QDrag(self)

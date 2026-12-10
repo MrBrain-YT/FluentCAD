@@ -21,6 +21,11 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.setAcceptDrops(True)
         self.setObjectName('printingWorkspace')
         self.detected = {}
+        self._managed = {}
+        self._pending_modes = {}
+        self.transfer_mode = owner.settings.value('printing/transfer_mode', 'step', str)
+        if self.transfer_mode not in ('step', 'color'):
+            self.transfer_mode = 'step'
         self.pending_paths = ()
         self.failed_paths = ()
         self.last_exports = ()
@@ -31,6 +36,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self._active_exe = ''
         self._launch_errors = {}
         self._dragging = False
+        self._fast_project_drag = False
         self._auto_fallback = not bool(owner.settings.value('printing/slicer', '', str))
         self.vendor = owner.settings.value('printing/slicer', 'orca', str)
         if self.vendor not in catalog.SLICERS:
@@ -88,6 +94,21 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.more.setAccessibleName(self.text('Project transfer options'))
         self.more.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         actions = QtWidgets.QMenu(self.more)
+        self.format_menu = actions.addMenu(self.text('Transfer format'))
+        self.format_group = QtGui.QActionGroup(self.format_menu)
+        self.format_group.setExclusive(True)
+        self.format_actions = {}
+        for mode, title in (('step', 'Plain STEP'), ('color', 'Color 3MF')):
+            action = self.format_menu.addAction(self.text(title))
+            action.setCheckable(True)
+            action.setToolTip(self.text('Export geometry only without color conversion.'
+                                        if mode == 'step' else
+                                        'Preserve appearance colors when the slicer supports them.'))
+            self.format_group.addAction(action)
+            action.triggered.connect(lambda _checked=False, mode=mode: self.set_transfer_mode(mode))
+            self.format_actions[mode] = action
+        self.update_transfer_format_label()
+        actions.addSeparator()
         self.send_active = actions.addAction(self.text('Send current model'), self.send_current)
         actions.addAction(self.text('Choose .fcad…'), self.choose_paths)
         self.show_exports = actions.addAction(self.text('Show exported files'), self.reveal_exports)
@@ -145,6 +166,10 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if listing is not None and hasattr(listing, 'project_drag_started'):
             listing.project_drag_started.connect(lambda: self.capture_drag(True))
             listing.project_drag_finished.connect(lambda: self.capture_drag(False))
+            if hasattr(listing, 'internal_paths_dropped'):
+                listing.internal_drop_available = self.native_drop_available
+                listing.internal_drop_target = self.native_drop_target
+                listing.internal_paths_dropped.connect(self.send_paths)
         self.update_empty()
 
     def text(self, value):
@@ -163,11 +188,22 @@ class PrintingWorkspace(QtWidgets.QFrame):
 
     def refresh_environment(self):
         self.setup_root()
-        self.scan.start(lambda _: scan_slicers())
+        root = self.root
+
+        def inventory(_):
+            managed = {}
+            for key in catalog.SLICERS:
+                try:
+                    managed[key] = catalog.installed_slicers(root, key, platform_name=sys.platform) if root else ()
+                except OSError:
+                    managed[key] = ()
+            return scan_slicers(), managed
+
+        self.scan.start(inventory)
         self.update_empty()
 
     def discovery_ready(self, found):
-        self.detected = found
+        self.detected, self._managed = found
         if self._auto_fallback:
             self._auto_fallback = False
             if not self.selected_executable():
@@ -181,10 +217,24 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.owner.open_preferences('3D Printing')
 
     def options(self, vendor=None):
-        return configured_slicers(self.owner.settings, self.root, vendor or self.vendor, self.detected)
+        key = vendor or self.vendor
+        return configured_slicers(self.owner.settings, self.root, key, self.detected,
+                                  managed=self._managed.get(key, ()))
 
     def selected_executable(self, vendor=None):
         return self.options(vendor)[1]
+
+    def set_transfer_mode(self, mode):
+        if mode not in self.format_actions:
+            return
+        self.transfer_mode = mode
+        self.owner.settings.setValue('printing/transfer_mode', mode)
+        self.update_transfer_format_label()
+
+    def update_transfer_format_label(self):
+        action = self.format_actions[self.transfer_mode]
+        action.setChecked(True)
+        self.format_menu.setTitle(f"{self.text('Transfer format')}: {action.text()}")
 
     def select_vendor(self, vendor):
         if vendor not in catalog.SLICERS:
@@ -265,7 +315,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
             if state == 'embedded':
                 host = self._hosts[exe]
                 self.viewport.setCurrentWidget(host)
-                if self._dragging:
+                if self._dragging and not self._fast_project_drag:
                     host.set_drop_capture(True)
             elif state in ('fallback', 'closed') and not self._dragging:
                 self.viewport.setCurrentWidget(self.empty)
@@ -358,6 +408,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if not paths:
             return False
         self.pending_paths = tuple(dict.fromkeys((*self.pending_paths, *paths)))
+        self._pending_modes.update((path, self.transfer_mode) for path in paths)
         self.drain_queue()
         return True
 
@@ -368,11 +419,16 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if not exe:
             self.status('Project queued. Locate a slicer in Preferences and it will be sent automatically.')
             return
-        paths, self.pending_paths = self.pending_paths, ()
+        mode = self._pending_modes.get(self.pending_paths[0], self.transfer_mode)
+        count = next((i for i, path in enumerate(self.pending_paths)
+                      if self._pending_modes.get(path, self.transfer_mode) != mode), len(self.pending_paths))
+        paths, self.pending_paths = self.pending_paths[:count], self.pending_paths[count:]
+        for path in paths:
+            self._pending_modes.pop(path, None)
         self._export_target = exe, self.vendor
         self.status('Preparing the model from the saved project…')
         vendor = self.vendor
-        self.export.start(lambda _: PrintingWorkspace.export_batch(paths, vendor))
+        self.export.start(lambda _: PrintingWorkspace.export_batch(paths, vendor, mode))
         self.update_empty()
 
     def send_current(self):
@@ -388,7 +444,8 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if part is None:
             self.status('Create a solid body before sending the current model.')
             return
-        browser = getattr(self.owner, 'model_browser', None)
+        mode = self.transfer_mode
+        browser = getattr(self.owner, 'model_browser', None) if mode == 'color' else None
         appearances = browser.body_appearance_snapshot() if browser is not None else ()
         labels = deepcopy(browser.body_labels) if browser is not None else ()
         ids = browser._current_body_ids() if browser is not None else ()
@@ -400,22 +457,22 @@ class PrintingWorkspace(QtWidgets.QFrame):
                 frozen = deepcopy(part)
                 self.status('Preparing a color 3MF and a precise STEP…')
                 self.export.start(
-                    lambda _: ((export_slicer_transfer(solid=frozen, name=name, vendor=vendor,
+                    lambda _: ((export_slicer_transfer(solid=frozen, name=name, vendor=vendor, mode=mode,
                                                       appearances=appearances, labels=labels, body_ids=ids),), ()))
                 self.update_empty()
                 return
-            output = export_slicer_transfer(solid=part, name=name, vendor=vendor, labels=labels, body_ids=ids)
+            output = export_slicer_transfer(solid=part, name=name, vendor=vendor, mode=mode, labels=labels, body_ids=ids)
         except (ValueError, OSError, RuntimeError) as error:
             self.status(str(error))
             return
         self.finish_export((output,))
 
     @staticmethod
-    def export_batch(paths, vendor):
+    def export_batch(paths, vendor, mode):
         outputs, failures = [], []
         for path in paths:
             try:
-                outputs.append(export_slicer_transfer(project=path, vendor=vendor))
+                outputs.append(export_slicer_transfer(project=path, vendor=vendor, mode=mode))
             except Exception as error:
                 failures.append((path, str(error)))
         return tuple(outputs), tuple(failures)
@@ -464,6 +521,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
 
     def clear_queue(self):
         self.pending_paths = ()
+        self._pending_modes.clear()
         self.status('Project queue cleared.')
         self.update_empty()
 
@@ -474,17 +532,29 @@ class PrintingWorkspace(QtWidgets.QFrame):
                 self._launched.discard(exe)
                 self.ensure_running()
 
+    def native_drop_available(self):
+        host = self._hosts.get(self._active_exe)
+        return bool(self.isVisible() and host is not None and host.session is not None
+                    and self.viewport.currentWidget() is host and host.isVisible())
+
+    def native_drop_target(self, global_position):
+        if not self.native_drop_available():
+            return False
+        return self.viewport.rect().contains(self.viewport.mapFromGlobal(global_position))
+
     def capture_drag(self, enabled):
         if enabled and not self.isVisible():
             return
         host = self._hosts.get(self._active_exe)
         self._dragging = enabled
-        if host is not None and host.session is not None:
-            host.set_drop_capture(enabled)
-        # Keep the actual slicer visible, even if native drop capture is
-        # unavailable and the user takes the explicit toolbar drop route.
-        if not enabled and self.isVisible():
-            self.ensure_running()
+        if enabled:
+            self._fast_project_drag = self.native_drop_available()
+            if host is not None and host.session is not None and not self._fast_project_drag:
+                host.set_drop_capture(True)
+        else:
+            if host is not None and host.drop_capture:
+                host.set_drop_capture(False)
+            self._fast_project_drag = False
 
     def dragEnterEvent(self, event):
         mime = event.mimeData()

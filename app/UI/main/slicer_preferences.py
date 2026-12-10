@@ -29,9 +29,10 @@ def scan_slicers():
     return found
 
 
-def configured_slicers(settings, root, key, detected):
+def configured_slicers(settings, root, key, detected, *, managed=None):
     """Prioritize the saved choice without discarding other usable versions."""
-    managed = catalog.installed_slicers(root, key, platform_name=sys.platform) if root else ()
+    if managed is None:
+        managed = catalog.installed_slicers(root, key, platform_name=sys.platform) if root else ()
     options = {str(path): str(version) for version, path in managed}
     manual = usable_executable(settings.value(f'printing/executable/{key}', '', str))
     if manual is not None:

@@ -310,6 +310,10 @@ class Win32WindowApi:
     def raise_host_child(self, parent, window, cover):
         if not self.hosted_by(parent, window) or self.parent(cover) != parent:
             return False
+        # Avoid generating WINDOWPOSCHANGING/CHANGED (and recomposing the
+        # attached GPU surface) if the caption is already topmost in its host.
+        if self.window_link(parent, 5) == cover:  # GW_CHILD: first by Z order
+            return True
         # HWND_TOP within this host only; never activate or raise a desktop
         # window. The cover belongs to FluentCAD, not to the slicer process.
         return bool(self.position(cover, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200))
@@ -453,16 +457,16 @@ class NativeSlicerHost(QtWidgets.QFrame):
             self.state_changed.emit('fallback')
 
     def schedule_pin(self):
-        if self.session is not None and not self.pin_timer.isActive():
+        if self.session is not None and not self.drop_capture and not self.pin_timer.isActive():
             self.pin_timer.start(0)
 
     def pin_window(self):
-        if self.session is not None and self.isVisible():
+        # The OLE drag is running a nested UI loop. Leave the live slicer
+        # and transparent tool frozen in place rather than resizing/raising
+        # native surfaces and competing with pointer updates.
+        if self.session is not None and self.isVisible() and not self.drop_capture:
             self.backend.resize(self.host_handle, self.session)
             self.pin_caption_cover()
-            if self.drop_capture:
-                if not self.backend.position_drop_surface(self.host_handle, self.session, self.drop_surface_handle()):
-                    self.clear_drop_capture()
 
     def pin_caption_cover(self):
         if not self.caption_size or not self.isVisible():
@@ -479,9 +483,11 @@ class NativeSlicerHost(QtWidgets.QFrame):
             self.caption_cover = cover
         width, height = self.caption_size
         width, height = min(width, self.width()), min(height, self.height())
-        self.caption_cover.setGeometry(self.width() - width, 0, width, height)
-        self.caption_cover.show()
-        self.caption_cover.raise_()
+        rect = QtCore.QRect(self.width() - width, 0, width, height)
+        if self.caption_cover.geometry() != rect:
+            self.caption_cover.setGeometry(rect)
+        if self.caption_cover.isHidden():
+            self.caption_cover.show()
         self.backend.raise_host_child(self.host_handle, self.session, self.caption_handle())
 
     def caption_handle(self):
@@ -490,7 +496,13 @@ class NativeSlicerHost(QtWidgets.QFrame):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.pin_window()
+        if self.drop_capture:
+            # A real geometry change is different from the idle pin timer.
+            # Keep the drop target on-screen without moving the slicer mid-drag.
+            if not self.backend.position_drop_surface(self.host_handle, self.session, self.drop_surface_handle()):
+                self.clear_drop_capture()
+        else:
+            self.pin_window()
 
     def drop_surface_handle(self):
         return int(self.drop_surface.winId())
@@ -510,6 +522,7 @@ class NativeSlicerHost(QtWidgets.QFrame):
             return False
         if not enabled:
             self.clear_drop_capture()
+            self.pin_window()
             return True
         if not self.isVisible():
             return False
@@ -525,6 +538,7 @@ class NativeSlicerHost(QtWidgets.QFrame):
             return False
         self.drop_surface.setAcceptDrops(True)
         self.drop_capture = True
+        self.pin_timer.stop()
         return True
 
     def send_models(self, vendor, executable, paths):
