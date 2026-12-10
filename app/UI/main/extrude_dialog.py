@@ -118,6 +118,12 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.second_target = QtWidgets.QComboBox()
         for label, key in [('Face', 'face'), ('Body', 'body'), ('Plane', 'plane')]:
             self.second_target.addItem(label, key)
+        self.target_extend = QtWidgets.QComboBox()
+        self.second_target_extend = QtWidgets.QComboBox()
+        for field in (self.target_extend, self.second_target_extend):
+            field.addItem('To Body', 'to_target')
+            field.addItem('Through Body', 'through_body')
+            field.setToolTip('Stop at the front surface or pass through to the far surface of the selected body.')
         self.pick_second = QtWidgets.QPushButton('Select in scene')
         self.second_plane = QtWidgets.QComboBox()
         self.reverse = QtWidgets.QCheckBox('Flip direction')
@@ -164,6 +170,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         form.addRow('Target type', self.target)
         form.addRow('Target', self.pick_target)
         form.addRow('Target plane', self.target_plane)
+        form.addRow('Extend', self.target_extend)
         form.addRow('Offset', self.target_offset)
         form.addRow(self.reverse)
         form.addRow('Distance', self.distance)
@@ -174,6 +181,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         form.addRow('Target type', self.second_target)
         form.addRow('Target', self.pick_second)
         form.addRow('Target plane', self.second_plane)
+        form.addRow('Extend', self.second_target_extend)
         form.addRow('Offset', self.second_target_offset)
         form.addRow('Taper Angle', self.second_taper)
         form.addRow('Wall Thickness', self.thickness)
@@ -198,6 +206,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.extent.currentIndexChanged.connect(self._target_mode_changed)
         self.target.currentIndexChanged.connect(self._target_mode_changed)
         self.target_plane.currentIndexChanged.connect(self.request_preview)
+        self.target_extend.currentIndexChanged.connect(self.request_preview)
         self.reverse.toggled.connect(self.request_preview)
         self.pick_target.clicked.connect(self._toggle_target_picker)
         self.pick_start.clicked.connect(self._toggle_start_picker)
@@ -206,6 +215,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.second_extent.currentIndexChanged.connect(self._opposite_mode_changed)
         self.second_target.currentIndexChanged.connect(self._opposite_mode_changed)
         self.second_plane.currentIndexChanged.connect(self.request_preview)
+        self.second_target_extend.currentIndexChanged.connect(self.request_preview)
         self.pick_second.clicked.connect(self._toggle_second_picker)
         self.thin.toggled.connect(self.request_preview)
         self.wall.currentIndexChanged.connect(self.request_preview)
@@ -329,6 +339,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.target, to_object)
         self.form.setRowVisible(self.pick_target, to_object and not use_plane)
         self.form.setRowVisible(self.target_plane, to_object and use_plane)
+        self.form.setRowVisible(self.target_extend, to_object and self.target.currentData() == 'body')
         self.form.setRowVisible(self.target_offset, to_object)
         self.target_offset.setEnabled(to_object)
         self.form.setRowVisible(self.reverse, to_object or second_limit)
@@ -339,6 +350,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.second_target, second_limit)
         self.form.setRowVisible(self.pick_second, second_limit and not second_plane)
         self.form.setRowVisible(self.second_plane, second_limit and second_plane)
+        self.form.setRowVisible(self.second_target_extend, second_limit and self.second_target.currentData() == 'body')
         self.form.setRowVisible(self.second_target_offset, second_limit)
         self.second_target_offset.setEnabled(second_limit)
         self.form.setRowVisible(self.thickness, self.thin.isChecked())
@@ -708,8 +720,11 @@ class ExtrudeDialog(QtWidgets.QDialog):
                 options['curves'] = [list(ref) for ref in self.curves]
         mode = self.start.currentData()
         two = self.direction.currentData() == 'two'
-        if self.extent.currentData() == 'to_object' and self.target_offset.value():
-            options['target_offset'] = self.target_offset.value()
+        if self.extent.currentData() == 'to_object':
+            if self.target_offset.value():
+                options['target_offset'] = self.target_offset.value()
+            if self.target.currentData() == 'body' and self.target_extend.currentData() == 'through_body':
+                options['target_extend'] = 'through_body'
         if mode in ('face', 'plane') and (self.extent.currentData() != 'all' or two):
             start = self.start_selection if mode == 'face' else self.start_plane.currentData()
             if start is None:
@@ -725,6 +740,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
                 options['second_target'] = target
                 if self.second_target_offset.value():
                     options['second_target_offset'] = self.second_target_offset.value()
+                if self.second_target.currentData() == 'body' and self.second_target_extend.currentData() == 'through_body':
+                    options['second_target_extend'] = 'through_body'
         elif self.direction.currentData() == 'symmetric' and self.extent.currentData() != 'distance':
             raise ValueError('Use Distance for a symmetric extrusion.')
         if self.operation.currentData() != 'new_body' and (affected := chosen_body_faces(self.manager, self.affected)):

@@ -3,13 +3,28 @@ from dataclasses import dataclass
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from UI.main.icons import tool_icon
+from UI.main.icons import chrome_icon, tool_icon
 
 
-def chrome_button(icon, title, callback=None):
+def set_chrome_glyph(button, glyph, palette=None):
+    if glyph:
+        button.setProperty('chromeGlyph', glyph)
+        palette = palette if palette is not None else QtWidgets.QApplication.palette()
+        icon = chrome_icon(glyph, palette)
+        button.setIcon(icon)
+        if (action := button.defaultAction()) is not None:
+            action.setIcon(icon)
+        if (menu := button.menu()) is not None and menu.property('navigationChrome'):
+            menu.setIcon(icon)
+
+
+def chrome_button(icon, title, callback=None, *, neutral=False):
     button = QtWidgets.QToolButton()
     button.setProperty('chrome', True)
-    button.setIcon(tool_icon(icon))
+    if neutral:
+        set_chrome_glyph(button, icon)
+    else:
+        button.setIcon(tool_icon(icon))
     button.setIconSize(QtCore.QSize(20, 20))
     button.setToolTip(title)
     button.setAccessibleName(title)
@@ -91,7 +106,7 @@ class ViewportNavigation(QtWidgets.QFrame):
         layout.setContentsMargins(3, 2, 3, 2)
         layout.setSpacing(2)
         self.controls = {}
-        self.overflow = chrome_button('nav_more', 'More navigation tools')
+        self.overflow = chrome_button('nav_more', 'More navigation tools', neutral=True)
         self.overflow.setFixedSize(26, 26)
         self.overflow.setIconSize(QtCore.QSize(16, 16))
         self.overflow.setPopupMode(QtWidgets.QToolButton.InstantPopup)
@@ -106,15 +121,14 @@ class ViewportNavigation(QtWidgets.QFrame):
         if above and menu is not None and callback is None:
             button = AboveCanvasMenuButton()
             button.setProperty('chrome', True)
-            button.setIcon(tool_icon(icon))
             button.setToolTip(tooltip or title)
             menu.aboutToHide.connect(lambda: button.setDown(False))
             button.clicked.connect(button.open_menu)
         else:
-            button = chrome_button(icon, tooltip or title)
+            button = chrome_button(icon, tooltip or title, neutral=True)
         action = None
         if menu is None or callback is not None:
-            action = QtGui.QAction(tool_icon(icon), title, self)
+            action = QtGui.QAction(title, self)
             action.setCheckable(checkable)
             action.setToolTip(tooltip or title)
             if callback is not None:
@@ -126,10 +140,11 @@ class ViewportNavigation(QtWidgets.QFrame):
         button.setFixedSize(34 if menu is not None else 27, 26)
         if menu is not None:
             menu.setTitle(title if action is None else menu.title())
-            menu.setIcon(tool_icon(icon))
+            menu.setProperty('navigationChrome', True)
             button.setMenu(menu)
             button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup if action is not None
                                 else QtWidgets.QToolButton.InstantPopup)
+        set_chrome_glyph(button, icon)
         separator = None
         if section:
             separator = QtWidgets.QFrame(self)

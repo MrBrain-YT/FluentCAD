@@ -423,6 +423,40 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertTrue(owner.file_menu.actions())
         self.assertEqual(owner.document_tabs.objectName(), 'documentTabs')
 
+    def test_document_strip_fills_space_and_neutral_icons_follow_the_theme(self):
+        owner = self.workspace(1050)
+        tabs = owner.document_tabs
+        tabs.addTab('Model A')
+        tabs.addTab('Model B')
+        self.settle_ribbon()
+        self.assertGreater(tabs.tabRect(0).united(tabs.tabRect(1)).width(), tabs.width() - 12)
+
+        def colors(icon):
+            image = icon.pixmap(QtCore.QSize(32, 32)).toImage()
+            return [image.pixelColor(x, y) for x in range(image.width()) for y in range(image.height())
+                    if image.pixelColor(x, y).alpha() >= 224]
+
+        solid = owner.tool_tabs_widgets['solid']
+        create = solid.findChildren(RibbonGroup)[0]
+        light = colors(owner.home_button.icon())
+        self.assertTrue(light)
+        self.assertTrue(all(c.red() == c.green() == c.blue() for c in light))
+        self.assertTrue(any(c.saturation() > 0 for c in colors(create.buttons['extrude'].icon())))
+        light_ink = min(c.lightness() for c in light)
+        apply_theme(owner.window, dark=True)
+        self.assertGreater(min(c.lightness() for c in colors(owner.home_button.icon())), light_ink + 64)
+        self.assertTrue(any(c.saturation() > 0 for c in colors(create.buttons['extrude'].icon())))
+
+    def test_toggling_viewcube_reanchors_the_sketch_palette(self):
+        owner, viewport, cube, panel, palette = self.sketch_panels()
+        panel.navigation_size = lambda: (0, 0) if cube.isHidden() else (cube.width() + 8, cube.height() + 8)
+        palette.reposition()
+        below_cube = palette.y()
+        owner.toggle_view_cube()
+        self.assertEqual(palette.y(), 12)
+        owner.toggle_view_cube()
+        self.assertEqual(palette.y(), below_cube)
+
     def test_workspace_picker_stays_separate_from_scroll_and_tracks_context(self):
         owner = self.workspace(670)
         menu = owner.workspace_switcher.menu()

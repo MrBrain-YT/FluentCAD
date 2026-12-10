@@ -189,8 +189,8 @@ class CubeScene:
         if direction == hovered:
             return (105, 161, 206) if dark else (126, 182, 223)
         if direction.count(0) == 2:
-            return (134, 151, 170) if dark else (215, 222, 229)
-        return (105, 120, 138) if dark else (188, 200, 212)
+            return (134, 151, 170) if dark else (234, 234, 234)
+        return (105, 120, 138) if dark else (207, 207, 207)
 
     def render(self, size, direction, up, dark, hovered):
         state = size, direction, up, dark, hovered
@@ -225,7 +225,7 @@ class CubeScene:
         with QtGui.QPainter(image) as painter:
             painter.setRenderHint(QtGui.QPainter.Antialiasing)
             painter.setRenderHint(QtGui.QPainter.TextAntialiasing)
-            outline = QtGui.QColor('#596b80' if dark else '#8b99a8')
+            outline = QtGui.QColor('#596b80' if dark else '#969696')
             for _, normal, name, polygon in sorted(visible, key=lambda item: item[0], reverse=True):
                 light = abs(np.dot(direction, normal)) / np.linalg.norm(normal)
                 color = QtGui.QColor(*self._face_color(normal, dark, hovered)).darker(round(123 - 23 * light))
@@ -250,7 +250,7 @@ class CubeScene:
                 font.setPixelSize(15)
                 font.setBold(True)
                 painter.setFont(font)
-                painter.setPen(QtGui.QColor('#121c28' if dark else '#374658'))
+                painter.setPen(QtGui.QColor('#121c28' if dark else '#555555'))
                 painter.drawText(QtCore.QRectF(-34, -10, 68, 20), QtCore.Qt.AlignCenter, name.upper())
                 painter.restore()
         return image

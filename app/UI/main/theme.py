@@ -4,14 +4,16 @@ from pathlib import Path
 
 from PySide6 import QtGui, QtWidgets
 
+from UI.main.workspace_controls import set_chrome_glyph
+
 
 LIGHT = {
-    'window': '#edf0f2', 'panel': '#f8f9fa', 'well': '#e5e8eb', 'field': '#ffffff',
-    'text': '#232b33', 'muted': '#4d5a65', 'border': '#c5cbd0', 'accent': '#254f71',
+    'window': '#e4e4e4', 'panel': '#f4f4f4', 'well': '#eaeaea', 'field': '#ffffff',
+    'text': '#303030', 'muted': '#545454', 'border': '#c6c6c6', 'accent': '#254f71',
     'selection': '#245980', 'hover': '#e1edf6', 'error': '#962d29',
     'tool_selection': '#d4eafa', 'tool_border': '#397aa6',
     'finish_text': '#ffffff', 'finish_background': '#175a90',
-    'canvas': '#edf0f2', 'canvas_top': '#f8f9fa',
+    'canvas': '#f7f7f7', 'canvas_top': '#ffffff',
 }
 DARK = {
     'window': '#1a2330', 'panel': '#232e3c', 'well': '#303e4e', 'field': '#151e2a',
@@ -82,12 +84,12 @@ def apply_theme(window, dark, high_contrast=False):
             border-radius: 0;
         }}
         QTabBar#documentTabs::tab {{
-            color: {c['muted']}; background: {c['well']}; border-right: 1px solid {c['border']};
+            color: {c['muted']}; background: {c['window']}; border-right: 1px solid {c['border']};
             border-bottom: 2px solid transparent;
-            min-width: 52px; max-width: 250px; padding: 4px 7px;
+            min-width: 52px; padding: 4px 7px;
         }}
         QTabBar#documentTabs::tab:selected {{
-            color: {c['text']}; background: {c['panel']}; border-bottom-color: {c['tool_border']};
+            color: {c['text']}; background: {c['panel']}; border-bottom-color: {c['panel']};
         }}
         QToolButton#documentTabClose {{
             background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 0;
@@ -96,10 +98,10 @@ def apply_theme(window, dark, high_contrast=False):
         QFrame#workspaceRibbon {{ background: {c['panel']}; border-bottom: 1px solid {c['border']}; }}
         QTabBar#workspaceTabs::tab {{
             color: {c['muted']}; background: {c['panel']}; padding: 3px 13px;
-            border-bottom: 2px solid transparent; font-weight: 600;
+            border-bottom: 3px solid transparent; font-weight: 500;
         }}
         QTabBar#workspaceTabs::tab:selected {{
-            color: {c['text']}; border-bottom-color: {c['tool_border']};
+            color: {c['text']}; border-bottom-color: {c['text']}; font-weight: 700;
         }}
         QToolButton#workspaceName {{
             color: {c['text']}; background: {c['well']}; border: 1px solid {c['border']};
@@ -138,9 +140,11 @@ def apply_theme(window, dark, high_contrast=False):
         QMenu::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
             background: {c['selection']}; color: #ffffff;
         }}
-        QFrame#sceneValueEditor, QFrame#viewportNavigation,
-        QFrame#sketchPrecisionEditor {{
+        QFrame#sceneValueEditor, QFrame#sketchPrecisionEditor {{
             background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 6px;
+        }}
+        QFrame#viewportNavigation {{
+            background: {c['panel']}; border: 1px solid {c['border']};
         }}
         QFrame#viewportNavigation QToolButton[chrome="true"] {{
             border-radius: 2px; padding: 1px; min-width: 0; min-height: 0;
@@ -268,3 +272,8 @@ def apply_theme(window, dark, high_contrast=False):
         QFrame[role="ribbonSeparator"] {{ color: {c['border']}; background: {c['border']}; max-width: 1px; }}
     ''')
     window.setPalette(palette)
+
+    for button in window.findChildren(QtWidgets.QToolButton):
+        glyph = button.property('chromeGlyph')
+        if glyph:
+            set_chrome_glyph(button, glyph, palette)

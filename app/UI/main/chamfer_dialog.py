@@ -58,6 +58,7 @@ class ChamferDialog(ExtrudeDialog):
         self.form = compact_form()
         layout.addLayout(self.form)
         self.edges = SelectionInput('edges', self.toggle_pick, self.clear_picks)
+        self.edges.setToolTip('Click to edit the active set. Hold Ctrl (Command on Mac) to edit it during preview.')
         self.form.addRow('Edges', self.edges)
         self.mode = QtWidgets.QComboBox()
         for name, mode in CHAMFER_TYPES:
@@ -147,21 +148,41 @@ class ChamferDialog(ExtrudeDialog):
     def _reference_face(self, edge, preferred):
         return chamfer_reference_face(self.manager.current_part, edge, preferred, candidates=self._reference_faces)
 
-    def scene_click(self):
-        if not self.picking_geometry:
-            return
+    def _edge_editing_enabled(self):
+        modifiers = QtWidgets.QApplication.keyboardModifiers()
+        return (self.picking_geometry or self.manager.control_modifier_active()
+                or bool(modifiers & (QtCore.Qt.ControlModifier | QtCore.Qt.MetaModifier)))
+
+    def _pick_edge_from_face(self):
         face, _ = self.manager._get_face_under_mouse()
         if face < 0:
-            return
+            return None
         index = self.manager._edge_on_face(face)
-        if index is None:
+        return None if index is None else (index, face)
+
+    def _belongs_to_another_set(self, index):
+        return any(index in group.picks for i, group in enumerate(self.groups) if i != self.active)
+
+    def scene_hover(self):
+        manager = self.manager
+        pick = self._pick_edge_from_face() if self._edge_editing_enabled() else None
+        target = ('edge', pick[0]) if pick is not None and not self._belongs_to_another_set(pick[0]) else None
+        if target != manager.hover_target:
+            manager.preview_scene_target(target)
+            manager.hover_target = target
+
+    def scene_click(self):
+        if not self._edge_editing_enabled() or (pick := self._pick_edge_from_face()) is None:
             return
-        if any(index in group.picks for i, group in enumerate(self.groups) if i != self.active):
+        index, face = pick
+        if self._belongs_to_another_set(index):
             self.message.setText('That edge is already in another chamfer selection set.')
             return
         picks = self.groups[self.active].picks
         if index in picks:
             del picks[index]
+            if not picks:
+                self.picking_geometry = True
         else:
             picks[index] = self._reference_face(index, face)
         self.update_preview()
@@ -195,6 +216,7 @@ class ChamferDialog(ExtrudeDialog):
         return cache[1]
 
     def update_preview(self, *_):
+        self.manager.clear_scene_hover(render=False)
         self._save()
         self._show_rows()
         mode = self.mode.currentData()
@@ -227,13 +249,16 @@ class ChamferDialog(ExtrudeDialog):
             plotter.add_mesh(pv.merge([self.manager._edge_mesh(i) for i in self.edge_indices], merge_points=False),
                              name='chamfer_input_edges', color=self.manager.selection_color, pickable=False,
                              line_width=4, reset_camera=False, render=False)
-        self._update_common_preview(live_geometry=self.picking_geometry)
+        # Keep the canonical mesh available for exact edge and reference-face
+        # picks while ordinary clicks are locked in preview.
+        self._update_common_preview(live_geometry=True)
         self._finish_preview()
 
     def pick_instruction(self):
         return 'Select chamfer edges in the canvas.'
 
     def clear_preview(self, *_):
+        self.manager.clear_scene_hover(render=False)
         self.manager.plotter.remove_actor('chamfer_input_edges', render=False)
         self.manager.plotter.remove_actor('chamfer_reference_faces', render=False)
         if (body := self.preview_body()) is not None:

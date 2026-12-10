@@ -1521,6 +1521,36 @@ class ActionManager():
         if graph is None or origin not in ORIGIN_NORMALS:
             raise ValueError('Choose a model history marker and an origin plane.')
         plane = Feature.create('Sketch plane', 'datum_plane', {'normal': list(ORIGIN_NORMALS[origin])})
+        self._insert_history_sketch(step, plane)
+
+    def _historical_sketch_face(self, step, index):
+        graph = self.parametric_graph
+        if graph is None:
+            return None
+        solid_id = graph.solid_id_at(step)
+        solid = graph.results.get(solid_id)
+        if solid is None:
+            return None
+        faces = solid.faces()
+        if not 0 <= index < len(faces) or faces[index].geom_type != cad_core.GeomType.PLANE:
+            return None
+        return solid_id, solid
+
+    def is_historical_planar_face(self, step, index):
+        return self._historical_sketch_face(step, index) is not None
+
+    def insert_face_sketch(self, step, index, point=None):
+        target = self._historical_sketch_face(step, index)
+        if target is None:
+            raise ValueError('Choose a planar face on the rolled-back body.')
+        solid_id, solid = target
+        graph = self.parametric_graph
+        reference = make_reference(solid_id, solid, 'face', index, graph.body_names.get(solid_id), anchor=point)
+        plane = Feature.create('Sketch plane', 'datum_plane', {'face': reference}, solid_id)
+        self._insert_history_sketch(step, plane)
+
+    def _insert_history_sketch(self, step, plane):
+        graph = self.parametric_graph
         sketch = Feature.create('Sketch', 'planar_sketch', {'entities': []}, plane.id)
         candidate = graph.inserting(step, (plane, sketch))
         solid = graph.results.get(graph.solid_id_at(step))

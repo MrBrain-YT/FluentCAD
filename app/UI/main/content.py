@@ -1,5 +1,6 @@
 from typing import Union
 from pathlib import Path
+from functools import partial
 import json
 
 from PySide6 import QtWidgets, QtCore, QtGui
@@ -289,6 +290,8 @@ class LayoutManager:
     def toggle_view_cube(self):
         self.navigation_cube.setVisible(self.navigation_cube.isHidden())
         self.operation_panel.queue_reposition()
+        if (palette := getattr(self, 'sketch_palette', None)) is not None:
+            palette.reposition()
 
     def use_selection_shape(self, shape):
         self.action_manager.selection_shape = shape
@@ -523,7 +526,10 @@ class LayoutManager:
         if getattr(self, 'scene_selection', None) is not None and self.scene_selection.cancel():
             return
         if self.timeline_preview is not None:
-            self.history_preview_action.setChecked(False)
+            if self.cancel_sketch_face_pick():
+                self.show_history_row(self.timeline_widget.marker_row)
+            else:
+                self.history_preview_action.setChecked(False)
             return
         if getattr(getattr(self, 'mouse_navigation', None), 'mode', None) is not None:
             self.set_navigation_mode(None)
@@ -826,6 +832,7 @@ class LayoutManager:
             self.history_resume_after_scrub = False
             with QtCore.QSignalBlocker(self.history_slider):
                 self.history_slider.setSliderDown(False)
+            self.cancel_sketch_face_pick()
             self.timeline_preview = None
             preview.close()
             last = self.timeline_widget.count() - 1
@@ -852,6 +859,7 @@ class LayoutManager:
         self.update_timeline_controls()
 
     def show_history_row(self, row):
+        self.cancel_sketch_face_pick()
         try:
             self.timeline_preview.show(row)
         except (ValueError, RuntimeError) as exc:
@@ -926,9 +934,51 @@ class LayoutManager:
         submenu = menu.addMenu(tool_icon('sketch'), 'Insert Sketch at Marker')
         for origin in ('XY', 'XZ', 'YZ'):
             submenu.addAction(origin, lambda _checked=False, plane=origin: self.insert_origin_sketch_at_marker(plane))
+        face = submenu.addAction('Planar Face…', self.begin_sketch_face_pick)
+        face.setObjectName('timelineInsertSketchFace')
+        face.setEnabled(self.can_pick_sketch_face())
         return submenu
 
+    def can_pick_sketch_face(self):
+        return bool(self.timeline_preview is not None and self.timeline_preview.actor is not None
+                    and self.can_move_history_marker())
+
+    def begin_sketch_face_pick(self):
+        if not self.can_pick_sketch_face():
+            return False
+        self.pause_history_playback()
+        self.timeline_preview.set_face_picking(True)
+        self.action_manager.operation_scene_click = self.pick_sketch_face_at_marker
+        self.report_status('Select a planar face on the rolled-back body. Esc cancels face selection.')
+        return True
+
+    def cancel_sketch_face_pick(self):
+        preview = self.timeline_preview
+        if preview is None or self.action_manager.operation_scene_click != self.pick_sketch_face_at_marker:
+            return False
+        self.action_manager.operation_scene_click = None
+        preview.set_face_picking(False)
+        return True
+
+    def pick_sketch_face_at_marker(self):
+        if not self.can_pick_sketch_face():
+            return False
+        manager = self.action_manager
+        preview = self.timeline_preview
+        picker = manager._pick_actor([preview.actor], tolerance=.004)
+        face = preview.picked_face(picker)
+        if face is None:
+            return False
+        index, point = face
+        if not manager.is_historical_planar_face(self.timeline_widget.marker_row, index):
+            self.report_status('Choose a planar face on the rolled-back body.')
+            return False
+        return self.insert_sketch_at_marker(lambda step: manager.insert_face_sketch(step, index, point))
+
     def insert_origin_sketch_at_marker(self, origin):
+        return self.insert_sketch_at_marker(lambda step: self.action_manager.insert_origin_sketch(step, origin))
+
+    def insert_sketch_at_marker(self, create_sketch):
         if self.timeline_preview is None or not self.can_move_history_marker():
             return False
         manager = self.action_manager
@@ -936,7 +986,7 @@ class LayoutManager:
         step = self.timeline_widget.marker_row
         self.history_preview_action.setChecked(False)
         try:
-            manager.insert_origin_sketch(step, origin)
+            create_sketch(step)
         except (ValueError, RuntimeError) as exc:
             self.move_history_marker(step)
             self.report_status(str(exc))
@@ -2174,9 +2224,10 @@ class LayoutManager:
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
-        if fillet_hover:
+        chamfer_hover = isinstance(dialog, ChamferDialog)
+        if fillet_hover or chamfer_hover:
             manager.clear_scene_hover(render=False)
-            manager.operation_scene_hover = dialog.fillet_scene_hover
+            manager.operation_scene_hover = dialog.fillet_scene_hover if fillet_hover else dialog.scene_hover
         self.tool_tabs.setEnabled(False)
         if hasattr(self, 'model_commands'):
             self.model_commands.setEnabled(False)
@@ -2188,7 +2239,7 @@ class LayoutManager:
             manager.interaction_locked = False
             if scene_pick:
                 manager.operation_scene_click = None
-            if fillet_hover:
+            if fillet_hover or chamfer_hover:
                 manager.operation_scene_hover = None
             self.tool_tabs.setEnabled(True)
             if hasattr(self, 'model_commands'):
@@ -2408,21 +2459,22 @@ class LayoutManager:
                 self.move_history_marker(step)
 
     def add_application_bar(self):
+        bar_button = partial(chrome_button, neutral=True)
         bar = QtWidgets.QFrame()
         bar.setObjectName('applicationBar')
         layout = QtWidgets.QHBoxLayout(bar)
         self.application_bar = bar
         layout.setContentsMargins(6, 1, 6, 1)
         layout.setSpacing(3)
-        self.home_button = chrome_button('app_home', 'Home: New Design and Recent Projects', lambda: self.documents.toggle_home())
+        self.home_button = bar_button('app_home', 'Home: New Design and Recent Projects', lambda: self.documents.toggle_home())
         self.home_button.setObjectName('appHome')
         self.home_button.setCheckable(True)
         layout.addWidget(self.home_button)
-        self.data_panel_toggle = chrome_button('data_panel', 'Show or hide Data Panel (Ctrl+Alt+P)')
+        self.data_panel_toggle = bar_button('data_panel', 'Show or hide Data Panel (Ctrl+Alt+P)')
         self.data_panel_toggle.setObjectName('dataPanelToggle')
         self.data_panel_toggle.setCheckable(True)
         layout.addWidget(self.data_panel_toggle)
-        self.browser_toggle = chrome_button('browser', 'Show or hide model browser (Ctrl+Alt+B)')
+        self.browser_toggle = bar_button('browser', 'Show or hide model browser (Ctrl+Alt+B)')
         self.browser_toggle.setCheckable(True)
         self.browser_toggle.setChecked(True)
 
@@ -2430,21 +2482,21 @@ class LayoutManager:
         actions = QtWidgets.QHBoxLayout(self.model_commands)
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(2)
-        file_button = chrome_button('document', 'File commands')
+        file_button = bar_button('document', 'File commands')
         file_button.setObjectName('fileMenuButton')
         file_button.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
         file_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         self.file_menu = QtWidgets.QMenu(file_button)
         file_button.setMenu(self.file_menu)
         actions.addWidget(file_button)
-        actions.addWidget(chrome_button('save', 'Save model (Ctrl+S)', lambda: self.command_actions['save'].trigger()))
+        actions.addWidget(bar_button('save', 'Save model (Ctrl+S)', lambda: self.command_actions['save'].trigger()))
         for key, title, callback in (
                 ('undo', 'Undo solid operation (Ctrl+Z)', self.action_manager.undo_solid),
                 ('redo', 'Redo solid operation (Ctrl+Y)', self.action_manager.redo_solid)):
             action = QtGui.QAction(tool_icon(key), title, bar)
             action.triggered.connect(callback)
             self.global_actions.append(action)
-            actions.addWidget(chrome_button(key, title, action.trigger))
+            actions.addWidget(bar_button(key, title, action.trigger))
         layout.addWidget(self.model_commands)
         self.document_label = QtWidgets.QLabel()
         self.document_label.setObjectName('documentLabel')
@@ -2461,14 +2513,14 @@ class LayoutManager:
         self.document_tabs.setMovable(True)
         self.document_tabs.setUsesScrollButtons(True)
         self.document_tabs.setElideMode(QtCore.Qt.ElideMiddle)
-        self.document_tabs.setExpanding(False)
+        self.document_tabs.setExpanding(True)
         layout.addWidget(self.document_tabs, 1)
-        self.new_document_button = chrome_button('app_new_tab', 'New Design (Ctrl+N)', lambda: self.documents.new())
+        self.new_document_button = bar_button('app_new_tab', 'New Design (Ctrl+N)', lambda: self.documents.new())
         self.new_document_button.setObjectName('newDocumentButton')
         layout.addWidget(self.new_document_button)
         layout.addWidget(self.browser_toggle)
-        layout.addWidget(chrome_button('inspect', 'Find a command (S)', self.show_command_search))
-        layout.addWidget(chrome_button('view_options', 'Preferences', self.open_preferences))
+        layout.addWidget(bar_button('inspect', 'Find a command (S)', self.show_command_search))
+        layout.addWidget(bar_button('view_options', 'Preferences', self.open_preferences))
         self.main_layout.addWidget(bar)
 
     def set_document_path(self, path):
@@ -2645,6 +2697,8 @@ class LayoutManager:
         self.history_marker_action.setEnabled(self.timeline_widget.marker_item(position) is not None)
         if (menu := getattr(self, 'history_insert_sketch_menu', None)) is not None:
             menu.setEnabled(previewing and can_preview)
+            face = next(action for action in menu.actions() if action.objectName() == 'timelineInsertSketchFace')
+            face.setEnabled(self.can_pick_sketch_face())
         with QtCore.QSignalBlocker(self.history_slider):
             self.history_slider.setRange(0, max(0, last))
             self.history_slider.setValue(max(0, position))

@@ -176,6 +176,54 @@ def run(args, scratch):
         app.processEvents()
         click(viewport, FeatureIconDelegate.group_toggle_rect(timeline.visualItemRect(timeline.item(3))).center())
         assert not timeline.item(4).isHidden() and timeline.marker_row == last
+        if args.face_insertion:
+            view.move_history_marker(3)
+            view.set_standard_view('top')
+            view.plotter.reset_camera()
+            app.processEvents()
+            action = next(a for a in view.history_insert_sketch_menu.actions()
+                          if a.objectName() == 'timelineInsertSketchFace')
+            assert action.isEnabled()
+            action.trigger()
+            assert view.timeline_preview.actor.GetPickable()
+            view.cancel_selection()
+            assert timeline.marker_row == 3 and not view.timeline_preview.actor.GetPickable()
+            action.trigger()
+
+            def scene_point(point):
+                renderer = view.plotter.renderer
+                renderer.SetWorldPoint(*point, 1)
+                renderer.WorldToDisplay()
+                x, y, _ = renderer.GetDisplayPoint()
+                w, h = view.plotter.ren_win.GetSize()
+                return QtCore.QPoint(round(x * view.plotter.width() / w),
+                                     round((h - 1 - y) * view.plotter.height() / h))
+
+            click(view.plotter, scene_point((0, 0, 5)))
+            assert manager.sketch_editing and view.timeline_preview is None
+            sketch_id = manager.history_edit_id
+            working = manager.history_edit_graph
+            support = working.features[3]
+            assert support.input_id == extrusion.id
+            assert working.results[sketch_id].plane.origin.Z == 5
+            capture('historical-planar-face-sketch', central)
+            view.sketch_actions['line'].trigger()
+            click(view.plotter, scene_point((-1, 0, 5)))
+            click(view.plotter, scene_point((1, 0, 5)))
+            click(view.finish_sketch_button)
+            assert not manager.sketch_editing and view.timeline_preview is None
+            graph = manager.parametric_graph
+            assert graph.features[4].id == sketch_id and graph.features[-1].id == features[-1].id
+            assert graph.results[sketch_id].tools
+            assert graph.latest_solid_id == features[-1].id
+            assert abs(graph.latest_solid.volume - FeatureGraph.from_data(before).latest_solid.volume) < 1.e-7
+            assert view.documents.save()
+            view.documents.close(view.documents.index)
+            assert view.documents.current.path is None
+            assert view.documents.open_file(path=str(path))
+            assert manager.parametric_graph.features[4].id == sketch_id
+            assert manager.parametric_graph.results[sketch_id].plane.origin.Z == 5
+            print('Timeline: historical face selection, sketch line, finish and project reopen passed')
         print(f'Timeline: {last} steps, {timeline.width()} px available, scale {timeline.devicePixelRatioF():g}; gestures passed')
     finally:
         view.recovery.timer.stop()
@@ -189,6 +237,7 @@ def main():
     parser.add_argument('--width', type=int, default=1280)
     parser.add_argument('--scale', type=float, default=1.)
     parser.add_argument('--dark', action='store_true')
+    parser.add_argument('--face-insertion', action='store_true', help='Pick a historical face and finish a real sketch')
     parser.add_argument('--captures', required=True)
     args = parser.parse_args()
     os.environ['QT_SCALE_FACTOR'] = str(args.scale)

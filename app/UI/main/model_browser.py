@@ -4,6 +4,7 @@ from copy import deepcopy
 from PySide6 import QtCore, QtGui, QtWidgets
 from UI.main.body_coloring import BodyTopology, configure_body_coloring, set_body_coloring_enabled
 from UI.main.icons import tool_icon
+from UI.main.workspace_controls import set_chrome_glyph
 from UI.model.appearance_palette import validate_appearance_palette
 from UI.model.object_visibility import OBJECT_CATEGORIES
 from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, edit_body_appearances,
@@ -38,10 +39,10 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         header_layout.setContentsMargins(0, 0, 2, 0)
         header_layout.setSpacing(1)
         header_layout.addWidget(self.title, 1)
-        self.search_toggle = self._header_button('Find in Browser', tool_icon('inspect'))
+        self.search_toggle = self._header_button('Find in Browser', 'inspect')
         self.search_toggle.setCheckable(True)
         header_layout.addWidget(self.search_toggle)
-        self.tree_menu_button = self._header_button('Browser options', tool_icon('view_options'))
+        self.tree_menu_button = self._header_button('Browser options', 'view_options')
         self.tree_menu_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         header_layout.addWidget(self.tree_menu_button)
         layout.addWidget(header)
@@ -78,10 +79,10 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         self.resize_grip.installEventFilter(self)
         self.reposition()
 
-    def _header_button(self, name, icon):
+    def _header_button(self, name, glyph):
         button = QtWidgets.QToolButton(self)
         button.setObjectName('modelBrowserHeaderButton')
-        button.setIcon(icon)
+        set_chrome_glyph(button, glyph)
         button.setIconSize(QtCore.QSize(15, 15))
         button.setAccessibleName(name)
         button.setToolTip(name)

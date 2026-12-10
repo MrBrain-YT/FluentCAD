@@ -1,15 +1,22 @@
 """Solid operations independent of the viewport."""
 import math
+from dataclasses import dataclass
 
 import build123d as cad
 import numpy as np
+
+
+@dataclass(frozen=True)
+class _ThroughBodyLimit:
+    solid: cad.Solid
 
 
 def build_extrusion(face, normal, distance, operation='new_body', current_part=None,
                     offset=0.0, taper=0.0, symmetric=False, second_distance=None, extent="distance",
                     target=None, reverse=False, *, start=None, second_taper=None, thickness=None,
                     wall='symmetric', affected=None, second_extent=None, second_target=None,
-                    distance_measurement='half', target_offset=0., second_target_offset=0.):
+                    distance_measurement='half', target_offset=0., second_target_offset=0.,
+                    target_extend='to_target', second_target_extend='to_target'):
     if distance_measurement not in ('half', 'whole'):
         raise ValueError('Unknown symmetric extrusion measurement.')
     if distance_measurement == 'whole':
@@ -31,8 +38,9 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
         raise ValueError('Taper must be between -89 and 89 degrees.')
     normal /= length
     direction = -normal if reverse else normal
-    target = _offset_extrusion_limit(target, direction, extent, target_offset)
-    second_target = _offset_extrusion_limit(second_target, -direction, second_extent, second_target_offset)
+    target = _extrusion_limit(target, direction, extent, target_offset, target_extend)
+    second_target = _extrusion_limit(second_target, -direction, second_extent, second_target_offset,
+                                     second_target_extend)
     if thickness is not None:
         profiles = thin_extrusion_profiles(profiles, normal, thickness, wall)
     origin = profiles[0].center()
@@ -97,6 +105,18 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
     if len(tools) > 1:
         tool = _solid_result(tool.fuse(*tools[1:]))
     return combine_solid(tool, operation, current_part, affected)
+
+
+def _extrusion_limit(target, direction, extent, offset, extend):
+    target = _offset_extrusion_limit(target, direction, extent, offset)
+    if extend == 'to_target':
+        return target
+    if extend != 'through_body' or extent != 'to_object':
+        raise ValueError('Choose a supported To Object extension.')
+    solids = target.solids() if isinstance(target, (cad.Solid, cad.Compound)) else ()
+    if len(solids) != 1:
+        raise ValueError('Through Body requires a selected solid body.')
+    return _ThroughBodyLimit(solids[0])
 
 
 def _offset_extrusion_limit(target, direction, extent, offset):
@@ -251,7 +271,23 @@ def _solid_result(result):
     return cad.Part([solid for shape in result for solid in shape.solids()]) if isinstance(result, list) else result
 
 
+def _extrude_through_body(profile, direction, solid):
+    try:
+        # Exact projections and Boolean trims end on the rear surface
+        # under each point of the profile, not the body's global bound.
+        tool = cad.Solid.extrude_until(profile, solid, tuple(direction), until=cad.Until.LAST)
+    except (ValueError, RuntimeError, IndexError) as exc:
+        raise ValueError('The selected body must cover the entire profile ahead of it.') from exc
+    _check_target_coverage([profile], tool, 'The extrusion must extend continuously from the entire profile.')
+    axis = cad.Vector(direction)
+    caps = [face for face in tool.faces() if face.normal_at().dot(axis) > 1e-7]
+    _check_target_coverage(caps, solid, 'The selected body must cover the entire end of every profile.')
+    return tool
+
+
 def _extrude_to_object(profile, direction, target):
+    if isinstance(target, _ThroughBodyLimit):
+        return _extrude_through_body(profile, direction, target.solid)
     target_body, curved_face = target if isinstance(target, tuple) else (target, None)
     selected_face = target if isinstance(target, cad.Face) else None
     if isinstance(target, cad.Plane) or selected_face is not None:

@@ -137,6 +137,8 @@ class ProfileOperationHistory(ActionManager):
                 if args.get(name) is not None:
                     getattr(dialog, name).load_parameter(args[name], variables)
             _choose(dialog.extent, args.get('extent', 'distance'))
+            _choose(dialog.target_extend, args.get('target_extend', 'to_target'))
+            _choose(dialog.second_target_extend, args.get('second_target_extend', 'to_target'))
             if args.get('second_extent') or args.get('second_distance') is not None:
                 _choose(dialog.direction, 'two')
                 _choose(dialog.second_extent, args.get('second_extent', 'distance'))

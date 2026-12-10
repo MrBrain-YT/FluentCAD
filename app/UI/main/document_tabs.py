@@ -128,7 +128,7 @@ class DocumentTabBar(QtWidgets.QTabBar):
         side = QtWidgets.QTabBar.ButtonPosition(
             self.style().styleHint(QtWidgets.QStyle.SH_TabBar_CloseButtonPosition, None, self))
         native = self.tabButton(index, side)
-        button = chrome_button('close_panel', 'Close design tab')
+        button = chrome_button('close_panel', 'Close design tab', neutral=True)
         button.setObjectName('documentTabClose')
         button.setIconSize(QtCore.QSize(14, 14))
         button.setFixedSize(20, 20)

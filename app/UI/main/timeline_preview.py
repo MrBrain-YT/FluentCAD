@@ -38,6 +38,19 @@ class TimelinePreview:
         self.plotter.reset_camera_clipping_range()
         self.plotter.render()
 
+    def set_face_picking(self, enabled):
+        if self.actor is not None:
+            self.actor.SetPickable(enabled)
+
+    def picked_face(self, picker):
+        if picker is None or self.actor is None or picker.GetActor() != self.actor:
+            return None
+        ids = self.actor.GetMapper().GetInput().GetCellData().GetArray('face_id')
+        cell = picker.GetCellId()
+        if ids is None or not 0 <= cell < ids.GetNumberOfTuples():
+            return None
+        return int(ids.GetValue(cell)), tuple(picker.GetPickPosition())
+
     def close(self):
         if self.actor is not None:
             self.plotter.remove_actor(self.actor, render=False)

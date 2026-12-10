@@ -346,6 +346,79 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, rounded_volume)
 
+    def test_chamfer_locked_preview_ctrl_edits_actual_edge_and_reference_face(self):
+        owner, manager = self.owner, self.owner.action_manager
+        # Other Qt tests can leave a synthetic global keyboard modifier behind.
+        qt_modifiers = self.enterContext(patch.object(QtWidgets.QApplication, 'keyboardModifiers',
+                                                       return_value=QtCore.Qt.NoModifier))
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (0, 0, 30), (0, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 7
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        owner.command_actions['chamfer_selected'].trigger()
+        dialog = owner.active_operation_dialog
+        iren = plotter.iren.interactor
+
+        def point(y, *, ctrl=False):
+            renderer = plotter.renderer
+            renderer.SetWorldPoint(0., y, 3., 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            iren.SetEventPosition(round(x), round(y))
+            iren.SetControlKey(int(ctrl))
+
+        point(3.96)
+        face, _ = manager._get_face_under_mouse()
+        self.assertGreaterEqual(face, 0)
+        manager._on_hover()
+        self.assertIsNotNone(manager.hover_actor)
+        manager._on_click()
+        first, = dialog.edge_indices
+        self.assertEqual(dialog.groups[0].picks[first], face)
+        dialog.mode.setCurrentIndex(dialog.mode.findData('two'))
+        dialog.distance.setValue(.65)
+        dialog.second.setValue(1.25)
+        dialog.flush_preview()
+        result = dialog.result_shape
+        self.assertIsNotNone(result, dialog.message.text())
+        dialog.toggle_pick()
+        self.assertFalse(dialog.picking_geometry)
+        self.assertIs(dialog.result_shape, result)
+
+        point(-3.96)
+        manager._on_hover()
+        self.assertIsNone(manager.hover_actor)
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, [first])
+
+        point(-3.96, ctrl=True)
+        manager._on_hover()
+        self.assertIsNotNone(manager.hover_actor)
+        manager._on_click()
+        self.assertEqual(len(dialog.edge_indices), 2)
+        self.assertEqual(set(dialog.groups[0].picks.values()), {face})
+        self.assertLess(dialog.result_shape.volume, result.volume)
+        self.assertFalse(dialog.picking_geometry)
+        manager._on_click()
+        self.assertEqual(dialog.groups[0].picks, {first: face})
+        self.assertAlmostEqual(dialog.result_shape.volume, result.volume)
+        self.assertAlmostEqual(dialog.second.value(), 1.25)
+
+        point(3.96)
+        qt_modifiers.return_value = QtCore.Qt.MetaModifier
+        manager._on_click()
+        self.assertFalse(dialog.edge_indices)
+        self.assertTrue(dialog.picking_geometry)
+        self.assertIsNone(dialog.result_shape)
+        dialog.reject()
+        self.assertIsNone(manager.operation_scene_hover)
+        self.assertIsNone(manager.operation_scene_click)
+        self.assertIsNone(manager.hover_actor)
+        self.assertFalse(manager.graph_undo)
+
     def test_chamfer_command_picks_groups_and_rebuilds_timeline(self):
         from UI.main.chamfer_dialog import ChamferDialog
         from UI.model.chamfer_operations import chamfer_reference_face

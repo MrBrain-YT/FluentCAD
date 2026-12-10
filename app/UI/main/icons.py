@@ -16,18 +16,30 @@ RED = '#cc5551'
 
 
 class Glyph:
-    def __init__(self, painter):
+    def __init__(self, painter, chrome_colors=None):
         self.painter = painter
+        self.chrome_colors = chrome_colors
+
+    def color(self, value):
+        source = QtGui.QColor(value)
+        if self.chrome_colors is None:
+            return source
+        ink, surface = self.chrome_colors
+        # Keep light fills distinguishable from outlines in both themes.
+        lightness = (11 * source.red() + 16 * source.green() + 5 * source.blue()) / 32
+        fill = min(.82, max(0., (lightness - 142) / 118))
+        return QtGui.QColor(*(round(a + (b - a) * fill)
+                              for a, b in zip(ink.getRgb()[:3], surface.getRgb()[:3])))
 
     def pen(self, color, width, dashed):
-        pen = QtGui.QPen(QtGui.QColor(color), width, QtCore.Qt.DashLine if dashed else QtCore.Qt.SolidLine,
+        pen = QtGui.QPen(self.color(color), width, QtCore.Qt.DashLine if dashed else QtCore.Qt.SolidLine,
                          QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
         if dashed:
             pen.setDashPattern([2.0, 2.0])
         self.painter.setPen(pen)
 
     def brush(self, fill):
-        self.painter.setBrush(QtGui.QColor(fill) if fill else QtCore.Qt.NoBrush)
+        self.painter.setBrush(self.color(fill) if fill else QtCore.Qt.NoBrush)
 
     @staticmethod
     def points(points):
@@ -686,9 +698,10 @@ def _draw(g, key):
         _utility(g, key)
 
 
-@lru_cache(maxsize=160)
-def _raster_icon(kind):
+@lru_cache(maxsize=224)
+def _raster_icon(kind, ink=None, surface=None):
     icon = QtGui.QIcon()
+    chrome_colors = None if ink is None else (QtGui.QColor(ink), QtGui.QColor(surface))
     for size in (32, 64):
         pixmap = QtGui.QPixmap(size, size)
         pixmap.fill(QtCore.Qt.transparent)
@@ -696,7 +709,7 @@ def _raster_icon(kind):
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
         painter.scale(size / 32, size / 32)
         try:
-            _draw(Glyph(painter), kind)
+            _draw(Glyph(painter, chrome_colors), kind)
         finally:
             painter.end()
         icon.addPixmap(pixmap)
@@ -705,3 +718,10 @@ def _raster_icon(kind):
 
 def tool_icon(kind):
     return QtGui.QIcon(_raster_icon(kind if isinstance(kind, str) else 'feature'))
+
+
+def chrome_icon(kind, palette):
+    """Use neutral shell icons without changing the model/feature symbols."""
+    ink = palette.color(QtGui.QPalette.ColorRole.WindowText).name()
+    surface = palette.color(QtGui.QPalette.ColorRole.Button).name()
+    return QtGui.QIcon(_raster_icon(kind, ink, surface))
