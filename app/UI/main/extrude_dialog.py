@@ -8,6 +8,7 @@ from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.extrude_handle import ExtrudeHandle, MoveAxisHandles, ParameterHandles, CompositeHandles, create_operation_handles
 from UI.main.scene_pick_field import allow_clear
 from UI.main.icons import tool_icon
+from UI.main.fillet_sets import FilletSet, FilletSetList
 from UI.main.operation_fields import OperationType, SelectionInput, compact_form, operation_heading
 
 
@@ -574,6 +575,9 @@ class ExtrudeDialog(QtWidgets.QDialog):
                                           reset_camera=False, render=False)
         return True
 
+    def preview_mesh(self, shape):
+        return b123d_to_pro_mesh(shape, 0.01, 0.1)
+
     def _update_common_preview(self, *, live_geometry=False):
         self.result_shape = None
         body = self.preview_body()
@@ -590,7 +594,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
             return
         try:
             shape = self.build_shape()
-            mesh = b123d_to_pro_mesh(shape, 0.01, 0.1)
+            mesh = self.preview_mesh(shape)
             changes = False
             if (control := getattr(self, 'show_changes', None)) is not None:
                 self._clear_material_preview()
@@ -1239,6 +1243,8 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.edge_indices = sorted(manager.selected_edge_indices if edge_indices is None else edge_indices)
         self._original_edge_highlights = []
         if kind == 'fillet_selected':
+            self.fillet_sets = [FilletSet(self.edge_indices)]
+            self.active_fillet_set = 0
             self._original_edge_highlights = [(actor, actor.GetVisibility())
                                               for actor in manager.edge_selection_actors]
             for actor, _ in self._original_edge_highlights:
@@ -1298,6 +1304,11 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.face_button.clicked.connect(self.toggle_face_pick)
             form.addRow('Opening faces' if kind == 'shell' else 'Placement face', self.face_button)
         if kind == 'fillet_selected':
+            self.fillet_set_list = FilletSetList(self)
+            self.fillet_set_list.selection_changed.connect(self.select_fillet_set)
+            self.fillet_set_list.added.connect(self.add_fillet_set)
+            self.fillet_set_list.removed.connect(self.remove_fillet_set)
+            layout.addWidget(self.fillet_set_list)
             self.edge_input = SelectionInput('edges', self.toggle_edge_pick, self.clear_edge_pick)
             self.edge_button = self.edge_input.button
             allow_clear(self.edge_button, self.clear_edge_pick)
@@ -1386,6 +1397,59 @@ class SolidFeatureDialog(ExtrudeDialog):
         except (AttributeError, RuntimeError, ValueError):
             self.handle = None
 
+    def _save_active_fillet_set(self):
+        group = self.fillet_sets[self.active_fillet_set]
+        group.radius = self.controls['value'].value()
+        group.end_radius = self.controls['end_radius'].value()
+        group.variable = self.controls['variable'].isChecked()
+
+    def fillet_values(self):
+        self._save_active_fillet_set()
+        return [(group.edges, group.radius, group.end_radius if group.variable else None)
+                for group in self.fillet_sets]
+
+    def select_fillet_set(self, index, *, save=True):
+        if save:
+            self._save_active_fillet_set()
+        self.active_fillet_set = index
+        group = self.fillet_sets[index]
+        self.edge_indices = group.edges
+        value, end = self.controls['value'], self.controls['end_radius']
+        variable = self.controls['variable']
+        with (QtCore.QSignalBlocker(value), QtCore.QSignalBlocker(end),
+              QtCore.QSignalBlocker(variable), QtCore.QSignalBlocker(self.radius_type)):
+            value.load_parameter(group.radius, {})
+            end.load_parameter(group.end_radius, {})
+            variable.setChecked(group.variable)
+            self.radius_type.setCurrentIndex(int(group.variable))
+        self.picking_geometry = True
+        self.update_preview()
+
+    def add_fillet_set(self):
+        # Keep the already-empty row active instead of collecting unusable selections.
+        empty = next((i for i, group in enumerate(self.fillet_sets) if not group.edges), None)
+        if empty is None:
+            empty = len(self.fillet_sets)
+            self.fillet_sets.append(FilletSet())
+        self.select_fillet_set(empty)
+
+    def remove_fillet_set(self):
+        if len(self.fillet_sets) < 2:
+            return
+        index = self.active_fillet_set
+        del self.fillet_sets[index]
+        self.select_fillet_set(min(index, len(self.fillet_sets) - 1), save=False)
+
+    def set_document_units(self, unit):
+        super().set_document_units(unit)
+        if self.kind == 'fillet_selected':
+            self._show_fillet_sets()
+
+    def _show_fillet_sets(self):
+        field = self.controls['value']
+        self.fillet_set_list.show_sets(self.fillet_sets, self.active_fillet_set,
+                                       lambda value: f'{value / field.length_scale:.4g}{field.suffix()}')
+
     def toggle_edge_pick(self):
         self.picking_geometry = not self.picking_geometry or not self.edge_indices
         self.update_preview()
@@ -1431,6 +1495,11 @@ class SolidFeatureDialog(ExtrudeDialog):
                 return
             index = self.manager._edge_at_cursor()
             if index is None:
+                return
+            other = next((i for i, group in enumerate(self.fillet_sets)
+                          if i != self.active_fillet_set and index in group.edges), None)
+            if other is not None:
+                self.message.setText(f'That edge is already in selection set {other + 1}.')
                 return
             if index in self.edge_indices:
                 self.edge_indices.remove(index)
@@ -1555,10 +1624,13 @@ class SolidFeatureDialog(ExtrudeDialog):
         if self.kind == 'chamfer':
             return op.chamfer_all(shape, c['value'].value())
         if self.kind == 'fillet_selected':
-            if not self.edge_indices:
-                raise ValueError('Select one or more edges in the canvas.')
-            end = c['end_radius'].value() if c['variable'].isChecked() else None
-            return op.fillet_edges(shape, self.edge_indices, c['value'].value(), end)
+            groups = tuple((tuple(indices), radius, end) for indices, radius, end in self.fillet_values())
+            cache = getattr(self, '_fillet_shape_cache', None)
+            if cache is not None and cache[0] is shape and cache[1] == groups:
+                return cache[2]
+            result = op.fillet_edge_groups(shape, groups)
+            self._fillet_shape_cache = shape, groups, result
+            return result
         if self.kind == 'chamfer_selected':
             return op.chamfer_edges(shape, self.edge_indices, c['value'].value())
         def apply_feature(target, face_indices):
@@ -1593,6 +1665,14 @@ class SolidFeatureDialog(ExtrudeDialog):
             return apply_to_body(shape, self.selected_body, apply_selected)
         return apply_feature(shape, indices)
 
+    def preview_mesh(self, shape):
+        if self.kind != 'fillet_selected':
+            return super().preview_mesh(shape)
+        cache = getattr(self, '_fillet_mesh_cache', None)
+        if cache is None or cache[0] is not shape:
+            cache = self._fillet_mesh_cache = shape, super().preview_mesh(shape)
+        return cache[1]
+
     def update_preview(self, *args):
         if self.kind == 'hole':
             to_face = self.controls['to_face'].isChecked()
@@ -1617,6 +1697,8 @@ class SolidFeatureDialog(ExtrudeDialog):
         elif self.kind == 'shell':
             self.form.setRowVisible(self.controls['outside'], self.controls['direction'].currentData() == 'both')
         elif self.kind == 'fillet_selected':
+            self._save_active_fillet_set()
+            self._show_fillet_sets()
             variable = self.controls['variable'].isChecked()
             start = self.form.labelForField(self.controls['value'])
             start.setText('Start Radius' if variable else 'Radius')

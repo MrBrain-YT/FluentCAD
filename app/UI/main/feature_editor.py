@@ -54,7 +54,9 @@ class FeatureEditor(QtWidgets.QDialog):
         for key, value in feature.parameters.items():
             if key in ('type', 'base_id'):
                 continue
-            if key in _VECTOR_LABELS and isinstance(value, (tuple, list)):
+            if feature.kind == 'fillet' and key == 'edge_groups':
+                self.add_fillet_groups(form, value)
+            elif key in _VECTOR_LABELS and isinstance(value, (tuple, list)):
                 for index, field in enumerate(value):
                     axes = _VECTOR_LABELS[key]
                     self.add_field(form, (key, index), f'{_label(key)} {axes[index] if index < len(axes) else index + 1}', field)
@@ -95,8 +97,21 @@ class FeatureEditor(QtWidgets.QDialog):
         self.finished.connect(self.cleanup)
         self.refresh()
 
+    def add_fillet_groups(self, form, groups):
+        for index, group in enumerate(groups):
+            count = len(group['edges'])
+            title = QtWidgets.QLabel(f'Selection Set {index + 1} · {count} ' + ('edge' if count == 1 else 'edges'))
+            title.setProperty('role', 'muted')
+            form.addRow(title)
+            variable = group.get('end_radius') is not None
+            self.add_field(form, ('edge_groups', index, 'radius'),
+                           f'Set {index + 1} ' + ('Start Radius' if variable else 'Radius'), group['radius'])
+            if variable:
+                self.add_field(form, ('edge_groups', index, 'end_radius'),
+                               f'Set {index + 1} End Radius', group['end_radius'])
+
     def add_field(self, form, path, title, value):
-        options = _CHOICES.get(path[0])
+        options = _CHOICES.get(path[-1])
         if isinstance(value, bool):
             field = QtWidgets.QCheckBox()
             field.setChecked(value)
@@ -109,10 +124,11 @@ class FeatureEditor(QtWidgets.QDialog):
             field.currentIndexChanged.connect(self.schedule)
         else:
             display = str(value)
-            unit = self.manager.document_units if path[0] in _LENGTH_KEYS else 'mm'
+            length = path[0] in _LENGTH_KEYS or path[-1] in _LENGTH_KEYS
+            unit = self.manager.document_units if length else 'mm'
             if unit != 'mm' and isinstance(value, (int, float)):
                 display = f'{value / LENGTH_UNITS[unit]:.12g}'
-            if path[0] in _LENGTH_KEYS:
+            if length:
                 title += f' ({unit})'
             field = QtWidgets.QLineEdit(display)
             field.setProperty('originalText', display)
@@ -139,13 +155,14 @@ class FeatureEditor(QtWidgets.QDialog):
                     evaluate_expression(value, variables)
                 elif not value:
                     raise ValueError(f'Enter a value for {_label(path[0])}.')
-                elif path[0] in _LENGTH_KEYS:
+                elif path[0] in _LENGTH_KEYS or path[-1] in _LENGTH_KEYS:
                     value = length_expression(value, field.property('lengthUnit'))
-            if len(path) == 1:
-                parameters[path[0]] = value
-            else:
-                parameters[path[0]] = list(parameters[path[0]])
-                parameters[path[0]][path[1]] = value
+            target = parameters
+            for key, next_key in zip(path, path[1:]):
+                if isinstance(target[key], tuple) and isinstance(next_key, int):
+                    target[key] = list(target[key])
+                target = target[key]
+            target[path[-1]] = value
         return parameters
 
     def schedule(self):
@@ -154,6 +171,11 @@ class FeatureEditor(QtWidgets.QDialog):
 
     def refresh(self):
         self.edited = self.result_shape = None
+        if self.preview is not None:
+            self.manager.plotter.remove_actor(self.preview, render=False)
+            self.preview = None
+        if self.history.actor is not None:
+            self.history.actor.SetVisibility(True)
         try:
             edited = replace(self.feature, parameters=self.parameters())
             preview = FeatureGraph([*self.prefix.features, edited], self.graph.parameters, previous=self.prefix)
@@ -164,8 +186,6 @@ class FeatureEditor(QtWidgets.QDialog):
             if isinstance(shape, cad.Plane):
                 geometry = cad.Face.make_rect(8., 8., shape)
             if isinstance(geometry, cad.Shape) and geometry.wrapped is not None:
-                if self.preview is not None:
-                    self.manager.plotter.remove_actor(self.preview, render=False)
                 self.preview = self.manager.plotter.add_mesh(b123d_to_pro_mesh(geometry), color='#51b4de',
                                                              opacity=.72, pickable=False, reset_camera=False, render=False)
                 if self.history.actor is not None:

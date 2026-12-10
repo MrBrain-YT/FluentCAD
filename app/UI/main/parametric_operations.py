@@ -27,14 +27,23 @@ def commit_parametric_operation(manager, dialog):
         kind, params = 'rectangular_pattern', {'count_x': value('nx'), 'count_y': value('ny'), 'spacing_x': value('dx'), 'spacing_y': value('dy')}
     elif kind == 'circular':
         kind, params = 'circular_pattern', {'count': value('count'), 'angle': value('angle'), 'axis': c['axis'].currentText(), 'center': point('p')}
-    elif kind in ('fillet', 'chamfer', 'fillet_selected', 'chamfer_selected'):
+    elif kind == 'fillet_selected':
+        kind = 'fillet'
+        groups = []
+        for indices, radius, end in dialog.fillet_values():
+            group = {'edges': [make_reference(source.id, shape, 'edge', i, body_names) for i in indices],
+                     'radius': radius}
+            if end is not None:
+                group['end_radius'] = end
+            groups.append(group)
+        params = (groups[0] if len(groups) == 1 and 'end_radius' not in groups[0]
+                  else {'edge_groups': groups})
+    elif kind in ('fillet', 'chamfer', 'chamfer_selected'):
         selected = kind.endswith('_selected')
         kind = kind.replace('_selected', '')
         indices = dialog.edge_indices if selected else range(len(list(shape.edges())))
         params = {'edges': [make_reference(source.id, shape, 'edge', i, body_names) for i in indices],
                   'radius' if kind == 'fillet' else 'distance': value('value')}
-        if 'variable' in c and c['variable'].isChecked():
-            params['end_radius'] = value('end_radius')
     elif kind in ('shell', 'hole'):
         reference = make_reference(source.id, shape, 'face', dialog.face_index, body_names)
         if kind == 'shell':

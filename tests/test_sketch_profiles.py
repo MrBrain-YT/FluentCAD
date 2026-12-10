@@ -1497,8 +1497,8 @@ class TimelineTest(unittest.TestCase):
     def test_scene_fillet_preserves_edge_reference_in_history(self):
         box = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': [4, 4, 4]})
         graph = FeatureGraph([box])
-        dialog = SimpleNamespace(kind='fillet_selected', controls={'value': SimpleNamespace(value=lambda: .25)},
-                                 edge_indices=[0], scope=None, windowTitle=lambda: 'Fillet')
+        dialog = SimpleNamespace(kind='fillet_selected', controls={}, fillet_values=lambda: [([0], .25, None)],
+                                 scope=None, windowTitle=lambda: 'Fillet')
         manager = SimpleNamespace(parametric_graph=graph, install_parametric_graph=Mock())
         commit_parametric_operation(manager, dialog)
         candidate = manager.install_parametric_graph.call_args.args[0]

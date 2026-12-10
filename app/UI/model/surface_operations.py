@@ -57,11 +57,13 @@ def _selected_edges(shape, indices):
 
 
 def fillet_edges(shape, indices, radius, end_radius=None):
-    _positive(radius, 'Radius')
-    body, edges = _selected_edges(shape, indices)
+    # Older single-set documents may contain several witnesses on the same
+    # variable-radius contour. Replay their original OCC setup unchanged.
     if end_radius is not None and end_radius != radius:
         from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+        _positive(radius, 'Radius')
         _positive(end_radius, 'End radius')
+        body, edges = _selected_edges(shape, indices)
         builder = BRepFilletAPI_MakeFillet(body.wrapped)
         for edge in edges:
             builder.Add(radius, end_radius, edge.wrapped)
@@ -69,7 +71,91 @@ def fillet_edges(shape, indices, radius, end_radius=None):
         if not builder.IsDone():
             raise ValueError('The selected edges cannot be filleted with those end radii.')
         return _validate(cad.Part(cad.Compound(builder.Shape()).solids()))
-    return _validate(body.fillet(radius, edges))
+    return fillet_edge_groups(shape, [(indices, radius, end_radius)])
+
+
+def fillet_edge_groups(shape, groups):
+    """Build all rounds against the same input; never remap edges on a partially rounded shape."""
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+
+    groups = list(groups)
+    if not groups or any(not indices for indices, _, _ in groups):
+        raise ValueError('Select one or more edges in every selection set.')
+    used = set()
+    for indices, radius, end in groups:
+        _positive(radius, 'Radius')
+        if end is not None:
+            _positive(end, 'End radius')
+        if used.intersection(indices):
+            raise ValueError('An edge can belong to only one fillet selection set.')
+        used.update(indices)
+    source_edges = list(shape.edges()) if shape is not None else []
+    if any(type(index) is not int or not 0 <= index < len(source_edges) for index in used):
+        raise ValueError('Select one or more valid edges first.')
+    body = _body(shape)
+    # OCC may reorder a compound's solids when only a later solid is rounded.
+    # Work on each touched solid in source order so Browser body IDs stay stable.
+    if len(body.solids()) == 1:
+        _, edges = _selected_edges(shape, sorted(used))
+        return _fillet_solid(body, groups, dict(zip(sorted(used), edges)), BRepFilletAPI_MakeFillet)
+    pending = set(used)
+    output = []
+    for solid in body.solids():
+        edges = {}
+        for edge in solid.edges():
+            index = next((i for i in pending if edge.is_same(source_edges[i])), None)
+            if index is not None:
+                edges[index] = edge
+                pending.remove(index)
+        local_groups = [(local, radius, end) for indices, radius, end in groups
+                        if (local := [i for i in indices if i in edges])]
+        if local_groups:
+            result = _fillet_solid(cad.Part([solid]), local_groups, edges, BRepFilletAPI_MakeFillet)
+            output.append(result.solids()[0])
+        else:
+            output.append(solid)
+    if pending:
+        raise ValueError('A selected edge no longer belongs to the model.')
+    return _validate(cad.Part(output))
+
+
+def _fillet_solid(body, groups, edges, make_fillet):
+    if len(groups) == 1 and groups[0][2] in (None, groups[0][1]):
+        result = _validate(body.fillet(groups[0][1], list(edges.values())))
+        if len(result.solids()) != 1:
+            raise ValueError('A fillet must preserve the original solid.')
+        return result
+
+    builder = make_fillet(body.wrapped)
+    contours = {}
+    try:
+        for group_index, (indices, radius, end) in enumerate(groups):
+            variable = end is not None and end != radius
+            for index in sorted(set(indices)):
+                edge = edges[index].wrapped
+                contour = builder.Contour(edge)
+                if contour:
+                    if contours[contour] != group_index:
+                        raise ValueError('Tangent edges in the same contour must use one selection set.')
+                    if variable:
+                        raise ValueError('Select only one edge per tangent contour for a variable radius.')
+                    continue
+                if variable:
+                    builder.Add(radius, end, edge)
+                else:
+                    builder.Add(radius, edge)
+                contour = builder.Contour(edge)
+                if not contour:
+                    raise ValueError('A selected edge does not support a fillet.')
+                contours[contour] = group_index
+        builder.Build()
+        if builder.IsDone():
+            result = _validate(cad.Part(cad.Compound(builder.Shape()).solids()))
+            if len(result.solids()) == 1:
+                return result
+    except RuntimeError as exc:
+        raise ValueError('The selected edges cannot be filleted with those radii.') from exc
+    raise ValueError('The selected edges cannot be filleted with those radii.')
 
 
 def chamfer_edges(shape, indices, distance):

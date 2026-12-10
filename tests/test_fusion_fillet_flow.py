@@ -170,6 +170,65 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertNotIn('extrude_preview', manager.plotter.actors)
         self.assertFalse(manager.graph_undo)
 
+    def test_fillet_sets_switch_remove_and_edit_as_one_timeline_feature(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        manager._edge_at_cursor = Mock(return_value=0)
+        manager._on_click()
+        dialog.controls['value'].setValue(.5)
+        dialog.fillet_set_list.add_button.click()
+        self.assertEqual(len(dialog.fillet_sets), 2)
+        self.assertFalse(ok.isEnabled())
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, [])
+        self.assertIn('already in selection set 1', dialog.message.text())
+        manager._edge_at_cursor.return_value = 6
+        manager._on_click()
+        dialog.controls['value'].setValue(1.1)
+        dialog.flush_preview()
+        preview = dialog.result_shape
+        first_volume = preview.volume
+        row = dialog.fillet_set_list.table.topLevelItem(0)
+        dialog.fillet_set_list.table.setCurrentItem(row)
+        self.assertEqual(dialog.edge_indices, [0])
+        self.assertAlmostEqual(dialog.controls['value'].value(), .5)
+        self.assertIs(dialog.result_shape, preview)  # Selecting another row must not rerun OCC.
+        dialog.fillet_set_list.add_button.click()
+        self.assertEqual(len(dialog.fillet_sets), 3)
+        dialog.fillet_set_list.remove_button.click()
+        self.assertEqual(len(dialog.fillet_sets), 2)
+        self.assertEqual(dialog.edge_indices, [6])
+        self.assertAlmostEqual(dialog.controls['value'].value(), 1.1)
+        self.assertAlmostEqual(dialog.result_shape.volume, first_volume)
+
+        ok.click()
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual([group['radius'] for group in feature.parameters['edge_groups']], [.5, 1.1])
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertAlmostEqual(FeatureGraph.from_data(graph.to_data()).results[feature.id].volume, first_volume)
+
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        field, _ = editor.fields['edge_groups', 1, 'radius']
+        field.setText('100')
+        editor.refresh()
+        self.assertIsNone(editor.preview)
+        self.assertFalse(editor.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        self.assertTrue(editor.history.actor.GetVisibility())
+        field.setText('1.35')
+        editor.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertEqual(manager.parametric_graph.features[-1].id, feature.id)
+        self.assertLess(manager.current_part.volume, first_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, first_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
     def test_text_focus_and_sketch_mode_do_not_open_solid_fillet(self):
         self.press_f(self.search)
         self.assertEqual(self.search.text(), 'f')

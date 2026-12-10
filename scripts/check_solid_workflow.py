@@ -239,17 +239,25 @@ def run(args, scratch):
         process()
         ok=f.buttons.button(QtWidgets.QDialogButtonBox.Ok)
         assert ok.isEnabled()
-        if capture_dir:
-            assert f.edge_input.clear_button.isVisible() and f.radius_type.currentText() == 'Constant'
-            f.radius_type.setCurrentIndex(1)
-            f.flush_preview()
-            process()
-            assert f.form.isRowVisible(f.controls['end_radius'])
-            assert ok.isEnabled()
-            capture_menu('operation-fillet-variable', l.operation_panel)
-            f.radius_type.setCurrentIndex(0)
-            f.flush_preview()
-            assert ok.isEnabled()
+        assert f.edge_input.clear_button.isVisible() and f.radius_type.currentText() == 'Constant'
+        original_edge = f.edge_indices[0]
+        opposite = max((e for e in straight if abs(e.length - edge.length) < .002),
+                       key=lambda e: (e.center() - edge.center()).length)
+        assert (opposite.center() - edge.center()).length > 1
+        f.fillet_set_list.add_button.click()
+        assert not ok.isEnabled()
+        click(tuple(opposite.center()))
+        assert len(f.edge_indices) == 1 and f.edge_indices != [original_edge]
+        f.radius_type.setCurrentIndex(1)
+        f.controls['value'].setValue(.85)
+        f.controls['end_radius'].setValue(.55)
+        f.flush_preview()
+        process()
+        assert f.form.isRowVisible(f.controls['end_radius'])
+        assert ok.isEnabled(), f.message.text()
+        capture_menu('operation-fillet-sets', l.operation_panel)
+        f.fillet_set_list.table.setCurrentItem(f.fillet_set_list.table.topLevelItem(0))
+        assert ok.isEnabled() and not f.form.isRowVisible(f.controls['end_radius'])
         ok.click();process()
         finished=m.current_part.volume
         assert finished<prism
@@ -327,6 +335,17 @@ def run(args, scratch):
         assert abs(m.current_part.volume-finished)<1.e-6
         if capture_dir:
             assert l.camera_transition.home_fit and l.camera_transition.home_pose == old_home
+        fillet = next(step for step in m.parametric_graph.features if step.kind == 'fillet')
+        groups = fillet.parameters['edge_groups']
+        assert [group['radius'] for group in groups] == [.6, .85] and groups[1]['end_radius'] == .55
+        l.edit_feature_settings(fillet)
+        process()
+        editor = l.active_operation_dialog
+        assert editor.result_shape is not None, editor.message.text()
+        assert ('edge_groups', 1, 'end_radius') in editor.fields
+        capture_menu('timeline-edit-fillet-sets', l.operation_panel)
+        editor.reject()
+        process()
         assert l.document_tabs.count()==2
         info('save/switch/reopen',file.name,second.name,latest())
         graph_before=m.parametric_graph

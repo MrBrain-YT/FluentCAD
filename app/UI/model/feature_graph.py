@@ -22,7 +22,7 @@ from UI.model.body_visibility import describe_body, resolve_body_reference, reso
 from UI.model.operation_geometry import affected_bodies, extrusion_target, revolution_axis, revolution_limit, thin_sketch_chains
 from UI.model.sketch_links import freeze_sketch_geometry, rebuild_sketch_link, restore_sketch_geometry, validate_sketch_links
 from UI.model.parametric_sketch import ParametricSketch, build_sketch
-from UI.model.surface_operations import fillet_edges, chamfer_edges, shell_faces, hole_at_face_center, hole_locations, offset_solid
+from UI.model.surface_operations import fillet_edge_groups, fillet_edges, chamfer_edges, shell_faces, hole_at_face_center, hole_locations, offset_solid
 
 
 class RebuildError(ValueError):
@@ -688,15 +688,27 @@ class FeatureGraph:
                                               args.get('axis', 'Z'), [number(x) for x in args.get('center', (0, 0, 0))])
                 elif feature.kind in ('fillet', 'chamfer'):
                     if source is None: raise ValueError('Edge operation requires an input feature.')
-                    refs = args['edges']
-                    if not isinstance(refs, list) or not refs: raise ValueError('Select one or more edges.')
-                    if any(ref.get('kind') != 'edge' for ref in refs): raise ValueError('Expected edge references.')
-                    indices = [resolve_reference(ref, source, feature.input_id, body_names=body_names.get(feature.input_id)) for ref in refs]
-                    if feature.kind == 'fillet':
+                    def selected_edges(refs):
+                        if not isinstance(refs, list) or not refs or any(
+                                not isinstance(ref, dict) or ref.get('kind') != 'edge' for ref in refs):
+                            raise ValueError('Select one or more edges in every selection set.')
+                        return [resolve_reference(ref, source, feature.input_id,
+                                                  body_names=body_names.get(feature.input_id)) for ref in refs]
+
+                    if feature.kind == 'fillet' and 'edge_groups' in args:
+                        groups = args['edge_groups']
+                        if not isinstance(groups, list) or not groups or any(
+                                not isinstance(group, dict) for group in groups):
+                            raise ValueError('A fillet needs at least one selection set.')
+                        result = fillet_edge_groups(source, [
+                            (selected_edges(group['edges']), number(group['radius']),
+                             number(group['end_radius']) if group.get('end_radius') is not None else None)
+                            for group in groups])
+                    elif feature.kind == 'fillet':
                         end = number(args['end_radius']) if args.get('end_radius') is not None else None
-                        result = fillet_edges(source, indices, number(args['radius']), end)
+                        result = fillet_edges(source, selected_edges(args['edges']), number(args['radius']), end)
                     else:
-                        result = chamfer_edges(source, indices, number(args['distance']))
+                        result = chamfer_edges(source, selected_edges(args['edges']), number(args['distance']))
                 elif feature.kind in ('shell', 'hole'):
                     if source is None: raise ValueError('Face operation requires an input feature.')
                     refs = args['faces'] if 'faces' in args and feature.kind == 'shell' else [args['face']]
