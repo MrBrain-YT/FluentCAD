@@ -5,7 +5,6 @@ import weakref
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 import vtk
-from vtk.util.numpy_support import vtk_to_numpy
 
 from UI.model.view_projection import is_standard_face_view
 
@@ -61,10 +60,12 @@ class CubeButton(QtWidgets.QToolButton):
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
         colors = self.palette()
         active = self.underMouse() or self.hasFocus() or self.isDown()
-        if active and self.isEnabled():
-            painter.setPen(colors.color(QtGui.QPalette.Mid) if self.hasFocus() else QtCore.Qt.NoPen)
-            painter.setBrush(colors.color(QtGui.QPalette.Window))
-            painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 3., 3.)
+        # These controls occupy holes in a native window mask. Paint the
+        # whole target even at rest so unused pixels never expose its native
+        # backing surface (black on some Windows compositors).
+        painter.setPen(colors.color(QtGui.QPalette.Mid) if self.hasFocus() else QtCore.Qt.NoPen)
+        painter.setBrush(colors.color(QtGui.QPalette.Window if active else QtGui.QPalette.Base))
+        painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 3., 3.)
         group = QtGui.QPalette.Active if self.isEnabled() else QtGui.QPalette.Disabled
         role = QtGui.QPalette.Link if active and self.isEnabled() else QtGui.QPalette.WindowText
         painter.setPen(QtCore.Qt.NoPen)
@@ -140,17 +141,13 @@ class RollButton(CubeButton):
 
 
 class CubeScene:
-    """A separate VTK scene with a bevelled solid and cell-based picking."""
+    """One bevelled mesh for Qt painting and CPU cell picking, without GL readback."""
     def __init__(self):
         points = vtk.vtkPoints()
         cells = vtk.vtkCellArray()
-        self.colors = vtk.vtkUnsignedCharArray()
-        self.colors.SetNumberOfComponents(3)
-        self.labels = []
         self.renderer = vtk.vtkRenderer()
-        self.renderer.SetBackgroundAlpha(0)
         point_ids = {}
-        for direction, vertices, name in REGIONS:
+        for direction, vertices, _ in REGIONS:
             first, second, third = vertices[:3]
             if np.dot(np.cross(second - first, third - first), direction) < 0:
                 vertices = vertices[::-1]
@@ -160,92 +157,32 @@ class CubeScene:
                 if key not in point_ids:
                     point_ids[key] = points.InsertNextPoint(*vertex)
                 cells.InsertCellPoint(point_ids[key])
-            self.colors.InsertNextTuple3(150, 170, 190)
-            if direction.count(0) == 2:
-                self._add_label(direction, name)
 
         mesh = vtk.vtkPolyData()
         mesh.SetPoints(points)
         mesh.SetPolys(cells)
-        mesh.GetCellData().SetScalars(self.colors)
-        normals = vtk.vtkPolyDataNormals()
-        normals.SetInputData(mesh)
-        normals.ComputePointNormalsOff()
-        normals.ComputeCellNormalsOn()
-        normals.ConsistencyOff()
-        normals.SplittingOff()
         mapper = vtk.vtkPolyDataMapper()
-        mapper.SetInputConnection(normals.GetOutputPort())
-        mapper.SetColorModeToDirectScalars()
+        mapper.SetInputData(mesh)
         self.actor = vtk.vtkActor()
         self.actor.SetMapper(mapper)
-        prop = self.actor.GetProperty()
-        prop.SetInterpolationToFlat()
-        prop.SetAmbient(.38)
-        prop.SetDiffuse(.65)
-        prop.SetSpecular(.25)
-        prop.SetSpecularPower(24)
-        prop.EdgeVisibilityOn()
         self.renderer.AddActor(self.actor)
 
-        light = vtk.vtkLight()
-        light.SetLightTypeToCameraLight()
-        light.SetPosition(-3, 4, 6)
-        light.SetFocalPoint(0, 0, 0)
-        light.SetIntensity(.9)
-        self.renderer.AddLight(light)
-        self.window = vtk.vtkRenderWindow()
-        self.window.SetOffScreenRendering(1)
-        self.window.SetAlphaBitPlanes(1)
-        self.window.SetMultiSamples(4)
+        # The renderer supplies the viewport transform and the geometry for
+        # vtkCellPicker only. A second WGL context and alpha-buffer readback
+        # are unnecessary, and can interfere with the native modeling canvas.
+        self.window = vtk.vtkGenericOpenGLRenderWindow()
         self.window.AddRenderer(self.renderer)
         self.camera = self.renderer.GetActiveCamera()
         self.camera.ParallelProjectionOn()
         self.camera.SetParallelScale(1.55)
         self.camera.SetClippingRange(2., 12.)
 
-        self.capture = vtk.vtkWindowToImageFilter()
-        self.capture.SetInput(self.window)
-        self.capture.SetInputBufferTypeToRGBA()
-        self.capture.ReadFrontBufferOff()
-        self.capture.ShouldRerenderOff()
         self.picker = vtk.vtkCellPicker()
         self.picker.SetTolerance(0.)
         self.picker.PickFromListOn()
         self.picker.AddPickList(self.actor)
         self.image = QtGui.QImage()
         self.state = None
-        self.theme = None
-        self.software_paint = False
-
-    def _add_label(self, direction, name):
-        text = vtk.vtkVectorText()
-        text.SetText(name.upper())
-        text.Update()
-        xmin, xmax, ymin, ymax, _, _ = text.GetOutput().GetBounds()
-        normal = np.asarray(direction)
-        up = np.array((0, 0, 1) if direction[0] or direction[1] else (0, 1, 0))
-        right = np.cross(up, normal)
-        scale = min(.24, 1.08 / (xmax - xmin))
-        center = ((xmin + xmax) / 2 * right + (ymin + ymax) / 2 * up) * scale
-        matrices = []
-        for sign in (1, -1):
-            axes = (right * scale * sign, up * scale * sign, normal, normal * 1.009 - center * sign)
-            matrix = vtk.vtkMatrix4x4()
-            for row, values in enumerate(np.column_stack(axes)):
-                for column, value in enumerate(values):
-                    matrix.SetElement(row, column, value)
-            matrices.append(matrix)
-        mapper = vtk.vtkPolyDataMapper()
-        mapper.SetInputConnection(text.GetOutputPort())
-        label = vtk.vtkActor()
-        label.SetMapper(mapper)
-        label.SetUserMatrix(matrices[0])
-        label.GetProperty().LightingOff()
-        label.GetProperty().BackfaceCullingOn()
-        label.PickableOff()
-        self.renderer.AddActor(label)
-        self.labels.append((label, up, matrices))
 
     @staticmethod
     def _face_color(direction, dark, hovered):
@@ -255,51 +192,19 @@ class CubeScene:
             return (134, 151, 170) if dark else (215, 222, 229)
         return (105, 120, 138) if dark else (188, 200, 212)
 
-    def _style(self, dark, hovered):
-        for index, (direction, _, _) in enumerate(REGIONS):
-            self.colors.SetTuple3(index, *self._face_color(direction, dark, hovered))
-        self.colors.Modified()
-        self.actor.GetProperty().SetEdgeColor(*((.24, .34, .44) if dark else (.33, .45, .55)))
-        for label, _, _ in self.labels:
-            label.GetProperty().SetColor(*((.97, .98, 1.) if dark else (.12, .20, .28)))
-
     def render(self, size, direction, up, dark, hovered):
         state = size, direction, up, dark, hovered
-        if state == self.state:
-            return self.image
-        if (dark, hovered) != self.theme:
-            self._style(dark, hovered)
-            self.theme = dark, hovered
-        self.window.SetSize(*size)
-        self.camera.SetPosition(*(-6 * np.asarray(direction)))
-        self.camera.SetViewUp(*up)
-        self.camera.OrthogonalizeViewUp()
-        screen_up = self.camera.GetViewUp()
-        for label, label_up, matrices in self.labels:
-            label.SetUserMatrix(matrices[int(np.dot(screen_up, label_up) < -1e-6)])
-        if not self.software_paint:
-            self.window.Render()
-            self.capture.Modified()
-            self.capture.Update()
-            width, height = size
-            scalars = self.capture.GetOutput().GetPointData().GetScalars()
-            self.software_paint = (scalars is None or scalars.GetNumberOfTuples() != width * height
-                                   or scalars.GetNumberOfComponents() != 4)
-            if not self.software_paint:
-                pixels = np.ascontiguousarray(vtk_to_numpy(scalars).reshape(height, width, 4)[::-1])
-                # The center is inside the closed cube in every orientation.
-                # Some offscreen compositors return only the clear color here.
-                self.software_paint = pixels[height // 2, width // 2, 3] == 0
-                if not self.software_paint:
-                    self.image = QtGui.QImage(pixels.data, width, height, width * 4,
-                                              QtGui.QImage.Format_RGBA8888).copy()
-        if self.software_paint:
-            self.image = self._paint_projected_cube(size, direction, screen_up, dark, hovered)
-        self.state = state
+        if state != self.state:
+            self.window.SetSize(*size)
+            self.camera.SetPosition(*(-6 * np.asarray(direction)))
+            self.camera.SetViewUp(*up)
+            self.camera.OrthogonalizeViewUp()
+            self.image = self._paint_projected_cube(size, direction, self.camera.GetViewUp(), dark, hovered)
+            self.state = state
         return self.image
 
     def _paint_projected_cube(self, size, direction, screen_up, dark, hovered):
-        """Paint the same 26 picking regions when GPU readback has no cube."""
+        """Paint the same 26 regions that the picker uses."""
         width, height = size
         image = QtGui.QImage(width, height, QtGui.QImage.Format_ARGB32_Premultiplied)
         image.fill(QtCore.Qt.transparent)
@@ -308,7 +213,7 @@ class CubeScene:
             self.renderer.SetWorldPoint(*vertex, 1.)
             self.renderer.WorldToDisplay()
             x, y, depth = self.renderer.GetDisplayPoint()
-            return QtCore.QPointF(x, height - y), depth
+            return QtCore.QPointF(x, height - 1 - y), depth
 
         visible = []
         for normal, vertices, name in REGIONS:
@@ -397,7 +302,6 @@ class NavigationCube(QtWidgets.QFrame):
         self.scene = CubeScene()
         self.canvas = QtCore.QRect(6, 24, 130, 122)
         self.mask_state = None
-        self.destroyed.connect(self.scene.window.Finalize)
         self._sync_face_controls()
         self._watch_camera()
         parent.installEventFilter(self)

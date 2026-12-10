@@ -66,6 +66,15 @@ class StartPanel(QtWidgets.QFrame):
             self.reposition()
         return super().eventFilter(watched, event)
 
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        # Exposing a native VTK child underneath this Qt overlay does not
+        # reliably invalidate its entire canvas on Windows. Queue a fresh
+        # frame after the Home overlay has been removed.
+        plotter = getattr(self.documents.owner, 'plotter', None)
+        if plotter is not None and plotter.isVisible():
+            plotter.update()
+
     def reposition(self):
         width = min(455, max(180, self.parentWidget().width() - 30))
         height = min(self.sizeHint().height(), max(100, self.parentWidget().height() - 26))

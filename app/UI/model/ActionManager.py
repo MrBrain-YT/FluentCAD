@@ -609,14 +609,14 @@ class ActionManager():
             if not all(np.isfinite(bounds)) or any(bounds[i] > bounds[i+1] for i in (0,2,4)):
                 return
             camera = self.plotter.camera
+            limits = np.asarray(bounds).reshape(3, 2)
+            center = limits.mean(axis=1)
+            half_size = (limits[:, 1] - limits[:, 0]) * .5
+            origin = np.asarray(camera.GetPosition())
+            forward = np.asarray(camera.GetDirectionOfProjection())
+            depth = np.dot(center - origin, forward)
+            radius = np.dot(half_size, abs(forward))
             if camera.GetParallelProjection():
-                limits = np.asarray(bounds).reshape(3, 2)
-                center = limits.mean(axis=1)
-                half_size = (limits[:, 1] - limits[:, 0]) * .5
-                origin = np.asarray(camera.GetPosition())
-                forward = np.asarray(camera.GetDirectionOfProjection())
-                depth = np.dot(center - origin, forward)
-                radius = np.dot(half_size, abs(forward))
                 padding = max(radius * .05, 1e-6)
                 # Orthographic projection can include geometry behind the
                 # eye position while preserving screen scale and framing.
@@ -624,8 +624,14 @@ class ActionManager():
                 return
             renderer.ResetCameraClippingRange()
             near, far = camera.GetClippingRange()
-            if np.isfinite(far) and far > 0:
-                camera.SetClippingRange(max(1e-8, min(near, far * 1e-5)), far * 1.2)
+            if np.isfinite(near) and np.isfinite(far) and far > 0:
+                # A tiny near plane for *every* perspective view wastes most
+                # of the depth buffer and makes CAD faces and their highlight
+                # fight for the same pixels. Keep VTK's fitted plane unless
+                # the nearest bounds or a camera inside the model need room.
+                nearest = depth - radius
+                safe_near = nearest * .9 if nearest > 0 else far * 1e-5
+                camera.SetClippingRange(max(1e-8, min(near, safe_near)), far * 1.2)
         finally:
             self._adjusting_clipping = False
 

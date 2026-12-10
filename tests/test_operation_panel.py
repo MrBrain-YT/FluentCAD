@@ -1180,15 +1180,22 @@ class OperationPanelTest(unittest.TestCase):
         finished.assert_called_once_with(QtWidgets.QDialog.Accepted)
         panel.close()
 
-    def test_clipping_keeps_nearby_geometry_and_far_bound(self):
-        camera = SimpleNamespace(GetParallelProjection=lambda: False, GetClippingRange=lambda: (1., 100.),
-                                 SetClippingRange=Mock())
-        renderer = SimpleNamespace(ComputeVisiblePropBounds=lambda: (-1, 1, -1, 1, -1, 1),
-                                   ResetCameraClippingRange=Mock())
-        manager = ActionManager(None)
-        manager.plotter = SimpleNamespace(camera=camera, renderer=renderer)
-        manager.refresh_camera_clipping()
-        camera.SetClippingRange.assert_called_once_with(.001, 120.)
+    def test_perspective_clipping_preserves_depth_precision_and_nearby_geometry(self):
+        for camera_z, expected_near in ((10., 1.), (1.01, .009), (.5, .001)):
+            with self.subTest(camera_z=camera_z):
+                camera = SimpleNamespace(GetParallelProjection=lambda: False,
+                                         GetClippingRange=lambda: (1., 100.),
+                                         GetPosition=lambda: (0., 0., camera_z),
+                                         GetDirectionOfProjection=lambda: (0., 0., -1.),
+                                         SetClippingRange=Mock())
+                renderer = SimpleNamespace(ComputeVisiblePropBounds=lambda: (-1, 1, -1, 1, -1, 1),
+                                           ResetCameraClippingRange=Mock())
+                manager = ActionManager(None)
+                manager.plotter = SimpleNamespace(camera=camera, renderer=renderer)
+                manager.refresh_camera_clipping()
+                (near, far), _ = camera.SetClippingRange.call_args
+                self.assertAlmostEqual(near, expected_near)
+                self.assertEqual(far, 120.)
 
     def test_origin_planes_fit_depth_with_the_empty_scene_camera(self):
         import numpy as np
@@ -1708,6 +1715,27 @@ class OperationPanelTest(unittest.TestCase):
         handle.end_drag.assert_called_once()
         hit.dispose()
 
+    def test_cube_paints_and_picks_all_regions_without_an_opengl_frame(self):
+        import numpy as np
+        from UI.main.navigation_cube import CubeScene
+
+        scene = CubeScene()
+        renderer = scene.renderer
+        for dark, size in ((False, (84, 66)), (True, (192, 180))):
+            for direction, vertices, name in REGIONS:
+                with self.subTest(dark=dark, region=name):
+                    normal = np.asarray(direction, dtype=float)
+                    forward = tuple(-normal / np.linalg.norm(normal))
+                    up = (0, 0, 1) if direction[0] or direction[1] else (0, 1, 0)
+                    image = scene.render(size, forward, up, dark, direction)
+                    renderer.SetWorldPoint(*vertices.mean(axis=0), 1.)
+                    renderer.WorldToDisplay()
+                    x, y, _ = renderer.GetDisplayPoint()
+                    self.assertEqual(scene.pick(x, y), (direction, name))
+                    self.assertEqual(image.pixelColor(round(x), size[1] - 1 - round(y)).alpha(), 255)
+                    self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+                    self.assertTrue(scene.window.GetNeverRendered())
+
     def test_navigation_cube_selects_face_edge_corner_and_home(self):
         import math
         import numpy as np
@@ -1792,11 +1820,13 @@ class OperationPanelTest(unittest.TestCase):
             self.assertAlmostEqual(camera.GetParallelScale(), 6.)
 
         set_front()
-        cube.scene.software_paint = True
-        cube.scene.state = None
+        # Cube rendering is independent of the model viewport's GL context.
+        self.assertIsInstance(cube.scene.window, vtk.vtkGenericOpenGLRenderWindow)
+        self.assertTrue(cube.scene.window.GetNeverRendered())
         image = cube._image()
         self.assertEqual(image.pixelColor(image.width() // 2, image.height() // 2).alpha(), 255)
         self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+        self.assertTrue(cube.scene.window.GetNeverRendered())
         self.app.processEvents()
         for button in cube.face_buttons.values():
             self.assertTrue(button.isVisible())
@@ -2044,6 +2074,23 @@ class OperationPanelTest(unittest.TestCase):
         send(QtCore.QEvent.MouseButtonRelease, 180, 100)
         viewport.mousePressEvent.assert_called_once()
 
+    def test_closing_home_requests_a_fresh_native_canvas_frame(self):
+        from UI.main.document_tabs import StartPanel
+
+        viewport = QtWidgets.QWidget()
+        self.addCleanup(viewport.close)
+        plotter = Mock(spec=QtWidgets.QWidget)
+        plotter.isVisible.return_value = True
+        owner = SimpleNamespace(viewport=viewport, plotter=plotter, command_actions={})
+        documents = Mock()
+        documents.owner = owner
+        panel = StartPanel(owner, documents)
+        viewport.show()
+        panel.show()
+        plotter.update.reset_mock()
+        panel.hide()
+        plotter.update.assert_called_once_with()
+
     def test_selected_faces_have_the_same_color_at_an_oblique_angle(self):
         import build123d as cad
         import numpy as np
@@ -2070,6 +2117,36 @@ class OperationPanelTest(unittest.TestCase):
             x, y, _ = renderer.GetDisplayPoint()
             rgb = image[image.shape[0] - 1 - round(y), round(x), :3]
             np.testing.assert_allclose(rgb, pv.Color(SELECTION_COLOR).int_rgb, atol=2)
+
+    def test_perspective_highlight_has_uniform_face_color(self):
+        import build123d as cad
+        import numpy as np
+        import pyvista as pv
+        from UI.model.ActionManager import SELECTION_COLOR
+
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(None)
+        manager.update_plotter(plotter)
+        manager.display_result(cad.Box(1400., 8., 950.))
+        plotter.disable_parallel_projection()
+        plotter.view_vector((.37, -1., .42), viewup=(0, 0, 1))
+        plotter.show(auto_close=False)
+        index, = (i for i, face in enumerate(manager.current_part.faces()) if face.normal_at().Y < -.99)
+        manager.selected_face_ids = {index}
+        manager._highlight_selected_faces()
+
+        image = plotter.screenshot()
+        expected = np.asarray(pv.Color(SELECTION_COLOR).int_rgb)
+        renderer = plotter.renderer
+        for world in ((0, -4, 0), (-550, -4, 350), (550, -4, -350)):
+            renderer.SetWorldPoint(*world, 1.)
+            renderer.WorldToDisplay()
+            x, y, _ = renderer.GetDisplayPoint()
+            x, y = round(x), image.shape[0] - 1 - round(y)
+            patch = image[y-4:y+5, x-4:x+5, :3]
+            self.assertEqual(patch.shape, (9, 9, 3))
+            self.assertLessEqual(np.abs(patch.astype(int) - expected).max(), 2)
 
     def test_extrude_panel_fits_without_scrollbars(self):
         viewport = QtWidgets.QFrame()
