@@ -34,7 +34,7 @@ from UI.main.sketch_palette import SketchPalette
 from UI.main.feature_editor import FeatureEditor
 from UI.main.timeline_widget import (ERROR_ROLE, GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE, TimelineScrollRail,
                                      TimelineList, timeline_control_icon)
-from UI.main.document_tabs import Documents
+from UI.main.document_tabs import DocumentTabBar, Documents
 from UI.main.project_data_panel import ProjectDataPanel
 from UI.main.preferences import PreferencesDialog, preference_values
 from UI.main.shell_language import ShellLanguage
@@ -185,6 +185,9 @@ class LayoutManager:
         for name, key, callback in (('Open Project', 'Ctrl+O', self.command_actions['open'].trigger),
                               ('Save Project', 'Ctrl+S', self.command_actions['save'].trigger),
                               ('New Project', 'Ctrl+N', lambda: self.documents.new()),
+                              ('Close document tab', 'Ctrl+W', lambda: self.documents.close(self.documents.index)),
+                              ('Previous document', 'Ctrl+Shift+Tab', lambda: self.document_tabs.setCurrentIndex(
+                                  (self.document_tabs.currentIndex() - 1) % self.document_tabs.count())),
                               ('Save Project As', 'Ctrl+Shift+S', lambda: self.documents.save(save_as=True)),
                               ('Next document', 'Ctrl+Tab', lambda: self.document_tabs.setCurrentIndex(
                                   (self.document_tabs.currentIndex() + 1) % self.document_tabs.count())),
@@ -361,16 +364,21 @@ class LayoutManager:
         font = self.window.font()
         font.setPointSizeF(self.default_font_size * settings['text_scale'] / 100.)
         self.window.setFont(font)
-        for control in self.window.findChildren(QtWidgets.QToolButton):
-            if control.property('ribbon'):
-                size = max(18, settings['icon_size'] - (6 if settings['compact'] else 0))
-                control.setIconSize(QtCore.QSize(size, size))
-                if isinstance(control.parentWidget(), RibbonGroup):
-                    control.setFixedHeight(max(44, size + 27))
         self.add_style()
         self.shell_language.configure(settings['language'], settings['tooltips'])
+        self.configure_ribbon_pins()
         self.update_ribbon_height()
         self.update_tool_state()
+
+    def configure_ribbon_pins(self):
+        settings = getattr(self, 'preferences', {})
+        size = max(18, settings.get('icon_size', 28) - (6 if settings.get('compact') else 0))
+        labels = settings.get('ribbon_labels', False)
+        for group in self.tool_tabs.findChildren(RibbonGroup):
+            group.configure_pins(labels, size)
+        for tab in self.tool_tabs_widgets.values():
+            if overflow := getattr(tab, 'ribbon_overflow', None):
+                overflow.queue()
 
     def default_display_style(self):
         from UI.model.display_styles import style_key
@@ -2192,11 +2200,24 @@ class LayoutManager:
         self.tool_tabs.setDocumentMode(True)
         self.tool_tabs.tabBar().setObjectName('workspaceTabs')
         self.tool_tabs.setFixedHeight(94)
-        workspace = QtWidgets.QLabel('Design')
-        workspace.setObjectName('workspaceName')
-        workspace.setAlignment(QtCore.Qt.AlignCenter)
-        workspace.setAccessibleName('Design workspace')
-        self.tool_tabs.setCornerWidget(workspace, QtCore.Qt.TopLeftCorner)
+        self.workspace_ribbon = QtWidgets.QFrame(modeling)
+        self.workspace_ribbon.setObjectName('workspaceRibbon')
+        ribbon_row = QtWidgets.QHBoxLayout(self.workspace_ribbon)
+        ribbon_row.setContentsMargins(6, 0, 0, 0)
+        ribbon_row.setSpacing(4)
+        self.workspace_switcher = QtWidgets.QToolButton(self.workspace_ribbon)
+        self.workspace_switcher.setObjectName('workspaceName')
+        self.workspace_switcher.setText('Design')
+        self.workspace_switcher.setAccessibleName('Design workspace')
+        self.workspace_switcher.setToolTip('Active workspace and tabs')
+        self.workspace_switcher.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+        self.workspace_switcher.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.workspace_switcher.setFocusPolicy(QtCore.Qt.StrongFocus)
+        workspace_menu = QtWidgets.QMenu(self.workspace_switcher)
+        workspace_menu.aboutToShow.connect(self.refresh_workspace_menu)
+        self.workspace_switcher.setMenu(workspace_menu)
+        ribbon_row.addWidget(self.workspace_switcher, 0, QtCore.Qt.AlignVCenter)
+        ribbon_row.addWidget(self.tool_tabs, 1)
         self.finish_sketch_button = self.create_finish_sketch_button()
         self.tool_tabs.setCornerWidget(self.finish_sketch_button, QtCore.Qt.TopRightCorner)
         for key, title, ribbon in (('solid', 'Solid', self.create_solid_tab()),
@@ -2213,11 +2234,23 @@ class LayoutManager:
             scroll.horizontalScrollBar().rangeChanged.connect(self.update_ribbon_height)
         self.tool_tabs.currentChanged.connect(self.update_ribbon_height)
         self.leave_sketch_workspace()
-        self.modeling_layout.addWidget(self.tool_tabs)
+        self.modeling_layout.addWidget(self.workspace_ribbon)
 
         self.render_container = QtWidgets.QFrame()
         self.modeling_layout.addWidget(self.render_container, 1)
         self.add_timeline()
+
+    def refresh_workspace_menu(self):
+        menu = self.workspace_switcher.menu()
+        menu.clear()
+        current = self.tool_tabs.currentWidget()
+        for key, title in (('solid', 'Solid'), ('sketch', 'Sketch')):
+            widget = self.tool_tabs_widgets[key]
+            if not self.tool_tabs.isTabVisible(self.tool_tabs.indexOf(widget)):
+                continue
+            action = menu.addAction(title, lambda _checked=False, tab=widget: self.tool_tabs.setCurrentWidget(tab))
+            action.setCheckable(True)
+            action.setChecked(widget is current)
 
     def set_data_panel_visible(self, visible):
         if visible:
@@ -2230,7 +2263,8 @@ class LayoutManager:
             bar = ribbon.horizontalScrollBar()
             scroll_height = bar.sizeHint().height() if bar.maximum() > bar.minimum() else 0
             preferences = getattr(self, 'preferences', {})
-            target = 84 if preferences.get('compact') else 94
+            compact = preferences.get('compact')
+            target = (84 if compact else 94) if preferences.get('ribbon_labels') else (76 if compact else 82)
             scale = preferences.get('text_scale', 100)
             header_height = self.tool_tabs.tabBar().sizeHint().height()
             finish = self.tool_tabs.cornerWidget(QtCore.Qt.TopRightCorner)
@@ -2248,8 +2282,13 @@ class LayoutManager:
         bar = QtWidgets.QFrame()
         bar.setObjectName('applicationBar')
         layout = QtWidgets.QHBoxLayout(bar)
-        layout.setContentsMargins(6, 0, 6, 0)
+        self.application_bar = bar
+        layout.setContentsMargins(6, 1, 6, 1)
         layout.setSpacing(3)
+        self.home_button = chrome_button('app_home', 'Home: New Design and Recent Projects', lambda: self.documents.toggle_home())
+        self.home_button.setObjectName('appHome')
+        self.home_button.setCheckable(True)
+        layout.addWidget(self.home_button)
         self.data_panel_toggle = chrome_button('data_panel', 'Show or hide Data Panel (Ctrl+Alt+P)')
         self.data_panel_toggle.setObjectName('dataPanelToggle')
         self.data_panel_toggle.setCheckable(True)
@@ -2257,7 +2296,6 @@ class LayoutManager:
         self.browser_toggle = chrome_button('browser', 'Show or hide model browser (Ctrl+Alt+B)')
         self.browser_toggle.setCheckable(True)
         self.browser_toggle.setChecked(True)
-        layout.addWidget(self.browser_toggle)
 
         self.model_commands = QtWidgets.QWidget(bar)
         actions = QtWidgets.QHBoxLayout(self.model_commands)
@@ -2286,16 +2324,20 @@ class LayoutManager:
         self.set_document_path(None)
         layout.addWidget(self.document_label)
         self.document_label.hide()
-        self.document_tabs = QtWidgets.QTabBar()
+        self.document_tabs = DocumentTabBar()
         self.document_tabs.setObjectName('documentTabs')
         self.document_tabs.setDrawBase(False)
         self.document_tabs.setAccessibleName('Open projects')
         self.document_tabs.setTabsClosable(True)
+        self.document_tabs.setMovable(True)
         self.document_tabs.setUsesScrollButtons(True)
         self.document_tabs.setElideMode(QtCore.Qt.ElideMiddle)
         self.document_tabs.setExpanding(False)
         layout.addWidget(self.document_tabs, 1)
-        layout.addWidget(chrome_button('parametric_new', 'New project (Ctrl+N)', lambda: self.documents.new()))
+        self.new_document_button = chrome_button('app_new_tab', 'New Design (Ctrl+N)', lambda: self.documents.new())
+        self.new_document_button.setObjectName('newDocumentButton')
+        layout.addWidget(self.new_document_button)
+        layout.addWidget(self.browser_toggle)
         layout.addWidget(chrome_button('inspect', 'Find a command (S)', self.show_command_search))
         layout.addWidget(chrome_button('view_options', 'Preferences', self.open_preferences))
         self.main_layout.addWidget(bar)

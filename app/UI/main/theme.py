@@ -72,28 +72,43 @@ def apply_theme(window, dark, high_contrast=False):
         QTabBar::tab:selected {{ color: {c['accent']}; background: {c['panel']}; border-bottom: 2px solid {c['accent']};
             font-weight: 600; }}
         QFrame#applicationBar QToolButton[chrome="true"] {{
-            border-radius: 2px; min-width: 22px; min-height: 23px; padding: 1px 3px;
+            border-radius: 2px; min-width: 20px; min-height: 22px; padding: 1px 3px;
+            qproperty-iconSize: 17px 17px;
         }}
         QToolButton#fileMenuButton {{ padding-right: 9px; }}
         QToolButton#fileMenuButton::menu-indicator {{ subcontrol-position: right center; }}
+        QFrame#applicationBar QToolButton#newDocumentButton {{
+            border-left: 1px solid {c['border']}; border-right: 1px solid {c['border']};
+            border-radius: 0;
+        }}
         QTabBar#documentTabs::tab {{
-            color: {c['muted']}; background: {c['well']}; border: 1px solid {c['border']};
-            border-top: 2px solid transparent; border-bottom: 0;
-            min-width: 52px; max-width: 260px; margin-right: 2px; padding: 4px 8px;
+            color: {c['muted']}; background: {c['well']}; border-right: 1px solid {c['border']};
+            border-bottom: 2px solid transparent;
+            min-width: 52px; max-width: 250px; padding: 4px 7px;
         }}
         QTabBar#documentTabs::tab:selected {{
-            color: {c['text']}; background: {c['panel']}; border-top-color: {c['tool_border']};
+            color: {c['text']}; background: {c['panel']}; border-bottom-color: {c['tool_border']};
         }}
+        QToolButton#documentTabClose {{
+            background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 0;
+        }}
+        QToolButton#documentTabClose:hover {{ background: {c['hover']}; border-color: {c['border']}; }}
+        QFrame#workspaceRibbon {{ background: {c['panel']}; border-bottom: 1px solid {c['border']}; }}
         QTabBar#workspaceTabs::tab {{
-            padding: 3px 14px; font-weight: 600;
+            color: {c['muted']}; background: {c['panel']}; padding: 3px 13px;
+            border-bottom: 2px solid transparent; font-weight: 600;
         }}
         QTabBar#workspaceTabs::tab:selected {{
-            color: {c['text']}; background: {c['tool_selection']}; border-bottom: 2px solid {c['tool_border']};
+            color: {c['text']}; border-bottom-color: {c['tool_border']};
         }}
-        QLabel#workspaceName {{
+        QToolButton#workspaceName {{
             color: {c['text']}; background: {c['well']}; border: 1px solid {c['border']};
-            padding: 3px 13px; font-weight: 600;
+            border-radius: 2px; padding: 11px 22px 11px 9px; font-weight: 600;
         }}
+        QToolButton#workspaceName:hover, QToolButton#workspaceName:focus {{
+            background: {c['hover']}; border-color: {c['tool_border']};
+        }}
+        QToolButton#workspaceName::menu-indicator {{ right: 7px; subcontrol-position: right center; }}
         QScrollArea#ribbonScroll {{ background: {c['panel']}; }}
         QFrame#ribbon {{ background: {c['panel']}; border-bottom: 1px solid {c['border']}; }}
         QToolButton[ribbon="true"] {{ border: 1px solid transparent; border-radius: 3px; padding: 3px; background: transparent; }}

@@ -4,6 +4,9 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.workspace_controls import chrome_button
+from UI.main.icons import tool_icon
+
 from UI.model.snapshot import load_snapshot
 
 
@@ -24,29 +27,39 @@ class StartPanel(QtWidgets.QFrame):
         self.setAccessibleName('Start working')
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(18, 14, 18, 14)
-        heading = QtWidgets.QLabel('FluentCAD')
+        header = QtWidgets.QHBoxLayout()
+        heading = QtWidgets.QLabel('FluentCAD · Home')
         heading.setObjectName('startPanelTitle')
-        layout.addWidget(heading)
-        actions = QtWidgets.QHBoxLayout()
-        for label, callback in (
+        header.addWidget(heading, 1)
+        header.addWidget(chrome_button('close_panel', 'Close Home', documents.dismiss_home))
+        layout.addLayout(header)
+        actions = QtWidgets.QGridLayout()
+        for index, (label, callback) in enumerate((
+                ('New Design', documents.new),
                 ('Create Sketch', lambda: owner.command_actions['sketch'].trigger()),
-                ('Open Project…', lambda: documents.open_file()),
-                ('Recover…', lambda: documents.open_recovery())):
+                ('Open Project…', documents.open_file),
+                ('Recover…', documents.open_recovery))):
             button = QtWidgets.QPushButton(label)
-            button.clicked.connect(callback)
-            actions.addWidget(button)
+            button.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            button.clicked.connect(lambda _checked=False, action=callback: self._run(action))
+            actions.addWidget(button, index // 2, index % 2)
         layout.addLayout(actions)
         self.recovery_notice = QtWidgets.QLabel('Recovery snapshots are available.')
         layout.addWidget(self.recovery_notice)
         self.recent = QtWidgets.QListWidget()
         self.recent.setAccessibleName('Recent projects')
         self.recent.setMaximumHeight(180)
-        self.recent.itemActivated.connect(lambda item: documents.open_file(path=item.data(QtCore.Qt.UserRole)))
+        self.recent.itemActivated.connect(
+            lambda item: self._run(lambda: documents.open_file(path=item.data(QtCore.Qt.UserRole))))
         self.recent.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.recent.customContextMenuRequested.connect(self.recent_menu)
         layout.addWidget(self.recent)
         owner.viewport.installEventFilter(self)
         self.hide()
+
+    def _run(self, callback):
+        self.documents.dismiss_home()
+        callback()
 
     def eventFilter(self, watched, event):
         if event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
@@ -87,6 +100,89 @@ class StartPanel(QtWidgets.QFrame):
         menu.deleteLater()
 
 
+class DocumentTabBar(QtWidgets.QTabBar):
+    """Keep canvas activation separate from the click-and-drag tab gesture."""
+
+    gesture_finished = QtCore.Signal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.press = None
+        self.drag_index = -1
+        self.dragged = False
+
+    def tabInserted(self, index):
+        super().tabInserted(index)
+        self.setTabIcon(index, tool_icon('document'))
+        if not self.tabsClosable():
+            return
+        side = QtWidgets.QTabBar.ButtonPosition(
+            self.style().styleHint(QtWidgets.QStyle.SH_TabBar_CloseButtonPosition, None, self))
+        native = self.tabButton(index, side)
+        button = chrome_button('close_panel', 'Close design tab')
+        button.setObjectName('documentTabClose')
+        button.setIconSize(QtCore.QSize(14, 14))
+        button.setFixedSize(20, 20)
+        button.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.setTabButton(index, side, button)
+        if native is not None:
+            native.deleteLater()
+
+        def close():
+            live = next((i for i in range(self.count()) if self.tabButton(i, side) is button), -1)
+            if live >= 0:
+                self.tabCloseRequested.emit(live)
+
+        button.clicked.connect(close)
+
+    @property
+    def defers_switch(self):
+        return self.press is not None
+
+    def mousePressEvent(self, event):
+        index = self.tabAt(event.position().toPoint())
+        if event.button() == QtCore.Qt.LeftButton and index >= 0:
+            self.press = event.position().toPoint()
+            self.drag_index = index
+            self.dragged = False
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.press is not None and event.buttons() & QtCore.Qt.LeftButton:
+            point = event.position().toPoint()
+            delta = point - self.press
+            if not self.dragged and abs(delta.x()) >= QtWidgets.QApplication.startDragDistance():
+                self.dragged = True
+                self.setCursor(QtCore.Qt.ClosedHandCursor)
+            if self.dragged:
+                target = self.tabAt(point)
+                if target >= 0 and target != self.drag_index:
+                    self.moveTab(self.drag_index, target)
+                    self.drag_index = target
+                event.accept()
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if event.button() == QtCore.Qt.LeftButton:
+            self.finish_gesture()
+
+    def event(self, event):
+        if event.type() in (QtCore.QEvent.Hide, QtCore.QEvent.WindowDeactivate):
+            self.finish_gesture(cancelled=True)
+        return super().event(event)
+
+    def finish_gesture(self, *, cancelled=False):
+        if getattr(self, 'press', None) is not None:
+            moved = self.dragged or cancelled
+            self.press = None
+            self.drag_index = -1
+            self.dragged = False
+            self.unsetCursor()
+            self.gesture_finished.emit(moved)
+
+
 class Documents:
     def __init__(self, owner, tabs):
         self.owner = owner
@@ -94,10 +190,19 @@ class Documents:
         self.documents = [Document()]
         self.index = 0
         self.switching = False
+        self.home_open = False
+        self.home_dismissed = False
         self.start = StartPanel(owner, self)
         self.tabs.addTab('Untitled')
+        self.tabs.setTabData(0, self.current)
+        self.tabs.setMovable(True)
         self.tabs.currentChanged.connect(self.switch)
+        self.tabs.tabMoved.connect(self.move)
+        if hasattr(self.tabs, 'gesture_finished'):
+            self.tabs.gesture_finished.connect(self.finish_tab_gesture)
         self.tabs.tabCloseRequested.connect(self.close)
+        self.tabs.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.tabs.customContextMenuRequested.connect(self.show_tab_menu)
         self.start.refresh()
         self.refresh()
 
@@ -139,11 +244,97 @@ class Documents:
             document.dirty = fingerprint != document.baseline
         self.tabs.setTabText(self.index, document.title + (' *' if document.dirty else ''))
         self.tabs.setTabToolTip(self.index, document.path or document.title)
-        show = (getattr(owner, 'show_start_screen', True) and manager.current_part is None and manager.parametric_graph is None
-                and not manager.sketch_editing and not manager.selecting_sketch_plane and not manager.interaction_locked)
+        available = not (manager.sketch_editing or manager.selecting_sketch_plane or manager.interaction_locked)
+        empty = manager.current_part is None and manager.parametric_graph is None
+        automatic = getattr(owner, 'show_start_screen', True) and empty and not getattr(self, 'home_dismissed', False)
+        show = available and (getattr(self, 'home_open', False) or automatic)
+        if not available:
+            self.home_open = False
         self.start.setVisible(show)
+        if home := getattr(owner, 'home_button', None):
+            with QtCore.QSignalBlocker(home):
+                home.setChecked(show)
         if show:
             self.start.raise_()
+
+    def toggle_home(self):
+        manager = self.owner.action_manager
+        if not self.can_switch() or manager.sketch_editing or manager.selecting_sketch_plane:
+            self.owner.report_status('Finish or cancel the open operation before opening Home.')
+            self.refresh()
+        elif self.start.isVisible():
+            self.dismiss_home()
+        else:
+            self.home_open = True
+            self.home_dismissed = False
+            self.start.refresh()
+            self.refresh()
+
+    def dismiss_home(self):
+        self.home_open = False
+        self.home_dismissed = True
+        self.refresh()
+
+    def index_of(self, document):
+        return next((index for index, candidate in enumerate(self.documents) if candidate is document), -1)
+
+    def move(self, source, target):
+        if not 0 <= source < len(self.documents) or not 0 <= target < len(self.documents) or source == target:
+            return
+        active = self.current
+        self.documents.insert(target, self.documents.pop(source))
+        self.index = self.index_of(active)
+        self.refresh()
+
+    def finish_tab_gesture(self, moved):
+        if moved:
+            with QtCore.QSignalBlocker(self.tabs):
+                self.tabs.setCurrentIndex(self.index)
+            self.refresh()
+        else:
+            self.switch(self.tabs.currentIndex())
+
+    def tab_menu(self, document):
+        index = self.index_of(document)
+        if index < 0:
+            return None
+        menu = QtWidgets.QMenu(self.tabs)
+        close = menu.addAction('Close Tab', lambda: self.close(self.index_of(document)))
+        close.setEnabled(self.can_switch())
+        others = menu.addAction('Close Other Tabs', lambda: self.close_relative(document))
+        right = menu.addAction('Close Tabs to the Right', lambda: self.close_relative(document, right_only=True))
+        others.setEnabled(self.can_switch() and len(self.documents) > 1)
+        right.setEnabled(self.can_switch() and index < len(self.documents) - 1)
+        menu.addSeparator()
+
+        def shift(delta):
+            current = self.index_of(document)
+            if 0 <= current < len(self.documents) and 0 <= current + delta < len(self.documents):
+                self.tabs.moveTab(current, current + delta)
+
+        menu.addAction('Move Tab Left', lambda: shift(-1)).setEnabled(index > 0)
+        menu.addAction('Move Tab Right', lambda: shift(1)).setEnabled(index < len(self.documents) - 1)
+        return menu
+
+    def show_tab_menu(self, point):
+        index = self.tabs.tabAt(point)
+        if 0 <= index < len(self.documents):
+            menu = self.tab_menu(self.documents[index])
+            menu.aboutToHide.connect(menu.deleteLater)
+            menu.popup(self.tabs.mapToGlobal(point))
+
+    def close_relative(self, keep, *, right_only=False):
+        index = self.index_of(keep)
+        if index < 0:
+            return
+        targets = self.documents[index + 1:] if right_only else [doc for doc in self.documents if doc is not keep]
+        for document in reversed(targets):
+            target = self.index_of(document)
+            if target < 0:
+                continue
+            self.close(target)
+            if self.index_of(document) >= 0:
+                break  # Respect a cancelled save/close prompt.
 
     def can_switch(self):
         return not self.owner.action_manager.interaction_locked and self.owner.panel_inputs.active_dialog is None
@@ -155,7 +346,10 @@ class Documents:
         self.current.state = owner.capture_document_state()
 
     def switch(self, index):
-        if self.switching or not 0 <= index < len(self.documents) or index == self.index:
+        if self.switching or getattr(self.tabs, 'defers_switch', False) or not 0 <= index < len(self.documents):
+            return
+        # Qt can emit currentChanged after tabMoved without switching the active document.
+        if self.tabs.tabData(index) is self.current or index == self.index:
             return
         if not self.can_switch():
             with QtCore.QSignalBlocker(self.tabs):
@@ -172,6 +366,7 @@ class Documents:
         self.switching = True
         try:
             self.index = index
+            self.home_open = self.home_dismissed = False
             doc = self.current
             self.owner.restore_document_state(doc.state, doc.path)
             if doc.path is not None and doc.baseline is None and not doc.dirty:
@@ -180,16 +375,18 @@ class Documents:
             self.switching = False
         self.refresh()
 
-    def add(self, document):
+    def add(self, document, *, reuse_blank=True):
         if not self.can_switch():
             self.owner.report_status('Finish or cancel the open operation first.')
             return False
         manager = self.owner.action_manager
-        if (len(self.documents) == 1 and not self.current.path and manager.current_part is None
+        if (reuse_blank and len(self.documents) == 1 and not self.current.path and manager.current_part is None
                 and manager.parametric_graph is None and not manager.sketch_editing):
             self.switching = True
             try:
                 self.documents[0] = document
+                self.tabs.setTabData(0, document)
+                self.home_open = self.home_dismissed = False
                 self.owner.restore_document_state(document.state, document.path)
                 if document.path is not None:
                     document.baseline = self.owner.document_fingerprint()
@@ -199,6 +396,7 @@ class Documents:
             return True
         self.documents.append(document)
         index = self.tabs.addTab(document.title)
+        self.tabs.setTabData(index, document)
         self.tabs.setCurrentIndex(index)
         if self.index != index:
             self.documents.pop()
@@ -207,7 +405,7 @@ class Documents:
         return True
 
     def new(self):
-        self.add(Document())
+        return self.add(Document(), reuse_blank=False)
 
     def close(self, index):
         if not 0 <= index < len(self.documents) or not self.can_switch():
@@ -230,6 +428,8 @@ class Documents:
             self.switching = True
             try:
                 self.documents[0] = Document()
+                self.tabs.setTabData(0, self.current)
+                self.home_open = self.home_dismissed = False
                 self.owner.restore_document_state(None, None)
             finally:
                 self.switching = False

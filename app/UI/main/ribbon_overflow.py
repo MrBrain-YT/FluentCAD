@@ -27,9 +27,12 @@ class RibbonOverflow(QtCore.QObject):
 
     def eventFilter(self, watched, event):
         if event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.LayoutRequest, QtCore.QEvent.Show):
-            if not self.timer.isActive():
-                self.timer.start(0)
+            self.queue()
         return super().eventFilter(watched, event)
+
+    def queue(self):
+        if not self.timer.isActive():
+            self.timer.start(0)
 
     def update(self):
         items = [self.layout.itemAt(i).widget() for i in range(self.layout.count())]

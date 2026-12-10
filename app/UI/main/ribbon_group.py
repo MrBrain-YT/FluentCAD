@@ -83,6 +83,8 @@ class RibbonGroup(QtWidgets.QFrame):
         self.settings_key = settings_key
         self.buttons = {}
         self.compact = False
+        self.pin_labels = False
+        self.pin_icon_size = 28
         self.pin_actions = {}
         self.dragged_button = None
         self.drop_indicator = QtWidgets.QFrame(self)
@@ -183,13 +185,10 @@ class RibbonGroup(QtWidgets.QFrame):
         button.setIcon(command.icon())
         button.clicked.connect(command.trigger)
         button.setProperty('ribbon', True)
-        button.setIconSize(QtCore.QSize(23, 23))
-        button.setFixedHeight(46)
-        button.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
         button.setToolTip(f'{command.toolTip()}\nDrag to reorder')
         button.setAccessibleName(command.text())
         button.setText(SHORT_TITLES.get(key, command.text()))
-        button.setMinimumWidth(max(43, button.fontMetrics().horizontalAdvance(button.text()) + 10))
+        self._configure_button(button)
         button.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         button.customContextMenuRequested.connect(lambda position: self._button_menu(key, button, position))
 
@@ -202,6 +201,23 @@ class RibbonGroup(QtWidgets.QFrame):
             if not self.compact:
                 highlight_ribbon_control(self.label, None)
             highlight_ribbon_control(control, command)
+
+    def configure_pins(self, labels, icon_size):
+        self.pin_labels = bool(labels)
+        self.pin_icon_size = icon_size
+        for button in self.buttons.values():
+            self._configure_button(button)
+        self.updateGeometry()
+
+    def _configure_button(self, button):
+        size = self.pin_icon_size
+        minimum_width = max(38, size + 12)
+        if self.pin_labels:
+            minimum_width = max(minimum_width, button.fontMetrics().horizontalAdvance(button.text()) + 10)
+        button.setIconSize(QtCore.QSize(size, size))
+        button.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon if self.pin_labels else QtCore.Qt.ToolButtonIconOnly)
+        button.setMinimumWidth(minimum_width)
+        button.setFixedHeight(max(38, size + (27 if self.pin_labels else 12)))
 
     def _remove_button(self, key):
         button = self.buttons.pop(key)

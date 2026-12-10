@@ -492,6 +492,12 @@ def _utility(g, key):
         g.line((16, 3), (16, 29), color=TEAL)
         g.line((3, 16), (29, 16), color=TEAL)
         g.dot(16, 16, color=INK)
+    elif key == 'app_home':
+        g.polygon((5, 15), (16, 5), (27, 15), (24, 15), (24, 27), (8, 27), (8, 15), fill=LIGHT)
+        g.line((13, 26), (13, 19), (19, 19), (19, 26), color=INK)
+    elif key == 'app_new_tab':
+        g.line((16, 7), (16, 25), color=INK, width=2.6)
+        g.line((7, 16), (25, 16), color=INK, width=2.6)
     elif key.startswith('inspect'):
         g.oval(13, 13, 8, fill=LIGHT)
         g.line((19, 19), (27, 27), width=2.8)

@@ -126,6 +126,106 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.assertTrue(panel.projects.isHidden())
         self.assertFalse(panel.empty.isHidden())
 
+    def test_new_design_creates_a_tab_even_when_the_current_design_is_empty(self):
+        owner = self.owner
+        first = owner.documents.current
+        count = owner.document_tabs.count()
+        owner.new_document_button.click()
+        self.assertEqual(owner.document_tabs.count(), count + 1)
+        self.assertIsNot(owner.documents.current, first)
+        self.assertIs(owner.document_tabs.tabData(0), first)
+        self.assertIsNone(owner.action_manager.current_part)
+
+    def test_moving_tabs_does_not_reload_or_swap_model_identity(self):
+        owner = self.owner
+        docs, tabs = owner.documents, owner.document_tabs
+        first_file = self.snapshot('original', 2)
+        second_file = self.snapshot('other', 4)
+        self.assertTrue(docs.open_file(path=first_file))
+        self.assertTrue(docs.open_file(path=second_file))
+        active = docs.current
+        part = owner.action_manager.current_part
+        with patch.object(owner, 'restore_document_state', wraps=owner.restore_document_state) as restore:
+            tabs.moveTab(1, 0)
+            self.assertEqual(docs.index, 0)
+            self.assertEqual(tabs.currentIndex(), 0)
+            self.assertIs(docs.current, active)
+            self.assertIs(tabs.tabData(0), active)
+            self.assertIs(owner.action_manager.current_part, part)
+            restore.assert_not_called()
+            tabs.setCurrentIndex(1)
+            restore.assert_called_once()
+        self.assertEqual(docs.current.path, str(first_file))
+        self.assertAlmostEqual(owner.action_manager.current_part.volume, 12)
+        self.assertTrue(docs.open_file(path=second_file))
+        self.assertIs(docs.current, active)
+        self.assertEqual(tabs.count(), 2)
+
+    def test_pointer_dragging_inactive_tab_keeps_current_model_until_clicked(self):
+        owner = self.owner
+        docs, tabs = owner.documents, owner.document_tabs
+        first = self.snapshot('left', 2)
+        second = self.snapshot('right', 4)
+        self.assertTrue(docs.open_file(path=first))
+        self.assertTrue(docs.open_file(path=second))
+        active = docs.current
+        first_doc = docs.documents[0]
+        left = tabs.tabRect(0).center()
+        right = tabs.tabRect(1).center()
+        QtTest.QTest.mousePress(tabs, QtCore.Qt.LeftButton, pos=left)
+        self.assertIs(docs.current, active)
+        QtTest.QTest.mouseMove(tabs, QtCore.QPoint(left.x() + 22, left.y()))
+        self.app.processEvents()
+        QtTest.QTest.mouseMove(tabs, QtCore.QPoint(right.x() + 26, right.y()))
+        QtTest.QTest.mouseRelease(tabs, QtCore.Qt.LeftButton, pos=QtCore.QPoint(right.x() + 26, right.y()))
+        self.app.processEvents()
+        self.assertIs(docs.current, active)
+        self.assertEqual(tabs.currentIndex(), docs.index)
+        self.assertIs(docs.documents[1], first_doc)
+        self.assertAlmostEqual(owner.action_manager.current_part.volume, 24)
+        QtTest.QTest.mouseClick(tabs, QtCore.Qt.LeftButton, pos=tabs.tabRect(1).center())
+        self.assertIs(docs.current, first_doc)
+        self.assertAlmostEqual(owner.action_manager.current_part.volume, 12)
+
+    def test_tab_menu_close_right_respects_dirty_document_cancel(self):
+        owner = self.owner
+        docs = owner.documents
+        original = self.snapshot('a', 1)
+        second = self.snapshot('b', 2)
+        self.assertTrue(docs.open_file(path=original))
+        keep = docs.current
+        self.assertTrue(docs.open_file(path=second))
+        to_close = docs.current
+        to_close.baseline = False
+        with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.Cancel) as confirm:
+            menu = docs.tab_menu(keep)
+            next(a for a in menu.actions() if a.text() == 'Close Tabs to the Right').trigger()
+            confirm.assert_called_once()
+        self.assertEqual(len(docs.documents), 2)
+        self.assertIs(docs.current, to_close)
+        with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.Discard):
+            docs.close_relative(keep, right_only=True)
+        self.assertEqual(len(docs.documents), 1)
+        self.assertIs(docs.current, keep)
+        self.assertTrue(second.is_file())
+
+    def test_home_is_local_and_does_not_replace_the_active_design(self):
+        owner = self.owner
+        docs = owner.documents
+        path = self.snapshot('demo', 2)
+        self.assertTrue(docs.open_file(path=path))
+        state = docs.current
+        part = owner.action_manager.current_part
+        self.assertTrue(docs.start.isHidden())
+        owner.home_button.click()
+        self.assertTrue(docs.start.isVisible())
+        self.assertTrue(owner.home_button.isChecked())
+        self.assertEqual(docs.start.recent.item(0).toolTip(), str(path))
+        owner.home_button.click()
+        self.assertTrue(docs.start.isHidden())
+        self.assertIs(docs.current, state)
+        self.assertIs(owner.action_manager.current_part, part)
+
     def test_document_lock_also_applies_to_the_data_panel(self):
         self.snapshot('blocked', 1)
         owner = self.owner

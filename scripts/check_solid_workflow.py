@@ -31,6 +31,7 @@ def run(args, scratch):
     window=QtWidgets.QMainWindow()
     central=QtWidgets.QWidget()
     l=LayoutManager(window,central); window.setCentralWidget(central)
+    l.set_theme('dark' if args.dark else 'light')
     l.recovery.directory = scratch / "recovery"
     window.resize(args.width, args.height)
     window.show()
@@ -43,6 +44,12 @@ def run(args, scratch):
     def capture_menu(name, popup):
         if capture_dir:
             assert popup.grab().save(str(capture_dir / f'{name}.png'))
+
+    def capture_shell(name):
+        if capture_dir:
+            frame = l.workspace_ribbon
+            bottom = frame.mapTo(central, frame.rect().bottomLeft()).y() + 1
+            assert central.grab(QtCore.QRect(0, 0, central.width(), bottom)).save(str(capture_dir / f'{name}.png'))
 
     def rmb(*steps, at=None):
         target = at if at is not None else l.plotter.rect().center()
@@ -79,6 +86,23 @@ def run(args, scratch):
         return [(e.kind,e.name) for e in m.parametric_graph.features] if m.parametric_graph else None
     try:
         info('startup',window.size(),l.plotter.size(),l.plotter.devicePixelRatioF())
+        if capture_dir:
+            assert l.documents.start.isVisible() and l.home_button.isChecked()
+            l.home_button.click()
+            process()
+            assert l.documents.start.isHidden()
+            old_document = l.documents.current
+            l.new_document_button.click()
+            process()
+            assert l.document_tabs.count() == 2 and l.documents.current is not old_document
+            l.document_tabs.moveTab(1, 0)
+            assert l.documents.index == 0 and l.documents.documents[1] is old_document
+            capture_shell('shell-design')
+            key(QtCore.Qt.Key_W, QtCore.Qt.ControlModifier)
+            assert l.document_tabs.count() == 1 and l.documents.current is old_document
+            if l.documents.start.isVisible():
+                l.home_button.click()
+                process()
         design = rmb()
         assert design is not None and design.isVisible() and not design.second
         assert design.radial_buttons[False, NORTH_EAST].isEnabled()
@@ -97,6 +121,11 @@ def run(args, scratch):
         assert m.selecting_sketch_plane
         click((.35,.35,0.))
         assert m.sketch_editing
+        if capture_dir:
+            l.refresh_workspace_menu()
+            assert l.workspace_switcher.menu().actions()[-1].text() == 'Sketch'
+            assert l.finish_sketch_button.isVisible()
+            capture_shell('shell-sketch')
         l.plotter.camera.parallel_scale=14.
         l.plotter.reset_camera_clipping_range()
         sketch_menu = rmb()
@@ -282,6 +311,15 @@ def run(args, scratch):
         with patch.object(QtWidgets.QFileDialog,'getSaveFileName',return_value=(str(second),'FluentCAD')):
             assert l.documents.save()
         assert second.is_file() and file.is_file()
+        if capture_dir:
+            original_state = l.documents.current
+            l.document_tabs.moveTab(1, 0)
+            process()
+            assert l.documents.current is original_state and l.documents.index == 0
+            assert abs(m.current_part.volume - 210.) < 1.e-6
+            l.document_tabs.moveTab(0, 1)
+            process()
+            assert l.documents.current is original_state and l.documents.index == 1
         l.document_tabs.setCurrentIndex(0);process()
         assert abs(m.current_part.volume-finished)<1.e-6
         l.documents.close(0);process()
@@ -374,6 +412,7 @@ def main():
     parser.add_argument('--height', type=int, default=720)
     parser.add_argument('--scale', type=float, default=1.)
     parser.add_argument('--interaction-only', action='store_true')
+    parser.add_argument('--dark', action='store_true', help='Use the dark appearance for interactive checks and captures')
     parser.add_argument('--output', help='Optional directory for two sandbox audit documents')
     parser.add_argument('--menu-captures', help='Optional directory for Qt snapshots of menus and operation panels')
     args = parser.parse_args()

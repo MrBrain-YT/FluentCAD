@@ -125,6 +125,41 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertTrue(owner.file_menu.actions())
         self.assertEqual(owner.document_tabs.objectName(), 'documentTabs')
 
+    def test_workspace_picker_stays_separate_from_scroll_and_tracks_context(self):
+        owner = self.workspace(670)
+        menu = owner.workspace_switcher.menu()
+        owner.refresh_workspace_menu()
+        self.assertEqual([(a.text(), a.isChecked()) for a in menu.actions()], [('Solid', True)])
+        self.assertIsNone(owner.tool_tabs.cornerWidget(QtCore.Qt.TopLeftCorner))
+        self.assertIs(owner.workspace_switcher.parentWidget(), owner.workspace_ribbon)
+        owner.action_manager.sketch_editing = True
+        owner.update_tool_state()
+        owner.refresh_workspace_menu()
+        self.assertEqual([(a.text(), a.isChecked()) for a in menu.actions()],
+                         [('Solid', False), ('Sketch', True)])
+        menu.actions()[0].trigger()
+        self.assertIs(owner.tool_tabs.currentWidget(), owner.tool_tabs_widgets['solid'])
+        self.assertTrue(owner.finish_sketch_button.isVisible())
+        self.assertGreater(owner.tool_tabs.width(), owner.workspace_switcher.width())
+
+    def test_icon_only_ribbon_can_enable_command_names_without_losing_pins(self):
+        owner = self.workspace(1050)
+        solid = owner.tool_tabs_widgets['solid']
+        group = solid.findChildren(RibbonGroup)[0]
+        extrude = group.buttons['extrude']
+        self.assertEqual(extrude.toolButtonStyle(), QtCore.Qt.ToolButtonIconOnly)
+        self.assertEqual(extrude.accessibleName(), 'Extrude')
+        self.assertIn('Extrude', extrude.toolTip())
+        owner.preferences = {'ribbon_labels': True, 'icon_size': 34}
+        owner.configure_ribbon_pins()
+        self.app.processEvents()
+        self.assertEqual(extrude.toolButtonStyle(), QtCore.Qt.ToolButtonTextUnderIcon)
+        self.assertEqual(extrude.iconSize(), QtCore.QSize(34, 34))
+        self.assertIs(group.buttons['extrude'], extrude)
+        owner.preferences['ribbon_labels'] = False
+        owner.configure_ribbon_pins()
+        self.assertEqual(extrude.toolButtonStyle(), QtCore.Qt.ToolButtonIconOnly)
+
     def test_constraint_defaults_show_frequent_commands(self):
         owner = self.workspace(1600)
         sketch = owner.tool_tabs_widgets['sketch']
