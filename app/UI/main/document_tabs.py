@@ -237,6 +237,28 @@ class Documents:
         self.owner.settings.setValue('documents/pinned', [path, *pinned] if enabled else pinned)
         self.refresh_project_lists()
 
+    def document_at_path(self, path):
+        resolved = Path(path).resolve()
+        return next((doc for doc in self.documents
+                     if doc.path is not None and Path(doc.path).resolve() == resolved), None)
+
+    def project_renamed(self, old, target, document=None):
+        target = str(Path(target).resolve())
+        old = Path(old).resolve()
+        for key in ('recent', 'pinned'):
+            paths = [target if Path(path).resolve() == old else path for path in self.read_paths(key)]
+            self.owner.settings.setValue(f'documents/{key}', list(dict.fromkeys(paths)))
+        if document is not None:
+            document.path, document.title = target, Path(target).stem
+            index = self.index_of(document)
+            if index >= 0:
+                self.tabs.setTabText(index, document.title + (' *' if document.dirty else ''))
+                self.tabs.setTabToolTip(index, target)
+            if document is self.current:
+                self.owner.set_document_path(target)
+        self.refresh_project_lists()
+        self.refresh()
+
     def refresh_project_lists(self):
         self.start.refresh()
         if (panel := getattr(self.owner, 'data_panel', None)) is not None and not panel.isHidden():
@@ -519,7 +541,15 @@ class Documents:
             return False
         path = self.current.path
         if not path or save_as:
-            path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, 'Save Project', path or '', 'FluentCAD model (*.fcad)')
+            start = path or ''
+            panel = getattr(owner, 'data_panel', None)
+            if panel is not None and panel.isVisible() and panel.showing_examples():
+                try:
+                    start = str(Path(panel.choose_directory()) / (self.current.title + '.fcad'))
+                except (OSError, ValueError):
+                    # An unavailable Example folder shouldn't block saving elsewhere.
+                    pass
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, 'Save Project', start, 'FluentCAD model (*.fcad)')
             if not path:
                 return False
             if not Path(path).suffix:

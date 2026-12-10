@@ -1,16 +1,18 @@
 """Local project access next to the Design workspace, not a document tree."""
 from pathlib import Path
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.icons import tool_icon
 from UI.main.workspace_controls import chrome_button
+from UI.main.project_workspaces import ExampleWorkspace, new_project_file, rename_project_file, trash_project_file
 
 
 class ProjectDataPanel(QtWidgets.QFrame):
     def __init__(self, owner):
         super().__init__()
         self.owner = owner
+        self.examples = None
         self.setObjectName('projectDataPanel')
         self.setAccessibleName('Data Panel')
         self.setFixedWidth(256)
@@ -26,20 +28,36 @@ class ProjectDataPanel(QtWidgets.QFrame):
         header.addWidget(close)
         layout.addLayout(header)
 
+        self.workspace = QtWidgets.QComboBox()
+        self.workspace.setObjectName('projectWorkspace')
+        self.workspace.setAccessibleName('Project workspace')
+        self.workspace.addItem('Local Projects', 'local')
+        self.workspace.addItem('Example', 'example')
+        workspace_row = QtWidgets.QHBoxLayout()
+        workspace_label = QtWidgets.QLabel('Workspace')
+        workspace_label.setBuddy(self.workspace)
+        workspace_row.addWidget(workspace_label)
+        workspace_row.addWidget(self.workspace, 1)
+        layout.addLayout(workspace_row)
+        self.folder = QtWidgets.QLabel()
+        self.folder.setObjectName('projectDataLocation')
+        layout.addWidget(self.folder)
+        self.folder.hide()
+
         self.actions = QtWidgets.QWidget()
         actions = QtWidgets.QHBoxLayout(self.actions)
         actions.setContentsMargins(0, 0, 0, 0)
         for key, title, callback in (
-                ('parametric_new', 'New Project', lambda: owner.documents.new()),
-                ('document', 'Open Project…', lambda: owner.documents.open_file())):
+                ('parametric_new', 'New Project…', self.new_project),
+                ('document', 'Open Project…', self.open_project)):
             button = QtWidgets.QPushButton(tool_icon(key), title)
             button.clicked.connect(callback)
             actions.addWidget(button)
         layout.addWidget(self.actions)
 
-        recent = QtWidgets.QLabel('Recent Projects')
-        recent.setObjectName('projectDataSubheading')
-        layout.addWidget(recent)
+        self.subheading = QtWidgets.QLabel('Recent Projects')
+        self.subheading.setObjectName('projectDataSubheading')
+        layout.addWidget(self.subheading)
         self.search = QtWidgets.QLineEdit()
         self.search.setObjectName('projectDataSearch')
         self.search.setPlaceholderText('Find a local project')
@@ -51,13 +69,19 @@ class ProjectDataPanel(QtWidgets.QFrame):
 
         self.projects = QtWidgets.QListWidget()
         self.projects.setObjectName('projectDataList')
-        self.projects.setAccessibleName('Recent local projects')
+        self.projects.setAccessibleName('Projects in the selected workspace')
         self.projects.setIconSize(QtCore.QSize(24, 24))
         self.projects.setTextElideMode(QtCore.Qt.ElideMiddle)
         self.projects.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.projects.itemActivated.connect(self.open_item)
         self.projects.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.projects.customContextMenuRequested.connect(self.project_menu)
+        self.rename_shortcut = QtGui.QShortcut(QtGui.QKeySequence('F2'), self.projects)
+        self.rename_shortcut.setContext(QtCore.Qt.WidgetShortcut)
+        self.rename_shortcut.activated.connect(lambda: self.for_current_project(self.rename_project))
+        self.trash_shortcut = QtGui.QShortcut(QtGui.QKeySequence('Delete'), self.projects)
+        self.trash_shortcut.setContext(QtCore.Qt.WidgetShortcut)
+        self.trash_shortcut.activated.connect(lambda: self.for_current_project(self.delete_project))
         layout.addWidget(self.projects, 1)
 
         self.empty = QtWidgets.QLabel('No recent projects')
@@ -65,7 +89,16 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.empty.setWordWrap(True)
         self.empty.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
         layout.addWidget(self.empty, 1)
+        self.workspace.currentIndexChanged.connect(self.refresh)
         self.hide()
+
+    def showing_examples(self):
+        return self.workspace.currentData() == 'example'
+
+    def example_workspace(self):
+        if self.examples is None:
+            self.examples = ExampleWorkspace.from_application()
+        return self.examples
 
     def refresh(self):
         documents = getattr(self.owner, 'documents', None)
@@ -75,14 +108,29 @@ class ProjectDataPanel(QtWidgets.QFrame):
         previous = selected.data(QtCore.Qt.UserRole) if selected else None
         self.projects.clear()
         pinned = documents.read_paths('pinned')
-        paths = dict.fromkeys([*pinned, *documents.read_paths('recent')])
+        examples = self.showing_examples()
+        self.folder.setVisible(False)
+        self.subheading.setText('Example Projects' if examples else 'Recent Projects')
+        error = None
+        if examples:
+            try:
+                workspace = self.example_workspace()
+                paths = [str(path) for path in workspace.projects()]
+                folder = str(workspace.directory)
+                self.folder.setToolTip(folder)
+                self.folder.setText(self.folder.fontMetrics().elidedText(folder, QtCore.Qt.ElideMiddle, self.width() - 23))
+                self.folder.show()
+            except (OSError, ValueError) as exc:
+                paths, error = (), str(exc)
+        else:
+            paths = dict.fromkeys([*pinned, *documents.read_paths('recent')])
         query = self.search.text().casefold().split()
         for path in paths:
             if not all(word in path.casefold() for word in query):
                 continue
             project = Path(path)
             title = ('★  ' if path in pinned else '') + project.stem
-            item = QtWidgets.QListWidgetItem(tool_icon('document'), f'{title}\n{project.parent}')
+            item = QtWidgets.QListWidgetItem(tool_icon('document'), title if examples else f'{title}\n{project.parent}')
             item.setData(QtCore.Qt.UserRole, path)
             item.setToolTip(path)
             self.projects.addItem(item)
@@ -91,12 +139,57 @@ class ProjectDataPanel(QtWidgets.QFrame):
         have_results = bool(self.projects.count())
         self.projects.setVisible(have_results)
         self.empty.setVisible(not have_results)
-        self.empty.setText('No matching projects' if query else 'No recent projects')
+        self.empty.setText(error or ('No matching projects' if query else
+                                     'No projects in Example' if examples else 'No recent projects'))
         if have_results and self.projects.currentRow() < 0:
             self.projects.setCurrentRow(0)
         language = getattr(self.owner, 'shell_language', None)
         if language is not None:
+            language.translate(self.subheading)
             language.translate(self.empty)
+
+    def can_manage(self):
+        if not self.owner.documents.can_switch():
+            self.owner.report_status('Finish or cancel the open operation first.')
+            return False
+        return True
+
+    def choose_directory(self):
+        if self.showing_examples():
+            return str(self.example_workspace().ensure())
+        return QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.StandardLocation.DocumentsLocation)
+
+    def warn(self, title, error):
+        QtWidgets.QMessageBox.warning(self.owner.window, title, str(error))
+
+    def new_project(self):
+        if not self.can_manage():
+            return False
+        try:
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self.owner.window, 'New Project', self.choose_directory(), 'FluentCAD model (*.fcad)',
+                options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
+            if not path:
+                return False
+            units = getattr(self.owner, 'default_document_units', 'mm')
+            project = new_project_file(path, units=units)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.warn('New Project', exc)
+            return False
+        return self.owner.documents.open_file(path=str(project))
+
+    def open_project(self):
+        if not self.showing_examples():
+            return self.owner.documents.open_file()
+        if not self.can_manage():
+            return False
+        try:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self.owner.window, 'Open Project…', self.choose_directory(), 'FluentCAD model (*.fcad)')
+        except (OSError, ValueError) as exc:
+            self.warn('Open Project…', exc)
+            return False
+        return bool(path) and self.owner.documents.open_file(path=path)
 
     def open_selected(self):
         if (item := self.projects.currentItem()) is not None:
@@ -105,16 +198,72 @@ class ProjectDataPanel(QtWidgets.QFrame):
     def open_item(self, item):
         self.owner.documents.open_file(path=item.data(QtCore.Qt.UserRole))
 
-    def project_menu(self, point):
-        item = self.projects.itemAt(point)
-        if item is None:
-            return
-        path = item.data(QtCore.Qt.UserRole)
+    def for_current_project(self, action):
+        item = self.projects.currentItem()
+        if item is not None:
+            action(item.data(QtCore.Qt.UserRole))
+
+    def rename_project(self, path):
+        if not self.can_manage():
+            return False
+        source = Path(path)
+        documents = self.owner.documents
+        name, accepted = QtWidgets.QInputDialog.getText(self.owner.window, 'Rename Project', 'Project name:',
+                                                        text=source.stem)
+        if not accepted:
+            return False
+        try:
+            document = documents.document_at_path(source)
+            target = rename_project_file(source, name)
+            documents.project_renamed(source, target, document)
+        except (OSError, ValueError) as exc:
+            self.warn('Rename Project', exc)
+            return False
+        for row in range(self.projects.count()):
+            if self.projects.item(row).data(QtCore.Qt.UserRole) == str(target):
+                self.projects.setCurrentRow(row)
+                break
+        return True
+
+    def delete_project(self, path):
+        if not self.can_manage():
+            return False
+        documents = self.owner.documents
+        if documents.document_at_path(path) is not None:
+            self.owner.report_status('Close the project before deleting it.')
+            return False
+        source = Path(path)
+        confirmed = QtWidgets.QMessageBox.question(
+            self.owner.window, 'Delete Project', f'Move this project to the trash?\n{source}',
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+            QtWidgets.QMessageBox.StandardButton.No)
+        if confirmed != QtWidgets.QMessageBox.StandardButton.Yes:
+            return False
+        try:
+            trash_project_file(source)
+        except OSError as exc:
+            self.warn('Delete Project', exc)
+            return False
+        documents.remove_recent(path)
+        self.refresh()
+        return True
+
+    def menu_for(self, path):
         documents = self.owner.documents
         pinned = path in documents.read_paths('pinned')
         menu = QtWidgets.QMenu(self.projects)
         menu.addAction('Open Project…', lambda: documents.open_file(path=path))
+        menu.addAction('Rename Project…', lambda: self.rename_project(path))
+        menu.addAction('Delete Project…', lambda: self.delete_project(path))
+        menu.addSeparator()
         menu.addAction('Unpin project' if pinned else 'Pin project', lambda: documents.pin(path, not pinned))
-        menu.addAction('Remove from recent projects', lambda: documents.remove_recent(path))
-        menu.exec(self.projects.viewport().mapToGlobal(point))
-        menu.deleteLater()
+        if not self.showing_examples():
+            menu.addAction('Remove from recent projects', lambda: documents.remove_recent(path))
+        return menu
+
+    def project_menu(self, point):
+        item = self.projects.itemAt(point)
+        if item is not None:
+            menu = self.menu_for(item.data(QtCore.Qt.UserRole))
+            menu.exec(self.projects.viewport().mapToGlobal(point))
+            menu.deleteLater()

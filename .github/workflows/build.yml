@@ -80,6 +80,7 @@ jobs:
           --name FluentCAD --paths app
           --add-data "app/UI/images/splash.png:UI/images"
           --add-data "app/UI/images/fluentcad.svg:UI/images"
+          --add-data "example:example"
           ${{ runner.os == 'Windows' && '--icon build/fluentcad.ico' || '' }}
           --collect-all build123d --collect-all OCP --collect-all pyvista
           --collect-all pyvistaqt --collect-all vtkmodules

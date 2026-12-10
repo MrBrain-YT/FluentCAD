@@ -1,5 +1,7 @@
 """Local project browsing in the Design shell."""
+import json
 import os
+import zipfile
 from pathlib import Path
 import sys
 import tempfile
@@ -14,6 +16,7 @@ from PySide6 import QtCore, QtTest, QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.document_tabs import Documents
 from UI.main.preferences import preference_values
+from UI.main.project_workspaces import ExampleWorkspace, project_filename, rename_project_file
 from UI.main.theme import apply_theme
 from UI.model.ActionManager import ActionManager
 from UI.model.snapshot import save_snapshot
@@ -259,6 +262,116 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.assertTrue(docs.start.isHidden())
         self.assertIs(docs.current, state)
         self.assertIs(owner.action_manager.current_part, part)
+
+    def example_panel(self):
+        owner = self.owner
+        bundled = self.directory / 'bundled'
+        bundled.mkdir()
+        asset = bundled / 'Outlet.fcad'
+        save_snapshot(asset, Box(2, 4, 6), [], [])
+        panel = owner.data_panel
+        panel.examples = ExampleWorkspace(self.directory / 'example', bundled)
+        owner.data_panel_toggle.click()
+        panel.workspace.setCurrentIndex(panel.workspace.findData('example'))
+        self.app.processEvents()
+        return panel, asset
+
+    def test_fixed_workspace_copies_bundle_only_once_and_lists_user_projects(self):
+        panel, asset = self.example_panel()
+        self.assertEqual(panel.workspace.count(), 2)
+        copied = panel.examples.directory / asset.name
+        self.assertEqual(copied.read_bytes(), asset.read_bytes())
+        self.assertEqual(panel.projects.item(0).data(QtCore.Qt.UserRole), str(copied))
+
+        renamed = rename_project_file(copied, 'Outlet Edited')
+        panel.refresh()
+        self.assertEqual(panel.projects.count(), 1)
+        self.assertEqual(panel.projects.item(0).data(QtCore.Qt.UserRole), str(renamed))
+        self.assertFalse(copied.exists())
+        self.assertEqual(renamed.read_bytes(), asset.read_bytes())
+
+    def test_new_project_can_save_inside_example_or_any_chosen_folder(self):
+        panel, _ = self.example_panel()
+        owner = self.owner
+        elsewhere = self.directory / 'Elsewhere'
+        elsewhere.mkdir()
+        for path in (panel.examples.directory / 'Sketch concept', elsewhere / 'Personal design.fcad'):
+            with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(path), 'FluentCAD')) as pick:
+                self.assertTrue(panel.new_project())
+            self.assertEqual(pick.call_args.args[2], str(panel.examples.directory))
+            actual = path.with_suffix('.fcad')
+            self.assertEqual(owner.documents.current.path, str(actual))
+            with zipfile.ZipFile(actual) as project:
+                manifest = json.loads(project.read('manifest.json'))
+            self.assertFalse(manifest['has_current'])
+            self.assertEqual(manifest['feature_graph']['features'], [])
+        panel.workspace.setCurrentIndex(panel.workspace.findData('local'))
+        self.assertIn(str(elsewhere / 'Personal design.fcad'),
+                      [panel.projects.item(i).data(QtCore.Qt.UserRole) for i in range(panel.projects.count())])
+
+    def test_rename_keeps_the_open_tab_recent_paths_and_pins(self):
+        owner = self.owner
+        path = self.snapshot('workshop', 2)
+        owner.data_panel_toggle.click()
+        panel = owner.data_panel
+        self.assertTrue(owner.documents.open_file(path=path))
+        doc, shape = owner.documents.current, owner.action_manager.current_part
+        owner.documents.pin(str(path), True)
+        with patch.object(QtWidgets.QInputDialog, 'getText', return_value=('Socket Variant', True)):
+            self.assertTrue(panel.rename_project(str(path)))
+        target = path.with_name('Socket Variant.fcad')
+        self.assertFalse(path.exists())
+        self.assertTrue(target.is_file())
+        self.assertIs(owner.documents.current, doc)
+        self.assertIs(owner.action_manager.current_part, shape)
+        self.assertEqual(doc.path, str(target))
+        self.assertEqual(owner.document_tabs.tabText(owner.documents.index), target.stem)
+        self.assertEqual(owner.documents.read_paths('pinned'), [str(target)])
+        self.assertEqual(owner.documents.read_paths('recent'), [str(target)])
+
+    def test_delete_example_confirms_moves_to_trash_and_never_resurrects_it(self):
+        panel, asset = self.example_panel()
+        copied = panel.examples.directory / asset.name
+        trash = self.directory / 'in-trash.fcad'
+        self.owner.documents.remember(str(copied))
+        with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.No):
+            self.assertFalse(panel.delete_project(str(copied)))
+        self.assertTrue(copied.exists())
+        with (patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.Yes),
+              patch('UI.main.project_data_panel.trash_project_file', side_effect=lambda source: source.rename(trash))):
+            self.assertTrue(panel.delete_project(str(copied)))
+        panel.refresh()
+        self.assertEqual(trash.read_bytes(), asset.read_bytes())
+        self.assertFalse(copied.exists())
+        self.assertEqual(panel.projects.count(), 0)
+        self.assertNotIn(str(copied), self.owner.documents.read_paths('recent'))
+
+    def test_open_project_cannot_be_deleted_and_files_are_not_overwritten(self):
+        owner = self.owner
+        active = self.snapshot('active', 2)
+        other = self.snapshot('other', 3)
+        collision = active.with_name('Taken.fcad')
+        collision.write_bytes(other.read_bytes())
+        self.assertTrue(owner.documents.open_file(path=active))
+        panel = owner.data_panel
+        with patch.object(QtWidgets.QMessageBox, 'question') as confirm:
+            self.assertFalse(panel.delete_project(str(active)))
+            confirm.assert_not_called()
+        self.assertTrue(active.is_file())
+
+        before = active.read_bytes(), collision.read_bytes()
+        with (patch.object(QtWidgets.QInputDialog, 'getText', return_value=('Taken', True)),
+              patch.object(QtWidgets.QMessageBox, 'warning') as warn):
+            self.assertFalse(panel.rename_project(str(active)))
+            warn.assert_called_once()
+        with (patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(collision), 'FluentCAD')),
+              patch.object(QtWidgets.QMessageBox, 'warning') as warn):
+            self.assertFalse(panel.new_project())
+            warn.assert_called_once()
+        self.assertEqual((active.read_bytes(), collision.read_bytes()), before)
+        for invalid in ('../Outside', 'CON', 'project:', '   '):
+            with self.assertRaises(ValueError):
+                project_filename(invalid)
 
     def test_document_lock_also_applies_to_the_data_panel(self):
         self.snapshot('blocked', 1)
