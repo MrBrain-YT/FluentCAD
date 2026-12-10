@@ -35,8 +35,8 @@ from UI.main.chamfer_dialog import ChamferDialog
 from UI.main.feature_editor import FeatureEditor
 from UI.main.shell_dialog import ShellDialog
 from UI.main.draft_dialog import DraftDialog
-from UI.main.timeline_widget import (ERROR_ROLE, GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE, TimelineScrollRail,
-                                     TimelineList, timeline_control_icon)
+from UI.main.timeline_widget import (ERROR_ROLE, GROUP_ROLE, GROUP_STATUS_ROLE, INACTIVE_ROLE, START_ROLE,
+                                     WARNING_ROLE, TimelineList, TimelineScrollRail, timeline_control_icon)
 from UI.main.document_tabs import DocumentTabBar, Documents
 from UI.main.project_data_panel import ProjectDataPanel
 from UI.main.preferences import PreferencesDialog, preference_values
@@ -690,7 +690,8 @@ class LayoutManager:
             self.documents.refresh()
         self.timeline_widget.blockSignals(True)
         self.timeline_widget.clear()
-        start = QtWidgets.QListWidgetItem(tool_icon('timeline_first'), 'Start')
+        start = QtWidgets.QListWidgetItem('Start')
+        start.setData(START_ROLE, True)
         start.setToolTip('Start of history')
         self.timeline_widget.addItem(start)
         if graph is not None:
@@ -855,6 +856,9 @@ class LayoutManager:
             return
         index = self.timeline_widget.row(item) - 1
         if self.timeline_preview is not None:
+            if item.data(GROUP_ROLE) == 'collapsed':
+                self.collapsed_timeline_group_menu(index + 1, position)
+                return
             self.history_preview_context_menu(item, position)
             return
         if self.action_manager.interaction_locked:
@@ -951,6 +955,9 @@ class LayoutManager:
         return True
 
     def inspect_timeline_entry(self, item):
+        if item.data(GROUP_ROLE) == 'collapsed':
+            self.toggle_timeline_group_at(self.timeline_widget.row(item))
+            return
         if self.timeline_preview is not None:
             self.edit_from_history_preview(item)
             return
@@ -993,19 +1000,6 @@ class LayoutManager:
 
     def execute_timeline_menu(self, menu, position):
         return menu.exec(self.timeline_widget.viewport().mapToGlobal(position))
-
-    def timeline_suppression_selection(self, feature, graph, group):
-        selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()}
-        selected.discard(None)
-        index = next(i for i, current in enumerate(graph.features, 1) if current.id == feature.id)
-        item = self.timeline_widget.item(index)
-        use_group = (group is not None and (feature.id not in selected or selected == {feature.id})
-                     and item is not None and item.data(GROUP_ROLE) == 'collapsed')
-        if use_group:
-            selected = set(group['features'])
-        elif feature.id not in selected:
-            selected = {feature.id}
-        return selected, use_group
 
     def apply_timeline_suppression(self, graph, feature_ids, suppressed):
         manager = self.action_manager
@@ -1105,9 +1099,15 @@ class LayoutManager:
             convert.setObjectName('timelineConvertToDirect')
             convert.setEnabled(self._direct_model_allowed())
         grouping = menu.addMenu('Timeline group')
+        create_group = None
         group = next((group for group in getattr(self, 'timeline_groups', ()) if feature.id in group['features']), None)
+        if group is not None and self.timeline_widget.item(index + 1).data(GROUP_ROLE) == 'collapsed':
+            menu.deleteLater()
+            self.collapsed_timeline_group_menu(index + 1, position)
+            return
         if group is None:
-            grouping.addAction('Create from selected steps…', lambda: self.create_timeline_group(feature.id))
+            if len(self.timeline_group_selection(feature.id)) >= 2:
+                create_group = menu.addAction('Create Group', lambda: self.create_timeline_group(feature.id))
         else:
             grouping.addAction('Expand' if group['collapsed'] else 'Collapse', lambda: self.toggle_timeline_group(group))
             grouping.addAction('Rename…', lambda: self.rename_timeline_group(group))
@@ -1138,9 +1138,12 @@ class LayoutManager:
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = menu.addAction('Edit parameters (JSON)')
         rename_action = menu.addAction('Rename')
-        selected, use_group = self.timeline_suppression_selection(feature, graph, group)
-        state_labels = (('Suppress Group', 'Unsuppress Group') if use_group
-                        else ('Suppress Selected', 'Unsuppress Selected') if len(selected) > 1
+        selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
+                    if not item.isHidden()}
+        selected.discard(None)
+        if feature.id not in selected:
+            selected = {feature.id}
+        state_labels = (('Suppress Selected', 'Unsuppress Selected') if len(selected) > 1
                         else ('Suppress Features', 'Unsuppress Features'))
         roots = {item.suppressed for item in graph.features if item.id in selected}
         suppression_actions = {}
@@ -1174,16 +1177,18 @@ class LayoutManager:
         if extra_settings is not None:
             extra_settings.setText('Edit Feature Settings…')
         edits = [action for action in (primary_edit, edit_profile) if action is not None]
-        groups = [[selection_set] if selection_set is not None else [], edits + [rename_action, delete],
+        groups = [[action for action in (selection_set, create_group) if action is not None],
+                  edits + [rename_action], [delete],
                   [show_result, *([convert] if convert is not None else []), *suppression_actions],
                   [action for action in (find_browser, find_window) if action is not None]]
         advanced = QtWidgets.QMenu('More Timeline Actions', menu)
-        for action in (grouping.menuAction(), extra_settings, relink_action, fallback_action, profiles_action,
+        menu.removeAction(grouping.menuAction())
+        for action in (grouping.menuAction() if group is not None else None, extra_settings, relink_action, fallback_action, profiles_action,
                        reselect_action, repair_action, edit_action, left_action, right_action):
             if action is not None:
                 menu.removeAction(action)
                 advanced.addAction(action)
-        for action in (selection_set, *edits, rename_action, delete, show_result, convert, *suppression_actions, find_browser, find_window):
+        for action in (selection_set, create_group, *edits, rename_action, delete, show_result, convert, *suppression_actions, find_browser, find_window):
             if action is not None:
                 menu.removeAction(action)
         for actions in (group for group in groups if group):
@@ -1202,6 +1207,8 @@ class LayoutManager:
         if chosen is None:
             return
         try:
+            if chosen == create_group:
+                return
             if chosen in suppression_actions:
                 self.apply_timeline_suppression(graph, selected, suppression_actions[chosen])
                 return
@@ -1397,6 +1404,13 @@ class LayoutManager:
 
     def apply_timeline_groups(self):
         labels = {key: group for group in getattr(self, 'timeline_groups', ()) for key in group['features']}
+        graph = self.action_manager.parametric_graph
+        suppressed = {feature.id: feature.suppressed for feature in graph.features} if graph is not None else {}
+        states = {}
+        for group in getattr(self, 'timeline_groups', ()):
+            visible_members = [suppressed[key] for key in group['features'] if key in suppressed]
+            states[id(group)] = ('suppressed' if visible_members and all(visible_members)
+                                 else 'mixed' if any(visible_members) else 'active')
         seen = set()
         for row in range(1, self.timeline_widget.count()):
             item = self.timeline_widget.item(row)
@@ -1406,6 +1420,7 @@ class LayoutManager:
             name = item.data(QtCore.Qt.UserRole + 1)
             group = labels.get(feature_id)
             item.setData(GROUP_ROLE, None)
+            item.setData(GROUP_STATUS_ROLE, None)
             if group is None:
                 item.setText(name)
                 item.setHidden(False)
@@ -1416,24 +1431,71 @@ class LayoutManager:
             item.setHidden(group['collapsed'] and not first)
             if first:
                 item.setData(GROUP_ROLE, 'collapsed' if group['collapsed'] else 'expanded')
-                symbol = '▸' if group['collapsed'] else '▾'
-                item.setText(f'{symbol} {group["name"]} / {name}')
+                item.setData(GROUP_STATUS_ROLE, states[key])
+                item.setText(group['name'] if group['collapsed'] else f'{group["name"]} / {name}')
             else:
                 item.setText(name)
+
+    def collapsed_timeline_group_menu(self, row, position):
+        timeline = self.timeline_widget
+        feature_id = timeline.item(row).data(QtCore.Qt.UserRole)
+        group = next((group for group in self.timeline_groups if feature_id in group['features']), None)
+        if group is None:
+            return
+        graph = self.action_manager.parametric_graph
+        ids = set(group['features'])
+        menu = QtWidgets.QMenu(timeline)
+        menu.addAction('Expand Group', lambda: self.toggle_timeline_group(group))
+        if self.timeline_preview is None:
+            menu.addAction('Rename Group…', lambda: self.rename_timeline_group(group))
+            menu.addAction('Ungroup', lambda: self.remove_timeline_group(group))
+        menu.addSeparator()
+        boundary = row
+        while boundary + 1 < timeline.count() and timeline.item(boundary + 1).isHidden():
+            boundary += 1
+        mark = menu.addAction('Roll History Marker Here')
+        suppression = {}
+        if self.timeline_preview is None and graph is not None:
+            states = {feature.suppressed for feature in graph.features if feature.id in ids}
+            for suppressed in sorted(states):
+                action = menu.addAction('Unsuppress Group' if suppressed else 'Suppress Group')
+                action.setObjectName('timelineUnsuppress' if suppressed else 'timelineSuppress')
+                suppression[action] = not suppressed
+        chosen = self.execute_timeline_menu(menu, position)
+        if chosen == mark:
+            self.move_history_marker(boundary)
+        elif chosen in suppression:
+            self.apply_timeline_suppression(graph, ids, suppression[chosen])
+        menu.deleteLater()
+
+    def timeline_group_selection(self, feature_id):
+        timeline = self.timeline_widget
+        rows = sorted(timeline.row(item) for item in timeline.selectedItems())
+        if len(rows) < 2 or rows[0] < 1 or rows[-1] - rows[0] + 1 != len(rows):
+            return []
+        ids = [timeline.item(row).data(QtCore.Qt.UserRole) for row in rows]
+        existing = {key for group in getattr(self, 'timeline_groups', ()) for key in group['features']}
+        return ids if feature_id in ids and not existing.intersection(ids) else []
 
     def create_timeline_group(self, feature_id):
         if len(self.timeline_groups) >= 100:
             self.report_status('A document can contain up to 100 timeline groups.')
             return
-        ids = [item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()]
-        if feature_id not in ids:
-            ids = [feature_id]
-        used = {key for group in self.timeline_groups for key in group['features']}
-        ids = [key for key in ids if isinstance(key, str) and key not in used]
+        ids = self.timeline_group_selection(feature_id)
+        if not ids:
+            return
         name, accepted = self.panel_inputs.getText(self.window, 'New Timeline Group', 'Group name')
-        if accepted and ids and 1 <= len(name.strip()) <= 80:
+        if accepted and 1 <= len(name.strip()) <= 80:
             self.timeline_groups.append({'name': name.strip(), 'features': ids, 'collapsed': False})
             self.apply_timeline_groups()
+
+    def toggle_timeline_group_at(self, row):
+        item = self.timeline_widget.item(row)
+        if item is not None and item.data(GROUP_ROLE):
+            feature_id = item.data(QtCore.Qt.UserRole)
+            group = next((group for group in self.timeline_groups if feature_id in group['features']), None)
+            if group is not None:
+                self.toggle_timeline_group(group)
 
     def toggle_timeline_group(self, group):
         group['collapsed'] = not group['collapsed']
@@ -2417,6 +2479,7 @@ class LayoutManager:
                             ('Next timeline entry', 1), ('Last timeline entry', 'last')):
             button = chrome_button('timeline_first', title, lambda _checked=False, step=step: self.step_timeline(step))
             button.setIconSize(QtCore.QSize(16, 16))
+            button.setFixedWidth(20)
             self.timeline_controls.append(button)
             layout.addWidget(button)
         self.timeline_widget = TimelineList()
@@ -2426,6 +2489,7 @@ class LayoutManager:
         self.timeline_widget.move_requested.connect(self.reorder_timeline)
         self.timeline_widget.can_move_marker = self.can_move_history_marker
         self.timeline_widget.marker_requested.connect(self.move_history_marker)
+        self.timeline_widget.group_toggle_requested.connect(self.toggle_timeline_group_at)
         self.timeline_widget.setObjectName("solidTimeline")
         self.timeline_widget.setFrameShape(QtWidgets.QFrame.NoFrame)
         self.timeline_widget.setAccessibleName('Model timeline')
@@ -2446,13 +2510,15 @@ class LayoutManager:
         self.history_play_button = chrome_button('history_play', 'Play or pause history preview',
                                                  self.toggle_history_playback)
         self.history_play_button.setIconSize(QtCore.QSize(16, 16))
+        self.history_play_button.setFixedWidth(20)
         self.history_play_button.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
-        self.refresh_history_icons()
         layout.insertWidget(2, self.history_play_button)
 
         self.history_options = chrome_button('view_options', 'Timeline settings')
         self.history_options.setObjectName('timelineOptions')
-        self.history_options.setIconSize(QtCore.QSize(17, 17))
+        self.history_options.setIconSize(QtCore.QSize(16, 16))
+        self.history_options.setFixedWidth(22)
+        self.refresh_history_icons()
         self.history_options.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         menu = QtWidgets.QMenu(self.history_options)
         self.history_options.setMenu(menu)
@@ -2574,6 +2640,7 @@ class LayoutManager:
             button.setIcon(timeline_control_icon(key, color))
         timer = getattr(self, 'history_playback_timer', None)
         self.set_history_play_icon(timer is not None and timer.isActive())
+        self.history_options.setIcon(timeline_control_icon('options', color))
 
     def start_history_playback(self):
         self.history_playback_timer.start()

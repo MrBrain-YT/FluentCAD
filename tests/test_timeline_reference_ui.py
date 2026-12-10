@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.icons import tool_icon
-from UI.main.timeline_widget import GROUP_ROLE, TimelineList, timeline_control_icon
+from UI.main.timeline_widget import (GROUP_ROLE, GROUP_STATUS_ROLE, START_ROLE, FeatureIconDelegate,
+                                     TimelineList, timeline_control_icon)
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
 
@@ -30,7 +31,7 @@ class TimelineReferenceTest(unittest.TestCase):
             timeline.addItem(QtWidgets.QListWidgetItem(tool_icon('extrude'), title))
         timeline.show()
         self.app.processEvents()
-        self.assertEqual(timeline.sizeHintForColumn(0), 23)
+        self.assertEqual(timeline.sizeHintForColumn(0), 22)
         self.assertEqual(timeline.item(1).text(), 'A very long feature name that must fit in one icon cell')
 
     def test_dragging_marker_uses_boundary_not_feature_reorder(self):
@@ -177,6 +178,64 @@ class TimelineReferenceTest(unittest.TestCase):
             self.assertEqual(owner.timeline_widget.marker_row, 3)
         self.assertEqual(graph.to_data(), before)
         self.assertFalse(owner.action_manager.graph_undo)
+
+    def test_group_toggles_are_mouse_targets_without_moving_the_marker(self):
+        owner, sketch, boundary = self.layout()
+        owner.timeline_groups = [{'features': [sketch.id, boundary.id], 'name': 'Group', 'collapsed': False}]
+        owner.apply_timeline_groups()
+        owner.window.resize(400, 240)
+        owner.window.show()
+        self.app.processEvents()
+        timeline = owner.timeline_widget
+        header, member = timeline.item(2), timeline.item(3)
+        self.assertTrue(timeline.item(0).data(START_ROLE))
+        self.assertEqual(timeline.visualItemRect(timeline.item(0)).width(), 9)
+        self.assertTrue(timeline.item(0).icon().isNull())
+        self.assertEqual(header.data(GROUP_STATUS_ROLE), 'active')
+        with patch('UI.main.content.TimelinePreview') as preview:
+            owner.move_history_marker(2)
+            for expected in (True, False):
+                self.app.processEvents()
+                hit = FeatureIconDelegate.group_toggle_rect(timeline.visualItemRect(header)).center()
+                QtTest.QTest.mouseClick(timeline.viewport(), QtCore.Qt.LeftButton, pos=hit)
+                self.assertEqual(member.isHidden(), expected)
+                self.assertEqual(timeline.marker_row, 2)
+                self.assertEqual(timeline.currentItem(), header)
+            preview.return_value.show.assert_called_once_with(2)
+
+    def test_group_status_is_independent_of_history_position(self):
+        owner, sketch, boundary = self.layout()
+        manager = owner.action_manager
+        owner.timeline_groups = [{'features': [sketch.id, boundary.id], 'name': 'Group', 'collapsed': True}]
+        for ids, status in (([], 'active'), ([boundary.id], 'mixed'), ([sketch.id, boundary.id], 'suppressed')):
+            manager.parametric_graph = manager.parametric_graph.with_suppression(ids, True)
+            owner.refresh_timeline()
+            owner.timeline_widget.set_marker_row(1)
+            self.assertEqual(owner.timeline_widget.item(2).data(GROUP_STATUS_ROLE), status)
+
+    def test_create_group_only_appears_for_contiguous_ungrouped_selection(self):
+        owner, sketch, boundary = self.layout()
+        widget = owner.timeline_widget
+        owner.timeline_groups = []
+        owner.panel_inputs = Mock()
+        owner.panel_inputs.getText.return_value = 'Stock', True
+
+        def create(menu, _position):
+            action = next(action for action in menu.actions() if action.text() == 'Create Group')
+            action.trigger()
+            return action
+
+        widget.item(2).setSelected(True)
+        widget.item(3).setSelected(True)
+        with patch.object(owner, 'execute_timeline_menu', create):
+            owner.parametric_context_menu(2, QtCore.QPoint())
+        self.assertEqual(owner.timeline_groups, [
+            {'name': 'Stock', 'features': [sketch.id, boundary.id], 'collapsed': False}])
+        self.assertFalse(owner.timeline_group_selection(boundary.id))
+        owner.timeline_groups.clear()
+        widget.item(2).setSelected(False)
+        widget.item(1).setSelected(True)
+        self.assertFalse(owner.timeline_group_selection(boundary.id))
 
     def test_long_timeline_wheel_and_menu_recenter_the_marker(self):
         owner, _, _ = self.layout()
