@@ -54,7 +54,14 @@ class FeatureEditor(QtWidgets.QDialog):
         for key, value in feature.parameters.items():
             if key in ('type', 'base_id'):
                 continue
-            if feature.kind == 'fillet' and key == 'edge_groups':
+            if feature.kind == 'hole' and key == 'position_references':
+                for index, record in enumerate(value):
+                    self.add_field(form, ('position_references', index, 'distance'),
+                                   f'Reference {index + 1} Distance', record['distance'])
+            elif (feature.kind == 'hole' and key in ('offset_u', 'offset_v')
+                  and len(feature.parameters.get('position_references') or ()) == 2):
+                continue
+            elif feature.kind == 'fillet' and key == 'edge_groups':
                 self.add_fillet_groups(form, value)
             elif feature.kind == 'chamfer' and key == 'edge_groups':
                 self.add_chamfer_groups(form, value)

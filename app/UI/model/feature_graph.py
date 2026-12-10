@@ -23,6 +23,7 @@ from UI.model.operation_geometry import affected_bodies, extrusion_target, revol
 from UI.model.sketch_links import freeze_sketch_geometry, rebuild_sketch_link, restore_sketch_geometry, validate_sketch_links
 from UI.model.parametric_sketch import ParametricSketch, build_sketch
 from UI.model.chamfer_operations import ChamferSpec, chamfer_groups
+from UI.model.hole_position_refs import hole_reference_offsets, resolve_hole_reference
 from UI.model.surface_operations import fillet_edge_groups, fillet_edges, chamfer_edges, shell_faces, hole_at_face_center, hole_locations, offset_solid
 
 
@@ -770,8 +771,20 @@ class FeatureGraph:
                                     continue
                             target = extrusion_target(selection, full_source, feature.input_id,
                                                       body_names.get(feature.input_id), results)
+                        offsets = number(args.get('offset_u', 0)), number(args.get('offset_v', 0))
+                        references = args.get('position_references', [])
+                        if references:
+                            if centers or not isinstance(references, list) or len(references) > 2 or any(
+                                    not isinstance(record, dict) for record in references):
+                                raise ValueError('Invalid Hole position references.')
+                            edges = full_source.edges()
+                            names = body_names.get(feature.input_id)
+                            dimensions = [(edges[resolve_hole_reference(record.get('edge'), full_source,
+                                                                        feature.input_id, names)],
+                                           number(record['distance'])) for record in references]
+                            offsets = hole_reference_offsets(source.faces()[indices[0]], offsets, dimensions)
                         result = hole_at_face_center(source, indices[0], number(args['diameter']), number(args['depth']),
-                            number(args.get('offset_u', 0)), number(args.get('offset_v', 0)), bool(args.get('through_all', False)),
+                            *offsets, bool(args.get('through_all', False)),
                             kind=args.get('hole_kind', 'simple'), head_diameter=number(args.get('head_diameter', 0)),
                             head_depth=number(args.get('head_depth', 0)), head_angle=number(args.get('head_angle', 90)),
                             locations=hole_locations(results, centers), flip=bool(args.get('flip', False)), target=target,

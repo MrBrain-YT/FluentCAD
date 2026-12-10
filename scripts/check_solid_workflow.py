@@ -386,7 +386,25 @@ def run(args, scratch):
         process()
         assert hole_ok.isEnabled(), hole.message.text()
         assert 'hole_centers' in m.plotter.actors
-        capture_menu('operation-hole-at-point', l.operation_panel)
+        cut_face = m.current_part.faces()[hole.face_index]
+        left = min(cut_face.edges(), key=lambda edge: edge.center().X)
+        back = max(cut_face.edges(), key=lambda edge: edge.center().Y)
+        initial_center = hole.hole_center_points()[0].copy()
+        hole.reference_inputs[0].button.click()
+        click(tuple(left.center()))
+        assert hole.hole_reference_edges[0] is not None, hole.message.text()
+        hole.reference_inputs[1].button.click()
+        click(tuple(back.center()))
+        assert hole.hole_reference_edges[1] is not None, hole.message.text()
+        assert not hole.controls['offset_u'].isEnabled()
+        first_distance = hole.controls['reference_1']
+        first_distance.setValue(first_distance.value() + .12)
+        hole.flush_preview()
+        process()
+        assert hole_ok.isEnabled(), hole.message.text()
+        assert abs(hole.hole_center_points()[0][0] - initial_center[0] - .12) < .003
+        assert abs(hole.hole_center_points()[0][1] - initial_center[1]) < .003
+        capture_menu('operation-hole-reference-edges', l.operation_panel)
         hole_ok.click();process()
         point_volume = m.current_part.volume
         assert abs(point_volume - (bevel_volume - math.pi * .4 ** 2 * 7)) < 1.e-6
@@ -442,6 +460,14 @@ def run(args, scratch):
         assert abs(m.current_part.volume - audited_volume) < 1.e-6
         graph = m.parametric_graph
         assert graph.features[-1].parameters['centers']['points'] == ['A', 'B']
+        reference_hole = next(step for step in graph.features if step.kind == 'hole')
+        assert len(reference_hole.parameters['position_references']) == 2
+        l.edit_feature_settings(reference_hole);process()
+        reference_editor = l.active_operation_dialog
+        assert reference_editor.result_shape is not None
+        assert ('position_references', 0, 'distance') in reference_editor.fields
+        capture_menu('timeline-edit-hole-references', l.operation_panel)
+        reference_editor.reject();process()
         saved_chamfer = next(step for step in graph.features if step.kind == 'chamfer')
         assert [group['mode'] for group in saved_chamfer.parameters['edge_groups']] == ['two', 'angle']
         l.edit_feature_settings(saved_chamfer);process()

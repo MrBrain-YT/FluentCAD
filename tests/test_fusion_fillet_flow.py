@@ -403,6 +403,63 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, original.volume)
 
+    def test_hole_reference_pick_rejects_parallel_and_edits_history(self):
+        owner, manager = self.owner, self.owner.action_manager
+        part = manager.current_part
+        dialog = self.open_hole()
+        face = next(i for i, face in enumerate(part.faces()) if face.normal_at().Z > .99)
+        manager._get_face_under_mouse = Mock(return_value=(face, None))
+        manager.cell_picker = Mock()
+        manager.cell_picker.GetPickPosition.return_value = (2., 1., 3.)
+        manager._on_click()
+        boundary = part.faces()[face].edges()
+
+        def edge_index(edge):
+            return next(i for i, candidate in enumerate(part.edges()) if candidate.is_same(edge))
+
+        left = edge_index(min(boundary, key=lambda edge: edge.center().X))
+        right = edge_index(max(boundary, key=lambda edge: edge.center().X))
+        front = edge_index(min(boundary, key=lambda edge: edge.center().Y))
+        dialog.reference_inputs[0].button.click()
+        manager._edge_on_face = Mock(return_value=left)
+        manager._on_click()
+        self.assertAlmostEqual(dialog.controls['reference_1'].value(), 7.)
+        self.assertEqual(dialog.hole_reference_edges, [left, None])
+        dialog.reference_inputs[1].button.click()
+        manager._edge_on_face.return_value = right
+        manager._on_click()
+        self.assertIn('parallel', dialog.message.text())
+        self.assertEqual(dialog.hole_reference_edges, [left, None])
+        manager._edge_on_face.return_value = front
+        manager._on_click()
+        self.assertEqual(dialog.hole_reference_edges, [left, front])
+        self.assertFalse(dialog.controls['offset_u'].isEnabled())
+        self.assertAlmostEqual(dialog.controls['reference_2'].value(), 5.)
+        dialog.controls['reference_1'].setValue(4.)
+        dialog.controls['reference_2'].setValue(2.)
+        dialog.flush_preview()
+        self.assertFalse(dialog.result_shape.is_inside((-1., -2., 1.)))
+        self.assertIn('hole_reference_edges', manager.plotter.actors)
+        dialog.reference_inputs[1].clear_button.click()
+        self.assertTrue(dialog.controls['offset_v'].isEnabled())
+        self.assertFalse(dialog.result_shape.is_inside((-1., -2., 1.)))
+        dialog.reference_inputs[1].button.click()
+        manager._on_click()
+        dialog.accept()
+        self.assertNotIn('hole_reference_edges', manager.plotter.actors)
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual([ref['distance'] for ref in feature.parameters['position_references']], [4., 2.])
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        self.assertNotIn(('offset_u',), editor.fields)
+        editor.fields['position_references', 0, 'distance'][0].setText('6')
+        editor.accept()
+        self.assertFalse(manager.current_part.is_inside((1., -2., 1.)))
+        self.assertTrue(manager.current_part.is_inside((-1., -2., 1.)))
+        self.assertTrue(manager.undo_solid())
+        self.assertFalse(manager.current_part.is_inside((-1., -2., 1.)))
+
     def test_hole_from_sketch_no_fallback_and_points_follow_edits(self):
         from dataclasses import replace
 

@@ -72,6 +72,12 @@ def commit_parametric_operation(manager, dialog):
                           'thickness': thickness, 'outside': outside}
         elif 'hole_kind' in c:
             params = {'face': reference, **dialog.hole_parameters()}
+            if dimensions := dialog.hole_reference_dimensions():
+                reference = make_reference(source.id, shape, 'face', dialog.face_index, body_names, body_frame=True)
+                params['face'] = reference
+                params['position_references'] = [
+                    {'edge': make_reference(source.id, shape, 'edge', index, body_names, body_frame=True),
+                     'distance': distance} for index, distance in dimensions]
         else:
             params = {'face': reference, 'diameter': value('diameter'), 'depth': value('depth'),
                       'offset_u': value('offset_u'), 'offset_v': value('offset_v'),
