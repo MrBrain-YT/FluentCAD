@@ -680,6 +680,80 @@ def run(args, scratch):
         key(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
         assert abs(m.current_part.volume - expected_volume(.75)) < 1.e-6
         info('press pull tangent chain, Undo and Timeline', m.current_part.volume)
+        fourth = scratch / 'Multibody-shell.fcad'
+        l.new_document_button.click();process()
+        shell_box = Feature.create('Shell audit box', 'primitive', {'type': 'box', 'dimensions': [10, 8, 6]})
+        neighbor = Feature.create('Untouched box', 'primitive', {
+            'type': 'box', 'dimensions': [4, 3, 2], 'position': [16, 0, 0]}, shell_box.id)
+        m.install_parametric_graph(FeatureGraph([shell_box, neighbor]))
+        old = m.current_part
+        original_names = m.parametric_graph.body_names[neighbor.id]
+        browser = l.model_browser
+        browser.object_rows[('body', 1)].setCheckState(0, QtCore.Qt.Unchecked);process()
+        assert 1 in browser.hidden_bodies
+        animations = l.camera_transition.animations_enabled
+        l.camera_transition.animations_enabled = False
+        l.set_standard_view('top')
+        l.camera_transition.animations_enabled = animations
+        l.plotter.camera.parallel_projection = True
+        l.plotter.camera.parallel_scale = 12.
+        l.plotter.reset_camera_clipping_range()
+        process()
+
+        l.command_actions['shell'].trigger();process()
+        shell = l.active_operation_dialog
+        assert shell.windowTitle() == 'Shell' and shell.result_shape is None
+        click((.35, .40, 3.))
+        assert len(shell.openings) == 1 and shell.target == 0, shell.message.text()
+        assert shell.result_shape is not None, shell.message.text()
+        assert abs(shell.result_shape.volume - 264.) < 1.e-6
+        assert shell.result_shape.solids()[1].is_same(old.solids()[1])
+        pane = m.plotter.actors['extrude_preview'].GetMapper().GetInput()
+        assert pane.GetBounds()[1] < 6., 'The hidden neighbor became visible in preview.'
+        capture_menu('shell-open-faces', l.operation_panel)
+        # Select the body from the actual Browser to request a sealed cavity.
+        row = browser.object_rows[('body', 0)]
+        browser.scrollToItem(row);process()
+        row_rect = browser.visualItemRect(row)
+        QtTest.QTest.mouseClick(browser.viewport(), QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                               QtCore.QPoint(row_rect.center().x(), row_rect.center().y()))
+        process()
+        assert shell.target == 0 and not shell.openings, shell.selection.button.text()
+        assert len(shell.result_shape.solids()[0].shells()) == 2
+        assert not shell.result_shape.solids()[0].is_inside((0, 0, 0))
+        shell.direction.setCurrentIndex(shell.direction.findData('both'))
+        shell.outside.setValue(.5)
+        shell.flush_preview();process()
+        assert shell.handle is not None
+        assert abs(shell.result_shape.volume - 525.) < 1.e-6, shell.message.text()
+        capture_menu('shell-closed-both-directions', l.operation_panel)
+        shell.accept();process()
+        assert abs(m.current_part.volume - 525.) < 1.e-6
+        assert 1 in browser.hidden_bodies
+        step = m.parametric_graph.features[-1]
+        assert m.parametric_graph.body_names[step.id] == original_names and step.parameters['faces'] == []
+        key(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+        assert abs(m.current_part.volume - 504.) < 1.e-6 and 1 in browser.hidden_bodies
+        key(QtCore.Qt.Key_Y, QtCore.Qt.ControlModifier)
+        assert abs(m.current_part.volume - 525.) < 1.e-6 and 1 in browser.hidden_bodies
+        with patch.object(QtWidgets.QFileDialog,'getSaveFileName',return_value=(str(fourth),'FluentCAD')):
+            assert l.documents.save()
+        l.documents.close(l.documents.index);process()
+        assert l.documents.open_file(path=fourth);process()
+        assert abs(m.current_part.volume - 525.) < 1.e-6 and 1 in browser.hidden_bodies
+        l.edit_feature_settings(m.parametric_graph.features[-1]);process()
+        shell_edit = l.active_operation_dialog
+        assert shell_edit.windowTitle() == 'Edit Shell' and not shell_edit.openings
+        assert shell_edit.history_preview.actor.bounds[1] < 6.
+        shell_edit.rounded.group.button(1).click()
+        shell_edit.flush_preview();process()
+        assert shell_edit.result_shape is not None, shell_edit.message.text()
+        rounded_volume = shell_edit.result_shape.volume
+        assert 500. < rounded_volume < 525.
+        capture_menu('timeline-edit-shell-rounded', l.operation_panel)
+        shell_edit.accept();process()
+        assert abs(m.current_part.volume - rounded_volume) < 1.e-6 and 1 in browser.hidden_bodies
+        info('multibody Shell, enclosed cavity, visibility, Undo and Timeline', rounded_volume)
         info('PASS', 'interaction only' if args.interaction_only else 'interaction and rendered frame')
 
     finally:

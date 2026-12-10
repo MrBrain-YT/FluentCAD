@@ -738,6 +738,12 @@ class FeatureGraph:
                         result = chamfer_groups(source, chamfer_groups_from_data(args['edge_groups']))
                     else:
                         result = chamfer_edges(source, selected_edges(args['edges']), number(args['distance']))
+                elif feature.kind == 'shell' and 'target' in args:
+                    from UI.model.shell_operation import rebuild_shell
+
+                    if body_index is not None:
+                        raise ValueError('Choose a single target body for Shell.')
+                    result = rebuild_shell(source, args, feature.input_id, body_names.get(feature.input_id), number)
                 elif feature.kind in ('shell', 'hole'):
                     if source is None: raise ValueError('Face operation requires an input feature.')
                     refs = args['faces'] if 'faces' in args and feature.kind == 'shell' else [args['face']]

@@ -265,7 +265,7 @@ class SolidDetailDialog(ExtrudeDialog):
     def operation_handle_available(self):
         return self.kind == 'press_pull' and bool(self.indices) and not self.picking_geometry
 
-    def operation_handle_frame(self):
+    def operation_handle_frame(self, _axis=None):
         face = self.face_topology.faces[self.indices[0]]
         point = face.position_at(.35, .5)
         return tuple(point), tuple(face.normal_at(point))

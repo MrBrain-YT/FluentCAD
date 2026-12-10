@@ -23,13 +23,15 @@ class TimelinePreview:
     def show(self, row):
         self.show_solid(self.graph.solid_id_at(row))
 
-    def show_solid(self, solid_id, *, pickable=False):
+    def show_solid(self, solid_id, *, pickable=False, mesh_filter=None):
         if solid_id != self.solid_id:
             mesh = b123d_to_pro_mesh(self.graph.results[solid_id]) if solid_id is not None else None
             if self.actor is not None:
                 self.plotter.remove_actor(self.actor, render=False)
                 self.actor = None
-            if mesh is not None:
+            if mesh is not None and mesh_filter is not None:
+                mesh = mesh_filter(mesh)
+            if mesh is not None and mesh.n_cells:
                 self.actor = self.plotter.add_mesh(mesh, color='#d1d8e2', smooth_shading=True,
                                                    pickable=pickable, reset_camera=False, render=False)
             self.solid_id = solid_id

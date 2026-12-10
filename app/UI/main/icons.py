@@ -157,6 +157,10 @@ def _solid(g, key):
         bottom = ((21, 20), (16, 24), (11, 20)) if key == 'hole_point_angle' else ((21, 21), (11, 21))
         g.polygon((11, 6), (21, 6), *bottom, fill=SHADE)
         g.line((16, 3), (16, 24), color=ACCENT, width=1., dashed=True)
+    elif key in ('shell_sharp', 'shell_rounded'):
+        g.rect(4, 5, 24, 22, fill=LIGHT, radius=5 if key == 'shell_rounded' else 0)
+        g.rect(9, 10, 14, 12, fill=SHADE, radius=2 if key == 'shell_rounded' else 0)
+        g.arrow((10, 16), (3, 16))
     elif key in ('split_face', 'hole', 'shell', 'offset_solid', 'offset_face', 'delete_body'):
         g.cube(16, 5, 10, 12)
         if key == 'split_face':
@@ -645,7 +649,7 @@ def _utility(g, key):
 
 SOLID = set('box cylinder sphere cone torus extrude revolve sweep loft combine split_body split_face '
             'fillet fillet_all fillet_selected chamfer chamfer_all chamfer_selected shell offset_solid '
-            'hole hole_point_flat hole_point_angle offset_face delete_body frozen_body view_menu projection'.split())
+            'shell_sharp shell_rounded hole hole_point_flat hole_point_angle offset_face delete_body frozen_body view_menu projection'.split())
 SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_rectangle circle circle_center_diameter '
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
