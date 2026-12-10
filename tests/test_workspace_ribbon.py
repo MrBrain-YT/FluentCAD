@@ -461,14 +461,15 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner = self.workspace(670)
         menu = owner.workspace_switcher.menu()
         owner.refresh_workspace_menu()
-        self.assertEqual([(a.text(), a.isChecked()) for a in menu.actions()], [('Solid', True)])
+        self.assertEqual([(a.text(), a.isChecked(), a.isEnabled()) for a in menu.actions() if not a.isSeparator()],
+                         [('Solid', True, True), ('3D Printing', False, True)])
         self.assertIsNone(owner.tool_tabs.cornerWidget(QtCore.Qt.TopLeftCorner))
         self.assertIs(owner.workspace_switcher.parentWidget(), owner.workspace_ribbon)
         owner.action_manager.sketch_editing = True
         owner.update_tool_state()
         owner.refresh_workspace_menu()
-        self.assertEqual([(a.text(), a.isChecked()) for a in menu.actions()],
-                         [('Solid', False), ('Sketch', True)])
+        self.assertEqual([(a.text(), a.isChecked(), a.isEnabled()) for a in menu.actions() if not a.isSeparator()],
+                         [('Solid', False, True), ('Sketch', True, True), ('3D Printing', False, False)])
         menu.actions()[0].trigger()
         self.assertIs(owner.tool_tabs.currentWidget(), owner.tool_tabs_widgets['solid'])
         self.assertTrue(owner.finish_sketch_button.isVisible())

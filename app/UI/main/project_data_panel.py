@@ -8,6 +8,21 @@ from UI.main.workspace_controls import chrome_button
 from UI.main.project_workspaces import ExampleWorkspace, new_project_file, rename_project_file, trash_project_file
 
 
+class ProjectFileList(QtWidgets.QListWidget):
+    def startDrag(self, supported_actions):
+        urls = []
+        for item in self.selectedItems():
+            value = item.data(QtCore.Qt.UserRole)
+            if value and Path(value).is_file() and Path(value).suffix.casefold() == '.fcad':
+                urls.append(QtCore.QUrl.fromLocalFile(value))
+        if urls:
+            mime = QtCore.QMimeData()
+            mime.setUrls(urls)
+            drag = QtGui.QDrag(self)
+            drag.setMimeData(mime)
+            drag.exec(QtCore.Qt.CopyAction)
+
+
 class ProjectDataPanel(QtWidgets.QFrame):
     def __init__(self, owner):
         super().__init__()
@@ -67,7 +82,9 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.search.returnPressed.connect(self.open_selected)
         layout.addWidget(self.search)
 
-        self.projects = QtWidgets.QListWidget()
+        self.projects = ProjectFileList()
+        self.projects.setDragEnabled(True)
+        self.projects.setDragDropMode(QtWidgets.QAbstractItemView.DragOnly)
         self.projects.setObjectName('projectDataList')
         self.projects.setAccessibleName('Projects in the selected workspace')
         self.projects.setIconSize(QtCore.QSize(24, 24))
@@ -256,6 +273,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
         menu.addAction('Rename Project…', lambda: self.rename_project(path))
         menu.addAction('Delete Project…', lambda: self.delete_project(path))
         menu.addSeparator()
+        if send := getattr(self.owner, 'send_project_to_printing_workspace', None):
+            menu.addAction('Send to 3D Printing', lambda: send(path))
         menu.addAction('Unpin project' if pinned else 'Pin project', lambda: documents.pin(path, not pinned))
         if not self.showing_examples():
             menu.addAction('Remove from recent projects', lambda: documents.remove_recent(path))
