@@ -138,7 +138,7 @@ def apply_theme(window, dark, high_contrast=False):
         QMenu::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
             background: {c['selection']}; color: #ffffff;
         }}
-        QFrame#operationPanel, QFrame#sceneValueEditor, QFrame#viewportNavigation,
+        QFrame#sceneValueEditor, QFrame#viewportNavigation,
         QFrame#sketchPrecisionEditor {{
             background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 6px;
         }}
@@ -175,13 +175,16 @@ def apply_theme(window, dark, high_contrast=False):
         QFrame#markingDivider {{ color: {c['border']}; }}
         QFrame#selectionSummary {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 8px; }}
         QFrame#startPanel {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 7px; }}
-        QFrame#sketchPalette {{ background: {c['panel']}; border: 1px solid {c['border']}; }}
+        QFrame#sketchPalette, QFrame#operationPanel {{
+            background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 3px;
+        }}
         QScrollArea#sketchPaletteScroll, QWidget#sketchPaletteOptions {{
             background: {c['panel']}; border: 0;
         }}
-        QFrame#sketchPaletteFooter {{ border-top: 1px solid {c['border']}; }}
+        QFrame#sketchPaletteFooter, QFrame#operationFooter {{ border-top: 1px solid {c['border']}; background: {c['panel']}; }}
+        #sketchPaletteOptions QLabel[role="sectionTitle"] {{ color: {c['muted']}; font-weight: 600; padding-top: 3px; }}
         QToolButton#sketchPaletteDisclosure {{
-            background: {c['well']}; border: 0; text-align: left; padding: 2px 3px;
+            background: {c['panel']}; border: 0; text-align: left; padding: 3px 4px;
         }}
         QToolButton#sketchPaletteDisclosure:hover {{ background: {c['hover']}; }}
         QLabel#startPanelTitle {{ font-weight: 700; font-size: 19px; }}
@@ -200,14 +203,15 @@ def apply_theme(window, dark, high_contrast=False):
         QPushButton#operationPicker:focus, QToolButton#operationPickerClear:focus,
         QToolButton#operationTypeChoice:focus {{ border-color: {c['accent']}; }}
         QToolButton#operationPickerClear:disabled {{ color: {c['muted']}; background: {c['panel']}; }}
-        QFrame#operationFooter {{ border-top: 1px solid {c['border']}; background: {c['panel']}; }}
         #sketchPrecisionEditor QLineEdit[invalidSketchValue="true"] {{ border: 1px solid {c['error']}; }}
         QLabel#sketchSnapHint {{
             background: {c['panel']}; color: {c['accent']}; border: 1px solid {c['border']};
             border-radius: 4px; padding: 3px 6px; font-weight: 600;
         }}
         QToolButton#operationTitle, QToolButton#sketchPaletteTitle {{ background: {c['well']}; color: {c['text']}; border: 0;
-            border-bottom: 1px solid {c['border']}; text-align: left; padding: 3px 5px; font-weight: bold; }}
+            border-bottom: 1px solid {c['border']}; border-top-left-radius: 2px; border-top-right-radius: 2px;
+            text-align: left; padding: 4px 8px; font-weight: 600; }}
+        QToolButton#operationTitle:hover, QToolButton#sketchPaletteTitle:hover {{ background: {c['hover']}; }}
         QWidget#operationContent, #operationPanel QScrollArea, #operationPanel QDialog {{ background: {c['panel']}; }}
         QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit {{
             background: {c['field']}; color: {c['text']}; border: 1px solid {c['border']}; padding: 2px;

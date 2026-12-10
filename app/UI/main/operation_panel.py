@@ -2,10 +2,35 @@
 from PySide6 import QtCore, QtWidgets
 
 
+PANEL_MARGIN = 12
+
+
+def viewport_panel_geometry(parent, navigation_size, preferred_width, desired_height,
+                            minimum_width, chrome_height, useful_height, *, centered=False):
+    """Anchor a panel under the ViewCube, or alongside it on short canvases."""
+    margin = PANEL_MARGIN
+    nav_width, nav_height = (max(0, int(value)) for value in navigation_size)
+    below_top = margin + nav_height
+    below_height = parent.height() - below_top - margin
+    side_height = parent.height() - 2 * margin
+    side_width = parent.width() - 3 * margin - nav_width
+    width = min(preferred_width, max(1, parent.width() - 2 * margin))
+    beside = (below_height < useful_height and side_height > below_height
+              and side_width >= min(width, minimum_width))
+    if below_height < chrome_height and side_height >= chrome_height and side_width >= min(200, width):
+        beside = True
+    top = margin if beside else below_top
+    right = parent.width() - margin - (nav_width + margin if beside else 0)
+    width = min(width, max(1, side_width)) if beside else width
+    height = min(max(1, side_height if beside else below_height), desired_height)
+    if centered:
+        top = max(top, (parent.height() - height) // 2)
+    return QtCore.QRect(max(0, right - width), top, width, max(1, height))
+
+
 class OperationPanel(QtWidgets.QFrame):
     visibility_changed = QtCore.Signal()
     preferred_width = 320
-    edge_margin = 12
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -16,7 +41,6 @@ class OperationPanel(QtWidgets.QFrame):
         self.footer = None
         self.hosted_buttons = None
         self.navigation_size = lambda: (0, 0)
-        self.right_reserve = lambda: 0
         self._layout_timer = QtCore.QTimer(self)
         self._layout_timer.setSingleShot(True)
         self._layout_timer.timeout.connect(self.reposition)
@@ -29,10 +53,6 @@ class OperationPanel(QtWidgets.QFrame):
             self.queue_reposition()
         return super().eventFilter(watched, event)
 
-    def share_with_sketch_palette(self, palette):
-        self.right_reserve = lambda: 0 if palette.isHidden() else palette.width() + self.edge_margin
-        self.visibility_changed.connect(palette.reposition)
-
     def showEvent(self, event):
         super().showEvent(event)
         self.visibility_changed.emit()
@@ -44,72 +64,43 @@ class OperationPanel(QtWidgets.QFrame):
     def reposition(self):
         if not self.title or not self.content or not self.scroll:
             return
-        parent = self.parentWidget()
-        margin = self.edge_margin
-        nav_width, nav_height = (max(0, int(value)) for value in self.navigation_size())
         margins = self.layout().contentsMargins()
-        below_top = margin + nav_height
-        below_height = parent.height() - below_top - margin
-        side_height = parent.height() - 2 * margin
-        side_width = parent.width() - 3 * margin - nav_width
-        full_width = parent.width() - 2 * margin
-
         expanded = self.title.isChecked()
         header = max(24, self.title.sizeHint().height())
         content_height = self.content.sizeHint().height() if expanded else 0
         footer_height = self.footer.sizeHint().height() if self.footer is not None and not self.footer.isHidden() else 0
         chrome = header + footer_height + margins.top() + margins.bottom()
-        desired = chrome + (content_height + 22 if expanded else 0)
-        preferred_width = min(self.preferred_width, max(1, full_width))
-        comfortable_width = min(preferred_width, max(240, self.content.minimumSizeHint().width()))
-        # Prefer the usual right edge. A short canvas can have more useful
-        # room next to the ViewCube than below it. Fit the actual header and
-        # footer before giving the scrolling form the remaining height.
+        centered = bool(self.property('verticallyCentered'))
+        desired = chrome + content_height + ((22 if centered else 8) if expanded else 0)
         row_height = max(24, self.content.fontMetrics().height() + 8)
-        useful_height = min(desired, chrome + 3 * row_height)
-        beside = (below_height < useful_height and side_height > below_height
-                  and side_width >= comfortable_width)
-        if below_height < chrome and side_height >= chrome and side_width >= min(200, preferred_width):
-            beside = True
-        top = margin if beside else below_top
-        available_height = max(1, side_height if beside else below_height)
-        width = min(preferred_width, max(1, side_width)) if beside else preferred_width
-        height = min(available_height, desired)
-        if self.property('verticallyCentered'):
-            top = max(top, (parent.height() - height) // 2)
-        right = parent.width() - margin - (nav_width + margin if beside else 0)
-        if (reserve := self.right_reserve()) > 0:
-            # The palette is already at the right edge. Reserve its footprint
-            # plus the gutter; keep clear of the cube even in a short view.
-            right = parent.width() - margin - max(reserve, nav_width + margin)
-            width = min(preferred_width, max(1, right - margin))
-            height = min(max(1, side_height), desired)
-            top = max(margin, (parent.height() - height) // 2) if self.property('verticallyCentered') else margin
-        geometry = QtCore.QRect(max(0, right - width), top, width, max(1, height))
+        geometry = viewport_panel_geometry(
+            self.parentWidget(), self.navigation_size(), self.preferred_width, desired,
+            max(240, self.content.minimumSizeHint().width()), chrome, min(desired, chrome + 3 * row_height),
+            centered=centered)
         if self.geometry() != geometry:
             self.setGeometry(geometry)
         self.raise_()
 
-    def host_buttons(self, dialog):
-        layout = dialog.layout()
+    def host_buttons(self, widget):
+        layout = widget.layout()
         if self.footer is None or not isinstance(layout, QtWidgets.QBoxLayout):
             return
         buttons = next((layout.itemAt(i).widget() for i in range(layout.count())
                         if isinstance(layout.itemAt(i).widget(), QtWidgets.QDialogButtonBox)), None)
         if buttons is None:
             return
-        self.hosted_buttons = dialog, layout.indexOf(buttons), buttons
+        self.hosted_buttons = widget, layout.indexOf(buttons), buttons
         layout.removeWidget(buttons)
         self.footer.layout().addWidget(buttons)
         self.footer.show()
 
-    def return_buttons(self, dialog):
-        if self.hosted_buttons is None or self.hosted_buttons[0] is not dialog:
+    def return_buttons(self, widget):
+        if self.hosted_buttons is None or self.hosted_buttons[0] is not widget:
             return
         _, index, buttons = self.hosted_buttons
         self.hosted_buttons = None
         self.footer.layout().removeWidget(buttons)
-        dialog.layout().insertWidget(index, buttons)
+        widget.layout().insertWidget(index, buttons)
         self.footer.hide()
 
     def queue_reposition(self):

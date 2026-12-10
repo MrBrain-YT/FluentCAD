@@ -16,6 +16,7 @@ from UI.main.content import LayoutManager
 from UI.main.ribbon_group import RibbonGroup
 from UI.main.operation_panel import OperationPanel
 from UI.main.sketch_palette import SketchPalette
+from UI.main.sketch_tool_settings import SketchModifierPanel
 from UI.main.theme import apply_theme
 from UI.model.ActionManager import ActionManager
 
@@ -123,7 +124,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
         QtTest.QTest.mouseClick(palette.finish, QtCore.Qt.LeftButton)
         owner.finish_current_sketch.assert_called_once_with()
 
-    def test_dimension_editor_and_palette_share_wide_canvas_and_never_overlap(self):
+    def sketch_panels(self):
         owner = self.workspace(width=1160)
         owner.viewport = viewport = QtWidgets.QWidget(owner.window)
         viewport.setGeometry(0, 40, 1000, 340)
@@ -131,6 +132,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner.plotter = QtWidgets.QWidget(viewport)
         owner.navigation_cube = cube = QtWidgets.QWidget(viewport)
         cube.setGeometry(850, 0, 120, 78)
+        cube.set_rotatable = Mock()
         cube.show()
         owner.action_manager.sketch_editing = True
         owner.operation_panel = panel = OperationPanel(viewport)
@@ -147,16 +149,27 @@ class WorkspaceRibbonTest(unittest.TestCase):
         box.addWidget(panel.scroll)
         panel.hide()
         owner.sketch_palette = palette = SketchPalette(owner)
-        panel.share_with_sketch_palette(palette)
+        panel.visibility_changed.connect(palette.reposition)
+        footer = panel.footer = QtWidgets.QFrame()
+        QtWidgets.QVBoxLayout(footer)
+        box.addWidget(footer)
+        footer.hide()
         palette.refresh()
+        self.app.processEvents()
+        return owner, viewport, cube, panel, palette
+
+    def test_dimension_editor_hides_palette_at_every_width_and_restores_it(self):
+        owner, viewport, cube, panel, palette = self.sketch_panels()
+        self.assertTrue(palette.isVisible())
+        palette.grid_title.setChecked(True)
         dialog = QtWidgets.QDialog(owner.window)
         dialog.setWindowTitle('Distance')
         form = QtWidgets.QVBoxLayout(dialog)
         form.addWidget(QtWidgets.QLineEdit('2.0', dialog))
         owner.show_operation_panel(dialog)
         self.app.processEvents()
-        self.assertTrue(palette.isVisible())
-        self.assertFalse(panel.geometry().intersects(palette.geometry()))
+        self.assertTrue(palette.isHidden())
+        self.assertTrue(panel.isVisible())
         self.assertFalse(panel.geometry().intersects(cube.geometry()))
         viewport.resize(435, 270)
         cube.move(303, 0)
@@ -167,14 +180,45 @@ class WorkspaceRibbonTest(unittest.TestCase):
         viewport.resize(1000, 340)
         cube.move(850, 0)
         self.app.processEvents()
-        self.assertTrue(palette.isVisible())
-        self.assertFalse(panel.geometry().intersects(palette.geometry()))
+        self.assertTrue(palette.isHidden())
+        self.assertTrue(panel.isVisible())
         viewport.resize(435, 270)
         cube.move(303, 0)
         panel.hide()
         self.assertTrue(palette.isVisible())
         self.assertTrue(palette.title.isChecked())
         self.assertTrue(palette.finish.isVisible())
+        self.assertTrue(palette.grid_title.isChecked())
+        self.assertTrue(palette.grid_options.isVisible())
+
+    def test_sketch_command_done_and_escape_restore_palette_without_resetting_it(self):
+        owner, viewport, cube, panel, palette = self.sketch_panels()
+        manager = owner.action_manager
+        manager.stop_sketch_modifier = Mock(side_effect=lambda: setattr(manager, 'sketch_modifier', None) or True)
+        trim = SketchModifierPanel('Trim', None, owner.stop_sketch_modifier)
+        owner.scene_selection = None
+        owner.timeline_preview = None
+        for finish in (trim.done_button.click, owner.cancel_selection):
+            with self.subTest(finish=finish):
+                palette.title.setChecked(False)
+                manager.sketch_modifier = object()
+                owner.show_sketch_modifier_panel(trim)
+                self.app.processEvents()
+                self.assertTrue(palette.isHidden())
+                self.assertTrue(panel.isVisible())
+                self.assertTrue(panel.footer.isAncestorOf(trim.done_button))
+                self.assertTrue(trim.done_button.isVisible())
+                panel.title.setChecked(False)
+                self.assertTrue(palette.isHidden())
+                self.assertTrue(trim.done_button.isVisible())
+                finish()
+                self.app.processEvents()
+                self.assertIsNone(manager.sketch_modifier)
+                self.assertTrue(panel.isHidden())
+                self.assertTrue(palette.isVisible())
+                self.assertFalse(palette.title.isChecked())
+                self.assertTrue(trim.isAncestorOf(trim.done_button))
+        self.assertEqual(manager.stop_sketch_modifier.call_count, 2)
 
     def test_solid_panels_keep_menus_and_some_pins_when_narrow(self):
         owner = self.workspace(1600)

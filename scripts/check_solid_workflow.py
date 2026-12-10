@@ -239,7 +239,7 @@ def run(args, scratch):
             palette_widget = l.sketch_palette
             operation = l.operation_panel
             dimension_panel_layouts.append((
-                palette_widget.isVisible() and operation.geometry().intersects(palette_widget.geometry()),
+                palette_widget.isHidden(),
                 l.viewport.rect().contains(operation.geometry()),
                 not palette_widget.isEnabled(),
             ))
@@ -249,18 +249,47 @@ def run(args, scratch):
             QtTest.QTest.keyClick(field,QtCore.Qt.Key_Return)
         QtCore.QTimer.singleShot(80,lambda:accept_dimension(6))
         click((5.,4.,0.))
-        assert dimension_panel_layouts == [(False, True, True)], dimension_panel_layouts
+        assert dimension_panel_layouts == [(True, True, True)], dimension_panel_layouts
+        assert l.sketch_palette.isVisible() and l.operation_panel.isHidden()
         assert l.sketch_palette.isEnabled()
         assert next(f for f in m.history_edit_graph.features if f.id == m.history_edit_id).parameters.get('constraints')
         key(QtCore.Qt.Key_Escape)
         if args.sketch_palette_audit:
+            modify = next(group for group in l.tool_tabs_widgets['sketch'].findChildren(RibbonGroup)
+                          if group.label.property('groupTitle') == 'Modify')
+            for command, use_escape in (('trim', False), ('offset', True)):
+                modify.commands[command].trigger()
+                process()
+                tool = l.sketch_modifier_panel
+                assert m.sketch_modifier and tool is not None
+                assert palette.isHidden() and l.operation_panel.isVisible()
+                assert l.viewport.rect().contains(l.operation_panel.geometry())
+                assert not l.operation_panel.geometry().intersects(l.navigation_cube.geometry())
+                assert tool.done_button.isVisible() and l.operation_panel.footer.isAncestorOf(tool.done_button)
+                capture_menu(f'sketch-tool-{command}', l.operation_panel)
+                if use_escape:
+                    key(QtCore.Qt.Key_Escape)
+                else:
+                    QtTest.QTest.mouseClick(tool.done_button, QtCore.Qt.LeftButton)
+                    process()
+                assert m.sketch_editing and m.sketch_modifier is None
+                assert l.operation_panel.isHidden() and palette.isVisible() and palette.finish.isVisible()
+            capture_menu('sketch-palette-restored', palette)
+            info('Sketch Palette swaps with Trim and Offset; Done and Esc restore it')
             sketch = next(f for f in m.history_edit_graph.features if f.id == m.history_edit_id)
             assert m.history_dimension_labels
+            def click_palette_checkbox(box):
+                palette.scroll.ensureWidgetVisible(box)
+                option = QtWidgets.QStyleOptionButton()
+                box.initStyleOption(option)
+                indicator = box.style().subElementRect(QtWidgets.QStyle.SE_CheckBoxIndicator, option, box)
+                QtTest.QTest.mouseClick(box, QtCore.Qt.LeftButton, pos=indicator.center())
+                process()
+
             dimensions = palette.flags['dimensions']
-            palette.scroll.ensureWidgetVisible(dimensions)
-            QtTest.QTest.mouseClick(dimensions, QtCore.Qt.LeftButton)
+            click_palette_checkbox(dimensions)
             assert not m.history_dimension_labels and m.sketch_editing
-            QtTest.QTest.mouseClick(dimensions, QtCore.Qt.LeftButton)
+            click_palette_checkbox(dimensions)
             assert m.history_dimension_labels and m.history_edit_graph.features[-1].parameters == sketch.parameters
             key(QtCore.Qt.Key_L)
             active_line = m.active_tool
@@ -287,13 +316,12 @@ def run(args, scratch):
             assert any(constraint['kind'] == 'coincident' and set(constraint['entities']) == joint
                        for constraint in feature.parameters['constraints'])
             construction = palette.flags['construction']
-            palette.scroll.ensureWidgetVisible(construction)
-            QtTest.QTest.mouseClick(construction, QtCore.Qt.LeftButton)
+            click_palette_checkbox(construction)
             visible_before = [(info[0], actor.GetVisibility()) for actor, info in m.history_segment_actors.items()
                               if info[0] >= 0]
             assert (len(feature.parameters['entities']) - 1, False) in visible_before
             assert (len(feature.parameters['entities']) - 2, True) in visible_before
-            QtTest.QTest.mouseClick(construction, QtCore.Qt.LeftButton)
+            click_palette_checkbox(construction)
             assert all(actor.GetVisibility() for actor in m.history_entity_actors)
             assert feature.parameters == next(f for f in m.history_edit_graph.features if f.id == m.history_edit_id).parameters
             capture_menu('sketch-palette-dimensioned', palette)
@@ -1074,7 +1102,7 @@ def main():
     parser.add_argument('--height', type=int, default=720)
     parser.add_argument('--scale', type=float, default=1.)
     parser.add_argument('--interaction-only', action='store_true')
-    parser.add_argument('--sketch-palette-audit', action='store_true', help='Exercise Sketch Palette and both Finish Sketch buttons')
+    parser.add_argument('--sketch-palette-audit', action='store_true', help='Exercise Sketch Palette, Trim/Offset panel swaps and Finish Sketch')
     parser.add_argument('--ribbon-audit', action='store_true', help='Exercise Solid ribbon pinning and menu input')
     parser.add_argument('--dark', action='store_true', help='Use the dark appearance for interactive checks and captures')
     parser.add_argument('--output', help='Optional directory for two sandbox audit documents')

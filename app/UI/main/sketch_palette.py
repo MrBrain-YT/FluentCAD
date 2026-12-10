@@ -2,6 +2,8 @@
 from PySide6 import QtCore, QtWidgets
 import vtk
 
+from UI.main.operation_panel import viewport_panel_geometry
+
 
 class SketchPalette(QtWidgets.QFrame):
     def __init__(self, owner):
@@ -31,13 +33,14 @@ class SketchPalette(QtWidgets.QFrame):
         self.scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.scroll.setFocusPolicy(QtCore.Qt.NoFocus)
-        layout.addWidget(self.scroll)
+        self.scroll.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored)
+        layout.addWidget(self.scroll, 1)
         self.options = QtWidgets.QWidget()
         self.options.setObjectName('sketchPaletteOptions')
         self.scroll.setWidget(self.options)
         form = QtWidgets.QVBoxLayout(self.options)
-        form.setContentsMargins(7, 4, 7, 6)
-        form.setSpacing(2)
+        form.setContentsMargins(10, 7, 10, 8)
+        form.setSpacing(3)
 
         def section(title):
             label = QtWidgets.QLabel(title)
@@ -56,6 +59,7 @@ class SketchPalette(QtWidgets.QFrame):
         type_label.setBuddy(self.linetype)
         type_row.addWidget(type_label)
         type_row.addWidget(self.linetype, 1)
+        type_row.setSpacing(8)
         form.addLayout(type_row)
         self.flags = {}
 
@@ -65,7 +69,7 @@ class SketchPalette(QtWidgets.QFrame):
             self.flags[key] = control
             form.addWidget(control)
 
-        align = QtWidgets.QPushButton('Look At')
+        align = QtWidgets.QPushButton('Look at sketch plane')
         align.setToolTip('Look directly at the active sketch plane')
         align.clicked.connect(lambda: self.manager.align_camera_to_normal(self.manager.active_normal))
         form.addWidget(align, alignment=QtCore.Qt.AlignLeft)
@@ -74,6 +78,7 @@ class SketchPalette(QtWidgets.QFrame):
         self.flags['snap_to_grid'].setToolTip('Snap to the sketch grid')
         toggle('slice', 'Slice', self.set_slice)
         self.flags['slice'].setToolTip('Temporarily clip the model at the active sketch plane')
+        section('Display')
         for key, label in (('profiles', 'Show Profile'), ('points', 'Show Points'), ('dimensions', 'Show Dimensions'),
                            ('constraints', 'Show Constraints'), ('construction', 'Show Construction Geometry'),
                            ('projected', 'Show Projected Geometry')):
@@ -88,6 +93,7 @@ class SketchPalette(QtWidgets.QFrame):
         form.addWidget(self.grid_title)
         self.grid_options = QtWidgets.QWidget()
         form.addWidget(self.grid_options)
+        form.addStretch()
         grid_form = QtWidgets.QVBoxLayout(self.grid_options)
         grid_form.setContentsMargins(4, 0, 0, 0)
         grid_form.setSpacing(2)
@@ -110,7 +116,8 @@ class SketchPalette(QtWidgets.QFrame):
         footer = QtWidgets.QFrame()
         footer.setObjectName('sketchPaletteFooter')
         footer_layout = QtWidgets.QHBoxLayout(footer)
-        footer_layout.setContentsMargins(6, 4, 6, 4)
+        footer_layout.setContentsMargins(8, 5, 8, 5)
+        footer_layout.setSpacing(8)
         self.spatial = QtWidgets.QToolButton()
         self.spatial.setText('3D Sketch…')
         self.spatial.setToolTip('Finish this sketch and start a separate 3D Sketch')
@@ -122,6 +129,7 @@ class SketchPalette(QtWidgets.QFrame):
         layout.addWidget(footer)
         self.footer = footer
         self.title.toggled.connect(self.reposition)
+        self.options.installEventFilter(self)
         owner.viewport.installEventFilter(self)
         owner.plotter.installEventFilter(self)
         self.hide()
@@ -130,7 +138,10 @@ class SketchPalette(QtWidgets.QFrame):
         if (watched is self.owner.plotter and event.type() == QtCore.QEvent.MouseButtonDblClick
                 and event.button() == QtCore.Qt.LeftButton and self.owner.edit_dimension_at(event.position())):
             return True
-        if event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
+        event_type = event.type()
+        viewport_moved = watched is self.owner.viewport and event_type in (QtCore.QEvent.Resize, QtCore.QEvent.Show)
+        options_changed = watched is self.options and event_type == QtCore.QEvent.LayoutRequest
+        if viewport_moved or options_changed:
             self.reposition()
         return super().eventFilter(watched, event)
 
@@ -143,37 +154,42 @@ class SketchPalette(QtWidgets.QFrame):
 
     def reposition(self):
         owner = self.owner
-        viewport = owner.viewport
         operation = getattr(owner, 'operation_panel', None)
+        # The command owns the overlay slot until it closes. Keep disclosure and scroll state.
+        if not self.manager.sketch_editing or (operation is not None and not operation.isHidden()):
+            self.hide()
+            return
+
         expanded = self.title.isChecked()
         self.title.setArrowType(QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow)
         self.scroll.setVisible(expanded)
         self.footer.setVisible(expanded)
         cube = getattr(owner, 'navigation_cube', None)
-        y = 12 if cube is None or cube.isHidden() else cube.geometry().bottom() + 8
-        header_height = self.title.sizeHint().height() + 2
-        footer_height = self.footer.sizeHint().height() if expanded else 0
-        available = max(header_height + footer_height, viewport.height() - y - 12)
-        contents = self.options.sizeHint().height() if expanded else 0
-        height = min(available, header_height + footer_height + contents)
-        width = max(self.footer.minimumSizeHint().width() + 2, min(250, self.options.sizeHint().width() + 20))
-        if not expanded:
-            width = self.title.sizeHint().width() + 12
-        self.setGeometry(max(0, viewport.width() - width - 12), max(0, min(y, viewport.height() - height - 12)),
-                         width, height)
-        shares = True
-        if operation is not None and not operation.isHidden():
-            nav_width, _ = operation.navigation_size()
-            reserved = max(width, nav_width)
-            min_canvas_width = 160
-            shares = viewport.width() >= reserved + operation.preferred_width + 3 * operation.edge_margin + min_canvas_width
-        # When both won't fit, make space for the editor without modifying
-        # the user's expanded/collapsed setting or the sketch canvas layout.
-        self.setVisible(self.manager.sketch_editing and shares)
-        if not self.isHidden():
-            self.raise_()
-        if operation is not None and not operation.isHidden():
-            operation.queue_reposition()
+        if operation is not None:
+            nav_size = operation.navigation_size()
+        elif cube is not None and not cube.isHidden():
+            nav_size = (cube.width() + 8, max(0, cube.geometry().bottom() + 1))
+        else:
+            nav_size = (0, 0)
+        chrome = max(24, self.title.sizeHint().height()) + 2
+        if expanded:
+            chrome += self.footer.sizeHint().height()
+            bar_width = self.scroll.verticalScrollBar().sizeHint().width()
+            preferred = max(264, self.options.sizeHint().width() + bar_width + 2,
+                            self.footer.minimumSizeHint().width() + 2)
+            minimum = max(240, self.footer.minimumSizeHint().width() + 2)
+            desired = chrome + self.options.sizeHint().height() + 4
+        else:
+            preferred = self.title.sizeHint().width() + 12
+            minimum = preferred
+            desired = chrome
+        geometry = viewport_panel_geometry(
+            owner.viewport, nav_size, preferred, desired, minimum, chrome,
+            min(desired, chrome + 3 * max(24, self.fontMetrics().height() + 8)))
+        if self.geometry() != geometry:
+            self.setGeometry(geometry)
+        self.show()
+        self.raise_()
 
     def refresh(self):
         if not self.manager.sketch_editing:

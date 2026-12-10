@@ -430,6 +430,8 @@ class LayoutManager:
                 and panel.session is not manager.sketch_modifier):
             self.sketch_modifier_panel = None
             panel.session = None
+            if isinstance(self.operation_panel, OperationPanel):
+                self.operation_panel.return_buttons(panel)
             panel.hide()
             layout = self.operation_content.layout()
             layout.removeWidget(panel)
@@ -2261,12 +2263,14 @@ class LayoutManager:
         panel.set_message(self.window.statusBar().currentMessage())
         self.sketch_modifier_panel = panel
         self.show_operation_panel(panel)
+        self.operation_panel.host_buttons(panel)
+        self.operation_panel.queue_reposition()
         self.plotter.setFocus()
         self.update_tool_state()
 
     def show_operation_panel(self, dialog):
         manager = getattr(self, 'action_manager', None)
-        self.operation_panel.setProperty('verticallyCentered', True)
+        self.operation_panel.setProperty('verticallyCentered', not getattr(manager, 'sketch_editing', False))
         self.operation_title.setText(dialog.windowTitle())
         self.operation_title.setChecked(True)
         self.operation_title.setArrowType(QtCore.Qt.DownArrow)
@@ -2801,7 +2805,7 @@ class LayoutManager:
         self.operation_panel.hide()
         if hasattr(self, 'action_manager'):
             self.sketch_palette = SketchPalette(self)
-            self.operation_panel.share_with_sketch_palette(self.sketch_palette)
+            self.operation_panel.visibility_changed.connect(self.sketch_palette.reposition)
 
     def run_browser_command(self, command):
         if command in ('new_draft', 'new_zebra', 'new_curvature', 'new_comb'):
@@ -3385,8 +3389,11 @@ class LayoutManager:
         self.navigation_cube.rollRequested.connect(self.camera_transition.roll)
         self.navigation_cube.faceStepRequested.connect(self.camera_transition.step_face)
         self.navigation_cube.gestureStarted.connect(self.camera_transition.stop)
-        self.operation_panel.navigation_size = lambda: (self.navigation_cube.width() + 8,
-                                                        self.navigation_cube.height() + 8)
+        def navigation_footprint():
+            cube = self.navigation_cube
+            return (0, 0) if cube.isHidden() else (cube.width() + 8, cube.height() + 8)
+
+        self.operation_panel.navigation_size = navigation_footprint
         self.navigation_cube.sizeChanged.connect(self.operation_panel.queue_reposition)
         self.navigation_cube.sizeChanged.connect(self.sketch_palette.reposition)
         self.operation_panel.queue_reposition()
