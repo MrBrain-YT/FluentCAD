@@ -5,6 +5,8 @@ from UI.main.ribbon_group import RibbonCaption, RibbonCommandMenu, RibbonGroup, 
 
 
 class RibbonOverflow(QtCore.QObject):
+    layout_updated = QtCore.Signal()
+
     def __init__(self, scroll, ribbon):
         super().__init__(scroll)
         self.scroll = scroll
@@ -128,3 +130,5 @@ class RibbonOverflow(QtCore.QObject):
                 self.menu.addAction(action)
         self.button.setVisible(bool(self.folded))
         self._highlight_more()
+        self.layout.activate()
+        self.layout_updated.emit()

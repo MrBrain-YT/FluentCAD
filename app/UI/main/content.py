@@ -2310,6 +2310,7 @@ class LayoutManager:
             scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
             scroll.setWidget(ribbon)
             scroll.ribbon_overflow = RibbonOverflow(scroll, ribbon)
+            scroll.ribbon_overflow.layout_updated.connect(self.update_ribbon_height)
             self.tool_tabs_widgets[key] = scroll
             self.tool_tabs.addTab(scroll, title.upper())
         self.tool_tabs.currentChanged.connect(self.update_ribbon_height)
@@ -2348,8 +2349,15 @@ class LayoutManager:
             finish = self.tool_tabs.cornerWidget(QtCore.Qt.TopRightCorner)
             if finish is not None and not finish.isHidden():
                 header_height = max(header_height, finish.sizeHint().height())
+            # Once laid out, use the actual tab chrome, including native
+            # pane insets. The tab bar's hint alone can leave the bottom of
+            # the ribbon outside its viewport on some platforms and fonts.
+            if ribbon.viewport().isVisible() and ribbon.viewport().height() > 0:
+                header_height = self.tool_tabs.height() - ribbon.viewport().height()
             minimum = header_height + ribbon.widget().minimumSizeHint().height()
-            self.tool_tabs.setFixedHeight(max(target, round(target * scale / 100.), minimum))
+            height = max(target, round(target * scale / 100.), minimum)
+            if self.tool_tabs.minimumHeight() != height or self.tool_tabs.maximumHeight() != height:
+                self.tool_tabs.setFixedHeight(height)
 
     def leave_sketch_workspace(self):
         self.tool_tabs.setCurrentWidget(self.tool_tabs_widgets['solid'])

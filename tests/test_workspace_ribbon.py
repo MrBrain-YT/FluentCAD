@@ -184,6 +184,31 @@ class WorkspaceRibbonTest(unittest.TestCase):
             self.assertTrue(solid.viewport().rect().contains(
                 QtCore.QRect(group.label.mapTo(solid.viewport(), QtCore.QPoint()), group.label.size())))
         self.assertEqual(solid.horizontalScrollBar().maximum(), 0)
+        self.assertEqual(solid.verticalScrollBar().maximum(), 0)
+
+    def test_ribbon_height_refits_when_a_caption_font_grows(self):
+        owner = self.workspace(900)
+        solid = owner.tool_tabs_widgets['solid']
+        label = solid.findChildren(RibbonGroup)[0].label
+        self.settle_ribbon()
+        original_height = owner.tool_tabs.height()
+        original_font = label.font()
+        tall = QtGui.QFont(original_font)
+        tall.setPixelSize(32)
+
+        # The tab is already open and has a fixed height. A later font change
+        # must refit the active contents without requiring a tab switch.
+        label.setFont(tall)
+        self.settle_ribbon()
+        self.assertGreater(owner.tool_tabs.height(), original_height)
+        self.assertTrue(solid.viewport().rect().contains(
+            QtCore.QRect(label.mapTo(solid.viewport(), QtCore.QPoint()), label.size())))
+        self.assertEqual(solid.verticalScrollBar().maximum(), 0)
+
+        label.setFont(original_font)
+        self.settle_ribbon()
+        self.assertEqual(owner.tool_tabs.height(), original_height)
+        self.assertEqual(solid.verticalScrollBar().maximum(), 0)
 
     def test_ribbon_row_options_pin_without_triggering_and_persist(self):
         with tempfile.TemporaryDirectory() as directory:
