@@ -314,6 +314,22 @@ _RU = {
     "Select an official version.": "Выберите официальную версию.",
     "No matching versions. Use the vendor’s download page.": "Подходящих версий нет. Откройте страницу загрузок производителя.",
     "Slicer installed.": "Слайсер установлен.",
+    "Remove version…": "Удалить версию…",
+    "Remove slicer version": "Удалить версию слайсера",
+    "Move {slicer} {version} to the system trash? Saved projects and exports are not removed.":
+        "Переместить {slicer} {version} в корзину? Сохранённые проекты и экспортированные файлы не удаляются.",
+    "Checking managed slicer files…": "Проверка файлов установленного слайсера…",
+    "Only versions installed by FluentCAD with an installation record can be removed.":
+        "Удалять можно только версии, для которых FluentCAD сохранил запись об установке.",
+    "This slicer folder contains changed or extra files. Nothing was removed.":
+        "В папке слайсера есть изменённые или новые файлы. Ничего не удалено.",
+    "The slicer folder contains a link or unsafe entry. Nothing was removed.":
+        "В папке слайсера есть ссылка или небезопасный объект. Ничего не удалено.",
+    "Close this slicer version before removing it.": "Закройте эту версию слайсера перед удалением.",
+    "Could not check whether the slicer is running.": "Не удалось проверить, запущен ли слайсер.",
+    "The system trash could not accept this version. Nothing was permanently deleted.":
+        "Не удалось переместить версию в корзину. Файлы не удалены безвозвратно.",
+    "The slicer version was moved to the system trash.": "Версия слайсера перемещена в корзину.",
     "Wait for the slicer installation to finish.": "Дождитесь окончания установки слайсера.",
     "Copy STEP file paths": "Скопировать пути к STEP",
     "Send last STEP again": "Передать последний STEP ещё раз",
@@ -329,6 +345,7 @@ _RU = {
     "Cancelling slicer installation…": "Отмена установки слайсера…",
     "Slicer installation cancelled.": "Установка слайсера отменена.",
     "Could not open the slicer. You can import the exported STEP manually.": "Не удалось открыть слайсер. Готовый STEP можно импортировать вручную.",
+    "Open installation folder": "Открыть папку установки",
     "Install or locate a slicer": "Установить или найти слайсер",
     "Send current model": "Передать текущую модель",
     "Choose .fcad…": "Выбрать .fcad…",

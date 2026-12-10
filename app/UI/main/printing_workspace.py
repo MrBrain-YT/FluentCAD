@@ -8,6 +8,7 @@ from UI.main.slicer_host import NativeSlicerHost
 from UI.main.slicer_preferences import BackgroundTask, configured_slicers, scan_slicers
 from UI.model import slicer_catalog as catalog
 from UI.model.slicer_handoff import export_slicer_step, project_paths
+from UI.model.slicer_processes import pid_is_running
 
 
 class PrintingWorkspace(QtWidgets.QFrame):
@@ -23,6 +24,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self._hosts = {}
         self._waiting_models = {}
         self._launched = set()
+        self._processes = {}
         self._active_exe = ''
         self._launch_errors = {}
         self._dragging = False
@@ -42,10 +44,13 @@ class PrintingWorkspace(QtWidgets.QFrame):
 
         self.toolbar = QtWidgets.QFrame()
         self.toolbar.setObjectName('printingToolbar')
+        self.toolbar.setAcceptDrops(True)
+        self.toolbar.setToolTip(self.text('Drop a project from your file manager here'))
+        self.toolbar.installEventFilter(self)
         self.toolbar.hide()
         controls = QtWidgets.QHBoxLayout(self.toolbar)
-        controls.setContentsMargins(2, 0, 10, 0)
-        controls.setSpacing(8)
+        controls.setContentsMargins(4, 2, 4, 2)
+        controls.setSpacing(10)
         self.slicers = QtWidgets.QToolButton()
         self.slicers.setObjectName('printingSlicerSwitcher')
         self.slicers.setAccessibleName(self.text('Active slicer'))
@@ -56,18 +61,10 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.use_current = QtWidgets.QToolButton()
         self.use_current.setText(self.text('Send current model'))
         self.use_current.setProperty('chrome', True)
+        self.use_current.setObjectName('printingSendCurrent')
         self.use_current.clicked.connect(self.send_current)
         controls.addWidget(self.use_current)
         controls.addStretch(1)
-        self.drop_target = QtWidgets.QLabel(self.text('Drop .fcad here'))
-        self.drop_target.setObjectName('printingDropTarget')
-        self.drop_target.setToolTip(self.text('Drop a project from your file manager here'))
-        self.drop_target.setAlignment(QtCore.Qt.AlignCenter)
-        self.drop_target.setMinimumWidth(132)
-        self.drop_target.setStyleSheet('QLabel {border: 1px dashed palette(mid); border-radius: 4px; padding: 3px 8px;}')
-        self.drop_target.setAcceptDrops(True)
-        self.drop_target.installEventFilter(self)
-        controls.addWidget(self.drop_target)
         self.more = QtWidgets.QToolButton()
         self.more.setText('⋯')
         self.more.setProperty('chrome', True)
@@ -228,6 +225,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
             self.viewport.addWidget(host)
             # Waiting shows the small placeholder, not a second application window.
             host.state_changed.connect(lambda state, path=executable: self.native_state_changed(path, state))
+            host.paths_dropped.connect(self.send_paths)
             self._hosts[executable] = host
         return self._hosts[executable]
 
@@ -235,10 +233,14 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if state == 'closed':
             self._launched.discard(exe)
         if exe == self._active_exe:
-            if state == 'embedded' and not self._dragging:
-                self.viewport.setCurrentWidget(self._hosts[exe])
+            if state == 'embedded':
+                host = self._hosts[exe]
+                self.viewport.setCurrentWidget(host)
+                if self._dragging:
+                    host.set_drop_capture(True)
             elif state in ('fallback', 'closed') and not self._dragging:
                 self.viewport.setCurrentWidget(self.empty)
+                self.update_empty()
                 self.notice.setText(self.text('Slicer is in a separate window.' if state == 'fallback' else
                                               'The slicer window was closed.'))
             elif state == 'detach_failed':
@@ -255,7 +257,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self._active_exe = executable
         self.update_empty()
         host = self._hosts.get(executable)
-        self.viewport.setCurrentWidget(host if host and host.session and not self._dragging else self.empty)
+        self.viewport.setCurrentWidget(host if host and host.session else self.empty)
         if executable and executable not in self._launched and not self.pending_paths and self.export.pending is None:
             self.launch(executable, self.vendor)
 
@@ -289,12 +291,31 @@ class PrintingWorkspace(QtWidgets.QFrame):
             return False
         self._launch_errors.pop(exe, None)
         self._launched.add(exe)
+        if pid > 0:
+            previous = self._processes.get(exe, ())
+            self._processes[exe] = {active for active in previous if pid_is_running(active)} | {pid}
         if host.supported and not host.active:
-            host.watch(pid)
+            host.watch(pid, vendor=vendor)
         self.update_empty()
         if models:
             self.status('STEP sent. If it did not appear, use Show exported STEP to import it manually.')
         return True
+
+    def slicer_in_use(self, executable):
+        """Keep hosted or queued slicers out of the trash until they are idle."""
+        path = str(Path(executable).resolve())
+        host = self._hosts.get(path)
+        if ((host is not None and host.active) or path in self._waiting_models
+                or (self.export.pending is not None and self._export_target[0] == path)
+                or (self.pending_paths and self.selected_executable() == path)):
+            return True
+        running = {pid for pid in self._processes.get(path, ()) if pid_is_running(pid)}
+        if running:
+            self._processes[path] = running
+            return True
+        self._processes.pop(path, None)
+        self._launched.discard(path)
+        return False
 
     def choose_paths(self):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, self.text('Choose .fcad…'), '', 'FluentCAD (*.fcad)')
@@ -411,14 +432,11 @@ class PrintingWorkspace(QtWidgets.QFrame):
             return
         host = self._hosts.get(self._active_exe)
         self._dragging = enabled
-        if host is not None and hasattr(host, 'set_drop_capture'):
+        if host is not None and host.session is not None:
             host.set_drop_capture(enabled)
-        if enabled:
-            self.viewport.setCurrentWidget(self.empty)
-            self.empty_title.setText(self.text('Release to send the project'))
-            self.notice.setText(self.text('FluentCAD exports STEP and sends it to the selected slicer.'))
-            self.configure.hide()
-        elif self.isVisible():
+        # Keep the actual slicer visible, even if native drop capture is
+        # unavailable and the user takes the explicit toolbar drop route.
+        if not enabled and self.isVisible():
             self.ensure_running()
 
     def dragEnterEvent(self, event):
@@ -437,8 +455,11 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.use_current.setVisible(event.size().width() >= 610)
 
     def eventFilter(self, watched, event):
-        if watched is self.drop_target:
+        if watched is self.toolbar:
             if event.type() == QtCore.QEvent.DragEnter:
+                self.dragEnterEvent(event)
+                return event.isAccepted()
+            if event.type() == QtCore.QEvent.DragMove:
                 self.dragEnterEvent(event)
                 return event.isAccepted()
             if event.type() == QtCore.QEvent.Drop:

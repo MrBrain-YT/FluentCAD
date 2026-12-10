@@ -119,6 +119,7 @@ def apply_theme(window, dark, high_contrast=False):
             background: {c['hover']}; border-color: {c['accent']};
         }}
         QToolButton#printingSlicerSwitcher::menu-indicator {{ right: 7px; subcontrol-position: right center; }}
+        QToolButton#printingSendCurrent {{ padding: 4px 10px; }}
         QLabel#printingTransferStatus {{ background: {c['panel']}; border-top: 1px solid {c['border']}; }}
         QFrame#printingWorkspace {{ background: {c['window']}; }}
         QScrollArea#ribbonScroll {{ background: {c['panel']}; }}

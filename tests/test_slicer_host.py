@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from UI.main.slicer_host import NativeSlicerHost, Win32WindowApi, _NativeWindow, _local_step_args
 
 
@@ -20,6 +20,12 @@ class HostWithFakeId(NativeSlicerHost):
         # The backend is mocked. Only the Windows desktop smoke should
         # create native Win32 children and change real window ownership.
         return 42
+
+    def caption_handle(self):
+        return 43
+
+    def drop_surface_handle(self):
+        return 44
 
 
 class NativeSlicerHostTest(unittest.TestCase):
@@ -39,8 +45,13 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.host = HostWithFakeId(self.owner, backend=self.backend)
         layout.addWidget(self.host)
         self.owner.show()
-        self.addCleanup(self.owner.close)
+        self.addCleanup(self.close_owner)
         self.addCleanup(self.host.release)
+
+    def close_owner(self):
+        self.owner.close()
+        self.owner.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(self.owner, QtCore.QEvent.DeferredDelete)
 
     def poll_stable(self):
         for _ in range(3):
@@ -74,6 +85,7 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.assertFalse(self.host.active)
         self.assertTrue(self.host.isHidden())
         self.backend.detach.assert_not_called()
+        self.backend.maximize_separate.assert_called_once_with(456, 123)
 
     def test_missing_window_times_out_without_touching_an_unrelated_instance(self):
         self.backend.find_window.return_value = 0
@@ -94,22 +106,29 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.assertEqual(monitor.at(2), ['closed'])
         self.backend.detach.assert_not_called()
 
-    def test_drag_capture_temporarily_hides_foreign_window_and_restores_pinning(self):
+    def test_drag_capture_preserves_foreign_window_and_receives_local_project(self):
         monitor = QtTest.QSignalSpy(self.host.state_changed)
+        files = QtTest.QSignalSpy(self.host.paths_dropped)
+        registration = object()
+        self.backend.watch_position.return_value = registration
         self.host.watch(123)
         self.poll_stable()
-        registration = self.backend.watch_position.return_value
         handle = self.host.host_handle
-        self.backend.resize.reset_mock()
         self.assertTrue(self.host.set_drop_capture(True))
-        self.backend.set_drop_capture.assert_called_once_with(handle, self.window, True)
-        self.assertTrue(self.host.drop_hint.isVisible())
-        self.host.pin_window()
-        self.backend.resize.assert_not_called()
+        self.backend.configure_drop_surface.assert_called_once_with(handle, self.window, 44)
+        self.assertTrue(self.host.drop_surface.isVisible())
+        self.backend.raise_host_child.assert_called_with(handle, self.window, 44)
+        self.assertIs(self.host.session, self.window)
+        mime = QtCore.QMimeData()
+        project = str(Path(tempfile.gettempdir()).resolve() / 'Drop model.fcad')
+        mime.setUrls([QtCore.QUrl.fromLocalFile(project), QtCore.QUrl('https://example.invalid/ignore.fcad')])
+        event = QtGui.QDropEvent(QtCore.QPointF(15, 15), QtCore.Qt.CopyAction, mime,
+                                 QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+        self.host.drop_surface.dropEvent(event)
+        self.assertTrue(event.isAccepted())
+        self.assertEqual(Path(files.at(0)[0][0]), Path(project))
         self.assertTrue(self.host.set_drop_capture(False))
-        self.backend.set_drop_capture.assert_called_with(handle, self.window, False)
-        self.backend.resize.assert_called_once_with(handle, self.window)
-        self.assertTrue(self.host.drop_hint.isHidden())
+        self.assertTrue(self.host.drop_surface.isHidden())
         # A foreign location notification schedules an independent snap-back.
         self.backend.resize.reset_mock()
         callback = self.backend.watch_position.call_args.args[1]
@@ -121,6 +140,68 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.assertEqual(monitor.at(1), ['embedded'])
         self.host.release()
         self.backend.stop_watching_position.assert_called_with(registration)
+
+    def test_unsupported_transparent_capture_never_hides_the_slicer(self):
+        self.backend.configure_drop_surface.return_value = False
+        self.host.watch(123)
+        self.poll_stable()
+        self.assertFalse(self.host.set_drop_capture(True))
+        self.assertIs(self.host.session, self.window)
+        self.assertTrue(self.host.isVisible())
+        self.assertTrue(self.host.drop_surface.isHidden())
+
+    def test_embedded_caption_cover_is_pinned_resized_and_removed_on_release(self):
+        self.backend.caption_profile.return_value = (106, 30)
+        monitor = QtTest.QSignalSpy(self.host.state_changed)
+        self.assertTrue(self.host.watch(123, vendor='orca'))
+        self.poll_stable()
+        self.owner.resize(720, 440)
+        self.host.pin_window()
+        cover = self.host.caption_cover
+        self.assertIsNotNone(cover)
+        self.assertTrue(cover.isVisible())
+        self.assertEqual(cover.geometry().getRect(), (self.host.width() - 106, 0, 106, 30))
+        self.backend.raise_host_child.assert_called_with(self.host.host_handle, self.window, 43)
+        self.assertEqual(monitor.at(1), ['embedded'])
+        self.assertTrue(self.host.set_drop_capture(True))
+        self.assertTrue(cover.isVisible())
+        self.assertTrue(self.host.set_drop_capture(False))
+        self.assertTrue(cover.isVisible())
+        self.assertTrue(self.host.release())
+        self.assertTrue(cover.isHidden())
+
+    def test_chrome_cover_not_created_for_unrecognized_caption(self):
+        self.backend.caption_profile.return_value = None
+        self.assertTrue(self.host.watch(123, vendor='orca'))
+        self.poll_stable()
+        self.assertIsNone(self.host.caption_cover)
+
+    def test_small_borderless_window_is_found_and_maximize_does_not_target_splash_or_neighbors(self):
+        class Rect(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_long) for name in ('left', 'top', 'right', 'bottom')]
+
+        api = Win32WindowApi.__new__(Win32WindowApi)
+        api.ctypes = ctypes
+        api.types = SimpleNamespace(RECT=Rect)
+        api.enum_callback = lambda callback: callback
+        api.enumerate = lambda callback, _: [callback(handle, 0) for handle in (100, 200, 300)]
+        api.belongs_to = lambda handle, pid: pid == 123 and handle in (100, 200)
+        api.visible = lambda _handle: True
+        api.iconic = lambda _handle: False
+        api.parent = lambda _handle: None
+        api.style = lambda handle, index: (api._THICKFRAME | api._SYSTEM_BUTTONS) if handle == 200 and index == -16 else 0
+        api.show_window = Mock(return_value=1)
+
+        def rect(handle, pointer):
+            area = ctypes.cast(pointer, ctypes.POINTER(Rect)).contents
+            area.right, area.bottom = (350, 240) if handle == 200 else (550, 360)
+            return True
+
+        api.rect = rect
+        self.assertEqual(api.find_window(123), 200)
+        self.assertFalse(api.maximize_separate(300, 123))
+        self.assertTrue(api.maximize_separate(200, 123))
+        api.show_window.assert_called_once_with(200, 3)
 
     def test_native_rect_is_only_corrected_when_out_of_position(self):
         class Rect(ctypes.Structure):

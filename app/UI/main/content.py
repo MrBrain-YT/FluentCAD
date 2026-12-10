@@ -2573,6 +2573,7 @@ class LayoutManager:
         self.tool_tabs.hide()
         self.workspace_switcher.setText('3D PRINTING')
         self.workspace_switcher.setAccessibleName('3D Printing workspace')
+        self.workspace_ribbon_row.setContentsMargins(10, 4, 8, 4)
         self.printing_workspace.toolbar.show()
         self.printing_workspace.show()
         self.printing_workspace.activate()
@@ -2582,6 +2583,7 @@ class LayoutManager:
         if self.printing_workspace is not None:
             self.printing_workspace.hide()
             self.printing_workspace.toolbar.hide()
+            self.workspace_ribbon_row.setContentsMargins(6, 0, 0, 0)
         for shortcut, enabled in self._printing_shortcuts:
             shortcut.setEnabled(enabled)
         self._printing_shortcuts = ()

@@ -121,6 +121,22 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.enter()
         self.launch.assert_called_once()
 
+    def test_toolbar_accepts_files_without_a_visible_drop_label(self):
+        printing = self.enter()
+        self.assertEqual(printing.toolbar.findChildren(QtWidgets.QLabel), [])
+        margin = self.owner.workspace_ribbon_row.contentsMargins()
+        self.assertGreater(margin.top(), 0)
+        self.assertGreater(margin.left(), 6)
+        project = self.snapshot()
+        mime = QtCore.QMimeData()
+        mime.setUrls([QtCore.QUrl.fromLocalFile(str(project))])
+        event = QtGui.QDropEvent(QtCore.QPointF(5, 6), QtCore.Qt.CopyAction, mime,
+                                 QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+        self.assertTrue(printing.eventFilter(printing.toolbar, event))
+        self.assertEqual(printing.pending_paths, (project.resolve(),))
+        self.owner.leave_printing_workspace()
+        self.assertEqual(self.owner.workspace_ribbon_row.contentsMargins().top(), 0)
+
     def test_selecting_a_slicer_on_toolbar_launches_it(self):
         self.installed['orca'] = [('v2.3', self.exe)]
         self.installed['bambu'] = [('v2.9', self.bambu)]
@@ -289,6 +305,30 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.assertTrue(printing.isHidden())
         self.assertTrue(edit.isEnabled())
         self.assertTrue(data.isEnabled())
+
+    def test_closed_slicer_can_reopen_in_the_same_viewport(self):
+        self.installed['orca'] = [('v2.3', self.exe)]
+        printing = self.enter()
+        first_host = printing.host_for(str(self.exe))
+        self.launch.assert_called_once()
+        printing.native_state_changed(str(self.exe), 'closed')
+        self.assertNotIn(str(self.exe), printing._launched)
+        self.assertTrue(printing.restart.isEnabled())
+        printing.restart.trigger()
+        self.assertEqual(self.launch.call_count, 2)
+        self.assertEqual(printing._active_exe, str(self.exe))
+        self.assertIs(printing.host_for(str(self.exe)), first_host)
+
+    def test_removal_guard_respects_live_process_then_allows_exited_process(self):
+        self.installed['orca'] = [('v2.3', self.exe)]
+        printing = self.enter()
+        # The detached process is simulated, never inspected or signalled.
+        printing._processes[str(self.exe)] = {123}
+        with patch('UI.main.printing_workspace.pid_is_running', side_effect=(True, False)):
+            self.assertTrue(printing.slicer_in_use(self.exe))
+            self.assertFalse(printing.slicer_in_use(self.exe))
+        self.assertNotIn(str(self.exe), printing._launched)
+        self.assertFalse(printing.slicer_in_use(self.bambu))
 
     def test_project_list_filters_and_deduplicates_files(self):
         path = self.snapshot()

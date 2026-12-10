@@ -8,6 +8,15 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.model import slicer_catalog as catalog
 from UI.model.slicer_discovery import find_system_slicers, usable_executable
+from UI.model.slicer_processes import executable_is_running
+from UI.model.slicer_removal import has_installation_record, managed_directory, prepare_removal, recheck_removal
+
+SLICER_RUNNING = 'Close this slicer version before removing it.'
+TRASH_FAILED = 'The system trash could not accept this version. Nothing was permanently deleted.'
+
+
+def _move_to_trash(directory):
+    return QtCore.QFile(str(directory)).moveToTrash()
 
 
 def scan_slicers():
@@ -125,10 +134,16 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
         local = QtWidgets.QHBoxLayout()
         self.detect = QtWidgets.QPushButton(self.text('Find installed slicers'))
         self.locate = QtWidgets.QPushButton(self.text('Locate installed slicer…'))
+        self.remove = QtWidgets.QPushButton(self.text('Remove version…'))
+        self.remove.setToolTip(self.text('Only versions installed by FluentCAD with an installation record can be removed.'))
         local.addWidget(self.detect)
         local.addWidget(self.locate)
+        local.addWidget(self.remove)
         local.addStretch()
         form.addRow('', local)
+        self.open_folder = QtWidgets.QPushButton(self.text('Open installation folder'))
+        self.open_folder.clicked.connect(self.open_installation_folder)
+        form.addRow('', self.open_folder)
         self.releases = QtWidgets.QComboBox()
         form.addRow(self.text('Official version'), self.releases)
         vendor = QtWidgets.QHBoxLayout()
@@ -162,6 +177,7 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
         self.releases.currentIndexChanged.connect(self.sync)
         self.detect.clicked.connect(self.search)
         self.locate.clicked.connect(self.choose)
+        self.remove.clicked.connect(self.remove_selected)
         self.check.clicked.connect(self.versions)
         self.install.clicked.connect(self.download)
         self.downloads.clicked.connect(self.open_vendor)
@@ -207,6 +223,7 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
     def save_choice(self):
         if path := self.installed.currentData():
             self.owner.settings.setValue(f'printing/selected/{self.key()}', path)
+        self.sync()
 
     def sync(self):
         busy = self.task.pending is not None
@@ -215,6 +232,9 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
             widget.setEnabled(not busy)
         version = self.releases.currentData()
         self.install.setEnabled(not busy and self.root is not None and bool(version and version.is_portable))
+        executable = self.installed.currentData()
+        self.remove.setEnabled(not busy and has_installation_record(self.root, self.key(), executable, sys.platform))
+        self.open_folder.setEnabled(not busy and bool(executable))
 
     def start(self, operation, label, work):
         if not self.task.start(work):
@@ -262,6 +282,62 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
                                                              platform_name=sys.platform, progress=progress,
                                                              cancelled=cancel.is_set))
 
+    def open_installation_folder(self):
+        if not (path := self.installed.currentData()):
+            return
+        try:
+            directory = managed_directory(self.root, self.key(), path, sys.platform) if self.root else Path(path).parent
+        except (OSError, ValueError):
+            directory = Path(path).parent
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(directory)))
+
+    def _workspace_in_use(self, executable):
+        workspace = getattr(self.owner, 'printing_workspace', None)
+        predicate = getattr(workspace, 'slicer_in_use', None)
+        return bool(predicate and predicate(executable))
+
+    def remove_selected(self):
+        key, executable = self.key(), self.installed.currentData()
+        if self.task.pending is not None or not has_installation_record(self.root, key, executable, sys.platform):
+            return
+        if self._workspace_in_use(executable):
+            self.status.setText(self.text(SLICER_RUNNING))
+            return
+        question = self.text('Move {slicer} {version} to the system trash? Saved projects and exports are not removed.')
+        if QtWidgets.QMessageBox.question(
+                self, self.text('Remove slicer version'),
+                question.format(slicer=catalog.SLICERS[key].label, version=self.installed.currentText()),
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel,
+                QtWidgets.QMessageBox.Cancel) != QtWidgets.QMessageBox.Yes:
+            return
+
+        def check(_):
+            if executable_is_running(executable):
+                raise ValueError(SLICER_RUNNING)
+            return key, executable, prepare_removal(self.root, key, executable, sys.platform)
+
+        self.start('remove', 'Checking managed slicer files…', check)
+
+    def complete_removal(self, value):
+        key, executable, removal = value
+        try:
+            if self._workspace_in_use(executable) or executable_is_running(executable):
+                raise ValueError(SLICER_RUNNING)
+            recheck_removal(removal)
+            # QFile supports the platform recycle bin / trash. Never fall
+            # back to unlinking or recursively deleting files.
+            if not _move_to_trash(removal.directory):
+                raise OSError(TRASH_FAILED)
+        except (OSError, ValueError) as error:
+            self.status.setText(self.text(str(error)))
+            return
+        for name in ('selected', 'executable'):
+            setting = f'printing/{name}/{key}'
+            if self.owner.settings.value(setting, '', str) == executable:
+                self.owner.settings.remove(setting)
+        self.detected[key] = tuple(path for path in self.detected.get(key, ()) if str(path) != executable)
+        self.status.setText(self.text('The slicer version was moved to the system trash.'))
+
     def cancel(self):
         if self.cancel_installation is not None and self.operation == 'install':
             self.cancel_installation.set()
@@ -303,6 +379,8 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
             self.detected = value
             self.status.setText(self.text('Installed slicers found. Choose an application above.') if any(value.values())
                                 else self.text('No installed slicers found. Select the program file manually.'))
+        elif operation == 'remove':
+            self.complete_removal(value)
         elif operation == 'install':
             self.cancel_installation = None
             self.cancel_download.hide()

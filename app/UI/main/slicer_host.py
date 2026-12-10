@@ -37,6 +37,41 @@ def _local_step_args(executable, paths):
     return result if len(result) <= 32768 else None
 
 
+class _DropSurface(QtWidgets.QWidget):
+    """Owns Qt drag/drop while the foreign slicer remains visible underneath."""
+    paths_dropped = QtCore.Signal(object)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+        self.setAutoFillBackground(True)
+        self.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.setAttribute(QtCore.Qt.WA_DontCreateNativeAncestors)
+        self.setObjectName('embeddedSlicerDropSurface')
+        self.hide()
+
+    @staticmethod
+    def paths(event):
+        return tuple(url.toLocalFile() for url in event.mimeData().urls()
+                     if url.isLocalFile() and url.path().casefold().endswith('.fcad'))
+
+    def dragEnterEvent(self, event):
+        if self.paths(event):
+            event.setDropAction(QtCore.Qt.CopyAction)
+            event.accept()
+
+    def dragMoveEvent(self, event):
+        if self.paths(event):
+            event.setDropAction(QtCore.Qt.CopyAction)
+            event.accept()
+
+    def dropEvent(self, event):
+        if paths := self.paths(event):
+            event.setDropAction(QtCore.Qt.CopyAction)
+            event.accept()
+            self.paths_dropped.emit(paths)
+
+
 class Win32WindowApi:
     # Preserve the external process' menus and document lifetime. Only the
     # top-level chrome and parent are temporarily changed.
@@ -72,6 +107,7 @@ class Win32WindowApi:
         self.rect = bind('GetWindowRect', w.BOOL, w.HWND, c.POINTER(w.RECT))
         self.client_rect = bind('GetClientRect', w.BOOL, w.HWND, c.POINTER(w.RECT))
         self.client_to_screen = bind('ClientToScreen', w.BOOL, w.HWND, c.POINTER(w.POINT))
+        self.layer_alpha = bind('SetLayeredWindowAttributes', w.BOOL, w.HWND, w.COLORREF, w.BYTE, w.DWORD)
         self.show_window = bind('ShowWindowAsync', w.BOOL, w.HWND, c.c_int)
         self.window_class = bind('GetClassNameW', c.c_int, w.HWND, w.LPWSTR, c.c_int)
         self.get_property = bind('GetPropW', w.HANDLE, w.HWND, w.LPCWSTR)
@@ -106,12 +142,25 @@ class Win32WindowApi:
             rect = self.types.RECT()
             if self.rect(hwnd, self.ctypes.byref(rect)):
                 width, height = rect.right - rect.left, rect.bottom - rect.top
-                if width >= 480 and height >= 320:
-                    candidates.append((width * height, int(hwnd)))
+                style = self.style(hwnd, -16)
+                # Orca removes WS_CAPTION from its own frame but still has
+                # a resize border and minimize/maximize capabilities.
+                # Allow small real frames without accidentally taking a splash.
+                main_frame = ((style & self._CAPTION) == self._CAPTION and bool(style & self._SYSTEM_MENU)
+                              or bool(style & self._THICKFRAME and style & self._SYSTEM_BUTTONS))
+                if (width >= 480 and height >= 320) or (main_frame and width >= 240 and height >= 180):
+                    candidates.append((int(main_frame), width * height, int(hwnd)))
             return True
 
         self.enumerate(visit, 0)
-        return max(candidates, default=(0, 0))[1]
+        return max(candidates, default=(0, 0, 0))[2]
+
+    def maximize_separate(self, hwnd, pid):
+        # If docking cannot apply, restore a useful starting size only for
+        # the real top-level window of the launched process.
+        if not hwnd or not self.belongs_to(hwnd, pid) or self.parent(hwnd):
+            return False
+        return bool(self.show_window(hwnd, 3))  # SW_MAXIMIZE
 
     def _set_style(self, hwnd, value):
         self.ctypes.set_last_error(0)
@@ -185,10 +234,39 @@ class Win32WindowApi:
         if registration is not None:
             self.unhook_events(registration[0])
 
-    def set_drop_capture(self, parent, window, active):
-        if not self.hosted_by(parent, window):
+    def configure_drop_surface(self, parent, window, surface):
+        if not self.hosted_by(parent, window) or self.parent(surface) != parent:
             return False
-        return bool(self.show_window(window.handle, 0 if active else 4))  # SW_HIDE / SW_SHOWNOACTIVATE
+        original = self.style(surface, -20)
+        self.ctypes.set_last_error(0)
+        changed = self.set_style(surface, -20, (original | 0x00080000) & ~0x00000020)
+        if not changed and self.ctypes.get_last_error():
+            return False
+        # A zero-alpha layered child would also pass pointer hits to Orca.
+        # Alpha 1/255 leaves the vendor content visible but receives OLE drops.
+        if self.layer_alpha(surface, 0, 1, 0x2):
+            return True
+        self.set_style(surface, -20, original)
+        return False
+
+    def caption_profile(self, parent, window, vendor):
+        """Known wx custom title bars draw controls inside the client area."""
+        # Orca and Bambu use BBLTopbar (30 DIPs high). Keep the vendor
+        # title/menu on the left; only the rightmost three toolbar tools
+        # need a host-owned surface. Ordinary native captions are stripped.
+        if vendor not in ('orca', 'bambu', 'anycubic') or not self.hosted_by(parent, window):
+            return None
+        name = self.ctypes.create_unicode_buffer(256)
+        if not self.window_class(window.handle, name, len(name)) or name.value != 'wxWindowNR':
+            return None
+        return (106, 30)
+
+    def raise_host_child(self, parent, window, cover):
+        if not self.hosted_by(parent, window) or self.parent(cover) != parent:
+            return False
+        # HWND_TOP within this host only; never activate or raise a desktop
+        # window. The cover belongs to FluentCAD, not to the slicer process.
+        return bool(self.position(cover, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200))
 
     def send_models(self, parent, window, vendor, executable, paths):
         if vendor not in ('orca', 'bambu') or not self.hosted_by(parent, window):
@@ -233,6 +311,7 @@ class Win32WindowApi:
 
 class NativeSlicerHost(QtWidgets.QFrame):
     state_changed = QtCore.Signal(str)
+    paths_dropped = QtCore.Signal(object)
     _WAIT_SECONDS = 12
 
     def __init__(self, parent=None, *, backend=None):
@@ -253,11 +332,11 @@ class NativeSlicerHost(QtWidgets.QFrame):
         self.deadline = 0.
         self.position_registration = None
         self.drop_capture = False
-        self.drop_hint = QtWidgets.QLabel('Drop .fcad here', self)
-        self.drop_hint.setAlignment(QtCore.Qt.AlignCenter)
-        self.drop_hint.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
-        self.drop_hint.hide()
-        QtWidgets.QVBoxLayout(self).addWidget(self.drop_hint)
+        self.vendor = ''
+        self.caption_size = None
+        self.caption_cover = None
+        self.drop_surface = _DropSurface(self)
+        self.drop_surface.paths_dropped.connect(self.forward_drop)
         self.pin_timer = QtCore.QTimer(self)
         self.pin_timer.setSingleShot(True)
         self.pin_timer.timeout.connect(self.pin_window)
@@ -267,6 +346,9 @@ class NativeSlicerHost(QtWidgets.QFrame):
         self.hide()
         QtWidgets.QApplication.instance().aboutToQuit.connect(self.release)
 
+    def forward_drop(self, paths):
+        self.paths_dropped.emit(paths)
+
     @property
     def supported(self):
         return self.backend is not None
@@ -275,9 +357,10 @@ class NativeSlicerHost(QtWidgets.QFrame):
     def active(self):
         return self.session is not None or self.process_id != 0
 
-    def watch(self, pid):
+    def watch(self, pid, *, vendor=''):
         if not self.supported or pid <= 0 or not self.release():
             return False
+        self.vendor = vendor
         self.process_id = pid
         self.candidate = self.stable_polls = 0
         self.deadline = time.monotonic() + self._WAIT_SECONDS
@@ -309,11 +392,17 @@ class NativeSlicerHost(QtWidgets.QFrame):
                 self.show()
                 self.backend.resize(self.host_handle, session)
                 self.position_registration = self.backend.watch_position(session, self.schedule_pin)
+                self.caption_size = (self.backend.caption_profile(self.host_handle, session, self.vendor)
+                                     if self.vendor else None)
+                self.pin_caption_cover()
                 self.state_changed.emit('embedded')
                 return
+            self.backend.maximize_separate(handle, self.process_id)
             self.release()
             self.state_changed.emit('fallback')
         elif time.monotonic() >= self.deadline:
+            if handle:
+                self.backend.maximize_separate(handle, self.process_id)
             self.release()
             self.state_changed.emit('fallback')
 
@@ -322,23 +411,67 @@ class NativeSlicerHost(QtWidgets.QFrame):
             self.pin_timer.start(0)
 
     def pin_window(self):
-        if self.session is not None and self.isVisible() and not self.drop_capture:
+        if self.session is not None and self.isVisible():
             self.backend.resize(self.host_handle, self.session)
+            self.pin_caption_cover()
+            if self.drop_capture:
+                self.drop_surface.setGeometry(self.rect())
+                self.backend.raise_host_child(self.host_handle, self.session, self.drop_surface_handle())
+
+    def pin_caption_cover(self):
+        if not self.caption_size or not self.isVisible():
+            if self.caption_cover is not None:
+                self.caption_cover.hide()
+            return
+        if self.caption_cover is None:
+            cover = QtWidgets.QLabel(self)
+            cover.setObjectName('embeddedSlicerCaptionCover')
+            cover.setAccessibleName('Embedded slicer window controls hidden')
+            cover.setAttribute(QtCore.Qt.WA_DontCreateNativeAncestors)
+            cover.setFocusPolicy(QtCore.Qt.NoFocus)
+            cover.setStyleSheet('background-color: #262e30; border: 0;')
+            self.caption_cover = cover
+        width, height = self.caption_size
+        width, height = min(width, self.width()), min(height, self.height())
+        self.caption_cover.setGeometry(self.width() - width, 0, width, height)
+        self.caption_cover.show()
+        self.caption_cover.raise_()
+        self.backend.raise_host_child(self.host_handle, self.session, self.caption_handle())
+
+    def caption_handle(self):
+        # QWidget.winId() promotes this specific overlay to a native child.
+        return int(self.caption_cover.winId())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.pin_window()
 
+    def drop_surface_handle(self):
+        return int(self.drop_surface.winId())
+
     def set_drop_capture(self, enabled):
         enabled = bool(enabled)
         if self.session is None or self.drop_capture == enabled:
             return False
-        if not self.backend.set_drop_capture(self.host_handle, self.session, enabled):
-            return False
-        self.drop_capture = enabled
-        self.drop_hint.setVisible(enabled)
-        if not enabled:
+        if enabled:
+            self.drop_surface.setGeometry(self.rect())
+            # Register Qt's OLE target after the child has a native HWND.
+            self.drop_surface.setAcceptDrops(False)
+            handle = self.drop_surface_handle()
+            if not self.backend.configure_drop_surface(self.host_handle, self.session, handle):
+                return False
+            self.drop_surface.setAcceptDrops(True)
+            self.drop_capture = True
+            self.drop_surface.show()
             self.pin_window()
+            if self.backend.raise_host_child(self.host_handle, self.session, handle):
+                return True
+            self.drop_capture = False
+            self.drop_surface.hide()
+            return False
+        self.drop_capture = False
+        self.drop_surface.hide()
+        self.pin_window()
         return True
 
     def send_models(self, vendor, executable, paths):
@@ -354,7 +487,11 @@ class NativeSlicerHost(QtWidgets.QFrame):
             self.backend.stop_watching_position(self.position_registration)
         self.position_registration = None
         self.drop_capture = False
-        self.drop_hint.hide()
+        self.caption_size = None
+        self.vendor = ''
+        if self.caption_cover is not None:
+            self.caption_cover.hide()
+        self.drop_surface.hide()
         self.pin_timer.stop()
         self.timer.stop()
         self.session = None

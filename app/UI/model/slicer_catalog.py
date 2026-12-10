@@ -359,6 +359,8 @@ def install_portable(slicer_key, release, root, *, platform_name='win32', progre
         executable = _executable(slicer, extracted, platform_name)
         if executable is None:
             raise ValueError('The portable archive does not contain one recognized slicer executable.')
+        from UI.model.slicer_removal import write_installation_record
+        write_installation_record(extracted, slicer_key, release.version, executable, platform_name, cancelled)
         relative = executable.relative_to(extracted)
         extracted.rename(destination)
     return destination / relative
