@@ -2366,6 +2366,84 @@ class OperationPanelTest(unittest.TestCase):
         graph.set_parameters({'height': 8, 'radius': 1.5})
         self.assertAlmostEqual(graph.results[feature.id].volume, 160 + 7 * 3.25 * math.pi)
 
+    def test_extrude_accepts_text_and_the_panel_surrounding_it(self):
+        from UI.model.feature_graph import Feature, FeatureGraph, sketch_profile_index
+
+        font = 'Arial' if sys.platform == 'win32' else 'DejaVu Sans'
+        plane = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Inscription', 'planar_sketch', {
+            'points': {'text': [0, 0], 'a': [-20, -8], 'b': [20, -8], 'c': [20, 8], 'd': [-20, 8]},
+            'entities': [{'type': 'line', 'points': ['a', 'b', 'c', 'd', 'a']},
+                         {'type': 'text', 'center': 'text', 'text': 'B8B', 'size': 10, 'font': font}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        profile = graph.results[sketch.id]
+        surrounds_text = max(range(len(profile.profiles)), key=lambda index: profile.profiles[index].area)
+        lettering = sorted((i for i, face in enumerate(profile.profiles) if len(face.inner_wires()) == 2),
+                           key=lambda index: profile.profiles[index].center().X)
+        self.assertEqual(len(lettering), 3)
+        self.assertEqual(len({profile.profile_keys[i] for i in lettering}), 3)
+        self.assertGreaterEqual(len(profile.profiles[surrounds_text].inner_wires()), 3)
+        for indices in ([surrounds_text], [lettering[0], lettering[-1]]):
+            with self.subTest(indices=indices):
+                owner = self.solid_ribbon_owner(FeatureGraph.from_data(graph.to_data()))
+                manager = owner.action_manager
+                manager.show_parametric_profiles(sketch.id)
+                for index in indices:
+                    actor = manager.plotter.actors[manager.profiles[index]['name']]
+                    manager._select_profile(toggle=True, picked_actor=actor)
+                owner.command_actions['extrude'].trigger()
+                dialog = owner.active_operation_dialog
+                dialog.distance.setValue(2.)
+                dialog.flush_preview()
+                self.assertEqual(list(dialog.indices), indices)
+                self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+                expected = 2 * sum(profile.profiles[i].area for i in indices)
+                self.assertAlmostEqual(dialog.result_shape.volume, expected, places=5)
+                with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+                    dialog.accept()
+                    warning.assert_not_called()
+                reopened = FeatureGraph.from_data(manager.parametric_graph.to_data())
+                feature = reopened.features[-1]
+                self.assertEqual(feature.kind, 'extrude')
+                self.assertAlmostEqual(reopened.results[feature.id].volume, expected, places=5)
+                reference = feature.parameters.get('profiles', [feature.parameters])
+                rebuilt_sketch = reopened.results[sketch.id]
+                self.assertEqual([sketch_profile_index(rebuilt_sketch, ref) for ref in reference], indices)
+
+    def test_text_on_path_profile_tracks_placement_but_never_switches_after_replacement(self):
+        from copy import deepcopy
+        from UI.model.feature_graph import Feature, FeatureGraph, RebuildError, sketch_profile_index
+
+        font = 'Arial' if sys.platform == 'win32' else 'DejaVu Sans'
+        plane = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Text on path', 'planar_sketch', {
+            'points': {'text': [0, 0], 'a': [0, 0], 'b': [90, 0]},
+            'entities': [{'type': 'line', 'points': ['a', 'b'], 'construction': True},
+                         {'type': 'text', 'center': 'text', 'text': 'B8B', 'size': 7, 'font': font,
+                          'curve': 0, 'path_position': .2}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        profile = graph.results[sketch.id]
+        candidates = [i for i, face in enumerate(profile.profiles) if len(face.inner_wires()) == 2]
+        self.assertEqual(len(candidates), 3)
+        index = max(candidates, key=lambda i: profile.profiles[i].center().X)
+        reference = ActionManager.profile_selection_parameters(profile, index)
+        feature = Feature.create('Letter extrusion', 'extrude', {'distance': 3., **reference}, sketch.id)
+        graph = FeatureGraph([plane, sketch, feature])
+        position = deepcopy(sketch.parameters)
+        position['entities'][1]['path_position'] = .55
+        graph.edit(sketch.id, parameters=position)
+        changed = graph.results[sketch.id]
+        after = changed.profiles[sketch_profile_index(changed, reference)]
+        self.assertGreater(after.center().X, profile.profiles[index].center().X + 10.)
+        self.assertAlmostEqual(graph.results[feature.id].volume, profile.profiles[index].area * 3, places=5)
+        replaced = deepcopy(position)
+        replaced['entities'][1]['text'] = 'B8BD'
+        with self.assertRaisesRegex(RebuildError, 'missing or ambiguous'):
+            graph.edit(sketch.id, parameters=replaced)
+        self.assertAlmostEqual(graph.results[feature.id].volume, profile.profiles[index].area * 3, places=5)
+
     def test_revolve_ribbon_preselects_external_sketch_axis_and_rebuilds(self):
         import math
         from UI.model.feature_graph import Feature, FeatureGraph

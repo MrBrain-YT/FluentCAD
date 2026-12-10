@@ -97,8 +97,9 @@ def sketch_profile_index(sketch, selection):
         matches = [i for i, candidate in enumerate(sketch.profile_keys) if candidate == key]
         if len(matches) == 1:
             return matches[0]
+        from UI.model.profile_identity import has_text_profile_boundary
         witness = selection.get('profile_witness')
-        if witness is not None and not matches and sketch.profiles:
+        if witness is not None and not matches and sketch.profiles and not has_text_profile_boundary(key):
             from UI.model.geometry_references import _frame, _vector
             faces = [face.moved(sketch.plane.location.inverse()) for face in sketch.profiles]
             minimum, span = _frame(cad.Compound(faces))
