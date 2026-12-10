@@ -115,9 +115,9 @@ def apply_theme(window, dark, high_contrast=False):
         QToolButton[ribbon="true"]:hover {{ border-color: {c['border']}; background: {c['hover']}; }}
         QToolButton[groupLabel="true"] {{
             color: {c['muted']}; border: 1px solid transparent; border-bottom: 2px solid transparent;
-            background: transparent; padding: 2px 5px; letter-spacing: 0.3px;
+            background: transparent; padding: 2px 4px;
         }}
-        QToolButton[groupLabel="true"]::menu-indicator {{ image: none; }}
+        QToolButton[groupLabel="true"]::menu-indicator {{ image: none; width: 0px; }}
         QToolButton[groupLabel="true"]:hover, QToolButton[groupLabel="true"]:focus,
         QToolButton[ribbon="true"]:focus {{ color: {c['accent']}; background: {c['hover']}; }}
         QToolButton[ribbon="true"][currentTool="true"], QToolButton[groupLabel="true"][currentTool="true"] {{

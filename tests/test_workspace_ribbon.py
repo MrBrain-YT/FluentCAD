@@ -10,7 +10,7 @@ from unittest.mock import Mock
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from UI.main.ActionManager import ActionManagerUI
 from UI.main.content import LayoutManager
 from UI.main.ribbon_group import RibbonGroup
@@ -161,6 +161,29 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.app.processEvents()
         overflow.update()
         self.assertFalse(button.property('currentTool'))
+
+    def test_solid_wide_font_does_not_count_a_second_dropdown_arrow(self):
+        owner = self.workspace(620)
+        solid = owner.tool_tabs_widgets['solid']
+        groups = solid.findChildren(RibbonGroup)
+        # Reproduce the caption pressure seen on Linux without depending on
+        # a particular workstation's default font, DPI, or native style.
+        font = QtGui.QFont('DejaVu Sans')
+        font.setPixelSize(14)
+        for group in groups:
+            group.label.setFont(font)
+        self.settle_ribbon()
+        solid.ribbon_overflow.update()
+        self.settle_ribbon()
+        self.assertFalse(solid.ribbon_overflow.folded)
+        self.assertTrue(all(group.label.isVisible() for group in groups))
+        for group in groups:
+            self.assertTrue(any(button.isVisible() for button in group.buttons.values()))
+            metrics = group.label.fontMetrics()
+            self.assertGreaterEqual(group.label.width(), metrics.horizontalAdvance(group.label.text()) + 8)
+            self.assertTrue(solid.viewport().rect().contains(
+                QtCore.QRect(group.label.mapTo(solid.viewport(), QtCore.QPoint()), group.label.size())))
+        self.assertEqual(solid.horizontalScrollBar().maximum(), 0)
 
     def test_ribbon_row_options_pin_without_triggering_and_persist(self):
         with tempfile.TemporaryDirectory() as directory:

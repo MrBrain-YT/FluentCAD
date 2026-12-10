@@ -22,7 +22,19 @@ def highlight_ribbon_control(control, action):
 
 
 class RibbonCaption(QtWidgets.QToolButton):
-    """Open the panel menu from the keyboard without invoking a command."""
+    """Panel caption with its own arrow and no second native indicator."""
+
+    def sizeHint(self):
+        # The arrow is already in the caption text. QToolButton still
+        # reserves native indicator space, even when the stylesheet hides
+        # its image. That extra width varies by platform and makes entire
+        # groups disappear before their painted captions actually overflow.
+        metrics = self.fontMetrics()
+        text_width = max(metrics.horizontalAdvance(self.text()), metrics.boundingRect(self.text()).width())
+        return QtCore.QSize(text_width + 12, super().sizeHint().height())
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
 
     def keyPressEvent(self, event):
         if event.key() in (QtCore.Qt.Key_Down, QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter, QtCore.Qt.Key_Space):
@@ -204,7 +216,7 @@ class RibbonGroup(QtWidgets.QFrame):
         self.row = QtWidgets.QHBoxLayout()
         self.row.setSpacing(2)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(3, 1, 3, 1)
+        layout.setContentsMargins(2, 1, 2, 1)
         layout.setSpacing(0)
         layout.addLayout(self.row)
         layout.addStretch(1)
