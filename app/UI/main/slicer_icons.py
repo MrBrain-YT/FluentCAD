@@ -1,47 +1,64 @@
-"""Small purpose-built ribbon glyphs for the three slicers."""
+"""Render upstream slicer artwork without changing the proportions."""
+
 from functools import lru_cache
+from pathlib import Path
 
-from PySide6 import QtCore, QtGui, QtSvg
+from PySide6 import QtCore, QtGui, QtSvg, QtWidgets
 
-
-# Independent glyphs, styled to read like the other FluentCAD ribbon tools.
-_SYMBOLS = {
-    'orca': '''
-        <path d="M4 23C7 17 10 14 16 13L20 4C23 8 25 12 25 16L29 21
-                 C26 25 23 27 16 27C11 27 7 26 4 23Z" fill="#223952" stroke="#8bd6ef" stroke-width="1.25"/>
-        <path d="M8 23C13 24 22 24 26 20C24 25 20 26 15 26C12 26 9 25 8 23Z" fill="#eefaff"/>
-        <ellipse cx="22" cy="17" rx="2.1" ry="1.2" fill="#eefaff" transform="rotate(-20 22 17)"/>
-        <circle cx="23.4" cy="19" r="0.8" fill="#b9ebf5"/>
-    ''',
-    'bambu': '''
-        <path d="M6 7L15 10V24L6 21Z" fill="#53d68e" stroke="#167951" stroke-width="1.2"/>
-        <path d="M17 10L26 7V21L17 24Z" fill="#169d65" stroke="#167951" stroke-width="1.2"/>
-        <path d="M6 7L15 4L24 7L16 10Z" fill="#abf2c9" stroke="#167951" stroke-width="1.2"/>
-        <path d="M11 24L16 26L21 24" fill="none" stroke="#85e8ac" stroke-width="2" stroke-linecap="round"/>
-    ''',
-    'anycubic': '''
-        <path d="M16 4L28 10V22L16 28L4 22V10Z" fill="#db7245" stroke="#913d28" stroke-width="1.2"/>
-        <path d="M16 4L28 10L16 16L4 10Z" fill="#ffc18d"/>
-        <path d="M16 16L28 10V22L16 28Z" fill="#c45332"/>
-        <path d="M9 17L13 19L16 13L21 15L24 20" fill="none" stroke="#fff1df" stroke-width="1.8"
-              stroke-linecap="round" stroke-linejoin="round"/>
-    ''',
+_MARKS = {
+    'orca': 'OrcaSlicer.svg',
+    'bambu': 'BambuStudio.svg',
+    'anycubic': 'AnycubicSlicer.png',
 }
+_DIRECTORY = Path(__file__).resolve().parents[1] / 'images' / 'slicer'
 
 
-@lru_cache(maxsize=3)
-def slicer_icon(key):
-    renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(
-        ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-         + _SYMBOLS[key] + '</svg>').encode('utf-8')))
+def render_slicer_mark(key, size, installed=True):
+    """Return a square transparent image with the source artwork contained inside."""
+    path = _DIRECTORY / _MARKS[key]
+    renderer = QtSvg.QSvgRenderer(str(path)) if path.suffix == '.svg' else None
+    if renderer is not None:
+        if not renderer.isValid():
+            return QtGui.QImage()
+        natural = renderer.viewBox().size()
+    else:
+        source = QtGui.QImage(str(path))
+        natural = source.size()
+    if natural.isEmpty():
+        return QtGui.QImage()
+
+    target = QtGui.QImage(size, size, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
+    target.fill(QtCore.Qt.transparent)
+    scale = size / max(natural.width(), natural.height())
+    width, height = natural.width() * scale, natural.height() * scale
+    rect = QtCore.QRectF((size - width) / 2, (size - height) / 2, width, height)
+    with QtGui.QPainter(target) as painter:
+        painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+        if renderer is not None:
+            renderer.render(painter, rect)
+        else:
+            painter.drawImage(rect, source)
+
+    if installed:
+        return target
+    # Composite the complete image once so overlapping SVG parts have the
+    # same opacity as the rest of the artwork. The tool button stays enabled.
+    muted = QtGui.QImage(size, size, target.format())
+    muted.fill(QtCore.Qt.transparent)
+    with QtGui.QPainter(muted) as painter:
+        painter.setOpacity(.40)
+        painter.drawImage(0, 0, target)
+    return muted
+
+
+@lru_cache(maxsize=12)
+def slicer_icon(key, installed=True, executable=''):
     icon = QtGui.QIcon()
-    for size in (32, 64):
-        pixmap = QtGui.QPixmap(size, size)
-        pixmap.fill(QtCore.Qt.transparent)
-        painter = QtGui.QPainter(pixmap)
-        try:
-            renderer.render(painter)
-        finally:
-            painter.end()
-        icon.addPixmap(pixmap)
+    for size in (22, 32, 40, 64, 80):
+        mark = render_slicer_mark(key, size, installed)
+        if not mark.isNull():
+            icon.addPixmap(QtGui.QPixmap.fromImage(mark))
+    if icon.isNull() and installed and executable:
+        # A damaged/missing bundled asset should not hide a usable slicer.
+        icon = QtWidgets.QFileIconProvider().icon(QtCore.QFileInfo(executable))
     return icon

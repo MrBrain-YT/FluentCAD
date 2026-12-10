@@ -1,4 +1,5 @@
-"""Full-size local slicer viewport and automatic STEP handoff."""
+"""Full-size local slicer viewport and automatic model handoff."""
+from copy import deepcopy
 from pathlib import Path
 import sys
 
@@ -8,7 +9,7 @@ from UI.main.slicer_host import NativeSlicerHost
 from UI.main.slicer_icons import slicer_icon
 from UI.main.slicer_preferences import BackgroundTask, configured_slicers, scan_slicers
 from UI.model import slicer_catalog as catalog
-from UI.model.slicer_handoff import export_slicer_step, project_paths
+from UI.model.slicer_handoff import export_slicer_transfer, project_paths
 from UI.model.slicer_processes import pid_is_running
 
 
@@ -40,7 +41,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.export = BackgroundTask(self)
         self.export.completed.connect(self.export_batch_ready)
         self.export.failed.connect(self.export_failed)
-        # STEP files belong to the vendor active when the drop was accepted.
+        # Model files belong to the vendor active when the drop was accepted.
         self._export_target = ('', '')
 
         self.toolbar = QtWidgets.QTabWidget()
@@ -73,7 +74,6 @@ class PrintingWorkspace(QtWidgets.QFrame):
             button.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
             button.setCheckable(True)
             button.setAutoRaise(True)
-            button.setIcon(slicer_icon(key))
             button.setIconSize(QtCore.QSize(size, size))
             button.clicked.connect(lambda _checked=False, key=key: self.select_vendor(key))
             self.slicer_group.addButton(button)
@@ -89,9 +89,9 @@ class PrintingWorkspace(QtWidgets.QFrame):
         actions = QtWidgets.QMenu(self.more)
         self.send_active = actions.addAction(self.text('Send current model'), self.send_current)
         actions.addAction(self.text('Choose .fcad…'), self.choose_paths)
-        self.show_exports = actions.addAction(self.text('Show exported STEP'), self.reveal_exports)
-        self.copy_exports = actions.addAction(self.text('Copy STEP file paths'), self.copy_export_paths)
-        self.resend = actions.addAction(self.text('Send last STEP again'), self.resend_exports)
+        self.show_exports = actions.addAction(self.text('Show exported files'), self.reveal_exports)
+        self.copy_exports = actions.addAction(self.text('Copy exported file paths'), self.copy_export_paths)
+        self.resend = actions.addAction(self.text('Send last export again'), self.resend_exports)
         self.retry = actions.addAction(self.text('Retry failed projects'), self.retry_failed)
         self.clear = actions.addAction(self.text('Clear project queue'), self.clear_queue)
         self.restart = actions.addAction(self.text('Open slicer again'), self.restart_slicer)
@@ -200,6 +200,12 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.empty_title.setText(slicer)
         exe = self.selected_executable()
         ready = bool(exe)
+        for key, button in self.slicer_buttons.items():
+            detected_exe = exe if key == self.vendor else self.selected_executable(key)
+            installed = bool(detected_exe)
+            if button.property('slicerInstalled') != installed:
+                button.setProperty('slicerInstalled', installed)
+                button.setIcon(slicer_icon(key, installed, detected_exe))
         host = self._hosts.get(exe)
         self.configure.setVisible(not ready and self.scan.pending is None)
         if not ready:
@@ -273,10 +279,10 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if models and wait_for_window and host.active and host.session is None:
             _, queued = self._waiting_models.get(exe, (vendor, ()))
             self._waiting_models[exe] = vendor, tuple(dict.fromkeys((*queued, *models)))
-            self.status('The slicer is starting. STEP will be sent when it is ready.')
+            self.status('The slicer is starting. The model will be sent when it is ready.')
             return True
         if models and host.send_models(vendor, exe, models):
-            self.status('STEP sent to the active slicer.')
+            self.status('Model sent to the active slicer.')
             return True
         if not models and exe in self._launched:
             return True
@@ -291,7 +297,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
             self.update_empty()
             return False
         if not started:
-            label = 'Could not open the slicer. You can import the exported STEP manually.'
+            label = 'Could not open the slicer. You can import the exported model manually.'
             self._launch_errors[exe] = label
             self.status(label)
             self.update_empty()
@@ -305,7 +311,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
             host.watch(pid, vendor=vendor)
         self.update_empty()
         if models:
-            self.status('STEP sent. If it did not appear, use Show exported STEP to import it manually.')
+            self.status('Model sent. If it did not appear, use Show exported files to import it manually.')
         return True
 
     def slicer_in_use(self, executable):
@@ -345,8 +351,9 @@ class PrintingWorkspace(QtWidgets.QFrame):
             return
         paths, self.pending_paths = self.pending_paths, ()
         self._export_target = exe, self.vendor
-        self.status('Preparing STEP from the saved project…')
-        self.export.start(lambda _: PrintingWorkspace.export_batch(paths))
+        self.status('Preparing the model from the saved project…')
+        vendor = self.vendor
+        self.export.start(lambda _: PrintingWorkspace.export_batch(paths, vendor))
         self.update_empty()
 
     def send_current(self):
@@ -362,20 +369,34 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if part is None:
             self.status('Create a solid body before sending the current model.')
             return
+        browser = getattr(self.owner, 'model_browser', None)
+        appearances = browser.body_appearance_snapshot() if browser is not None else ()
+        labels = deepcopy(browser.body_labels) if browser is not None else ()
+        ids = browser._current_body_ids() if browser is not None else ()
+        vendor, name = self.vendor, self.owner.documents.current.title
+        self._export_target = exe, vendor
         try:
-            output = export_slicer_step(solid=part, name=self.owner.documents.current.title)
+            if any('color' in entry for entry in appearances):
+                # Isolate OCC tessellation from the live scene and UI thread.
+                frozen = deepcopy(part)
+                self.status('Preparing a color 3MF and a precise STEP…')
+                self.export.start(
+                    lambda _: ((export_slicer_transfer(solid=frozen, name=name, vendor=vendor,
+                                                      appearances=appearances, labels=labels, body_ids=ids),), ()))
+                self.update_empty()
+                return
+            output = export_slicer_transfer(solid=part, name=name, vendor=vendor, labels=labels, body_ids=ids)
         except (ValueError, OSError, RuntimeError) as error:
             self.status(str(error))
             return
-        self._export_target = exe, self.vendor
         self.finish_export((output,))
 
     @staticmethod
-    def export_batch(paths):
+    def export_batch(paths, vendor):
         outputs, failures = [], []
         for path in paths:
             try:
-                outputs.append(export_slicer_step(project=path))
+                outputs.append(export_slicer_transfer(project=path, vendor=vendor))
             except Exception as error:
                 failures.append((path, str(error)))
         return tuple(outputs), tuple(failures)
@@ -411,7 +432,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
     def copy_export_paths(self):
         if self.last_exports:
             QtWidgets.QApplication.clipboard().setText('\n'.join(str(path) for path in self.last_exports))
-            self.status('STEP paths copied.')
+            self.status('Exported file paths copied.')
 
     def resend_exports(self):
         if self.last_exports and (exe := self.selected_executable()):

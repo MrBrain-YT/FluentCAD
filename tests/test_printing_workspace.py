@@ -19,7 +19,7 @@ from UI.main.content import LayoutManager
 from UI.main.preferences import PreferencesDialog, preference_values
 from UI.main.project_data_panel import ProjectFileList
 from UI.model.ActionManager import ActionManager
-from UI.model.slicer_handoff import export_slicer_step, project_paths
+from UI.model.slicer_handoff import export_slicer_transfer, project_paths
 from UI.model.snapshot import save_snapshot
 
 
@@ -41,8 +41,8 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.enterContext(patch('UI.main.printing_workspace.catalog.installation_root', return_value=self.directory))
         self.enterContext(patch('UI.main.slicer_preferences.catalog.installed_slicers',
                                 side_effect=lambda root, key, **kwargs: self.installed.get(key, ())))
-        self.enterContext(patch('UI.main.printing_workspace.export_slicer_step',
-                                new=partial(export_slicer_step, export_root=self.directory / 'exports')))
+        self.enterContext(patch('UI.main.printing_workspace.export_slicer_transfer',
+                                new=partial(export_slicer_transfer, export_root=self.directory / 'exports')))
         self.launch = self.enterContext(patch.object(QtCore.QProcess, 'startDetached', return_value=(True, 0)))
 
         owner = LayoutManager.__new__(LayoutManager)
@@ -225,6 +225,23 @@ class PrintingWorkspaceTest(unittest.TestCase):
             deliver.assert_called_once()
             self.assertNotIn(str(self.exe), printing._waiting_models)
         host.process_id = 0
+
+    def test_current_appearance_sends_a_color_3mf_without_resaving_document(self):
+        self.installed['orca'] = [('v2.3', self.exe)]
+        printing = self.enter()
+        self.owner.action_manager.current_part = cad.Box(1, 2, 3)
+        self.owner.model_browser = SimpleNamespace(
+            body_appearance_snapshot=lambda: [{'body': 'live-body', 'color': '#ca3522'}],
+            body_labels=[{'id': 'live-body', 'name': 'Live part'}],
+            _current_body_ids=lambda: ['live-body'],
+        )
+        printing.send_current()
+        self.wait(lambda: printing.export.pending is None)
+        color_file, = printing.last_exports
+        self.assertEqual(color_file.suffix, '.3mf')
+        self.assertEqual(self.launch.call_args.args[1], [str(color_file)])
+        self.assertEqual(len(tuple(color_file.parent.glob('*.stp'))), 1)
+        self.assertEqual(self.owner.action_manager.current_part.volume, 6.)
 
     def test_valid_project_still_sends_if_a_batch_contains_a_broken_file(self):
         self.installed['orca'] = [('v2.3', self.exe)]

@@ -91,10 +91,30 @@ app.exec()
             'The reopened small slicer did not fill the viewport'
         )
         assert host.set_drop_capture(True), 'Could not enable the transparent FluentCAD drop target'
+        app.processEvents()
         assert host.backend.visible(session.handle), 'The slicer vanished while dragging'
+        tool = host.drop_surface_handle()
+        assert host.drop_surface.acceptDrops(), 'The tool is not registered for Qt drops'
+        assert host.backend._owns_drop_surface(host.host_handle, session, tool), 'Drop overlay is not an owned tool'
+        overlay_rect = win.RECT()
+        assert host.backend.rect(tool, ctypes.byref(overlay_rect))
+        assert tuple(getattr(overlay_rect, edge) for edge in ('left', 'top', 'right', 'bottom')) == (
+            origin.x, origin.y, origin.x + host_client.right, origin.y + host_client.bottom
+        ), 'Drop tool does not cover the slicer viewport'
+        layer_info = user.GetLayeredWindowAttributes
+        layer_info.restype = win.BOOL
+        layer_info.argtypes = (win.HWND, ctypes.POINTER(win.COLORREF), ctypes.POINTER(win.BYTE), ctypes.POINTER(win.DWORD))
+        alpha = win.BYTE()
+        assert layer_info(tool, None, ctypes.byref(alpha), None) and alpha.value == 1, 'Drop tool opacity is not 1/255'
+        # WindowFromPoint includes the top-level overlay, unlike a lookup
+        # limited to the slicer host's child HWNDs.
+        screen_hit = user.WindowFromPoint
+        screen_hit.restype, screen_hit.argtypes = win.HWND, (win.POINT,)
         point = win.POINT(20, round(52 * scale))
-        assert hit_child(host.host_handle, point, 0x7) == host.drop_surface_handle(), 'Drag target is below the slicer'
+        screen_point = win.POINT(origin.x + point.x, origin.y + point.y)
+        assert screen_hit(screen_point) == tool, 'Drag overlay does not receive native hit tests'
         assert host.set_drop_capture(False), 'Could not restore the embedded viewport'
+        assert not host.backend.visible(tool), 'Drag overlay still blocks the slicer'
         assert hit_child(host.host_handle, point, 0x7) == session.handle, 'Slicer clicks were not restored'
         assert host.release(), 'The fixture did not detach'
         assert not host.backend.parent(session.handle), 'The fixture still has a native parent'

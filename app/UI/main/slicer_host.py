@@ -1,10 +1,14 @@
 """Optional Windows hosting for a slicer we launched, with a reversible fallback."""
 from dataclasses import dataclass
 from pathlib import Path
+import logging
 import sys
 import time
 
 from PySide6 import QtCore, QtWidgets
+
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -15,15 +19,15 @@ class _NativeWindow:
     rect: tuple[int, int, int, int]
 
 
-def _local_step_args(executable, paths):
-    """Match the upstream single-instance parser; only existing local STEP files."""
+def _local_model_args(executable, paths):
+    """Match the upstream single-instance parser; only existing local STEP or 3MF files."""
     try:
         exe = Path(executable).resolve(strict=True)
         models = tuple(Path(path).resolve(strict=True) for path in paths)
     except (OSError, RuntimeError, TypeError, ValueError):
         return None
     if (not models or not exe.is_file() or exe.suffix.casefold() != '.exe'
-            or any(not item.is_file() or item.suffix.casefold() not in ('.step', '.stp') for item in models)):
+            or any(not item.is_file() or item.suffix.casefold() not in ('.step', '.stp', '.3mf') for item in models)):
         return None
 
     def quoted(value):
@@ -42,11 +46,11 @@ class _DropSurface(QtWidgets.QWidget):
     paths_dropped = QtCore.Signal(object)
 
     def __init__(self, parent):
-        super().__init__(parent)
-        self.setAcceptDrops(True)
+        super().__init__(parent, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint
+                         | QtCore.Qt.WindowDoesNotAcceptFocus)
         self.setAutoFillBackground(True)
         self.setFocusPolicy(QtCore.Qt.NoFocus)
-        self.setAttribute(QtCore.Qt.WA_DontCreateNativeAncestors)
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
         self.setObjectName('embeddedSlicerDropSurface')
         self.hide()
 
@@ -104,6 +108,8 @@ class Win32WindowApi:
         self.visible = bind('IsWindowVisible', w.BOOL, w.HWND)
         self.iconic = bind('IsIconic', w.BOOL, w.HWND)
         self.parent = bind('GetParent', w.HWND, w.HWND)
+        self.ancestor = bind('GetAncestor', w.HWND, w.HWND, w.UINT)
+        self.window_link = bind('GetWindow', w.HWND, w.HWND, w.UINT)
         self.rect = bind('GetWindowRect', w.BOOL, w.HWND, c.POINTER(w.RECT))
         self.client_rect = bind('GetClientRect', w.BOOL, w.HWND, c.POINTER(w.RECT))
         self.client_to_screen = bind('ClientToScreen', w.BOOL, w.HWND, c.POINTER(w.POINT))
@@ -234,20 +240,51 @@ class Win32WindowApi:
         if registration is not None:
             self.unhook_events(registration[0])
 
+    def _owns_drop_surface(self, parent, window, surface):
+        # The overlay is an owned top-level tool, not a layered WS_CHILD.
+        # Windows 8+ only supports layered children for manifested apps;
+        # Python and packaged launches need not advertise the same versions.
+        owner = self.ancestor(parent, 2)  # GA_ROOT, not the foreign slicer
+        return bool(owner and self.hosted_by(parent, window)
+                    and self.window_link(surface, 4) == owner  # GW_OWNER
+                    and not self.style(surface, -16) & self._CHILD)
+
     def configure_drop_surface(self, parent, window, surface):
-        if not self.hosted_by(parent, window) or self.parent(surface) != parent:
+        if not self._owns_drop_surface(parent, window, surface):
+            _LOG.warning('Unable to verify ownership of the slicer drop overlay')
             return False
         original = self.style(surface, -20)
         self.ctypes.set_last_error(0)
-        changed = self.set_style(surface, -20, (original | 0x00080000) & ~0x00000020)
+        # WS_EX_LAYERED | WS_EX_NOACTIVATE, not WS_EX_TRANSPARENT.
+        changed = self.set_style(surface, -20, (original | 0x08080000) & ~0x00000020)
         if not changed and self.ctypes.get_last_error():
+            _LOG.warning('Unable to configure the slicer drop overlay (Win32 %s)', self.ctypes.get_last_error())
             return False
-        # A zero-alpha layered child would also pass pointer hits to Orca.
-        # Alpha 1/255 leaves the vendor content visible but receives OLE drops.
+        # A zero-alpha window passes hit tests to the slicer. Keep one alpha
+        # level to receive OLE drops without taking its controls away visually.
         if self.layer_alpha(surface, 0, 1, 0x2):
             return True
+        _LOG.warning('Unable to make the slicer drop overlay transparent (Win32 %s)', self.ctypes.get_last_error())
         self.set_style(surface, -20, original)
         return False
+
+    def position_drop_surface(self, parent, window, surface):
+        if not self._owns_drop_surface(parent, window, surface):
+            return False
+        bounds, origin, current = self.types.RECT(), self.types.POINT(0, 0), self.types.RECT()
+        if not (self.client_rect(parent, self.ctypes.byref(bounds))
+                and self.client_to_screen(parent, self.ctypes.byref(origin))):
+            return False
+        width, height = bounds.right - bounds.left, bounds.bottom - bounds.top
+        if width <= 0 or height <= 0:
+            return False
+        if (self.rect(surface, self.ctypes.byref(current))
+                and (current.left, current.top, current.right, current.bottom)
+                == (origin.x, origin.y, origin.x + width, origin.y + height)):
+            return True
+        # The tool stays above its owner but is never topmost and never pulls
+        # FluentCAD to the foreground. Exact native coordinates handle DPI.
+        return bool(self.position(surface, None, origin.x, origin.y, width, height, 0x0004 | 0x0010 | 0x0200))
 
     def caption_profile(self, parent, window, vendor):
         """Known wx custom title bars draw controls inside the client area."""
@@ -277,7 +314,7 @@ class Win32WindowApi:
                 or not self.get_property(window.handle, 'Instance_Hash_Minor')
                 or not self.get_property(window.handle, 'Instance_Hash_Major')):
             return False
-        command = _local_step_args(executable, paths)
+        command = _local_model_args(executable, paths)
         if not command:
             return False
 
@@ -415,8 +452,8 @@ class NativeSlicerHost(QtWidgets.QFrame):
             self.backend.resize(self.host_handle, self.session)
             self.pin_caption_cover()
             if self.drop_capture:
-                self.drop_surface.setGeometry(self.rect())
-                self.backend.raise_host_child(self.host_handle, self.session, self.drop_surface_handle())
+                if not self.backend.position_drop_surface(self.host_handle, self.session, self.drop_surface_handle()):
+                    self.clear_drop_capture()
 
     def pin_caption_cover(self):
         if not self.caption_size or not self.isVisible():
@@ -449,29 +486,36 @@ class NativeSlicerHost(QtWidgets.QFrame):
     def drop_surface_handle(self):
         return int(self.drop_surface.winId())
 
+    def hideEvent(self, event):
+        self.clear_drop_capture()
+        super().hideEvent(event)
+
+    def clear_drop_capture(self):
+        self.drop_capture = False
+        self.drop_surface.setAcceptDrops(False)
+        self.drop_surface.hide()
+
     def set_drop_capture(self, enabled):
         enabled = bool(enabled)
         if self.session is None or self.drop_capture == enabled:
             return False
-        if enabled:
-            self.drop_surface.setGeometry(self.rect())
-            # Register Qt's OLE target after the child has a native HWND.
-            self.drop_surface.setAcceptDrops(False)
-            handle = self.drop_surface_handle()
-            if not self.backend.configure_drop_surface(self.host_handle, self.session, handle):
-                return False
-            self.drop_surface.setAcceptDrops(True)
-            self.drop_capture = True
-            self.drop_surface.show()
-            self.pin_window()
-            if self.backend.raise_host_child(self.host_handle, self.session, handle):
-                return True
-            self.drop_capture = False
-            self.drop_surface.hide()
+        if not enabled:
+            self.clear_drop_capture()
+            return True
+        if not self.isVisible():
             return False
-        self.drop_capture = False
-        self.drop_surface.hide()
-        self.pin_window()
+        handle = self.drop_surface_handle()
+        if not (self.backend.configure_drop_surface(self.host_handle, self.session, handle)
+                and self.backend.position_drop_surface(self.host_handle, self.session, handle)):
+            return False
+        self.drop_surface.show()
+        # Qt can recompute native geometry on show. Place the visible tool
+        # precisely before registering the HWND as Qt's OLE drop target.
+        if not self.backend.position_drop_surface(self.host_handle, self.session, handle):
+            self.clear_drop_capture()
+            return False
+        self.drop_surface.setAcceptDrops(True)
+        self.drop_capture = True
         return True
 
     def send_models(self, vendor, executable, paths):

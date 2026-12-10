@@ -12,7 +12,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
-from UI.main.slicer_host import NativeSlicerHost, Win32WindowApi, _NativeWindow, _local_step_args
+from UI.main.slicer_host import NativeSlicerHost, Win32WindowApi, _NativeWindow, _local_model_args
 
 
 class HostWithFakeId(NativeSlicerHost):
@@ -117,7 +117,9 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.assertTrue(self.host.set_drop_capture(True))
         self.backend.configure_drop_surface.assert_called_once_with(handle, self.window, 44)
         self.assertTrue(self.host.drop_surface.isVisible())
-        self.backend.raise_host_child.assert_called_with(handle, self.window, 44)
+        self.assertTrue(self.host.drop_surface.isWindow())
+        self.assertTrue(self.host.drop_surface.acceptDrops())
+        self.backend.position_drop_surface.assert_called_with(handle, self.window, 44)
         self.assertIs(self.host.session, self.window)
         mime = QtCore.QMimeData()
         project = str(Path(tempfile.gettempdir()).resolve() / 'Drop model.fcad')
@@ -129,6 +131,7 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.assertEqual(Path(files.at(0)[0][0]), Path(project))
         self.assertTrue(self.host.set_drop_capture(False))
         self.assertTrue(self.host.drop_surface.isHidden())
+        self.assertFalse(self.host.drop_surface.acceptDrops())
         # A foreign location notification schedules an independent snap-back.
         self.backend.resize.reset_mock()
         callback = self.backend.watch_position.call_args.args[1]
@@ -149,6 +152,16 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.assertIs(self.host.session, self.window)
         self.assertTrue(self.host.isVisible())
         self.assertTrue(self.host.drop_surface.isHidden())
+
+    def test_hiding_viewport_disarms_its_owned_drop_tool(self):
+        self.host.watch(123)
+        self.poll_stable()
+        self.assertTrue(self.host.set_drop_capture(True))
+        self.owner.hide()
+        self.assertFalse(self.host.drop_capture)
+        self.assertTrue(self.host.drop_surface.isHidden())
+        self.assertFalse(self.host.drop_surface.acceptDrops())
+        self.assertIs(self.host.session, self.window)
 
     def test_embedded_caption_cover_is_pinned_resized_and_removed_on_release(self):
         self.backend.caption_profile.return_value = (106, 30)
@@ -250,11 +263,11 @@ class NativeSlicerHostTest(unittest.TestCase):
             api.window_class = Mock(side_effect=lambda hwnd, name, size: setattr(name, 'value', 'wxWindowNR') or 10)
             parent = 777
             exe, step = executable.resolve(), model.resolve()
-            safe = _local_step_args(exe, (step,))
+            safe = _local_model_args(exe, (step,))
             self.assertIn('Модель; two words.stp', safe)
             self.assertIn('";"', safe)
-            self.assertIsNone(_local_step_args(exe, (exe,)))
-            self.assertIsNone(_local_step_args(exe, ()))
+            self.assertIsNone(_local_model_args(exe, (exe,)))
+            self.assertIsNone(_local_model_args(exe, ()))
             self.assertFalse(api.send_models(parent, self.window, 'anycubic', exe, (step,)))
             api.ping.assert_not_called()
 
