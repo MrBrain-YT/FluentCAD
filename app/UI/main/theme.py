@@ -111,15 +111,17 @@ def apply_theme(window, dark, high_contrast=False):
             background: {c['hover']}; border-color: {c['tool_border']};
         }}
         QToolButton#workspaceName::menu-indicator {{ right: 7px; subcontrol-position: right center; }}
-        QToolButton#printingSlicerSwitcher {{
-            color: {c['text']}; background: {c['panel']}; border: 1px solid {c['border']};
-            border-radius: 4px; padding: 5px 23px 5px 9px; font-weight: 600;
+        QToolButton#printingSlicerButton {{
+            color: {c['text']}; background: transparent; border: 1px solid transparent;
+            border-radius: 4px; padding: 3px 6px; min-width: 39px;
         }}
-        QToolButton#printingSlicerSwitcher:hover, QToolButton#printingSlicerSwitcher:focus {{
-            background: {c['hover']}; border-color: {c['accent']};
+        QToolButton#printingSlicerButton:hover, QToolButton#printingSlicerButton:focus {{
+            background: {c['hover']}; border-color: {c['border']};
         }}
-        QToolButton#printingSlicerSwitcher::menu-indicator {{ right: 7px; subcontrol-position: right center; }}
-        QToolButton#printingSendCurrent {{ padding: 4px 10px; }}
+        QToolButton#printingSlicerButton:checked {{
+            background: {c['tool_selection']}; border-color: {c['tool_border']};
+            border-bottom: 2px solid {c['tool_border']};
+        }}
         QLabel#printingTransferStatus {{ background: {c['panel']}; border-top: 1px solid {c['border']}; }}
         QFrame#printingWorkspace {{ background: {c['window']}; }}
         QScrollArea#ribbonScroll {{ background: {c['panel']}; }}

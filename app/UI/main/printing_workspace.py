@@ -5,6 +5,7 @@ import sys
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.slicer_host import NativeSlicerHost
+from UI.main.slicer_icons import slicer_icon
 from UI.main.slicer_preferences import BackgroundTask, configured_slicers, scan_slicers
 from UI.model import slicer_catalog as catalog
 from UI.model.slicer_handoff import export_slicer_step, project_paths
@@ -42,29 +43,44 @@ class PrintingWorkspace(QtWidgets.QFrame):
         # STEP files belong to the vendor active when the drop was accepted.
         self._export_target = ('', '')
 
-        self.toolbar = QtWidgets.QFrame()
+        self.toolbar = QtWidgets.QTabWidget()
         self.toolbar.setObjectName('printingToolbar')
+        self.toolbar.setDocumentMode(True)
+        self.toolbar.setFixedHeight(86)
+        self.toolbar.tabBar().setObjectName('workspaceTabs')
         self.toolbar.setAcceptDrops(True)
         self.toolbar.setToolTip(self.text('Drop a project from your file manager here'))
         self.toolbar.installEventFilter(self)
         self.toolbar.hide()
-        controls = QtWidgets.QHBoxLayout(self.toolbar)
-        controls.setContentsMargins(4, 2, 4, 2)
-        controls.setSpacing(10)
-        self.slicers = QtWidgets.QToolButton()
-        self.slicers.setObjectName('printingSlicerSwitcher')
-        self.slicers.setAccessibleName(self.text('Active slicer'))
-        self.slicers.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        self.slicers.setMenu(QtWidgets.QMenu(self.slicers))
-        self.slicers.menu().aboutToShow.connect(self.refresh_vendor_menu)
-        controls.addWidget(self.slicers)
-        self.use_current = QtWidgets.QToolButton()
-        self.use_current.setText(self.text('Send current model'))
-        self.use_current.setProperty('chrome', True)
-        self.use_current.setObjectName('printingSendCurrent')
-        self.use_current.clicked.connect(self.send_current)
-        controls.addWidget(self.use_current)
+
+        self.slicer_ribbon = QtWidgets.QFrame()
+        self.slicer_ribbon.setObjectName('ribbon')
+        self.slicer_ribbon.setAcceptDrops(True)
+        self.slicer_ribbon.installEventFilter(self)
+        controls = QtWidgets.QHBoxLayout(self.slicer_ribbon)
+        controls.setContentsMargins(5, 3, 5, 3)
+        controls.setSpacing(6)
+        self.slicer_buttons = {}
+        self.slicer_group = QtWidgets.QButtonGroup(self.toolbar)
+        self.slicer_group.setExclusive(True)
+        size = min(40, max(22, getattr(owner, 'preferences', {}).get('icon_size', 32)))
+        for key, slicer in catalog.SLICERS.items():
+            button = QtWidgets.QToolButton(self.slicer_ribbon)
+            button.setObjectName('printingSlicerButton')
+            button.setProperty('slicer', key)
+            button.setAccessibleName(slicer.label)
+            button.setToolTip(slicer.label)
+            button.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
+            button.setCheckable(True)
+            button.setAutoRaise(True)
+            button.setIcon(slicer_icon(key))
+            button.setIconSize(QtCore.QSize(size, size))
+            button.clicked.connect(lambda _checked=False, key=key: self.select_vendor(key))
+            self.slicer_group.addButton(button)
+            self.slicer_buttons[key] = button
+            controls.addWidget(button, 0, QtCore.Qt.AlignVCenter)
         controls.addStretch(1)
+        self.toolbar.addTab(self.slicer_ribbon, 'SLISER')
         self.more = QtWidgets.QToolButton()
         self.more.setText('⋯')
         self.more.setProperty('chrome', True)
@@ -82,7 +98,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         actions.addSeparator()
         actions.addAction(self.text('3D Printing settings…'), self.open_settings)
         self.more.setMenu(actions)
-        controls.addWidget(self.more)
+        self.toolbar.setCornerWidget(self.more, QtCore.Qt.TopRightCorner)
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -168,14 +184,6 @@ class PrintingWorkspace(QtWidgets.QFrame):
     def selected_executable(self, vendor=None):
         return self.options(vendor)[1]
 
-    def refresh_vendor_menu(self):
-        menu = self.slicers.menu()
-        menu.clear()
-        for key, slicer in catalog.SLICERS.items():
-            action = menu.addAction(slicer.label, lambda _checked=False, key=key: self.select_vendor(key))
-            action.setCheckable(True)
-            action.setChecked(key == self.vendor)
-
     def select_vendor(self, vendor):
         if vendor not in catalog.SLICERS:
             return
@@ -188,7 +196,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
 
     def update_empty(self):
         slicer = catalog.SLICERS[self.vendor].label
-        self.slicers.setText(slicer)
+        self.slicer_buttons[self.vendor].setChecked(True)
         self.empty_title.setText(slicer)
         exe = self.selected_executable()
         ready = bool(exe)
@@ -203,8 +211,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         else:
             label = 'Starting the slicer…'
         self.notice.setText(self.text(label))
-        self.use_current.setEnabled(ready and self.export.pending is None)
-        self.send_active.setEnabled(self.use_current.isEnabled())
+        self.send_active.setEnabled(ready and self.export.pending is None)
         self.show_exports.setEnabled(bool(self.last_exports))
         self.copy_exports.setEnabled(bool(self.last_exports))
         self.resend.setEnabled(bool(self.last_exports) and ready and self.export.pending is None)
@@ -450,12 +457,8 @@ class PrintingWorkspace(QtWidgets.QFrame):
             event.setDropAction(QtCore.Qt.CopyAction)
             event.accept()
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.use_current.setVisible(event.size().width() >= 610)
-
     def eventFilter(self, watched, event):
-        if watched is self.toolbar:
+        if watched is self.toolbar or watched is self.slicer_ribbon:
             if event.type() == QtCore.QEvent.DragEnter:
                 self.dragEnterEvent(event)
                 return event.isAccepted()

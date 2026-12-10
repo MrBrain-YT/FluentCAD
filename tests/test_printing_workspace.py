@@ -137,14 +137,20 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.owner.leave_printing_workspace()
         self.assertEqual(self.owner.workspace_ribbon_row.contentsMargins().top(), 0)
 
-    def test_selecting_a_slicer_on_toolbar_launches_it(self):
+    def test_sliser_tab_has_three_accessible_icons_and_selects_vendor_in_one_click(self):
         self.installed['orca'] = [('v2.3', self.exe)]
         self.installed['bambu'] = [('v2.9', self.bambu)]
         printing = self.enter()
-        printing.refresh_vendor_menu()
-        next(a for a in printing.slicers.menu().actions() if a.text() == 'Bambu Studio').trigger()
+        self.assertEqual(printing.toolbar.tabText(0), 'SLISER')
+        buttons = printing.slicer_buttons
+        self.assertEqual([button.accessibleName() for button in buttons.values()],
+                         ['OrcaSlicer', 'Bambu Studio', 'Anycubic Slicer Next'])
+        self.assertTrue(all(not button.icon().isNull() for button in buttons.values()))
+        self.assertTrue(buttons['orca'].isChecked())
+        buttons['bambu'].click()
         self.assertEqual(self.owner.settings.value('printing/slicer'), 'bambu')
-        self.assertEqual(printing.slicers.text(), 'Bambu Studio')
+        self.assertTrue(buttons['bambu'].isChecked())
+        self.assertFalse(buttons['orca'].isChecked())
         self.launch.assert_called_with(str(self.bambu), [], str(self.bambu.parent))
 
     def test_drop_from_sidebar_queues_then_automatically_sends_step(self):
