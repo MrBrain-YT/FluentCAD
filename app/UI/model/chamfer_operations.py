@@ -1,0 +1,129 @@
+"""Persistent, face-oriented chamfers built against the unmodified input."""
+from dataclasses import dataclass
+import math
+
+import build123d as cad
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer
+
+from UI.model.surface_operations import _body, _positive, _validate
+
+CHAMFER_TYPES = (('Equal Distance', 'equal'), ('Two Distance', 'two'), ('Distance And Angle', 'angle'))
+
+
+@dataclass(frozen=True)
+class ChamferSpec:
+    # One source edge index and optional distance-reference face index per pick.
+    picks: tuple[tuple[int, int | None], ...]
+    mode: str
+    distance: float
+    second: float = 1.
+    angle: float = 45.
+    flip: bool = False
+
+
+def _valid_index(index, values):
+    return type(index) is int and 0 <= index < len(values)
+
+
+def chamfer_reference_faces(shape):
+    """Index edge-to-face incidence once, rather than rescanning for each pick."""
+    faces, edges = list(shape.faces()), list(shape.edges())
+    by_edge = {edge: index for index, edge in enumerate(edges) if edge.geom_type == cad.GeomType.LINE}
+    touching = {}
+    for i, face in enumerate(faces):
+        for edge in face.edges():
+            if edge in by_edge:
+                touching.setdefault(by_edge[edge], []).append(i)
+    return {edge: tuple(sorted(sides, key=lambda i: tuple(round(coord, 8) for coord in faces[i].center())))
+            for edge, sides in touching.items()
+            if len(sides) == 2 and all(faces[i].geom_type == cad.GeomType.PLANE for i in sides)}
+
+
+def chamfer_reference_face(shape, edge_index, preferred=None, *, candidates=None):
+    sides = (chamfer_reference_faces(shape) if candidates is None else candidates).get(edge_index, ())
+    if preferred in sides:
+        return preferred
+    return sides[0] if sides else None
+
+
+def chamfer_groups(shape, groups):
+    body = _body(shape)
+    edges, faces = list(shape.edges()), list(shape.faces())
+    groups = tuple(groups)
+    used = set()
+    sides = chamfer_reference_faces(shape) if any(spec.mode != 'equal' for spec in groups) else {}
+    if not groups:
+        raise ValueError('Add at least one chamfer selection set.')
+    for spec in groups:
+        _positive(spec.distance, 'Distance')
+        if not spec.picks:
+            raise ValueError('Select one or more edges in each selection set.')
+        if spec.mode == 'two':
+            _positive(spec.second, 'Distance 2')
+        elif spec.mode == 'angle':
+            if not math.isfinite(spec.angle) or not 0 < spec.angle < 90:
+                raise ValueError('Enter an angle greater than 0° and less than 90°.')
+        elif spec.mode != 'equal':
+            raise ValueError('Unknown chamfer type.')
+        for edge, side in spec.picks:
+            if not _valid_index(edge, edges):
+                raise ValueError('A selected chamfer edge is no longer in the model.')
+            if edge in used:
+                raise ValueError('An edge can belong to only one chamfer selection set.')
+            used.add(edge)
+            if spec.mode != 'equal' and side not in sides.get(edge, ()):
+                raise ValueError('For this type, select a straight edge between two planar faces.')
+
+    remaining = {edges[i]: i for i in used}
+    output = []
+    for solid in body.solids():
+        local = {}
+        for edge in solid.edges():
+            if (index := remaining.pop(edge, None)) is not None:
+                local[index] = edge
+        if not local:
+            output.append(solid)
+            continue
+        output.append(_chamfer_solid(solid, local, faces, groups))
+    if remaining:
+        raise ValueError('A selected edge does not belong to a solid.')
+    return _validate(cad.Part(output))
+
+
+def _chamfer_solid(solid, local_edges, faces, groups):
+    builder = BRepFilletAPI_MakeChamfer(solid.wrapped)
+    contours = {}
+    try:
+        for group, spec in enumerate(groups):
+            for index, side in spec.picks:
+                if index not in local_edges:
+                    continue
+                edge = local_edges[index].wrapped
+                contour = builder.Contour(edge)
+                if contour:
+                    if spec.mode != 'equal' or contours[contour] != group:
+                        raise ValueError('Use one setting per tangent contour.')
+                    continue
+                if spec.mode == 'equal':
+                    builder.Add(spec.distance, edge)
+                elif spec.mode == 'two':
+                    first, second = spec.distance, spec.second
+                    if spec.flip:
+                        first, second = second, first
+                    builder.Add(first, second, edge, faces[side].wrapped)
+                else:
+                    builder.AddDA(spec.distance, math.radians(spec.angle), edge, faces[side].wrapped)
+                contour = builder.Contour(edge)
+                if not contour:
+                    raise ValueError('The selected edge does not support a chamfer.')
+                if spec.mode != 'equal' and builder.NbEdges(contour) != 1:
+                    raise ValueError('Unequal chamfers require isolated straight edges without tangent propagation.')
+                contours[contour] = group
+        builder.Build()
+        if builder.IsDone():
+            solids = cad.Compound(builder.Shape()).solids()
+            if len(solids) == 1:
+                return _validate(solids[0])
+    except RuntimeError as exc:
+        raise ValueError('These edges cannot be chamfered with the selected sizes.') from exc
+    raise ValueError('These edges cannot be chamfered with the selected sizes.')

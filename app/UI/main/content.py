@@ -1,5 +1,6 @@
 from typing import Union
 from pathlib import Path
+from functools import partial
 import json
 
 from PySide6 import QtWidgets, QtCore, QtGui
@@ -17,25 +18,45 @@ from UI.main.ribbon_group import RibbonGroup, highlight_ribbon_control
 from UI.main.navigation_cube import NavigationCube
 from UI.main.camera_transition import CameraTransition
 from UI.main.timeline_preview import TimelinePreview
+from UI.main.timeline_timing_dialog import TimelineTimingDialog
+from UI.main.timeline_find_dialog import TimelineFindDialog, timeline_search_rows
+from UI.main.timeline_dependencies_dialog import TimelineDependenciesDialog
+from UI.model.timeline_dependencies import describe_timeline_dependencies
+from UI.model.timeline_timing import profile_timeline
 from UI.main.mouse_navigation import MouseNavigation
 from UI.main.scene_selection import SceneSelectionGesture
 from UI.main.marking_menu import MarkingGesture
-from UI.main.scene_context_menu import build_scene_context_menu
+from UI.main.scene_context_menu import build_scene_context_menu, sketch_level_available
 from UI.main.selection_summary import SelectionSummary
 from UI.main.command_palette import CommandPalette
 from UI.main.ribbon_overflow import RibbonOverflow
 from UI.main.view_controls import ViewControls
 from UI.main.sketch_palette import SketchPalette
+from UI.main.chamfer_dialog import ChamferDialog
 from UI.main.feature_editor import FeatureEditor
-from UI.main.timeline_widget import GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE, TimelineList
-from UI.main.document_tabs import Documents
+from UI.main.shell_dialog import ShellDialog
+from UI.main.draft_dialog import DraftDialog
+from UI.main.timeline_widget import (ERROR_ROLE, GROUP_ROLE, GROUP_STATUS_ROLE, INACTIVE_ROLE, START_ROLE,
+                                     WARNING_ROLE, TimelineList, TimelineScrollRail, timeline_control_icon)
+from UI.main.document_tabs import DocumentTabBar, Documents
+from UI.main.project_data_panel import ProjectDataPanel
 from UI.main.preferences import PreferencesDialog, preference_values
 from UI.main.shell_language import ShellLanguage
 from UI.main.selection_sets import SelectionSets
 from UI.main.workspace_controls import ViewportNavigation, chrome_button
 from UI.main.document_recovery import DocumentRecovery
-from UI.main.solid_analysis_dialog import SolidAnalysisDialog
+from UI.main.interference_dialog import InterferenceDialog
+from UI.main.mass_controller import MassController
+from UI.main.mass_dialog import MassDialog
+from UI.main.surface_controller import SurfaceController
+from UI.main.surface_dialog import SurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
+from UI.main.press_pull_picker import PressPullPicker
+from UI.main.appearance_dialog import AppearanceDialog
+from UI.main.measure_dialog import MeasureDialog
+from UI.main.measure_overlay import MeasureOverlay
+from UI.main.section_controller import SectionController
+from UI.main.section_dialog import SectionDialog
 from UI.main.sketch_text_dialog import SketchTextDialog
 from UI.main.spatial_sketch_dialog import SpatialSketchDialog
 from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_selections, reference_slots
@@ -49,11 +70,13 @@ from UI.main.split_face_dialog import SplitFaceDialog
 from UI.main.sweep_dialog import SweepDialog
 from UI.main.loft_dialog import LoftDialog
 from UI.model.ActionManager import ActionManager
+from UI.model.body_appearance import DEFAULT_BODY_OPACITY, MIN_BODY_OPACITY
 from UI.model.export import export_body
 from UI.model.sketch_dxf import export_sketch_dxf, import_sketch_dxf
 from UI.model.solid_operations import import_step_body
 from UI.model.snapshot import save_snapshot, validate_display_name
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
+from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direct_model
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
@@ -69,6 +92,7 @@ class LayoutManager:
         self.global_actions = []
         self.document_path = None
         self.timeline_preview = None
+        self._insert_sketch_return = None
         self.timeline_groups = []
         self.window = window
         self.central_widget = central_widget
@@ -97,13 +121,37 @@ class LayoutManager:
         self.setup_cad_viewport()
         self.selection_sets = SelectionSets(self)
         self.view_controls = ViewControls(self)
+        self.section_analysis = SectionController(self)
+        self.mass_analysis = MassController(self)
+        self.surface_analysis = SurfaceController(self)
+        self.action_manager.section_obscures_pick = self.section_analysis.visual.obscures_pick
+        grid_menu = self.navigation_grid_menu
+        grid_menu.addAction(self.view_controls.grid_action)
+        self.view_controls.grid_lock_action = grid_menu.addAction('Layout Grid Lock')
+        self.view_controls.grid_lock_action.setCheckable(True)
+        self.view_controls.grid_lock_action.triggered.connect(self.view_controls.set_grid_lock)
+        grid_menu.aboutToShow.connect(self.view_controls.sync_grid_lock_menu)
+        self.add_navigation_snap_actions()
+        self.view_controls.incremental_move_action = grid_menu.addAction('Incremental Move')
+        self.view_controls.incremental_move_action.setCheckable(True)
+        self.view_controls.incremental_move_action.triggered.connect(self.view_controls.set_incremental_move)
+        grid_menu.aboutToShow.connect(self.view_controls.sync_move_increment_action)
+        grid_menu.addSeparator()
+        grid_menu.addAction('Grid Settings…', self.view_controls.edit_grid_settings)
+        grid_menu.addAction('Set Increments…', self.view_controls.edit_move_increments)
+        self.view_controls.sketch_increment_action = grid_menu.addAction('Sketch Snap Increment…',
+                                                                        self.view_controls.edit_sketch_increment)
+        grid_menu.addSeparator()
+        grid_menu.addAction(self.view_controls.axes_action)
         self.add_style()
         QtGui.QGuiApplication.styleHints().colorSchemeChanged.connect(self.system_theme_changed)
         self.action_manager.update_plotter(self.plotter)
         self.mouse_navigation = MouseNavigation(self.plotter, self.action_manager)
+        self.mouse_navigation.mode_changed.connect(self.sync_navigation_mode)
         self.scene_selection = SceneSelectionGesture(self.plotter, self.action_manager)
         self.marking_gesture = MarkingGesture(self.plotter, lambda pos: build_scene_context_menu(self, pos),
-                                              enabled=lambda: self.timeline_preview is None)
+                                              enabled=lambda: self.timeline_preview is None,
+                                              has_sketch_level=lambda: sketch_level_available(self))
         self.action_manager_ui = ActionManagerUI(self.tool_tabs_widgets)
         self.action_manager.timeline_callback = self.refresh_timeline
         self.refresh_timeline()
@@ -113,7 +161,9 @@ class LayoutManager:
         self.escape_shortcut = escape
         self.shortcuts.append(escape)
         for key in ('Return', 'Enter'):
-            shortcut = self.register_shortcut(f'Confirm drawing ({key})', key, self.confirm_sketch_input)
+            shortcut = self.register_shortcut(f'Confirm drawing ({key})', key, self.confirm_sketch_input,
+                                              parent=self.plotter)
+            shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
             self.shortcuts.append(shortcut)
         for command, key in SKETCH_SHORTCUTS.items():
             action = self.sketch_actions[command]
@@ -126,12 +176,14 @@ class LayoutManager:
         construction.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
         self.sketch_shortcuts.append(construction)
         self.register_design_shortcuts()
+        self.register_visibility_shortcut()
         self.update_tool_state()
         for name, key, callback in [('Undo', 'Ctrl+Z', self.action_manager.undo_solid),
                                     ('Redo', 'Ctrl+Y', self.action_manager.redo_solid),
                                     ('Redo (alternate)', 'Ctrl+Shift+Z', self.action_manager.redo_solid)]:
             shortcut = self.register_shortcut(name, key, callback)
             self.shortcuts.append(shortcut)
+        self.register_compute_shortcut()
         view_names = ("top", "bottom", "front", "back", "right", "left", "isometric")
         for index, name in enumerate(view_names, 1):
             shortcut = self.register_shortcut(f'{name.title()} view', f'Ctrl+Alt+{index}',
@@ -140,14 +192,18 @@ class LayoutManager:
         for name, key, callback in (('Open Project', 'Ctrl+O', self.command_actions['open'].trigger),
                               ('Save Project', 'Ctrl+S', self.command_actions['save'].trigger),
                               ('New Project', 'Ctrl+N', lambda: self.documents.new()),
+                              ('Close document tab', 'Ctrl+W', lambda: self.documents.close(self.documents.index)),
+                              ('Previous document', 'Ctrl+Shift+Tab', lambda: self.document_tabs.setCurrentIndex(
+                                  (self.document_tabs.currentIndex() - 1) % self.document_tabs.count())),
                               ('Save Project As', 'Ctrl+Shift+S', lambda: self.documents.save(save_as=True)),
                               ('Next document', 'Ctrl+Tab', lambda: self.document_tabs.setCurrentIndex(
                                   (self.document_tabs.currentIndex() + 1) % self.document_tabs.count())),
                               ('Toggle browser', 'Ctrl+Alt+B', self.browser_toggle.toggle),
+                              ('Toggle Data Panel', 'Ctrl+Alt+P', self.data_panel_toggle.toggle),
                               ('Toggle ViewCube', 'Ctrl+Alt+V', self.toggle_view_cube),
                               ('Toggle navigation', 'Ctrl+Alt+N', self.toggle_navigation),
-                              ('Reset layout', 'Ctrl+Alt+R', self.reset_workspace_layout),
-                              ('Find a command', 'S', self.show_command_search)):
+                              ('Full Screen', 'F11', self.view_controls.full_screen.toggle),
+                              ('Reset layout', 'Ctrl+Alt+R', self.reset_workspace_layout)):
             shortcut = self.register_shortcut(name, key, callback)
             self.shortcuts.append(shortcut)
         self.recovery = DocumentRecovery(window, self.document_fingerprint, self.write_document_snapshot,
@@ -156,14 +212,30 @@ class LayoutManager:
         self.default_font_size = max(8., self.window.font().pointSizeF())
         self.shell_language = ShellLanguage(self)
         self.documents = Documents(self, self.document_tabs)
+        self.view_controls.bind_viewport_layout()
+        find_feature = self.register_shortcut('Find Feature in Timeline', 'Ctrl+F',
+                                              self.find_timeline_feature, parent=self.timeline_widget)
+        find_feature.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+        self.shortcuts.append(find_feature)
+
         self.apply_preferences(self.preferences, {}, persist=False)
+
+    def register_compute_shortcut(self):
+        action = self.command_actions['compute_all']
+        shortcut = self.register_shortcut('Compute All', 'Ctrl+B', action.trigger)
+        action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+        self.shortcuts.append(shortcut)
 
     def register_design_shortcuts(self):
         bindings = [('Extrude', 'E', self.command_actions['extrude'].trigger),
                     ('Hole', 'H', self.command_actions['hole'].trigger),
                     ('Press Pull', 'Q', self.command_actions['press_pull'].trigger),
+                    ('Fillet', 'F', self.open_model_fillet),
+                    ('Move / Copy', 'M', self.open_move_copy),
+                    ('Appearance', 'A', self.open_appearance),
                     ('Measure', 'I', self.command_actions['inspect'].trigger),
                     ('Fit', 'F6', self.command_actions['fit'].trigger),
+                    ('Find a command', 'S', self.show_command_search),
                     ('Window Selection', '1', lambda: self.use_selection_shape('window')),
                     ('Freeform Selection', '2', lambda: self.use_selection_shape('lasso')),
                     ('Paint Selection', '3', lambda: self.use_selection_shape('paint'))]
@@ -171,10 +243,55 @@ class LayoutManager:
             shortcut = self.register_shortcut(name, key, callback, parent=self.plotter)
             shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
             self.shortcuts.append(shortcut)
+            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull', 'Appearance': 'appearance'}.get(name)
+            if action_key is not None and (action := self.command_actions.get(action_key)) is not None:
+                action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+            if name == 'Move / Copy':
+                for action in self.move_commands():
+                    action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+
+    def move_commands(self):
+        if (solid := self.command_actions.get('move')) is not None:
+            yield solid
+        tab = getattr(self, 'tool_tabs_widgets', {}).get('sketch')
+        if tab is not None:
+            yield from (action for action in tab.findChildren(QtGui.QAction)
+                        if action.property('commandId') == 'move')
+
+    def open_move_copy(self):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.selecting_sketch_plane:
+            return
+        if manager.sketch_editing:
+            solid = self.command_actions.get('move')
+            sketch = next((action for action in self.move_commands() if action is not solid), None)
+            if sketch is not None:
+                sketch.trigger()
+        elif not manager.pending_sketch:
+            self.command_actions['move'].trigger()
+
+    def open_model_fillet(self):
+        manager = self.action_manager
+        if not (manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
+                or manager.selecting_sketch_plane):
+            self.command_actions['fillet_selected'].trigger()
+
+    def register_visibility_shortcut(self):
+        canvas = self.register_shortcut('Toggle Visibility', 'V', self.toggle_selected_visibility,
+                                        parent=self.plotter)
+        canvas.setContext(QtCore.Qt.WidgetShortcut)
+        browser = QtGui.QShortcut(canvas.key(), self.model_browser)
+        browser.setContext(QtCore.Qt.WidgetShortcut)
+        browser.setAutoRepeat(False)
+        browser.activated.connect(lambda: self.toggle_selected_visibility(from_browser=True))
+        self.browser_visibility_shortcut = browser
+        self.shortcuts.extend((canvas, browser))
 
     def toggle_view_cube(self):
         self.navigation_cube.setVisible(self.navigation_cube.isHidden())
         self.operation_panel.queue_reposition()
+        if (palette := getattr(self, 'sketch_palette', None)) is not None:
+            palette.reposition()
 
     def use_selection_shape(self, shape):
         self.action_manager.selection_shape = shape
@@ -198,6 +315,17 @@ class LayoutManager:
         for name, key in keys.items():
             shortcut, _ = self.shortcut_registry[name]
             shortcut.setKey(QtGui.QKeySequence.fromString(key, QtGui.QKeySequence.PortableText))
+            if name == 'Toggle Visibility':
+                self.browser_visibility_shortcut.setKey(shortcut.key())
+            action_key = {'Fillet': 'fillet_selected', 'Press Pull': 'press_pull', 'Appearance': 'appearance'}.get(name)
+            if action_key is not None and (action := self.command_actions.get(action_key)) is not None:
+                action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+            if name == 'Move / Copy':
+                for action in self.move_commands():
+                    action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+            if name == 'Compute All':
+                self.command_actions['compute_all'].setProperty(
+                    'shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name.startswith('Sketch: '):
                 title = name[8:]
                 for action in self.sketch_actions.values():
@@ -210,12 +338,11 @@ class LayoutManager:
             self.settings.setValue('appearance/theme', settings['theme'])
         self.theme_mode = settings['theme']
         self.default_document_units = settings['units']
-        self.show_start_screen = settings['startup']
         manager = self.action_manager
         if manager.current_part is None and manager.parametric_graph is None and not manager.sketch_editing:
             manager.document_units = self.default_document_units
         manager.set_grid_visible(settings['grid'])
-        manager.set_grid_step(settings['grid_step'])
+        self.view_controls.apply_sketch_increment(self.view_controls.sketch_snap_mm)
         manager.snap_to_grid = settings['snap_grid']
         manager.snap_to_points = settings['snap_points']
         manager.selection_through = settings['select_through']
@@ -227,14 +354,15 @@ class LayoutManager:
         navigation.invert_zoom = settings['invert_zoom']
         navigation.zoom_base = settings['zoom_speed'] / 100.
         navigation.constrain_orbit = settings['constrain_orbit']
+        self.sync_orbit_presentation()
         navigation.touchpad_gestures = settings['touchpad']
         self.camera_transition.animations_enabled = settings['animate']
-        self.navigation_cube.set_cube_size(settings['cube_size'])
-        renderer = self.plotter.renderer
-        renderer.SetUseFXAA(settings['edges'] and settings['quality'] != 'Performance')
-        renderer.SetMaximumNumberOfPeels({'Performance': 4, 'Balanced': 8, 'Quality': 24}[settings['quality']])
+        self.navigation_cube.set_cube_size(settings['cube_size'], automatic=settings.get('cube_auto', False))
+        self.view_controls.graphics.apply_preferences()
         if manager.current_part is None and manager.parametric_graph is None:
             self.view_controls.set_display(self.default_display_style())
+        else:
+            self.view_controls.refresh_display()
         self.recovery.timer.setInterval(settings['recovery_interval'] * 1000)
         self.recovery.directory = Path(settings['recovery_folder']) if settings['recovery_folder'] else self.default_recovery_directory
         self.recovery.limit = settings['recovery_limit']
@@ -244,20 +372,25 @@ class LayoutManager:
         font = self.window.font()
         font.setPointSizeF(self.default_font_size * settings['text_scale'] / 100.)
         self.window.setFont(font)
-        for control in self.window.findChildren(QtWidgets.QToolButton):
-            if control.property('ribbon'):
-                size = max(18, settings['icon_size'] - (6 if settings['compact'] else 0))
-                control.setIconSize(QtCore.QSize(size, size))
-                if isinstance(control.parentWidget(), RibbonGroup):
-                    control.setFixedHeight(max(44, size + 27))
         self.add_style()
         self.shell_language.configure(settings['language'], settings['tooltips'])
+        self.configure_ribbon_pins()
         self.update_ribbon_height()
         self.update_tool_state()
 
+    def configure_ribbon_pins(self):
+        settings = getattr(self, 'preferences', {})
+        size = max(18, settings.get('icon_size', 32) - (6 if settings.get('compact') else 0))
+        labels = settings.get('ribbon_labels', False)
+        for group in self.tool_tabs.findChildren(RibbonGroup):
+            group.configure_pins(labels, size)
+        for tab in self.tool_tabs_widgets.values():
+            if overflow := getattr(tab, 'ribbon_overflow', None):
+                overflow.queue()
+
     def default_display_style(self):
-        from UI.main.view_controls import DISPLAY_LABELS
-        return next(key for key, label in DISPLAY_LABELS.items() if label == self.preferences['display'])
+        from UI.model.display_styles import style_key
+        return style_key(self.preferences['display'])
 
     def report_status(self, message):
         self.update_tool_state()
@@ -271,6 +404,11 @@ class LayoutManager:
             summary.refresh()
         if (palette := getattr(self, 'sketch_palette', None)) is not None:
             palette.refresh()
+        if (cube := getattr(self, 'navigation_cube', None)) is not None:
+            controls = getattr(self, 'view_controls', None)
+            allowed = controls._camera_commands_allowed() if controls else (
+                not manager.sketch_editing and not manager.interaction_locked and not manager.selecting_sketch_plane)
+            cube.set_rotatable(allowed)
         if (finish := getattr(self, 'finish_sketch_button', None)) is not None:
             sketch = self.tool_tabs_widgets.get('sketch')
             if manager.sketch_editing and sketch is not None:
@@ -281,12 +419,21 @@ class LayoutManager:
             finish.setVisible(manager.sketch_editing)
         if (controls := getattr(self, 'view_controls', None)) is not None:
             controls.refresh_grid()
+        if (sections := getattr(self, 'section_analysis', None)) is not None:
+            sections.refresh()
+        if (mass := getattr(self, 'mass_analysis', None)) is not None:
+            mass.refresh()
+        if (surface := getattr(self, 'surface_analysis', None)) is not None:
+            surface.refresh()
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
+        self.update_timeline_controls()
         if ((panel := getattr(self, 'sketch_modifier_panel', None)) is not None
                 and panel.session is not manager.sketch_modifier):
             self.sketch_modifier_panel = None
             panel.session = None
+            if isinstance(self.operation_panel, OperationPanel):
+                self.operation_panel.return_buttons(panel)
             panel.hide()
             layout = self.operation_content.layout()
             layout.removeWidget(panel)
@@ -309,7 +456,7 @@ class LayoutManager:
     def ribbon_session(self):
         manager = self.action_manager
         return (getattr(self, 'active_operation_dialog', None) or manager.sketch_modifier or manager.active_tool
-                or manager.profile_selection_callback or ('sketch plane' if manager.selecting_sketch_plane else None))
+                or getattr(manager, 'inline_spatial_session', None) or manager.profile_selection_callback or ('sketch plane' if manager.selecting_sketch_plane else None))
 
     def set_ribbon_action(self, action, session=None):
         previous = getattr(self, 'active_ribbon_action', None)
@@ -343,6 +490,9 @@ class LayoutManager:
 
     def finish_sketch_interaction(self):
         manager = self.action_manager
+        if (spatial := getattr(manager, 'inline_spatial_session', None)) is not None:
+            spatial.finish()
+            return
         modifier = manager.sketch_modifier
         if modifier is not None:
             panel = getattr(self, 'sketch_modifier_panel', None)
@@ -378,7 +528,10 @@ class LayoutManager:
         if getattr(self, 'scene_selection', None) is not None and self.scene_selection.cancel():
             return
         if self.timeline_preview is not None:
-            self.history_preview_button.setChecked(False)
+            if self.cancel_sketch_face_pick():
+                self.show_history_row(self.timeline_widget.marker_row)
+            else:
+                self.history_preview_action.setChecked(False)
             return
         if getattr(getattr(self, 'mouse_navigation', None), 'mode', None) is not None:
             self.set_navigation_mode(None)
@@ -391,6 +544,10 @@ class LayoutManager:
         if self.stop_sketch_modifier():
             return
         manager = self.action_manager
+        if (spatial := getattr(manager, 'inline_spatial_session', None)) is not None:
+            spatial.stop()
+            self.report_status('3D sketch tool stopped.')
+            return
         if manager.sketch_editing and manager.active_tool is not None:
             self.disable_active_tool(cancel_drawing=True)
             manager.status_callback('Sketch tool stopped.')
@@ -401,14 +558,18 @@ class LayoutManager:
             self.leave_sketch_workspace()
         elif not cancelled and manager.sketch_editing:
             draft, saved = manager.history_edit_graph, manager.parametric_graph
+            insertion = getattr(self, '_insert_sketch_return', None)
+            saved_draft = insertion[2] if insertion is not None else saved.to_data() if saved is not None else None
             changed = bool((manager.get_current_sketch_data() or {}).get('sketch_func')) or (
-                draft is not None and (saved is None or draft.to_data() != saved.to_data()))
+                draft is not None and draft.to_data() != saved_draft)
             if changed and QtWidgets.QMessageBox.question(self.window, 'Discard sketch edits',
                     'Discard the edits made to this sketch?', QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
                     QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
                 return
             if manager.cancel_history_sketch():
                 self.leave_sketch_workspace()
+        elif not cancelled and (controls := getattr(self, 'view_controls', None)) is not None:
+            controls.full_screen.exit()
 
     def set_standard_view(self, name):
         if self.action_manager.sketch_editing:
@@ -427,37 +588,74 @@ class LayoutManager:
         else:
             raise ValueError("Unknown standard view.")
 
-    def look_at_selection(self):
+    def _look_at_allowed(self):
         manager = self.action_manager
-        if manager.sketch_editing:
-            manager.status_callback("Finish the sketch before changing the viewing direction.")
+        if (manager.sketch_editing or manager.selecting_sketch_plane or manager.pending_sketch
+                or manager.interaction_locked or manager.profile_selection_callback is not None):
+            manager.status_callback('Finish the active operation before using Look At.')
             return False
-        face = None
-        if manager.selected_profile_index is not None and manager.selected_profile_index < len(manager.profiles):
-            face = manager.profiles[manager.selected_profile_index]["face"]
-        elif manager.current_part is not None and manager.selected_face_id >= 0:
-            faces = list(manager.current_part.faces())
-            if manager.selected_face_id < len(faces):
-                face = faces[manager.selected_face_id]
-        if face is None or face.geom_type.name != "PLANE":
-            manager.status_callback("Select a planar face or profile first.")
-            return False
-        center = np.asarray(tuple(face.center()), dtype=float)
-        normal = np.asarray(tuple(face.normal_at()), dtype=float)
-        normal /= np.linalg.norm(normal)
+        return True
+
+    def _apply_look_at(self, target):
         camera = self.plotter.camera
-        distance = np.linalg.norm(np.asarray(camera.position) - np.asarray(camera.focal_point))
+        try:
+            normal, up = target.camera_axes()
+        except ValueError as exc:
+            self.action_manager.status_callback(str(exc))
+            return False
+        distance = np.linalg.norm(np.asarray(camera.GetPosition()) - np.asarray(camera.GetFocalPoint()))
         if distance < 1e-9:
             distance = 100.0
-        up = np.array([0., 0., 1.]) if abs(normal[2]) < 0.9 else np.array([0., 1., 0.])
-        up = up - np.dot(up, normal) * normal
-        up /= np.linalg.norm(up)
-        camera.focal_point = tuple(center)
-        camera.position = tuple(center + normal * distance)
-        camera.up = tuple(up)
+        # Avoid letting a residual ViewCube animation overwrite the chosen view.
+        if (transition := getattr(self, 'camera_transition', None)) is not None:
+            transition.stop()
+        camera.SetFocalPoint(*target.center)
+        camera.SetPosition(*(np.asarray(target.center) + normal * distance))
+        camera.SetViewUp(*up)
         self.plotter.enable_parallel_projection()
-        self.plotter.render()
+        if (controller := getattr(self, 'view_controls', None)) is not None:
+            controller.refresh_display()
+        else:
+            self.plotter.render()
         return True
+
+    def look_at_selection(self):
+        if not self._look_at_allowed():
+            return False
+        manager = self.action_manager
+        camera = self.plotter.camera
+        target = manager.look_at_selection_target(np.subtract(camera.GetPosition(), camera.GetFocalPoint()))
+        if target is None:
+            manager.status_callback('Select a planar face, construction plane, profile, or straight edge first.')
+            return False
+        return self._apply_look_at(target)
+
+    def toggle_look_at(self, checked):
+        if not checked:
+            self.set_navigation_mode(None)
+            return
+        if not self._look_at_allowed():
+            self.sync_navigation_mode(None)
+            return
+        camera = self.plotter.camera
+        target = self.action_manager.look_at_selection_target(np.subtract(camera.GetPosition(), camera.GetFocalPoint()))
+        if target is not None:
+            self.set_navigation_mode(None)
+            self._apply_look_at(target)
+            return
+        self.mouse_navigation.look_at_click = self.look_at_canvas
+        self.set_navigation_mode('look_at')
+        self.plotter.setFocus()
+        self.report_status('Click a planar face, construction plane, profile, or straight edge. Press Escape to cancel.')
+
+    def look_at_canvas(self, pixel):
+        if not self._look_at_allowed():
+            return False
+        target = self.action_manager.look_at_target_at_pixel(pixel)
+        if target is None:
+            self.report_status('Choose a visible planar object. Press Escape to cancel.')
+            return False
+        return self._apply_look_at(target)
 
     @staticmethod
     def operation_parameters(dialog):
@@ -504,8 +702,9 @@ class LayoutManager:
 
     def refresh_timeline(self):
         if getattr(self, 'timeline_preview', None) is not None:
-            self.history_preview_button.setChecked(False)
+            self.history_preview_action.setChecked(False)
         timeline = self.action_manager.timeline
+        self.action_manager.object_visibility.refresh()
         graph = self.action_manager.parametric_graph
         if hasattr(self, 'model_browser'):
             self.model_browser.refresh(self.action_manager)
@@ -515,22 +714,32 @@ class LayoutManager:
             self.documents.refresh()
         self.timeline_widget.blockSignals(True)
         self.timeline_widget.clear()
-        start = QtWidgets.QListWidgetItem(tool_icon('timeline_first'), 'Start')
+        start = QtWidgets.QListWidgetItem('Start')
+        start.setData(START_ROLE, True)
         start.setToolTip('Start of history')
         self.timeline_widget.addItem(start)
         if graph is not None:
             icons = {'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
                      'delete_body': 'delete_body', 'remove_construction_plane': 'plane',
-                     'frozen_body': 'box', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
+                     'frozen_body': 'direct_model', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
+            failed_graph, failed_id, failure = getattr(self, 'compute_failure', (None, None, ''))
+            if failed_graph is not graph:
+                self.compute_failure = (None, None, '')
+                failed_id = None
             for index, feature in enumerate(graph.features):
                 key = (feature.parameters.get('type', 'box') if feature.kind == 'primitive'
                        else icons.get(feature.kind, feature.kind))
                 item = QtWidgets.QListWidgetItem(tool_icon(key), feature.name)
                 item.setData(QtCore.Qt.UserRole, feature.id)
                 item.setData(QtCore.Qt.UserRole + 1, feature.name)
-                if feature.id in graph.blocked:
+                if feature.id == failed_id:
+                    item.setData(ERROR_ROLE, True)
+                    item.setToolTip(f'{feature.name}\n{failure}')
+                elif feature.id in graph.blocked:
                     item.setForeground(self.timeline_widget.palette().color(QtGui.QPalette.PlaceholderText))
                     item.setData(INACTIVE_ROLE, True)
+                    if not feature.suppressed:
+                        item.setData(WARNING_ROLE, True)
                     item.setToolTip(f'{feature.name}\n{graph.blocked[feature.id]}')
                 elif issues := graph.link_issues.get(feature.id):
                     item.setData(WARNING_ROLE, True)
@@ -585,7 +794,7 @@ class LayoutManager:
 
     def can_move_history_marker(self):
         manager = self.action_manager
-        return (manager.parametric_graph is not None
+        return (manager.parametric_graph is not None and not getattr(self, '_history_move_open', False)
                 and (self.timeline_preview is not None or not manager.interaction_locked)
                 and not (manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane
                          or manager.profile_selection_callback is not None))
@@ -596,21 +805,22 @@ class LayoutManager:
             return
         if row == last:
             if self.timeline_preview is not None:
-                self.history_preview_button.setChecked(False)
+                self.history_preview_action.setChecked(False)
             else:
                 self.timeline_widget.setCurrentRow(last)
                 self.update_timeline_controls()
             return
         if self.timeline_preview is None:
             self.timeline_widget.setCurrentRow(row)
-            self.history_preview_button.setChecked(True)
+            self.history_preview_action.setChecked(True)
         else:
             self.timeline_widget.setCurrentRow(row)
-        self.timeline_widget.scrollToItem(self.timeline_widget.item(row))
+        if (item := self.timeline_widget.marker_item(row)) is not None:
+            self.timeline_widget.scrollToItem(item)
 
     def toggle_history_preview(self, checked):
         manager = self.action_manager
-        button = self.history_preview_button
+        button = self.history_preview_action
         if checked:
             if (manager.interaction_locked or manager.parametric_graph is None or manager.sketch_editing
                     or manager.pending_sketch or manager.selecting_sketch_plane
@@ -628,13 +838,22 @@ class LayoutManager:
             self.history_resume_after_scrub = False
             with QtCore.QSignalBlocker(self.history_slider):
                 self.history_slider.setSliderDown(False)
+            self.cancel_sketch_face_pick()
             self.timeline_preview = None
             preview.close()
             last = self.timeline_widget.count() - 1
             with QtCore.QSignalBlocker(self.timeline_widget):
                 self.timeline_widget.setCurrentRow(last)
+            if (item := self.timeline_widget.marker_item(last)) is not None:
+                self.timeline_widget.scrollToItem(item)
             manager.status_callback('Returned to the current model.')
         manager.interaction_locked = checked
+        if (sections := getattr(self, 'section_analysis', None)) is not None:
+            sections.refresh()
+        if (mass := getattr(self, 'mass_analysis', None)) is not None:
+            mass.refresh()
+        if (surface := getattr(self, 'surface_analysis', None)) is not None:
+            surface.refresh()
         for widget in (self.tool_tabs, self.model_commands, self.model_browser):
             widget.setEnabled(not checked)
         for shortcut in self.shortcuts:
@@ -646,10 +865,11 @@ class LayoutManager:
         self.update_timeline_controls()
 
     def show_history_row(self, row):
+        self.cancel_sketch_face_pick()
         try:
             self.timeline_preview.show(row)
         except (ValueError, RuntimeError) as exc:
-            self.history_preview_button.setChecked(False)
+            self.history_preview_action.setChecked(False)
             self.action_manager.status_callback(f'Could not preview this timeline step. {exc}')
             return
         title = self.timeline_widget.item(row).text()
@@ -662,6 +882,9 @@ class LayoutManager:
             return
         index = self.timeline_widget.row(item) - 1
         if self.timeline_preview is not None:
+            if item.data(GROUP_ROLE) == 'collapsed':
+                self.collapsed_timeline_group_menu(index + 1, position)
+                return
             self.history_preview_context_menu(item, position)
             return
         if self.action_manager.interaction_locked:
@@ -713,6 +936,164 @@ class LayoutManager:
             return None
         return self.timeline_feature_editor(feature, graph, from_preview=True)
 
+    def add_insert_sketch_menu(self, menu):
+        submenu = menu.addMenu(tool_icon('sketch'), 'Insert Sketch at Marker')
+        for origin in ('XY', 'XZ', 'YZ'):
+            submenu.addAction(origin, lambda _checked=False, plane=origin: self.insert_origin_sketch_at_marker(plane))
+        face = submenu.addAction('Planar Face…', self.begin_sketch_face_pick)
+        face.setObjectName('timelineInsertSketchFace')
+        face.setEnabled(self.can_pick_sketch_face())
+        return submenu
+
+    def can_pick_sketch_face(self):
+        return bool(self.timeline_preview is not None and self.timeline_preview.actor is not None
+                    and self.can_move_history_marker())
+
+    def begin_sketch_face_pick(self):
+        if not self.can_pick_sketch_face():
+            return False
+        self.pause_history_playback()
+        self.timeline_preview.set_face_picking(True)
+        self.action_manager.operation_scene_click = self.pick_sketch_face_at_marker
+        self.report_status('Select a planar face on the rolled-back body. Esc cancels face selection.')
+        return True
+
+    def cancel_sketch_face_pick(self):
+        preview = self.timeline_preview
+        if preview is None or self.action_manager.operation_scene_click != self.pick_sketch_face_at_marker:
+            return False
+        self.action_manager.operation_scene_click = None
+        preview.set_face_picking(False)
+        return True
+
+    def pick_sketch_face_at_marker(self):
+        if not self.can_pick_sketch_face():
+            return False
+        manager = self.action_manager
+        preview = self.timeline_preview
+        picker = manager._pick_actor([preview.actor], tolerance=.004)
+        face = preview.picked_face(picker)
+        if face is None:
+            return False
+        index, point = face
+        if not manager.is_historical_planar_face(self.timeline_widget.marker_row, index):
+            self.report_status('Choose a planar face on the rolled-back body.')
+            return False
+        return self.insert_sketch_at_marker(lambda step: manager.insert_face_sketch(step, index, point))
+
+    def insert_origin_sketch_at_marker(self, origin):
+        return self.insert_sketch_at_marker(lambda step: self.action_manager.insert_origin_sketch(step, origin))
+
+    def insert_sketch_at_marker(self, create_sketch):
+        if self.timeline_preview is None or not self.can_move_history_marker():
+            return False
+        manager = self.action_manager
+        original = manager.parametric_graph
+        step = self.timeline_widget.marker_row
+        self.history_preview_action.setChecked(False)
+        try:
+            create_sketch(step)
+        except (ValueError, RuntimeError) as exc:
+            self.move_history_marker(step)
+            self.report_status(str(exc))
+            return False
+        self._insert_sketch_return = original, step, manager.history_edit_graph.to_data()
+        self.action_manager_ui.activate_scetch_mode(self.tool_tabs, 'sketch')
+        return True
+
+    def can_insert_timeline_move(self):
+        return bool(self.timeline_preview is not None and self.timeline_preview.solid_id is not None
+                    and self.timeline_preview.actor is not None and self.can_move_history_marker())
+
+    def add_insert_move_action(self, menu):
+        action = menu.addAction(tool_icon('move'), 'Move at Marker…', self.insert_move_at_marker)
+        action.setEnabled(self.can_insert_timeline_move())
+        return action
+
+    def insert_move_at_marker(self):
+        from UI.main.timeline_move_dialog import TimelineMoveDialog
+        if not self.can_insert_timeline_move():
+            return False
+        self.cancel_sketch_face_pick()
+        self.pause_history_playback()
+        preview = self.timeline_preview
+        step = self.timeline_widget.marker_row
+        dialog = TimelineMoveDialog(preview, step, self.action_manager.document_units)
+        self._history_move_open = True
+        self.timeline_widget.setEnabled(False)
+        self.update_timeline_controls()
+        try:
+            result = self.panel_inputs.exec_dialog(dialog)
+        finally:
+            dialog.reset_preview()
+            self.timeline_widget.setEnabled(True)
+            self._history_move_open = False
+            self.update_timeline_controls()
+        if result != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            return False
+        if self.action_manager.parametric_graph is not preview.graph:
+            self.report_status('The model changed while inserting this operation.')
+            return False
+        candidate = dialog.candidate
+        self.history_preview_action.setChecked(False)
+        try:
+            self.action_manager.install_parametric_graph(candidate, preserve_camera=True)
+        except (ValueError, RuntimeError) as exc:
+            self.move_history_marker(step)
+            self.report_status(str(exc))
+            return False
+        self.report_status('Move inserted. Later operations were rebuilt.')
+        return True
+
+    def can_insert_timeline_fillet(self):
+        if not self.can_insert_timeline_move():
+            return False
+        return len(self.timeline_preview.graph.results[self.timeline_preview.solid_id].solids()) == 1
+
+    def add_insert_fillet_action(self, menu):
+        action = menu.addAction(tool_icon('fillet'), 'Fillet at Marker…', self.insert_fillet_at_marker)
+        action.setEnabled(self.can_insert_timeline_fillet())
+        return action
+
+    def insert_fillet_at_marker(self):
+        from UI.main.timeline_fillet_dialog import TimelineFilletDialog
+        if not self.can_insert_timeline_fillet():
+            return False
+        self.cancel_sketch_face_pick()
+        self.pause_history_playback()
+        preview = self.timeline_preview
+        step = self.timeline_widget.marker_row
+        manager = self.action_manager
+        dialog = TimelineFilletDialog(preview, step, manager)
+        self._history_move_open = True
+        self.timeline_widget.setEnabled(False)
+        manager.operation_scene_click = dialog.scene_click
+        preview.set_face_picking(True)
+        self.update_timeline_controls()
+        try:
+            result = self.panel_inputs.exec_dialog(dialog)
+        finally:
+            dialog.reset_preview()
+            preview.set_face_picking(False)
+            manager.operation_scene_click = None
+            self.timeline_widget.setEnabled(True)
+            self._history_move_open = False
+            self.update_timeline_controls()
+        if result != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            return False
+        if manager.parametric_graph is not preview.graph:
+            self.report_status('The model changed while inserting this operation.')
+            return False
+        self.history_preview_action.setChecked(False)
+        try:
+            manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
+        except (ValueError, RuntimeError) as exc:
+            self.move_history_marker(step)
+            self.report_status(str(exc))
+            return False
+        self.report_status('Fillet inserted. Later operations were rebuilt.')
+        return True
+
     def history_preview_context_menu(self, item, position):
         row = self.timeline_widget.row(item)
         menu = QtWidgets.QMenu(self.timeline_widget)
@@ -722,7 +1103,10 @@ class LayoutManager:
             edit.triggered.connect(lambda: self.edit_from_history_preview(item))
             menu.addSeparator()
         menu.addAction('Roll History Marker Here', lambda: self.move_history_marker(row))
-        menu.addAction('Return to current model', lambda: self.history_preview_button.setChecked(False))
+        self.add_insert_sketch_menu(menu)
+        self.add_insert_move_action(menu)
+        self.add_insert_fillet_action(menu)
+        menu.addAction('Return to current model', lambda: self.history_preview_action.setChecked(False))
         self.execute_timeline_menu(menu, position)
 
     def edit_from_history_preview(self, item):
@@ -738,7 +1122,7 @@ class LayoutManager:
                     and self.can_move_history_marker()):
                 self.move_history_marker(previous_row)
 
-        self.history_preview_button.setChecked(False)
+        self.history_preview_action.setChecked(False)
         try:
             edit()
         except (ValueError, RuntimeError) as exc:
@@ -758,6 +1142,9 @@ class LayoutManager:
         return True
 
     def inspect_timeline_entry(self, item):
+        if item.data(GROUP_ROLE) == 'collapsed':
+            self.toggle_timeline_group_at(self.timeline_widget.row(item))
+            return
         if self.timeline_preview is not None:
             self.edit_from_history_preview(item)
             return
@@ -801,19 +1188,6 @@ class LayoutManager:
     def execute_timeline_menu(self, menu, position):
         return menu.exec(self.timeline_widget.viewport().mapToGlobal(position))
 
-    def timeline_suppression_selection(self, feature, graph, group):
-        selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()}
-        selected.discard(None)
-        index = next(i for i, current in enumerate(graph.features, 1) if current.id == feature.id)
-        item = self.timeline_widget.item(index)
-        use_group = (group is not None and (feature.id not in selected or selected == {feature.id})
-                     and item is not None and item.data(GROUP_ROLE) == 'collapsed')
-        if use_group:
-            selected = set(group['features'])
-        elif feature.id not in selected:
-            selected = {feature.id}
-        return selected, use_group
-
     def apply_timeline_suppression(self, graph, feature_ids, suppressed):
         manager = self.action_manager
         if manager.interaction_locked or manager.parametric_graph is not graph:
@@ -839,16 +1213,88 @@ class LayoutManager:
         self.update_timeline_controls()
         return True
 
+    def _direct_model_allowed(self):
+        manager = self.action_manager
+        panel = getattr(self, 'panel_inputs', None)
+        busy = ('interaction_locked', 'sketch_editing', 'pending_sketch', 'selecting_sketch_plane',
+                'profile_selection_callback')
+        return not (any(getattr(manager, state, None) for state in busy)
+                    or getattr(self, 'timeline_preview', None) is not None
+                    or getattr(panel, 'active_dialog', None) is not None)
+
+    def convert_timeline_prefix(self, graph, boundary_id):
+        manager = self.action_manager
+        if manager.parametric_graph is not graph or not self._direct_model_allowed():
+            return False
+        plan = analyze_direct_model_cut(graph, boundary_id)
+        if plan.blockers:
+            self.show_timeline_dependencies(graph, boundary_id, blockers=plan.blockers)
+            return False
+
+        candidate = convert_to_direct_model(graph, boundary_id)
+        if manager.parametric_graph is not graph:
+            return False
+        if not self.confirm_direct_model_conversion(plan):
+            return False
+        if manager.parametric_graph is not graph or not self._direct_model_allowed():
+            return False
+
+        # No model state changes before verification, explicit confirmation
+        # and a second check that the source document is still current.
+        if (recovery := getattr(self, 'recovery', None)) is not None:
+            recovery.capture()
+        manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+        for row in range(1, self.timeline_widget.count()):
+            if (item := self.timeline_widget.item(row)).data(QtCore.Qt.UserRole) == boundary_id:
+                self.timeline_widget.setCurrentItem(item)
+                self.timeline_widget.scrollToItem(item)
+                break
+        self.report_status(f'Converted {len(plan.removed) + 1} step(s) to a direct modeling base.')
+        return True
+
+    def confirm_direct_model_conversion(self, plan):
+        language = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        dialog = QtWidgets.QMessageBox(self.window)
+        dialog.setIcon(QtWidgets.QMessageBox.Warning)
+        dialog.setWindowTitle(language('Convert to DM Feature'))
+        dialog.setTextFormat(QtCore.Qt.PlainText)
+        dialog.setText(language('Replace {count} timeline step(s) with a direct modeling base?')
+                       .format(count=len(plan.removed) + 1))
+        dialog.setInformativeText(language(
+            'The solid at “{name}” will keep its geometry, but parameters of the replaced '
+            'steps will no longer be editable. {later} later step(s) stay parametric. '
+            'You can undo the conversion.').format(name=plan.boundary.name, later=len(plan.retained)))
+        dialog.setDetailedText(language('Steps replaced:') + '\n' +
+                               '\n'.join(item.name for item in (*plan.removed, plan.boundary)))
+        convert = dialog.addButton(language('Convert'), QtWidgets.QMessageBox.AcceptRole)
+        cancel = dialog.addButton(QtWidgets.QMessageBox.Cancel)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        return dialog.clickedButton() is convert
+
     def parametric_context_menu(self, index, position):
         graph = self.action_manager.parametric_graph
         feature = graph.features[index]
         menu = QtWidgets.QMenu(self.timeline_widget)
         feature_action = menu.addAction(tool_icon(feature.kind), 'Edit Feature') if self.can_edit_feature(feature) else None
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
+        result = graph.results.get(feature.id)
+        convert = None
+        if feature.kind != 'frozen_body' and result is not None and hasattr(result, 'solids') and result.solids():
+            convert = menu.addAction(tool_icon('direct_model'), 'Convert to DM Feature')
+            convert.setObjectName('timelineConvertToDirect')
+            convert.setEnabled(self._direct_model_allowed())
         grouping = menu.addMenu('Timeline group')
+        create_group = None
         group = next((group for group in getattr(self, 'timeline_groups', ()) if feature.id in group['features']), None)
+        if group is not None and self.timeline_widget.item(index + 1).data(GROUP_ROLE) == 'collapsed':
+            menu.deleteLater()
+            self.collapsed_timeline_group_menu(index + 1, position)
+            return
         if group is None:
-            grouping.addAction('Create from selected steps…', lambda: self.create_timeline_group(feature.id))
+            if len(self.timeline_group_selection(feature.id)) >= 2:
+                create_group = menu.addAction('Create Group', lambda: self.create_timeline_group(feature.id))
         else:
             grouping.addAction('Expand' if group['collapsed'] else 'Collapse', lambda: self.toggle_timeline_group(group))
             grouping.addAction('Rename…', lambda: self.rename_timeline_group(group))
@@ -879,10 +1325,13 @@ class LayoutManager:
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = menu.addAction('Edit parameters (JSON)')
         rename_action = menu.addAction('Rename')
-        selected, use_group = self.timeline_suppression_selection(feature, graph, group)
-        state_labels = (('Suppress Group', 'Unsuppress Group') if use_group
-                        else ('Suppress Selected', 'Unsuppress Selected') if len(selected) > 1
-                        else ('Suppress', 'Unsuppress'))
+        selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
+                    if not item.isHidden()}
+        selected.discard(None)
+        if feature.id not in selected:
+            selected = {feature.id}
+        state_labels = (('Suppress Selected', 'Unsuppress Selected') if len(selected) > 1
+                        else ('Suppress Features', 'Unsuppress Features'))
         roots = {item.suppressed for item in graph.features if item.id in selected}
         suppression_actions = {}
         for active_state, label in zip((False, True), state_labels):
@@ -903,23 +1352,30 @@ class LayoutManager:
         find_browser = menu.addAction(tool_icon('browser'), 'Find in Browser') if browser_key else None
         shape = self.timeline_feature_shape(feature, graph)
         find_window = menu.addAction(tool_icon('fit'), 'Find in Window') if shape is not None else None
-        edits = [action for action in (operation_action, loft_action, split_face_action, combine_action, thread_action,
-                                       pattern_action, sketch_action, feature_action, edit_profile) if action is not None]
-        if edits:
-            edits[0].setObjectName('timelineEditFeature')
-        if edits and edits[0] in (operation_action, loft_action, split_face_action, combine_action, pattern_action):
-            edits[0].setText('Edit Feature')
-            edits[0].setIcon(tool_icon(feature.kind))
-        groups = [[selection_set] if selection_set is not None else [], edits + [rename_action, delete],
-                  [show_result, *suppression_actions],
+        specialized = next((action for action in (operation_action, loft_action, split_face_action,
+                                                   combine_action, thread_action, pattern_action, sketch_action)
+                            if action is not None), None)
+        primary_edit = specialized or feature_action
+        extra_settings = feature_action if specialized is not None else None
+        if primary_edit is not None:
+            primary_edit.setObjectName('timelineEditFeature')
+            primary_edit.setText('Edit Feature')
+            primary_edit.setIcon(tool_icon(feature.kind))
+        if extra_settings is not None:
+            extra_settings.setText('Edit Feature Settings…')
+        edits = [action for action in (primary_edit, edit_profile) if action is not None]
+        groups = [[action for action in (selection_set, create_group) if action is not None],
+                  edits + [rename_action], [delete],
+                  [show_result, *([convert] if convert is not None else []), *suppression_actions],
                   [action for action in (find_browser, find_window) if action is not None]]
         advanced = QtWidgets.QMenu('More Timeline Actions', menu)
-        for action in (grouping.menuAction(), relink_action, fallback_action, profiles_action,
+        menu.removeAction(grouping.menuAction())
+        for action in (grouping.menuAction() if group is not None else None, extra_settings, relink_action, fallback_action, profiles_action,
                        reselect_action, repair_action, edit_action, left_action, right_action):
             if action is not None:
                 menu.removeAction(action)
                 advanced.addAction(action)
-        for action in (selection_set, *edits, rename_action, delete, show_result, *suppression_actions, find_browser, find_window):
+        for action in (selection_set, create_group, *edits, rename_action, delete, show_result, convert, *suppression_actions, find_browser, find_window):
             if action is not None:
                 menu.removeAction(action)
         for actions in (group for group in groups if group):
@@ -927,12 +1383,19 @@ class LayoutManager:
                 menu.addSeparator()
             for action in actions:
                 menu.addAction(action)
+        advanced.addSeparator()
+        advanced.addAction('Find Feature in Timeline…', self.find_timeline_feature)
+        advanced.addAction('Timeline Dependencies…', lambda: self.show_timeline_dependencies(graph, feature.id))
+
+        advanced.addAction(tool_icon('compute_all'), 'Timeline Compute Time…', self.show_timeline_compute_time)
         menu.addSeparator()
         menu.addMenu(advanced)
         chosen = self.execute_timeline_menu(menu, position)
         if chosen is None:
             return
         try:
+            if chosen == create_group:
+                return
             if chosen in suppression_actions:
                 self.apply_timeline_suppression(graph, selected, suppression_actions[chosen])
                 return
@@ -941,6 +1404,9 @@ class LayoutManager:
                 return
             if chosen == show_result:
                 self.move_history_marker(index + 1)
+                return
+            if convert is not None and chosen == convert:
+                self.convert_timeline_prefix(graph, feature.id)
                 return
             if chosen == edit_profile:
                 self.edit_project_sketch(profile_source)
@@ -959,7 +1425,10 @@ class LayoutManager:
             if chosen == find_browser:
                 self.browser_toggle.setChecked(True)
                 self.select_project_objects([browser_key])
-                self.model_browser.scrollToItem(self.model_browser.object_rows[browser_key])
+                if panel := getattr(self, 'browser_panel', None):
+                    panel.reveal_object(browser_key)
+                else:
+                    self.model_browser.scrollToItem(self.model_browser.object_rows[browser_key])
                 return
             if chosen == find_window:
                 box = shape.bounding_box()
@@ -1047,8 +1516,9 @@ class LayoutManager:
             if key in rows:
                 return key
         names = graph.body_names.get(graph.latest_solid_id, ())
+        identity = f'body:{feature.id}'
         for index, name in enumerate(names):
-            if name and name.startswith(f'body:{feature.id}:') and ('body', index) in rows:
+            if name and (name == identity or name.startswith(identity + ':')) and ('body', index) in rows:
                 return ('body', index)
         return None
 
@@ -1091,7 +1561,15 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
-        self.show_scene_operation(FeatureEditor(self, feature), 'Edit Feature')
+        if DraftDialog.can_edit(manager.parametric_graph, feature):
+            self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature), 'Edit Draft')
+        elif ShellDialog.can_edit(manager.parametric_graph, feature):
+            self.show_scene_operation(ShellDialog(manager, self.model_browser, self.window, editing=feature), 'Edit Shell')
+        elif SolidDetailDialog.can_edit_on_body(manager.parametric_graph, feature, 'press_pull'):
+            self.show_scene_operation(SolidDetailDialog(manager, 'press_pull', self.window, editing=feature),
+                                      'Edit Offset Face')
+        else:
+            self.show_scene_operation(FeatureEditor(self, feature), 'Edit Feature')
 
     def open_reference_repair(self, feature):
         self.show_scene_operation(ReferenceRepairDialog(self.action_manager, feature, self.window), 'Reselect Geometry')
@@ -1113,6 +1591,13 @@ class LayoutManager:
 
     def apply_timeline_groups(self):
         labels = {key: group for group in getattr(self, 'timeline_groups', ()) for key in group['features']}
+        graph = self.action_manager.parametric_graph
+        suppressed = {feature.id: feature.suppressed for feature in graph.features} if graph is not None else {}
+        states = {}
+        for group in getattr(self, 'timeline_groups', ()):
+            visible_members = [suppressed[key] for key in group['features'] if key in suppressed]
+            states[id(group)] = ('suppressed' if visible_members and all(visible_members)
+                                 else 'mixed' if any(visible_members) else 'active')
         seen = set()
         for row in range(1, self.timeline_widget.count()):
             item = self.timeline_widget.item(row)
@@ -1122,6 +1607,7 @@ class LayoutManager:
             name = item.data(QtCore.Qt.UserRole + 1)
             group = labels.get(feature_id)
             item.setData(GROUP_ROLE, None)
+            item.setData(GROUP_STATUS_ROLE, None)
             if group is None:
                 item.setText(name)
                 item.setHidden(False)
@@ -1132,24 +1618,71 @@ class LayoutManager:
             item.setHidden(group['collapsed'] and not first)
             if first:
                 item.setData(GROUP_ROLE, 'collapsed' if group['collapsed'] else 'expanded')
-                symbol = '▸' if group['collapsed'] else '▾'
-                item.setText(f'{symbol} {group["name"]} / {name}')
+                item.setData(GROUP_STATUS_ROLE, states[key])
+                item.setText(group['name'] if group['collapsed'] else f'{group["name"]} / {name}')
             else:
                 item.setText(name)
+
+    def collapsed_timeline_group_menu(self, row, position):
+        timeline = self.timeline_widget
+        feature_id = timeline.item(row).data(QtCore.Qt.UserRole)
+        group = next((group for group in self.timeline_groups if feature_id in group['features']), None)
+        if group is None:
+            return
+        graph = self.action_manager.parametric_graph
+        ids = set(group['features'])
+        menu = QtWidgets.QMenu(timeline)
+        menu.addAction('Expand Group', lambda: self.toggle_timeline_group(group))
+        if self.timeline_preview is None:
+            menu.addAction('Rename Group…', lambda: self.rename_timeline_group(group))
+            menu.addAction('Ungroup', lambda: self.remove_timeline_group(group))
+        menu.addSeparator()
+        boundary = row
+        while boundary + 1 < timeline.count() and timeline.item(boundary + 1).isHidden():
+            boundary += 1
+        mark = menu.addAction('Roll History Marker Here')
+        suppression = {}
+        if self.timeline_preview is None and graph is not None:
+            states = {feature.suppressed for feature in graph.features if feature.id in ids}
+            for suppressed in sorted(states):
+                action = menu.addAction('Unsuppress Group' if suppressed else 'Suppress Group')
+                action.setObjectName('timelineUnsuppress' if suppressed else 'timelineSuppress')
+                suppression[action] = not suppressed
+        chosen = self.execute_timeline_menu(menu, position)
+        if chosen == mark:
+            self.move_history_marker(boundary)
+        elif chosen in suppression:
+            self.apply_timeline_suppression(graph, ids, suppression[chosen])
+        menu.deleteLater()
+
+    def timeline_group_selection(self, feature_id):
+        timeline = self.timeline_widget
+        rows = sorted(timeline.row(item) for item in timeline.selectedItems())
+        if len(rows) < 2 or rows[0] < 1 or rows[-1] - rows[0] + 1 != len(rows):
+            return []
+        ids = [timeline.item(row).data(QtCore.Qt.UserRole) for row in rows]
+        existing = {key for group in getattr(self, 'timeline_groups', ()) for key in group['features']}
+        return ids if feature_id in ids and not existing.intersection(ids) else []
 
     def create_timeline_group(self, feature_id):
         if len(self.timeline_groups) >= 100:
             self.report_status('A document can contain up to 100 timeline groups.')
             return
-        ids = [item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()]
-        if feature_id not in ids:
-            ids = [feature_id]
-        used = {key for group in self.timeline_groups for key in group['features']}
-        ids = [key for key in ids if isinstance(key, str) and key not in used]
+        ids = self.timeline_group_selection(feature_id)
+        if not ids:
+            return
         name, accepted = self.panel_inputs.getText(self.window, 'New Timeline Group', 'Group name')
-        if accepted and ids and 1 <= len(name.strip()) <= 80:
+        if accepted and 1 <= len(name.strip()) <= 80:
             self.timeline_groups.append({'name': name.strip(), 'features': ids, 'collapsed': False})
             self.apply_timeline_groups()
+
+    def toggle_timeline_group_at(self, row):
+        item = self.timeline_widget.item(row)
+        if item is not None and item.data(GROUP_ROLE):
+            feature_id = item.data(QtCore.Qt.UserRole)
+            group = next((group for group in self.timeline_groups if feature_id in group['features']), None)
+            if group is not None:
+                self.toggle_timeline_group(group)
 
     def toggle_timeline_group(self, group):
         group['collapsed'] = not group['collapsed']
@@ -1195,6 +1728,7 @@ class LayoutManager:
         sketch_id = feature.input_id
         profiles = manager.show_parametric_profiles(sketch_id)
         if not profiles: raise ValueError('The sketch has no closed profiles.')
+        manager.show_profile_selection_geometry(sketch_id, 'reselect')
         def selected(index):
             try:
                 current = manager.parametric_graph
@@ -1279,6 +1813,107 @@ class LayoutManager:
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Parametric model', str(exc))
 
+    def show_timeline_dependencies(self, graph, feature_id, *, blockers=()):
+        if self.action_manager.parametric_graph is not graph:
+            return False
+        report = describe_timeline_dependencies(graph, feature_id)
+        language = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = TimelineDependenciesDialog(report, self.window, blockers=blockers, translate=language)
+        dialog.feature_requested.connect(self.reveal_timeline_feature)
+        dialog.exec()
+        return True
+
+    def find_timeline_feature(self):
+        graph = self.action_manager.parametric_graph
+        if graph is None or self.action_manager.interaction_locked:
+            return False
+        language = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = TimelineFindDialog(timeline_search_rows(graph), self.window, translate=language)
+        if dialog.exec() != QtWidgets.QDialog.Accepted or graph is not self.action_manager.parametric_graph:
+            return False
+        return self.reveal_timeline_feature(dialog.feature_id)
+
+    def show_timeline_compute_time(self):
+        graph = self.action_manager.parametric_graph
+        if graph is None or not self._direct_model_allowed():
+            self.report_status('Finish the active operation and open a parametric timeline before profiling.')
+            return False
+        QtWidgets.QApplication.setOverrideCursor(QtGui.QCursor(QtCore.Qt.WaitCursor))
+        try:
+            report = profile_timeline(graph)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        language = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = TimelineTimingDialog(report, self.window, translate=language)
+        dialog.feature_requested.connect(self.reveal_timeline_feature)
+        dialog.exec()
+        return True
+
+    def reveal_timeline_feature(self, feature_id):
+        widget = self.timeline_widget
+        for row in range(1, widget.count()):
+            item = widget.item(row)
+            if item.data(QtCore.Qt.UserRole) != feature_id:
+                continue
+            if item.isHidden():
+                group = next((entry for entry in getattr(self, 'timeline_groups', ())
+                              if feature_id in entry['features']), None)
+                if group is not None and group['collapsed']:
+                    self.toggle_timeline_group(group)
+            with QtCore.QSignalBlocker(widget):
+                widget.setCurrentItem(item)
+            widget.scrollToItem(item, QtWidgets.QAbstractItemView.PositionAtCenter)
+            self.update_timeline_controls()
+            return True
+        return False
+
+    def compute_all(self):
+        manager = self.action_manager
+        if (manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane
+                or manager.interaction_locked or manager.profile_selection_callback is not None
+                or self.timeline_preview is not None or self.panel_inputs.active_dialog is not None):
+            self.report_status('Finish or cancel the current operation before computing history.')
+            return False
+        graph = manager.parametric_graph
+        if graph is None:
+            self.report_status('Compute All is available only in parametric models.')
+            return False
+
+        before = self.document_fingerprint()
+        visibility = self.model_browser.export_visibility()
+        try:
+            # No previous graph: force every step to rebuild rather than reuse cached results.
+            candidate = FeatureGraph.from_data(graph.to_data())
+            self.compute_failure = (None, None, '')
+            manager.install_parametric_graph(candidate, record=False, allow_empty=True,
+                                             preserve_camera=True)
+        except (ValueError, RuntimeError) as exc:
+            self.compute_failure = (graph, getattr(exc, 'feature_id', None), str(exc))
+            self.refresh_timeline()
+            self.report_status(f'Compute All failed: {exc}')
+            return False
+
+        # The installer restores construction geometry and the Browser reapplies hidden
+        # bodies by their stable IDs. Restore visible sketch profiles as well.
+        for feature_id in visibility.get('visible_sketches', [visibility['visible_sketch']]):
+            if feature_id in candidate.results:
+                manager.show_browser_sketch(feature_id)
+        self.model_browser.refresh(manager)
+
+        # A rebuild replaces the cached graph and solid objects, not the document.
+        # Move the saved and recovery identities only if they referred to this version.
+        after = self.document_fingerprint()
+        for owner, attribute in ((self.documents.current, 'baseline'), (self.recovery, 'last')):
+            saved = getattr(owner, attribute)
+            if saved is not None and saved[0] is before[0] and saved[1] is graph:
+                setattr(owner, attribute, after[:2] + saved[2:])
+
+        inactive = {feature.id for feature in candidate.features if feature.suppressed}
+        issues = (set(candidate.blocked) - inactive) | set(candidate.link_issues)
+        self.report_status(f'Compute All finished with {len(issues)} step(s) needing attention.'
+                           if issues else 'Compute All finished.')
+        return True
+
     def document_fingerprint(self):
         manager = self.action_manager
         if manager.interaction_locked or manager.selecting_sketch_plane or manager.pending_sketch and not manager.sketch_editing:
@@ -1295,6 +1930,9 @@ class LayoutManager:
         view = self.view_controls.snapshot() if hasattr(self, 'view_controls') else {}
         view.pop('camera', None)
         view.pop('expanded', None)
+        if 'viewports' in view:
+            view['viewports'] = {key: value for key, value in view['viewports'].items()
+                                 if key in ('layout', 'synchronized', 'styles', 'hybrid')}
         return (manager.current_part, manager.parametric_graph, len(manager.undo_stack), len(manager.redo_stack),
                 len(manager.graph_undo), len(manager.graph_redo),
                 manager.document_units, draft,
@@ -1325,9 +1963,19 @@ class LayoutManager:
                     legacy_sketches=manager.sketchs_data.copy(), legacy_migration=manager.legacy_migration_redo)
 
     def restore_document_state(self, state, path):
+        operation = getattr(self, 'active_operation_dialog', None)
+        if isinstance(operation, (MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog)):
+            operation.reject()
+        if (sections := getattr(self, 'section_analysis', None)) is not None:
+            sections.restore(None)
+        if (mass := getattr(self, 'mass_analysis', None)) is not None:
+            mass.restore(None)
+        if (surface := getattr(self, 'surface_analysis', None)) is not None:
+            surface.restore(None)
         manager = self.action_manager
         state = state or {}
-        self.history_preview_button.setChecked(False)
+        self._insert_sketch_return = None
+        self.history_preview_action.setChecked(False)
         self.set_navigation_mode(None)
         self.disable_active_tool()
         if manager.sketch_editing:
@@ -1338,6 +1986,8 @@ class LayoutManager:
             self.leave_sketch_workspace()
         self.isolated_visibility = None
         self.model_browser.reset_visibility()
+        self.model_browser.set_body_appearances([])
+        self.model_browser.set_appearance_palette([])
         manager.clear_scene_selection(render=False)
         manager._clear_sketch_spatial_actors()
         for profile in manager.profiles:
@@ -1345,6 +1995,7 @@ class LayoutManager:
         manager.profiles.clear()
         manager.sketchs_data = state.get('legacy_sketches', {}).copy()
         manager.activated_sketch_id = None
+        manager._clear_origin_planes()
         manager.clear_construction_planes()
         for plane in state.get('planes', []):
             manager.create_offset_plane(plane['base'], plane['offset'], plane.get('origin'), plane.get('normal'),
@@ -1448,16 +2099,26 @@ class LayoutManager:
             manager.clear_scene_hover()
 
     def inspect_solid_analysis(self, mode):
+        if mode == 'section':
+            return self.section_analysis.open()
+        if mode == 'mass':
+            return self.mass_analysis.open()
+        if mode in ('draft', 'zebra', 'curvature', 'comb'):
+            return self.surface_analysis.open(mode)
+        if mode != 'interference':
+            return False
         manager = self.action_manager
-        if manager.current_part is None:
-            self.report_status('Create a solid body before starting an analysis.')
-            return
-        try:
-            dialog = SolidAnalysisDialog(manager, mode, self.window)
-        except (ValueError, RuntimeError) as exc:
-            self.report_status(str(exc))
-            return
-        self.show_scene_operation(dialog, dialog.windowTitle())
+        if not self._direct_model_allowed() or manager.current_part is None:
+            self.report_status('Open a solid model and finish the active operation before using Interference.')
+            return False
+        if getattr(manager, 'viewport_navigation_mode', None):
+            self.set_navigation_mode(None)
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = InterferenceDialog(self, self.window, translate=translate)
+        self.show_scene_operation(dialog, 'Interference')
+        dialog.activate()
+        self.plotter.setFocus()
+        return True
 
     def export_dxf(self):
         graph = self.action_manager.parametric_graph
@@ -1655,12 +2316,19 @@ class LayoutManager:
         manager.interaction_locked = True
         scene_pick = type(dialog) is ExtrudeDialog or isinstance(dialog, (RevolveDialog, SweepDialog, LoftDialog,
                                                                            CombineDialog, SplitBodyDialog, SplitFaceDialog))
-        scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole')
+        scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind == 'move'
+        scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
-        scene_pick = scene_pick or isinstance(dialog, SolidDetailDialog)
-        scene_pick = scene_pick or isinstance(dialog, ReferenceRepairDialog)
+        scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
+                                              MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog))
+        scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
+        fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
+        chamfer_hover = isinstance(dialog, ChamferDialog)
+        if fillet_hover or chamfer_hover:
+            manager.clear_scene_hover(render=False)
+            manager.operation_scene_hover = dialog.fillet_scene_hover if fillet_hover else dialog.scene_hover
         self.tool_tabs.setEnabled(False)
         if hasattr(self, 'model_commands'):
             self.model_commands.setEnabled(False)
@@ -1672,6 +2340,8 @@ class LayoutManager:
             manager.interaction_locked = False
             if scene_pick:
                 manager.operation_scene_click = None
+            if fillet_hover or chamfer_hover:
+                manager.operation_scene_hover = None
             self.tool_tabs.setEnabled(True)
             if hasattr(self, 'model_commands'):
                 self.model_commands.setEnabled(True)
@@ -1697,7 +2367,7 @@ class LayoutManager:
                             raise ValueError('The model changed while repairing sketch references.')
                         manager.finish_history_sketch(dialog.candidate)
                         self.leave_sketch_workspace()
-                    elif isinstance(dialog, (SolidDetailDialog, ReferenceRepairDialog, FeaturePatternDialog)) and dialog.graph is not None:
+                    elif isinstance(dialog, (SolidDetailDialog, ReferenceRepairDialog, FeaturePatternDialog, ShellDialog, DraftDialog)) and dialog.graph is not None:
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError(f'The model changed. Open {title} again to refresh the selection.')
                         manager.install_parametric_graph(dialog.candidate, allow_empty=isinstance(dialog, ReferenceRepairDialog))
@@ -1715,7 +2385,7 @@ class LayoutManager:
                                                              dialog.angle.value(), dialog.operation.currentData(),
                                                              **dialog.feature_options())
                     elif manager.parametric_graph is not None and isinstance(
-                            dialog, (TransformDialog, SolidFeatureDialog, CombineDialog, SplitBodyDialog, SplitFaceDialog)):
+                            dialog, (TransformDialog, SolidFeatureDialog, ChamferDialog, CombineDialog, SplitBodyDialog, SplitFaceDialog)):
                         from UI.main.parametric_operations import commit_parametric_operation
                         commit_parametric_operation(manager, dialog)
                     else:
@@ -1745,12 +2415,14 @@ class LayoutManager:
         panel.set_message(self.window.statusBar().currentMessage())
         self.sketch_modifier_panel = panel
         self.show_operation_panel(panel)
+        self.operation_panel.host_buttons(panel)
+        self.operation_panel.queue_reposition()
         self.plotter.setFocus()
         self.update_tool_state()
 
     def show_operation_panel(self, dialog):
         manager = getattr(self, 'action_manager', None)
-        self.operation_panel.setProperty('verticallyCentered', True)
+        self.operation_panel.setProperty('verticallyCentered', not getattr(manager, 'sketch_editing', False))
         self.operation_title.setText(dialog.windowTitle())
         self.operation_title.setChecked(True)
         self.operation_title.setArrowType(QtCore.Qt.DownArrow)
@@ -1781,15 +2453,41 @@ class LayoutManager:
         
     def add_workspace(self):
         self.add_application_bar()
+        workspace_area = QtWidgets.QWidget()
+        workspace_row = QtWidgets.QHBoxLayout(workspace_area)
+        workspace_row.setContentsMargins(0, 0, 0, 0)
+        workspace_row.setSpacing(0)
+        self.data_panel = ProjectDataPanel(self)
+        self.data_panel_toggle.toggled.connect(self.set_data_panel_visible)
+        workspace_row.addWidget(self.data_panel)
+        modeling = QtWidgets.QWidget()
+        self.modeling_layout = QtWidgets.QVBoxLayout(modeling)
+        self.modeling_layout.setContentsMargins(0, 0, 0, 0)
+        self.modeling_layout.setSpacing(0)
+        workspace_row.addWidget(modeling, 1)
+        self.main_layout.addWidget(workspace_area, 1)
         self.tool_tabs = QtWidgets.QTabWidget()
         self.tool_tabs.setDocumentMode(True)
         self.tool_tabs.tabBar().setObjectName('workspaceTabs')
         self.tool_tabs.setFixedHeight(94)
-        workspace = QtWidgets.QLabel('Design')
-        workspace.setObjectName('workspaceName')
-        workspace.setAlignment(QtCore.Qt.AlignCenter)
-        workspace.setAccessibleName('Design workspace')
-        self.tool_tabs.setCornerWidget(workspace, QtCore.Qt.TopLeftCorner)
+        self.workspace_ribbon = QtWidgets.QFrame(modeling)
+        self.workspace_ribbon.setObjectName('workspaceRibbon')
+        ribbon_row = QtWidgets.QHBoxLayout(self.workspace_ribbon)
+        ribbon_row.setContentsMargins(6, 0, 0, 0)
+        ribbon_row.setSpacing(4)
+        self.workspace_switcher = QtWidgets.QToolButton(self.workspace_ribbon)
+        self.workspace_switcher.setObjectName('workspaceName')
+        self.workspace_switcher.setText('DESIGN')
+        self.workspace_switcher.setAccessibleName('Design workspace')
+        self.workspace_switcher.setToolTip('Active workspace and tabs')
+        self.workspace_switcher.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+        self.workspace_switcher.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.workspace_switcher.setFocusPolicy(QtCore.Qt.StrongFocus)
+        workspace_menu = QtWidgets.QMenu(self.workspace_switcher)
+        workspace_menu.aboutToShow.connect(self.refresh_workspace_menu)
+        self.workspace_switcher.setMenu(workspace_menu)
+        ribbon_row.addWidget(self.workspace_switcher, 0, QtCore.Qt.AlignVCenter)
+        ribbon_row.addWidget(self.tool_tabs, 1)
         self.finish_sketch_button = self.create_finish_sketch_button()
         self.tool_tabs.setCornerWidget(self.finish_sketch_button, QtCore.Qt.TopRightCorner)
         for key, title, ribbon in (('solid', 'Solid', self.create_solid_tab()),
@@ -1799,69 +2497,107 @@ class LayoutManager:
             scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
             scroll.setWidgetResizable(True)
             scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
             scroll.setWidget(ribbon)
             scroll.ribbon_overflow = RibbonOverflow(scroll, ribbon)
+            scroll.ribbon_overflow.layout_updated.connect(self.update_ribbon_height)
             self.tool_tabs_widgets[key] = scroll
-            self.tool_tabs.addTab(scroll, title)
-            scroll.horizontalScrollBar().rangeChanged.connect(self.update_ribbon_height)
+            self.tool_tabs.addTab(scroll, title.upper())
         self.tool_tabs.currentChanged.connect(self.update_ribbon_height)
         self.leave_sketch_workspace()
-        self.main_layout.addWidget(self.tool_tabs)
+        self.modeling_layout.addWidget(self.workspace_ribbon)
 
         self.render_container = QtWidgets.QFrame()
-        self.main_layout.addWidget(self.render_container, 1)
+        self.modeling_layout.addWidget(self.render_container, 1)
         self.add_timeline()
+
+    def refresh_workspace_menu(self):
+        menu = self.workspace_switcher.menu()
+        menu.clear()
+        current = self.tool_tabs.currentWidget()
+        for key, title in (('solid', 'Solid'), ('sketch', 'Sketch')):
+            widget = self.tool_tabs_widgets[key]
+            if not self.tool_tabs.isTabVisible(self.tool_tabs.indexOf(widget)):
+                continue
+            action = menu.addAction(title, lambda _checked=False, tab=widget: self.tool_tabs.setCurrentWidget(tab))
+            action.setCheckable(True)
+            action.setChecked(widget is current)
+
+    def set_data_panel_visible(self, visible):
+        if visible:
+            self.data_panel.refresh()
+        self.data_panel.setVisible(visible)
 
     def update_ribbon_height(self, *args):
         ribbon = self.tool_tabs.currentWidget()
         if ribbon is not None:
-            bar = ribbon.horizontalScrollBar()
-            scroll_height = bar.sizeHint().height() if bar.maximum() > bar.minimum() else 0
             preferences = getattr(self, 'preferences', {})
-            target = 84 if preferences.get('compact') else 94
+            compact = preferences.get('compact')
+            target = (84 if compact else 94) if preferences.get('ribbon_labels') else (76 if compact else 82)
             scale = preferences.get('text_scale', 100)
             header_height = self.tool_tabs.tabBar().sizeHint().height()
             finish = self.tool_tabs.cornerWidget(QtCore.Qt.TopRightCorner)
             if finish is not None and not finish.isHidden():
                 header_height = max(header_height, finish.sizeHint().height())
+            # Once laid out, use the actual tab chrome, including native
+            # pane insets. The tab bar's hint alone can leave the bottom of
+            # the ribbon outside its viewport on some platforms and fonts.
+            if ribbon.viewport().isVisible() and ribbon.viewport().height() > 0:
+                header_height = self.tool_tabs.height() - ribbon.viewport().height()
             minimum = header_height + ribbon.widget().minimumSizeHint().height()
-            self.tool_tabs.setFixedHeight(max(target, round(target * scale / 100.), minimum) + scroll_height)
+            height = max(target, round(target * scale / 100.), minimum)
+            if self.tool_tabs.minimumHeight() != height or self.tool_tabs.maximumHeight() != height:
+                self.tool_tabs.setFixedHeight(height)
 
     def leave_sketch_workspace(self):
         self.tool_tabs.setCurrentWidget(self.tool_tabs_widgets['solid'])
         self.tool_tabs.setTabVisible(self.tool_tabs.indexOf(self.tool_tabs_widgets['sketch']), False)
         self.update_tool_state()
+        if (insertion := getattr(self, '_insert_sketch_return', None)) is not None:
+            self._insert_sketch_return = None
+            graph, step, _ = insertion
+            if self.action_manager.parametric_graph is graph:
+                self.move_history_marker(step)
 
     def add_application_bar(self):
+        bar_button = partial(chrome_button, neutral=True)
         bar = QtWidgets.QFrame()
         bar.setObjectName('applicationBar')
         layout = QtWidgets.QHBoxLayout(bar)
-        layout.setContentsMargins(6, 0, 6, 0)
+        self.application_bar = bar
+        layout.setContentsMargins(6, 1, 6, 1)
         layout.setSpacing(3)
-        self.browser_toggle = chrome_button('browser', 'Show or hide model browser (Ctrl+Alt+B)')
+        self.home_button = bar_button('app_home', 'Home: New Design and Recent Projects', lambda: self.documents.toggle_home())
+        self.home_button.setObjectName('appHome')
+        self.home_button.setCheckable(True)
+        layout.addWidget(self.home_button)
+        self.data_panel_toggle = bar_button('data_panel', 'Show or hide Data Panel (Ctrl+Alt+P)')
+        self.data_panel_toggle.setObjectName('dataPanelToggle')
+        self.data_panel_toggle.setCheckable(True)
+        layout.addWidget(self.data_panel_toggle)
+        self.browser_toggle = bar_button('browser', 'Show or hide model browser (Ctrl+Alt+B)')
         self.browser_toggle.setCheckable(True)
         self.browser_toggle.setChecked(True)
-        layout.addWidget(self.browser_toggle)
 
         self.model_commands = QtWidgets.QWidget(bar)
         actions = QtWidgets.QHBoxLayout(self.model_commands)
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(2)
-        file_button = chrome_button('document', 'File commands')
+        file_button = bar_button('document', 'File commands')
         file_button.setObjectName('fileMenuButton')
         file_button.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
         file_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         self.file_menu = QtWidgets.QMenu(file_button)
         file_button.setMenu(self.file_menu)
         actions.addWidget(file_button)
-        actions.addWidget(chrome_button('save', 'Save model (Ctrl+S)', lambda: self.command_actions['save'].trigger()))
+        actions.addWidget(bar_button('save', 'Save model (Ctrl+S)', lambda: self.command_actions['save'].trigger()))
         for key, title, callback in (
                 ('undo', 'Undo solid operation (Ctrl+Z)', self.action_manager.undo_solid),
                 ('redo', 'Redo solid operation (Ctrl+Y)', self.action_manager.redo_solid)):
             action = QtGui.QAction(tool_icon(key), title, bar)
             action.triggered.connect(callback)
             self.global_actions.append(action)
-            actions.addWidget(chrome_button(key, title, action.trigger))
+            actions.addWidget(bar_button(key, title, action.trigger))
         layout.addWidget(self.model_commands)
         self.document_label = QtWidgets.QLabel()
         self.document_label.setObjectName('documentLabel')
@@ -1870,18 +2606,22 @@ class LayoutManager:
         self.set_document_path(None)
         layout.addWidget(self.document_label)
         self.document_label.hide()
-        self.document_tabs = QtWidgets.QTabBar()
+        self.document_tabs = DocumentTabBar()
         self.document_tabs.setObjectName('documentTabs')
         self.document_tabs.setDrawBase(False)
         self.document_tabs.setAccessibleName('Open projects')
         self.document_tabs.setTabsClosable(True)
+        self.document_tabs.setMovable(True)
         self.document_tabs.setUsesScrollButtons(True)
         self.document_tabs.setElideMode(QtCore.Qt.ElideMiddle)
-        self.document_tabs.setExpanding(False)
+        self.document_tabs.setExpanding(True)
         layout.addWidget(self.document_tabs, 1)
-        layout.addWidget(chrome_button('parametric_new', 'New project (Ctrl+N)', lambda: self.documents.new()))
-        layout.addWidget(chrome_button('inspect', 'Find a command (S)', self.show_command_search))
-        layout.addWidget(chrome_button('view_options', 'Preferences', self.open_preferences))
+        self.new_document_button = bar_button('app_new_tab', 'New Design (Ctrl+N)', lambda: self.documents.new())
+        self.new_document_button.setObjectName('newDocumentButton')
+        layout.addWidget(self.new_document_button)
+        layout.addWidget(self.browser_toggle)
+        layout.addWidget(bar_button('inspect', 'Find a command (S)', self.show_command_search))
+        layout.addWidget(bar_button('view_options', 'Preferences', self.open_preferences))
         self.main_layout.addWidget(bar)
 
     def set_document_path(self, path):
@@ -1897,7 +2637,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked:
             return
-        tab = self.tool_tabs.currentWidget()
+        workspace = 'sketch' if manager.sketch_editing else 'solid'
+        tab = self.tool_tabs_widgets[workspace] if manager.sketch_editing else self.tool_tabs.currentWidget()
         actions = [*tab.findChildren(QtGui.QAction), *self.global_actions]
         entries = {}
         for action in actions:
@@ -1905,41 +2646,49 @@ class LayoutManager:
                 continue
             key = action.property('commandId') or action.text()
             entries.setdefault(key, action)
-        workspace = 'sketch' if manager.sketch_editing else 'solid'
         palette = CommandPalette(self.window, entries, self.settings, workspace, self.command_unavailable)
+        cursor = QtGui.QCursor.pos()
+        anchor = (cursor if self.plotter.rect().contains(self.plotter.mapFromGlobal(cursor))
+                  else self.plotter.mapToGlobal(self.plotter.rect().center()))
+        palette.open_at(anchor + QtCore.QPoint(8, 8))
         if palette.exec() == QtWidgets.QDialog.Accepted and palette.action is not None:
             palette.action.trigger()
         palette.deleteLater()
 
     def command_unavailable(self, key, action):
         manager = self.action_manager
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         if not action.isEnabled():
-            return 'Finish the active command first.'
-        needs_body = {'inspect_model', 'inspect_body', 'shell', 'hole', 'fillet_all', 'chamfer_all',
-                      'thread', 'press_pull', 'draft', 'split_face', 'split_body', 'combine'}
+            return translate('Finish the active command first.')
+        needs_body = {'appearance', 'inspect', 'inspect_model', 'inspect_body', 'inspect_edges',
+                      'section_analysis', 'interference', 'center_of_mass', 'draft_analysis', 'zebra_analysis',
+                      'curvature_analysis', 'comb_analysis', 'shell', 'hole', 'fillet_all',
+                      'fillet_selected', 'chamfer_selected', 'chamfer_all', 'thread', 'draft', 'split_face', 'split_body', 'combine'}
         if key in needs_body and manager.current_part is None:
-            return 'Create or open a solid body first.'
+            return translate('Create or open a solid body first.')
         if key == 'inspect_edges' and not manager.selected_edge_indices:
-            return 'Select one or more edges.'
+            return translate('Select one or more edges.')
+        if key == 'inspect_face' and (getattr(manager, 'selected_face_id', -1) < 0
+                                      and getattr(manager, 'selected_profile_index', None) is None):
+            return translate('Select a face or a sketch profile.')
+        if key == 'inspect_body' and manager.selected_body_index() is None:
+            return translate('Select a body by clicking one of its faces.')
         return ''
 
     def add_timeline(self):
         strip = QtWidgets.QFrame()
         strip.setObjectName('timelineBar')
-        strip_layout = QtWidgets.QVBoxLayout(strip)
-        strip_layout.setContentsMargins(5, 1, 6, 1)
-        strip_layout.setSpacing(2)
-        layout = QtWidgets.QHBoxLayout()
-        layout.setSpacing(2)
-        strip_layout.addLayout(layout)
+        strip.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        layout = QtWidgets.QHBoxLayout(strip)
+        layout.setContentsMargins(4, 1, 5, 1)
+        layout.setSpacing(1)
         strip.setAccessibleName('Timeline')
         self.timeline_controls = []
-        for icon, title, step in (
-                ('timeline_first', 'First timeline entry', 'first'),
-                ('timeline_prev', 'Previous timeline entry', -1),
-                ('timeline_next', 'Next timeline entry', 1),
-                ('timeline_last', 'Last timeline entry', 'last')):
-            button = chrome_button(icon, title, lambda _checked=False, step=step: self.step_timeline(step))
+        for title, step in (('First timeline entry', 'first'), ('Previous timeline entry', -1),
+                            ('Next timeline entry', 1), ('Last timeline entry', 'last')):
+            button = chrome_button('timeline_first', title, lambda _checked=False, step=step: self.step_timeline(step))
+            button.setIconSize(QtCore.QSize(16, 16))
+            button.setFixedWidth(20)
             self.timeline_controls.append(button)
             layout.addWidget(button)
         self.timeline_widget = TimelineList()
@@ -1949,13 +2698,15 @@ class LayoutManager:
         self.timeline_widget.move_requested.connect(self.reorder_timeline)
         self.timeline_widget.can_move_marker = self.can_move_history_marker
         self.timeline_widget.marker_requested.connect(self.move_history_marker)
+        self.timeline_widget.group_toggle_requested.connect(self.toggle_timeline_group_at)
         self.timeline_widget.setObjectName("solidTimeline")
+        self.timeline_widget.setFrameShape(QtWidgets.QFrame.NoFrame)
         self.timeline_widget.setAccessibleName('Model timeline')
-        self.timeline_widget.setIconSize(QtCore.QSize(18, 18))
+        self.timeline_widget.setIconSize(QtCore.QSize(17, 17))
         self.timeline_widget.setFlow(QtWidgets.QListView.LeftToRight)
         self.timeline_widget.setWrapping(False)
         self.timeline_widget.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.timeline_widget.setFixedHeight(32)
+        self.timeline_widget.setFixedHeight(30)
         self.timeline_widget.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
         self.timeline_widget.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.timeline_widget.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
@@ -1965,26 +2716,46 @@ class LayoutManager:
         self.timeline_widget.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.timeline_widget.customContextMenuRequested.connect(self.timeline_context_menu)
         layout.addWidget(self.timeline_widget, 1)
-        self.history_preview_button = QtWidgets.QPushButton('Preview history')
-        self.history_preview_button.setCheckable(True)
-        self.history_preview_button.setToolTip('Show the model at the selected timeline step. Esc returns to the current model.')
-        self.history_preview_button.toggled.connect(self.toggle_history_preview)
-        layout.addWidget(self.history_preview_button)
-        self.history_play_button = QtWidgets.QToolButton()
+        self.history_play_button = chrome_button('history_play', 'Play or pause history preview',
+                                                 self.toggle_history_playback)
+        self.history_play_button.setIconSize(QtCore.QSize(16, 16))
+        self.history_play_button.setFixedWidth(20)
         self.history_play_button.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
-        self.history_play_button.setToolTip('Play or pause history preview')
-        self.history_play_button.clicked.connect(self.toggle_history_playback)
-        self.set_history_play_icon(False)
         layout.insertWidget(2, self.history_play_button)
+
+        self.history_options = chrome_button('view_options', 'Timeline settings')
+        self.history_options.setObjectName('timelineOptions')
+        self.history_options.setIconSize(QtCore.QSize(16, 16))
+        self.history_options.setFixedWidth(22)
+        self.refresh_history_icons()
+        self.history_options.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        menu = QtWidgets.QMenu(self.history_options)
+        self.history_options.setMenu(menu)
+        layout.addWidget(self.history_options)
+        self.history_preview_action = menu.addAction('Preview history')
+        self.history_preview_action.setCheckable(True)
+        self.history_preview_action.setToolTip('Show the selected timeline step. Esc returns to the current model.')
+        self.history_preview_action.toggled.connect(self.toggle_history_preview)
+        self.history_marker_action = menu.addAction('Scroll to history marker', self.scroll_to_history_marker)
+        self.history_insert_sketch_menu = self.add_insert_sketch_menu(menu)
+        self.history_insert_move_action = self.add_insert_move_action(menu)
+        self.history_insert_fillet_action = self.add_insert_fillet_action(menu)
+        menu.addSeparator()
+
+        self.history_popup_controls = QtWidgets.QWidgetAction(menu)
+        controls = QtWidgets.QWidget(menu)
+        controls_layout = QtWidgets.QFormLayout(controls)
+        controls_layout.setContentsMargins(10, 4, 10, 8)
+        controls_layout.setSpacing(5)
         self.history_speed = QtWidgets.QComboBox()
         self.history_speed.setAccessibleName('History playback speed')
         self.history_speed.setToolTip('History playback speed')
         for label, interval in (('0.5×', 2000), ('1×', 1000), ('2×', 500), ('4×', 250)):
             self.history_speed.addItem(label, interval)
         self.history_speed.setCurrentIndex(1)
-        layout.addWidget(self.history_speed)
+        controls_layout.addRow('Playback speed', self.history_speed)
 
-        self.history_scrub_row = QtWidgets.QWidget(strip)
+        self.history_scrub_row = QtWidgets.QWidget(controls)
         scrub_layout = QtWidgets.QHBoxLayout(self.history_scrub_row)
         scrub_layout.setContentsMargins(0, 0, 0, 0)
         scrub_layout.setSpacing(8)
@@ -1999,7 +2770,9 @@ class LayoutManager:
         scrub_layout.addWidget(self.history_slider, 1)
         self.history_position = QtWidgets.QLabel()
         scrub_layout.addWidget(self.history_position)
-        strip_layout.addWidget(self.history_scrub_row)
+        controls_layout.addRow('Timeline position', self.history_scrub_row)
+        self.history_popup_controls.setDefaultWidget(controls)
+        menu.addAction(self.history_popup_controls)
         self.history_resume_after_scrub = False
 
         self.history_playback_timer = QtCore.QTimer(strip)
@@ -2007,28 +2780,45 @@ class LayoutManager:
         self.history_speed.currentIndexChanged.connect(
             lambda _index: self.history_playback_timer.setInterval(self.history_speed.currentData()))
         self.history_playback_timer.timeout.connect(self.advance_history_playback)
-        self.main_layout.addWidget(strip)
+        self.timeline_scroll_rail = TimelineScrollRail(self.timeline_widget, strip)
+        getattr(self, 'modeling_layout', self.main_layout).addWidget(strip)
 
     def update_timeline_controls(self):
         if not hasattr(self, 'timeline_controls'):
             return
         row, last = self.timeline_widget.currentRow(), self.timeline_widget.count() - 1
-        self.history_preview_button.setVisible(self.action_manager.parametric_graph is not None and last > 0)
+        parametric = self.action_manager.parametric_graph is not None and last > 0
+        can_preview = parametric and self.can_move_history_marker()
+        self.history_preview_action.setEnabled(can_preview)
         previewing = self.timeline_preview is not None
         self.timeline_widget.set_marker_row(row if previewing else (
             last if self.action_manager.parametric_graph is not None else self.action_manager.timeline.cursor))
-        self.history_play_button.setVisible(self.action_manager.parametric_graph is not None and last > 0)
-        self.history_play_button.setEnabled(self.can_move_history_marker())
-        self.history_speed.setVisible(previewing)
-        self.history_scrub_row.setVisible(previewing)
-        if previewing:
-            with QtCore.QSignalBlocker(self.history_slider):
-                self.history_slider.setRange(0, last)
-                self.history_slider.setValue(row)
-            self.history_position.setText(f'{row} / {last}')
+        self.history_play_button.setEnabled(can_preview)
+        self.history_popup_controls.setVisible(parametric)
+        self.history_popup_controls.setEnabled(can_preview)
+        position = self.timeline_widget.marker_row
+        self.history_marker_action.setEnabled(self.timeline_widget.marker_item(position) is not None)
+        if (menu := getattr(self, 'history_insert_sketch_menu', None)) is not None:
+            menu.setEnabled(previewing and can_preview)
+            face = next(action for action in menu.actions() if action.objectName() == 'timelineInsertSketchFace')
+            face.setEnabled(self.can_pick_sketch_face())
+        if (action := getattr(self, 'history_insert_move_action', None)) is not None:
+            action.setEnabled(self.can_insert_timeline_move())
+        if (action := getattr(self, 'history_insert_fillet_action', None)) is not None:
+            action.setEnabled(self.can_insert_timeline_fillet())
+        with QtCore.QSignalBlocker(self.history_slider):
+            self.history_slider.setRange(0, max(0, last))
+            self.history_slider.setValue(max(0, position))
+        self.history_position.setText(f'{max(0, position)} / {max(0, last)}')
+        can_step = can_preview if parametric else not self.action_manager.interaction_locked
         for index, button in enumerate(self.timeline_controls):
-            position = self.timeline_widget.marker_row
-            button.setEnabled(position > 0 if index < 2 else position < last)
+            button.setEnabled(can_step and (position > 0 if index < 2
+                                           else position < last or index == 3 and previewing))
+
+    def scroll_to_history_marker(self):
+        item = self.timeline_widget.marker_item(self.timeline_widget.marker_row)
+        if item is not None:
+            self.timeline_widget.scrollToItem(item, QtWidgets.QAbstractItemView.PositionAtCenter)
 
     def step_timeline(self, step):
         if self.action_manager.interaction_locked and getattr(self, 'timeline_preview', None) is None:
@@ -2037,7 +2827,7 @@ class LayoutManager:
         position = self.timeline_widget.marker_row
         row = 0 if step == 'first' else last if step == 'last' else position + step
         row = min(last, max(0, row))
-        if self.action_manager.parametric_graph is not None and self.timeline_preview is None:
+        if self.action_manager.parametric_graph is not None and (self.timeline_preview is None or step == 'last'):
             self.move_history_marker(row)
         else:
             self.timeline_widget.setCurrentRow(row)
@@ -2060,8 +2850,17 @@ class LayoutManager:
         label = 'Pause' if playing else 'Play'
         button.setText(label)
         button.setAccessibleName(label)
-        icon = QtWidgets.QStyle.SP_MediaPause if playing else QtWidgets.QStyle.SP_MediaPlay
-        button.setIcon(button.style().standardIcon(icon))
+        button.setToolTip(label + ' history preview')
+        color = QtWidgets.QApplication.palette().color(QtGui.QPalette.ButtonText).name()
+        button.setIcon(timeline_control_icon('pause' if playing else 'play', color))
+
+    def refresh_history_icons(self):
+        color = QtWidgets.QApplication.palette().color(QtGui.QPalette.ButtonText).name()
+        for button, key in zip(self.timeline_controls, ('first', 'previous', 'next', 'last')):
+            button.setIcon(timeline_control_icon(key, color))
+        timer = getattr(self, 'history_playback_timer', None)
+        self.set_history_play_icon(timer is not None and timer.isActive())
+        self.history_options.setIcon(timeline_control_icon('options', color))
 
     def start_history_playback(self):
         self.history_playback_timer.start()
@@ -2080,6 +2879,8 @@ class LayoutManager:
             self.timeline_widget.setCurrentRow(row)
             if self.history_playback_timer.isActive():
                 self.history_playback_timer.start()
+        elif row < self.timeline_widget.count() - 1:
+            self.move_history_marker(row)
 
     def begin_history_scrub(self):
         self.history_resume_after_scrub = self.history_playback_timer.isActive()
@@ -2141,11 +2942,13 @@ class LayoutManager:
         content_layout.setContentsMargins(0, 0, 0, 0)
         self.operation_scroll = QtWidgets.QScrollArea()
         self.operation_scroll.setWidgetResizable(True)
+        self.operation_scroll.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored)
         self.operation_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.operation_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         self.operation_scroll.setWidget(self.operation_content)
-        panel_layout.addWidget(self.operation_scroll)
+        panel_layout.addWidget(self.operation_scroll, 1)
         footer = QtWidgets.QFrame()
+        footer.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         footer.setObjectName('operationFooter')
         footer_layout = QtWidgets.QVBoxLayout(footer)
         footer_layout.setContentsMargins(8, 4, 8, 5)
@@ -2163,10 +2966,51 @@ class LayoutManager:
         self.operation_panel.hide()
         if hasattr(self, 'action_manager'):
             self.sketch_palette = SketchPalette(self)
+            self.operation_panel.visibility_changed.connect(self.sketch_palette.reposition)
 
     def run_browser_command(self, command):
+        if command in ('new_draft', 'new_zebra', 'new_curvature', 'new_comb'):
+            return self.surface_analysis.open(command.removeprefix('new_'))
+        if command.startswith('surface_') and ':' in command:
+            verb, identity = command.split(':', 1)
+            methods = {'surface_edit': self.surface_analysis.edit, 'surface_toggle': self.surface_analysis.toggle,
+                       'surface_show': lambda key: self.surface_analysis.toggle(key, True),
+                       'surface_hide': lambda key: self.surface_analysis.toggle(key, False),
+                       'surface_rename': self.surface_analysis.rename, 'surface_remove': self.surface_analysis.remove}
+            if verb in methods:
+                return methods[verb](identity)
+        if command == 'new_mass':
+            return self.mass_analysis.open()
+        if command.startswith('mass_') and ':' in command:
+            verb, identity = command.split(':', 1)
+            methods = {'mass_edit': self.mass_analysis.open, 'mass_toggle': self.mass_analysis.toggle,
+                       'mass_show': lambda key: self.mass_analysis.toggle(key, True),
+                       'mass_hide': lambda key: self.mass_analysis.toggle(key, False),
+                       'mass_rename': self.mass_analysis.rename, 'mass_remove': self.mass_analysis.remove}
+            if verb in methods:
+                return methods[verb](identity)
+        if command == 'new_section':
+            return self.section_analysis.open()
+        if command.startswith('section_') and ':' in command:
+            action, identity = command.split(':', 1)
+            methods = {'section_edit': self.section_analysis.open, 'section_toggle': self.section_analysis.toggle,
+                       'section_show': lambda key: self.section_analysis.toggle(key, True),
+                       'section_hide': lambda key: self.section_analysis.toggle(key, False),
+                       'section_rename': self.section_analysis.rename, 'section_remove': self.section_analysis.remove}
+            if action in methods:
+                return methods[action](identity)
         if command == 'projection':
             self.command_actions['projection'].trigger()
+        elif command == 'new_named_view':
+            self.view_controls.save_view()
+        elif command == 'manage_named_views':
+            self.view_controls.manage_views()
+        elif command.startswith('rename_view:'):
+            self.view_controls.rename_view(command.removeprefix('rename_view:'))
+        elif command.startswith('update_view:'):
+            self.view_controls.update_view(command.removeprefix('update_view:'))
+        elif command.startswith('remove_view:'):
+            self.view_controls.remove_view(command.removeprefix('remove_view:'))
         elif command == 'parameters':
             if not self.action_manager.interaction_locked:
                 self.edit_graph_parameters()
@@ -2177,17 +3021,14 @@ class LayoutManager:
         else:
             self.set_standard_view(command)
 
-    def start_sketch_on_selected_face(self):
+    def open_sketch_command(self):
         manager = self.action_manager
-        face_id = manager.selected_face_id
-        manager.activate_sketch_mode()
-        try:
-            manager.start_sketch_on_face(face_id)
-        except ValueError as exc:
-            manager.cancel_pending_selection()
-            self.report_status(str(exc))
+        if manager.interaction_locked:
             return
-        self.action_manager_ui.activate_scetch_mode(self.tool_tabs, 'sketch')
+        if manager.sketch_editing:
+            self.action_manager_ui.activate_scetch_mode(self.tool_tabs, 'sketch')
+        elif not manager.selecting_sketch_plane:
+            manager.activate_sketch_mode(use_preselection=True)
 
     def select_project_objects(self, keys):
         if self.action_manager.project_selection.select(keys):
@@ -2211,15 +3052,7 @@ class LayoutManager:
                 self.focus_timeline_feature(name.split(':', 2)[1])
 
     def focus_timeline_feature(self, feature_id):
-        for index in range(1, self.timeline_widget.count()):
-            item = self.timeline_widget.item(index)
-            if item.data(QtCore.Qt.UserRole) == feature_id:
-                if item.isHidden():
-                    group = next(group for group in self.timeline_groups if feature_id in group['features'])
-                    self.toggle_timeline_group(group)
-                self.timeline_widget.setCurrentRow(index)
-                self.timeline_widget.scrollToItem(item)
-                return
+        return self.reveal_timeline_feature(feature_id)
 
     def edit_dimension_at(self, position):
         manager = self.action_manager
@@ -2275,6 +3108,31 @@ class LayoutManager:
     def set_objects_visible(self, keys, visible):
         self.model_browser.set_object_visibility({key: visible for key in keys})
 
+    def toggle_selected_visibility(self, *, from_browser=False):
+        manager = self.action_manager
+        if (manager.sketch_editing or manager.pending_sketch or not manager.scene_selection_enabled()
+                or self.panel_inputs.active_dialog is not None):
+            return
+        browser = self.model_browser
+        keys = browser.selected_object_keys() if from_browser else manager.project_selection.keys()
+        values = {key: item.checkState(0) != QtCore.Qt.Checked for key in keys
+                  if (item := browser.object_rows.get(key)) is not None
+                  and item.data(0, QtCore.Qt.CheckStateRole) is not None}
+        if not values:
+            return
+
+        # Do not leave a highlight over newly hidden geometry. The Browser can
+        # keep its own selected rows so one more V can show those objects.
+        manager.clear_scene_selection(render=False)
+        browser.set_object_visibility(values)
+        if from_browser:
+            with QtCore.QSignalBlocker(browser):
+                for key in keys:
+                    if (item := browser.object_rows.get(key)) is not None:
+                        item.setSelected(True)
+        if (documents := getattr(self, 'documents', None)) is not None:
+            documents.refresh()
+
     def show_all_geometry(self):
         self.end_isolation()
         self.set_objects_visible([key for key in self.model_browser.object_rows
@@ -2297,14 +3155,23 @@ class LayoutManager:
     def run_browser_object_command(self, command, key):
         manager = self.action_manager
         browser = self.model_browser
+        opacity = None
+        if command == 'opacity':
+            key, opacity = key
         item = browser.object_rows.get(key)
         if (item is None or manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
                 or manager.selecting_sketch_plane or manager.profile_selection_callback is not None):
+            return
+        if command == 'appearance' and key[0] == 'body':
+            selection = set(browser.selected_object_keys())
+            self.open_appearance(selection if key in selection else {key})
             return
         browser.setEnabled(False)
         try:
             if command == 'rename':
                 self.rename_browser_object(key, item.text(0))
+            elif command == 'opacity' and key[0] == 'body':
+                self.change_body_opacity(key, opacity)
             elif command == 'delete':
                 self.delete_browser_object(key, item.text(0), item.checkState(0) == QtCore.Qt.Checked)
             elif command == 'edit_sketch':
@@ -2325,6 +3192,31 @@ class LayoutManager:
             QtWidgets.QMessageBox.warning(self.window, 'Project browser', str(exc))
         finally:
             browser.setEnabled(True)
+
+    def change_body_opacity(self, key, opacity=None):
+        manager = self.action_manager
+        if (manager.current_part is None or manager.interaction_locked or manager.sketch_editing
+                or manager.pending_sketch or manager.selecting_sketch_plane
+                or manager.profile_selection_callback is not None):
+            return False
+        browser = self.model_browser
+        selected = set(browser.selected_object_keys()) | manager.project_selection.keys()
+        targets = {index for kind, index in selected if kind == 'body'} if key in selected else {key[1]}
+        graph, part = manager.parametric_graph, manager.current_part
+        if opacity is None:
+            current = {browser.body_opacity(index) for index in targets}
+            value = next(iter(current)) if len(current) == 1 else DEFAULT_BODY_OPACITY
+            opacity, accepted = self.panel_inputs.getInt(
+                self.window, 'Custom Opacity', 'Opacity (%)', value,
+                MIN_BODY_OPACITY, DEFAULT_BODY_OPACITY, 1)
+            if not accepted:
+                return False
+        if manager.current_part is not part or manager.parametric_graph is not graph:
+            raise ValueError('The model changed while setting opacity.')
+        if browser.apply_body_opacity(targets, opacity):
+            self.report_status(f'Body opacity set to {opacity}%.')
+            return True
+        return False
 
     def delete_browser_object(self, key, name, visible):
         manager = self.action_manager
@@ -2463,30 +3355,153 @@ class LayoutManager:
 
     def add_viewport_navigation(self):
         navigation = self.navigation = ViewportNavigation(self.viewport)
-        layout = navigation.layout()
         self.navigation_modes = {}
-        for mode, icon in (('pan', 'move'), ('orbit', 'revolve'), ('zoom', 'inspect')):
-            button = chrome_button(icon, f'{mode.title()} with left mouse button')
-            button.setCheckable(True)
-            button.clicked.connect(lambda checked, mode=mode: self.set_navigation_mode(mode if checked else None))
-            self.navigation_modes[mode] = button
-            layout.addWidget(button)
-        layout.addWidget(chrome_button('view_menu', 'Isometric view', lambda: self.set_standard_view('isometric')))
-        for key in ('fit', 'projection'):
-            action = self.command_actions[key]
-            layout.addWidget(chrome_button(key, action.text(), action.trigger))
-        views = chrome_button('view_options', 'View and display settings')
-        views.setMenu(self.view_menu)
-        views.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        layout.addWidget(views)
+        self.orbit_menu = QtWidgets.QMenu('Orbit options', navigation)
+        self.orbit_menu.aboutToShow.connect(self.refresh_orbit_menu)
+        orbit_group = QtGui.QActionGroup(self.orbit_menu)
+        orbit_group.setExclusive(True)
+        self.orbit_options = {}
+        for constrained, title in ((False, 'Free Orbit'), (True, 'Constrained Orbit')):
+            action = self.orbit_menu.addAction(title)
+            action.setCheckable(True)
+            orbit_group.addAction(action)
+            action.triggered.connect(lambda _checked=False, value=constrained: self.change_orbit_style(value))
+            self.orbit_options[constrained] = action
+        self.orbit_menu.addSeparator()
+        self.orbit_set_action = self.orbit_menu.addAction('Set Orbit Center', lambda: self.set_navigation_mode('orbit_center'))
+        self.orbit_reset_action = self.orbit_menu.addAction('Reset Orbit Center',
+                                                           lambda: self.mouse_navigation.set_orbit_center())
+        self.navigation_modes['orbit'] = navigation.add_control(
+            'orbit', 'nav_orbit', 'Orbit', checkable=True, menu=self.orbit_menu,
+            callback=lambda checked: self.set_navigation_mode('orbit' if checked else None))
+        self.navigation_modes['look_at'] = navigation.add_control(
+            'look_at', 'nav_look', 'Look At', checkable=True,
+            callback=self.toggle_look_at, tooltip='View a planar object straight on')
+        for mode, icon, title in (('pan', 'nav_pan', 'Pan'), ('zoom', 'nav_zoom', 'Zoom')):
+            self.navigation_modes[mode] = navigation.add_control(
+                mode, icon, title, checkable=True, tooltip=f'{title} with left mouse button',
+                callback=lambda checked, mode=mode: self.set_navigation_mode(mode if checked else None))
+        self.fit_option = 'fit'
+        self.fit_menu = QtWidgets.QMenu('Fit / Zoom Window', navigation)
+        self.fit_menu.aboutToShow.connect(self.refresh_fit_menu)
+        self.fit_options = {}
+        fit_group = QtGui.QActionGroup(self.fit_menu)
+        for option, icon, label in (('fit', 'fit', 'Fit'), ('zoom_window', 'nav_window', 'Zoom Window')):
+            action = self.fit_menu.addAction(tool_icon(icon), label)
+            action.setCheckable(True)
+            fit_group.addAction(action)
+            action.triggered.connect(lambda _checked=False, key=option: self.run_fit_option(key))
+            self.fit_options[option] = action
+        self.fit_button = navigation.add_control('fit', 'fit', 'Fit', menu=self.fit_menu,
+                                                callback=self.run_recent_fit_option)
+        self.refresh_fit_menu()
+        navigation.add_control('display', 'nav_display', 'Display Settings',
+                               menu=self.view_menu, section=True, above=True)
+        self.navigation_grid_menu = QtWidgets.QMenu('Grid and Snaps', navigation)
+        navigation.add_control('grid', 'grid', 'Grid and Snaps', menu=self.navigation_grid_menu)
+        self.viewport_layout_menu = QtWidgets.QMenu('Viewports', navigation)
+        navigation.add_control('viewports', 'nav_viewports', 'Viewports', menu=self.viewport_layout_menu)
         navigation.reposition()
 
+    def add_navigation_snap_actions(self):
+        menu = self.navigation_grid_menu
+        manager = self.action_manager
+        bindings = [('Snap to Grid', 'snap_to_grid'), ('Snap to points and intersections', 'snap_to_points')]
+        actions = []
+        for label, attribute in bindings:
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.toggled.connect(lambda value, attribute=attribute: self.set_navigation_snap(attribute, value))
+            actions.append((action, attribute))
+
+        def sync():
+            for action, attribute in actions:
+                with QtCore.QSignalBlocker(action):
+                    action.setChecked(getattr(manager, attribute))
+
+        menu.aboutToShow.connect(sync)
+
+    def set_sketch_grid_step(self, value):
+        controls = getattr(self, 'view_controls', None)
+        if controls is None:
+            self.action_manager.set_grid_step(value)
+        else:
+            controls.apply_sketch_increment(value)
+            self.update_tool_state()
+
+    def set_navigation_snap(self, attribute, value):
+        setattr(self.action_manager, attribute, value)
+        self.update_tool_state()
+
+    def run_recent_fit_option(self):
+        if self.fit_option == 'zoom_window' and self.mouse_navigation.mode == 'zoom_window':
+            self.set_navigation_mode(None)
+        else:
+            self.run_fit_option(self.fit_option)
+
+    def run_fit_option(self, option):
+        self.fit_option = option
+        if option == 'zoom_window':
+            self.set_navigation_mode('zoom_window')
+        else:
+            self.set_navigation_mode(None)
+            self.command_actions['fit'].trigger()
+        self.refresh_fit_menu()
+
+    def refresh_fit_menu(self):
+        for option, action in self.fit_options.items():
+            action.setChecked(self.fit_option == option)
+        action = self.fit_button.defaultAction()
+        if self.fit_option == 'fit':
+            label, tip, icon = 'Fit', 'Zoom to fit (F6)', 'fit'
+        else:
+            label, tip, icon = 'Zoom Window', 'Drag a rectangle in the canvas to zoom', 'nav_window'
+        self._set_navigation_presentation(self.fit_button, action, label, tip)
+        action.setIcon(tool_icon(icon))
+        active = getattr(getattr(self, 'mouse_navigation', None), 'mode', None) == 'zoom_window'
+        if self.fit_button.property('navigationActive') != active:
+            self.fit_button.setProperty('navigationActive', active)
+            self.fit_button.style().unpolish(self.fit_button)
+            self.fit_button.style().polish(self.fit_button)
+
+    def _set_navigation_presentation(self, button, action, name, tooltip):
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        label = translate(name)
+        action.setText(label)
+        action.setProperty('shellOriginal', name)
+        action.setProperty('shellDisplay', label)
+        action.setToolTip(translate(tooltip))
+        button.setAccessibleName(label)
+
+    def refresh_orbit_menu(self):
+        mouse = self.mouse_navigation
+        for constrained, action in self.orbit_options.items():
+            action.setChecked(mouse.constrain_orbit == constrained)
+        self.orbit_set_action.setEnabled(not self.action_manager.sketch_editing)
+        self.orbit_reset_action.setEnabled(mouse.orbit_center is not None)
+        self.sync_orbit_presentation()
+
+    def sync_orbit_presentation(self):
+        style = 'Constrained Orbit' if self.mouse_navigation.constrain_orbit else 'Free Orbit'
+        button = self.navigation_modes['orbit']
+        self._set_navigation_presentation(button, button.defaultAction(), style, 'Drag to orbit the model')
+
+    def change_orbit_style(self, constrained):
+        self.mouse_navigation.constrain_orbit = constrained
+        self.preferences['constrain_orbit'] = constrained
+        self.settings.setValue('preferences/constrain_orbit', constrained)
+        self.sync_orbit_presentation()
+        self.report_status('Constrained Orbit' if constrained else 'Free Orbit')
+
     def reset_workspace_layout(self):
+        if (toggle := getattr(self, 'data_panel_toggle', None)) is not None:
+            toggle.setChecked(False)
         self.browser_toggle.setChecked(True)
         self.browser_panel.title.setChecked(True)
         self.browser_panel.user_width = 272
         self.settings.setValue('layout/browser_width', 272)
         self.browser_panel.reposition()
+        self.browser_panel.search_toggle.setChecked(False)
         self.browser_panel.search.clear()
         self.navigation.setVisible(True)
         self.navigation_cube.setVisible(True)
@@ -2495,12 +3510,28 @@ class LayoutManager:
         self.update_tool_state()
 
     def set_navigation_mode(self, mode):
-        if mode == 'orbit' and self.action_manager.sketch_editing:
+        if mode in ('orbit', 'orbit_center') and self.action_manager.sketch_editing:
             self.report_status('Finish the sketch before changing the viewing direction.')
             mode = None
         self.mouse_navigation.set_mode(mode)
+        self.sync_navigation_mode(mode)
+        if mode == 'orbit_center':
+            self.mouse_navigation.choose_orbit_center()
+        elif mode == 'zoom_window':
+            self.plotter.setFocus()
+            self.report_status('Drag a rectangle in the canvas to zoom. Press Escape to cancel.')
+
+    def sync_navigation_mode(self, mode):
         for key, button in self.navigation_modes.items():
-            button.setChecked(mode == key)
+            action = button.defaultAction()
+            if action is not None:
+                action.setChecked(mode == key)
+            else:
+                button.setChecked(mode == key)
+        if hasattr(self, 'fit_button'):
+            self.refresh_fit_menu()
+        if hasattr(self, 'navigation'):
+            self.navigation.sync_overflow_indicator()
 
     def toggle_navigation(self):
         self.navigation.setVisible(self.navigation.isHidden())
@@ -2513,13 +3544,19 @@ class LayoutManager:
         self.plotter.renderer.SetMaximumNumberOfPeels(8)
         self.plotter.renderer.SetOcclusionRatio(0.0)
         self.camera_transition = CameraTransition(self.viewport, self.plotter, self.action_manager)
-        self.navigation_cube = NavigationCube(self.viewport, self.plotter.camera, self.camera_transition.home)
+        self.navigation_cube = NavigationCube(self.viewport, self.plotter.camera, lambda: self.view_controls.go_home())
         self.navigation_cube.viewRequested.connect(self.camera_transition.orient)
         self.navigation_cube.dragRequested.connect(self.camera_transition.drag)
         self.navigation_cube.rollRequested.connect(self.camera_transition.roll)
+        self.navigation_cube.faceStepRequested.connect(self.camera_transition.step_face)
         self.navigation_cube.gestureStarted.connect(self.camera_transition.stop)
-        self.operation_panel.navigation_size = lambda: (self.navigation_cube.width() + 8,
-                                                        self.navigation_cube.height() + 8)
+        def navigation_footprint():
+            cube = self.navigation_cube
+            return (0, 0) if cube.isHidden() else (cube.width() + 8, cube.height() + 8)
+
+        self.operation_panel.navigation_size = navigation_footprint
+        self.navigation_cube.sizeChanged.connect(self.operation_panel.queue_reposition)
+        self.navigation_cube.sizeChanged.connect(self.sketch_palette.reposition)
         self.operation_panel.queue_reposition()
 
         axes = self.plotter.add_axes_at_origin(labels_off=True, line_width=2)
@@ -2738,8 +3775,13 @@ class LayoutManager:
         system_dark = QtGui.QGuiApplication.styleHints().colorScheme() == QtCore.Qt.ColorScheme.Dark
         dark = self.theme_mode in ('dark', 'contrast') or self.theme_mode == 'system' and system_dark
         apply_theme(self.window, dark, self.theme_mode == 'contrast')
+        self.refresh_history_icons()
+        self.navigation.reposition()
         colors = DARK if dark else LIGHT
-        self.plotter.set_background(colors['canvas'], top=colors['canvas_top'])
+        if (controls := getattr(self, 'view_controls', None)) is not None:
+            controls.set_theme_background(colors['canvas'], colors['canvas_top'])
+        else:
+            self.plotter.set_background(colors['canvas'], top=colors['canvas_top'])
         self.navigation_cube.reposition()
         self.browser_panel.reposition()
 
@@ -2805,6 +3847,119 @@ class LayoutManager:
         if type(dialog) is ExtrudeDialog and (identity := item.data(QtCore.Qt.UserRole)):
             dialog.choose_sketch(identity)
 
+    def open_measure(self):
+        manager = self.action_manager
+        if not self._direct_model_allowed() or manager.current_part is None:
+            self.report_status('Open a solid model and finish the active operation before using Measure.')
+            return False
+        language = getattr(getattr(self, 'shell_language', None), 'text', None)
+        display = {'precision': self.settings.value('measure/precision', 3, type=int),
+                   'secondary_unit': self.settings.value('measure/secondary_unit', '', type=str),
+                   'xyz_delta': self.settings.value('measure/xyz_delta', True, type=bool)}
+        if getattr(manager, 'viewport_navigation_mode', None):
+            self.set_navigation_mode(None)
+        mass = getattr(self, 'mass_analysis', None)
+        dialog = MeasureDialog(manager, self.window, display=display, translate=language,
+                               point_picker=mass.pick if mass is not None else None)
+        overlay = MeasureOverlay(manager.plotter, geometry_for=dialog.selection.display_geometry)
+        manager.clear_scene_hover(render=False)
+        manager.operation_scene_hover = dialog.scene_hover
+        dialog.canvas = self.plotter
+        self.plotter.installEventFilter(dialog)
+
+        def refresh_overlay(*_):
+            overlay.refresh(dialog.targets, dialog.measurement, xyz_delta=dialog.delta.isChecked(),
+                            label_text=dialog.canvas_value())
+
+        def finish(*_):
+            manager.operation_scene_hover = None
+            self.plotter.removeEventFilter(dialog)
+            overlay.clear()
+            for key, value in dialog.display_options().items():
+                self.settings.setValue(f'measure/{key}', value if value is not None else '')
+
+        dialog.display_changed.connect(refresh_overlay)
+        dialog.hover_measurement.connect(overlay.emphasize)
+        dialog.hover_target.connect(overlay.hover)
+        dialog.finished.connect(finish)
+        self.show_scene_operation(dialog, 'Measure')
+        refresh_overlay()
+        self.plotter.setFocus()
+        return True
+
+    def open_appearance(self, keys=None):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.profile_selection_callback is not None:
+            return False
+        if manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
+            self.report_status('Finish the active sketch before opening Appearance.')
+            return False
+        if manager.current_part is None or not manager.current_part.solids():
+            self.report_status('Create a solid body before opening Appearance.')
+            return False
+        if getattr(manager, 'viewport_navigation_mode', None):
+            self.set_navigation_mode(None)
+        if keys is None:
+            keys = manager.project_selection.keys()
+        dialog = AppearanceDialog(self, [index for kind, index in keys if kind == 'body'])
+        dialog.finished.connect(dialog.finish_preview)
+        self.show_scene_operation(dialog, 'Appearance')
+        dialog.activate()
+        self.plotter.setFocus()
+        return True
+
+    def open_press_pull(self):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.profile_selection_callback is not None:
+            return
+        if manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
+            self.report_status('Finish the active sketch before starting Press Pull.')
+            return
+        profiles = manager.extrusion_profile_indices()
+        if profiles and all(not manager.profiles[index].get('temporary') for index in profiles):
+            self.open_extrude_command()
+        elif manager.current_part is not None and manager.selected_edge_indices:
+            self.show_scene_operation(SolidFeatureDialog(manager, 'fillet_selected', self.window), 'Fillet')
+        elif manager.current_part is not None and (manager.selected_face_id >= 0 or manager.selected_face_ids):
+            self.show_scene_operation(SolidDetailDialog(manager, 'press_pull', self.window), 'Offset Face')
+        else:
+            picker = PressPullPicker(manager, self.window)
+            picker.picked.connect(self.route_press_pull)
+            self.show_scene_operation(picker, 'Press Pull')
+            self.plotter.setFocus()
+
+    def route_press_pull(self, kind, index, anchor):
+        manager = self.action_manager
+        if kind == 'profile':
+            # Leave Extrude's existing multi-select workflow in charge after the first pick.
+            profile = manager.profiles[index]
+            marker = object()
+            saved_point = profile.get('pick_point', marker)
+            selected = manager.selected_profile_indices[:]
+            profile['pick_point'] = anchor
+            manager.selected_profile_indices = [index]
+            manager._refresh_profile_selection()
+            dialog = ExtrudeDialog(manager, (index,), self.window)
+
+            def restore_profile():
+                if saved_point is marker:
+                    profile.pop('pick_point', None)
+                else:
+                    profile['pick_point'] = saved_point
+                if any(item is profile for item in manager.profiles):
+                    manager.selected_profile_indices = selected
+                    manager._refresh_profile_selection()
+                    manager.plotter.render()
+
+            dialog.rejected.connect(restore_profile)
+            self.show_scene_operation(dialog, 'Extrude')
+        elif kind == 'edge':
+            dialog = SolidFeatureDialog(manager, 'fillet_selected', self.window, edge_indices=(index,))
+            self.show_scene_operation(dialog, 'Fillet')
+        elif kind == 'face':
+            dialog = SolidDetailDialog(manager, 'press_pull', self.window, face_indices=(index,))
+            self.show_scene_operation(dialog, 'Offset Face')
+
     def open_extrude_command(self):
         """Show the command first; the user can then pick its profiles in the canvas."""
         manager = self.action_manager
@@ -2832,7 +3987,13 @@ class LayoutManager:
             indices = manager.extrusion_profile_indices()
         sketches = [identity for kind, identity in manager.project_selection.outlines if kind == 'sketch']
         target = manager.selected_extrusion_target() if indices else None
-        dialog = ExtrudeDialog(manager, indices, self.window, target=target, curves=curves)
+        automatic_profile = None
+        if not (indices or curves or sketches) and manager.selected_face_id < 0:
+            automatic_profile = manager.sole_visible_extrusion_profile()
+            if automatic_profile is not None:
+                indices = (automatic_profile,)
+        dialog = ExtrudeDialog(manager, indices, self.window, target=target, curves=curves,
+                               automatic_profile=automatic_profile)
         if not (indices or curves) and len(sketches) == 1:
             dialog.choose_sketch(sketches[0])
         self.show_scene_operation(dialog, 'Extrude')
@@ -2840,12 +4001,6 @@ class LayoutManager:
     def create_solid_tab(self):
         tool_bar, top_layout = self.ribbon_layout()
         
-        def open_sketch():
-            if self.action_manager.sketch_editing:
-                self.action_manager_ui.activate_scetch_mode(self.tool_tabs, 'sketch')
-            elif not self.action_manager.selecting_sketch_plane:
-                self.action_manager.activate_sketch_mode()
-            
         extrude = self.open_extrude_command
 
         def revolve():
@@ -2900,18 +4055,19 @@ class LayoutManager:
                 QtWidgets.QMessageBox.warning(self.window, title, str(exc))
 
         self.ribbon_group(top_layout, 'create', "Create", [
-            ("sketch", "Create sketch", open_sketch),
-            ("spatial_sketch", "3D Sketch", self.open_spatial_sketch),
+            ("sketch", "Create sketch", self.open_sketch_command),
             ("extrude", "Extrude", extrude),
             ("revolve", "Revolve", revolve),
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
+            ("hole", "Hole", lambda: solid_feature("hole")),
             ("box", "Box", lambda: create_primitive("box")),
             ("cylinder", "Cylinder", lambda: create_primitive("cylinder")),
             ("sphere", "Sphere", lambda: create_primitive("sphere")),
             ("cone", "Cone / frustum", lambda: create_primitive("cone")),
             ("torus", "Torus", lambda: create_primitive("torus")),
-        ], {"sketch", "extrude", "revolve", "sweep", "loft"})
+            ("spatial_sketch", "3D Sketch", self.open_spatial_sketch),
+        ], {"sketch", "extrude", "revolve", "sweep", "loft", "hole"})
 
         def transform_model(kind):
             manager = self.action_manager
@@ -2930,12 +4086,14 @@ class LayoutManager:
                 QtWidgets.QMessageBox.information(self.window, "Modify", "Finish the current sketch and solid operation first.")
                 return
             if manager.current_part is None:
-                QtWidgets.QMessageBox.information(self.window, "Modify", "Create or import a solid body first.")
+                self.report_status("Create or import a solid body first.")
                 return
-            if kind in ("fillet_selected", "chamfer_selected") and not manager.selected_edge_indices:
-                QtWidgets.QMessageBox.information(self.window, "Modify", "Select one or more edges first.")
-                return
-            dialog = SolidFeatureDialog(manager, kind, self.window)
+            if kind == 'chamfer_selected':
+                dialog = ChamferDialog(manager, self.window)
+            elif kind == 'shell':
+                dialog = ShellDialog(manager, self.model_browser, self.window)
+            else:
+                dialog = SolidFeatureDialog(manager, kind, self.window)
             self.show_scene_operation(dialog, "Modify")
 
         def solid_detail(kind):
@@ -2943,19 +4101,17 @@ class LayoutManager:
             if manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
                 self.report_status('Finish the active sketch before modifying the solid.')
                 return
-            if kind == 'press_pull' and manager.extrusion_profile_indices():
-                extrude()
-                return
-            if kind == 'press_pull' and manager.selected_edge_indices:
-                solid_feature('fillet_selected')
-                return
             if manager.current_part is None:
                 self.report_status('Create a solid body first.')
                 return
             if kind in ('rib', 'web', 'emboss') and manager.parametric_graph is None:
                 self.report_status('Use a parametric sketch as the source for this operation.')
                 return
-            self.show_scene_operation(SolidDetailDialog(manager, kind, self.window), SOLID_DETAIL_TITLES[kind])
+            dialog = (DraftDialog(manager, self.model_browser, self.window) if kind == 'draft'
+                      else SolidDetailDialog(manager, kind, self.window))
+            if kind == 'press_pull' and dialog.picking_geometry:
+                self.plotter.setFocus()
+            self.show_scene_operation(dialog, SOLID_DETAIL_TITLES[kind])
 
         def combine():
             manager = self.action_manager
@@ -3019,31 +4175,34 @@ class LayoutManager:
                     QtWidgets.QMessageBox.warning(self.window, "Delete body", str(exc))
 
         self.ribbon_group(top_layout, 'modify', "Modify", [
+            ("press_pull", "Press Pull", self.open_press_pull),
+            ("fillet_selected", "Fillet", lambda: solid_feature("fillet_selected")),
+            ("chamfer_selected", "Chamfer", lambda: solid_feature("chamfer_selected")),
+            ("shell", "Shell", lambda: solid_feature("shell")),
+            ("combine", "Combine", combine),
             ("move", "Move / Copy bodies", lambda: transform_model("move")),
+            ("draft", "Draft", lambda: solid_detail('draft')),
+            ("offset_face", "Offset Face", lambda: solid_detail('press_pull')),
+            ("split_face", "Split Face", split_face),
+            ("split_body", "Split Body", split_body),
             ("scale", "Scale bodies", lambda: transform_model("scale")),
+            ("appearance", "Appearance", lambda: self.open_appearance()),
             ("mirror", "Mirror bodies", lambda: transform_model("mirror")),
             ("rectangular_pattern", "Rectangular pattern", lambda: transform_model("rectangular")),
             ("circular_pattern", "Circular pattern", lambda: transform_model("circular")),
             ("feature_pattern", "Pattern Features", self.open_feature_pattern),
             ("face_pattern", "Pattern Selected Faces", lambda: self.open_feature_pattern(from_faces=True)),
-            ("fillet_selected", "Fillet selected edges", lambda: solid_feature("fillet_selected")),
-            ("chamfer_selected", "Chamfer selected edges", lambda: solid_feature("chamfer_selected")),
             ("fillet_all", "Fillet all edges", lambda: solid_feature("fillet")),
             ("chamfer_all", "Chamfer all edges", lambda: solid_feature("chamfer")),
-            ("shell", "Shell", lambda: solid_feature("shell")),
             ("offset_solid", "Offset solid", lambda: solid_feature("offset")),
-            ("press_pull", "Press Pull", lambda: solid_detail('press_pull')),
-            ("draft", "Draft", lambda: solid_detail('draft')),
             ("thread", "Thread", lambda: solid_detail('thread')),
             ("emboss", "Emboss", lambda: solid_detail('emboss')),
             ("rib", "Rib", lambda: solid_detail('rib')),
             ("web", "Web", lambda: solid_detail('web')),
-            ("combine", "Combine", combine),
-            ("split_body", "Split Body", split_body),
-            ("split_face", "Split Face", split_face),
-            ("hole", "Hole", lambda: solid_feature("hole")),
             ("delete_body", "Delete selected body", delete_selected_body),
-        ], {"move", "press_pull", "fillet_selected", "shell", "combine"})
+            ("compute_all", "Compute All", self.compute_all),
+            ("timeline_compute_time", "Timeline Compute Time…", self.show_timeline_compute_time),
+        ], {"move", "press_pull", "fillet_selected", "chamfer_selected", "shell", "combine"})
 
         def create_offset_plane():
             manager = self.action_manager
@@ -3233,13 +4392,19 @@ class LayoutManager:
                 f"Surface area: {data['area'] / scale**2:.4f} {unit}²\nBounds: {dimensions} {unit}")
 
         self.ribbon_group(top_layout, 'inspect', "Inspect", [
-            ("inspect", "Measure selected face or profile", inspect_selection),
+            ("inspect", "Measure", self.open_measure),
+            ("section_analysis", "Section Analysis", lambda: self.inspect_solid_analysis('section')),
+            ("inspect_face", "Measure selected face or profile", inspect_selection),
             ("inspect_model", "Measure model", inspect_model),
             ("inspect_edges", "Measure selected edges", inspect_edges),
             ("inspect_body", "Measure selected body", inspect_selected_body),
-            ("section_analysis", "Section Analysis", lambda: self.inspect_solid_analysis('section')),
             ("interference", "Interference", lambda: self.inspect_solid_analysis('interference')),
-        ], {"inspect"})
+            ("center_of_mass", "Center of Mass", lambda: self.inspect_solid_analysis('mass')),
+            ("draft_analysis", "Draft Analysis", lambda: self.inspect_solid_analysis('draft')),
+            ("zebra_analysis", "Zebra Analysis", lambda: self.inspect_solid_analysis('zebra')),
+            ("curvature_analysis", "Curvature Map Analysis", lambda: self.inspect_solid_analysis('curvature')),
+            ("comb_analysis", "Curvature Comb Analysis", lambda: self.inspect_solid_analysis('comb')),
+        ], {"inspect", "section_analysis"})
 
         self.ribbon_group(top_layout, 'select', "Select", [
             ("clear_selection", "Clear selection", lambda: self.action_manager.clear_scene_selection()),
@@ -3250,18 +4415,6 @@ class LayoutManager:
 
         def fit_view():
             self.plotter.reset_camera()
-            self.plotter.render()
-
-        def toggle_projection():
-            if self.action_manager.sketch_editing:
-                self.action_manager.status_callback('Finish the sketch before switching projection.')
-                return
-            if self.plotter.camera.GetParallelProjection():
-                self.plotter.disable_parallel_projection()
-                self.window.statusBar().showMessage("Perspective view", 3000)
-            else:
-                self.plotter.enable_parallel_projection()
-                self.window.statusBar().showMessage("Orthographic view", 3000)
             self.plotter.render()
 
         def zoom_selection():
@@ -3292,31 +4445,82 @@ class LayoutManager:
             self.plotter.reset_camera(bounds=bounds)
             self.plotter.render()
 
-        self.view_menu = QtWidgets.QMenu(self.window)
+        self.view_menu = QtWidgets.QMenu('Display Settings', self.window)
         self.add_menu_commands(self.view_menu, [
-            ("fit", "Zoom to fit", fit_view),
-            ("projection", "Toggle orthographic / perspective", toggle_projection),
-            ("view_menu", "Zoom to selection", zoom_selection),
-            ("view_menu", "Zoom to selected body", zoom_selected_body),
-            ("view_menu", "Look at selected face", self.look_at_selection),
-            ("view_menu", "Top (Ctrl+Alt+1)", lambda: self.set_standard_view("top")),
-            ("view_menu", "Bottom (Ctrl+Alt+2)", lambda: self.set_standard_view("bottom")),
-            ("view_menu", "Front (Ctrl+Alt+3)", lambda: self.set_standard_view("front")),
-            ("view_menu", "Back (Ctrl+Alt+4)", lambda: self.set_standard_view("back")),
-            ("view_menu", "Right (Ctrl+Alt+5)", lambda: self.set_standard_view("right")),
-            ("view_menu", "Left (Ctrl+Alt+6)", lambda: self.set_standard_view("left")),
-            ("view_menu", "Isometric (Ctrl+Alt+7)", lambda: self.set_standard_view("isometric")),
-            ("view_menu", "Theme: System", lambda: self.set_theme("system")),
-            ("view_menu", "Theme: Light", lambda: self.set_theme("light")),
-            ("view_menu", "Theme: Dark", lambda: self.set_theme("dark")),
-            ("preferences", "Preferences…", self.open_preferences),
-            ("view_menu", "Reset workspace layout", self.reset_workspace_layout),
+            ('fit', 'Zoom to fit', fit_view),
+            ('zoom_selection', 'Zoom to selection', zoom_selection),
+            ('zoom_selected_body', 'Zoom to selected body', zoom_selected_body),
+            ('look_at_selection', 'Look at selected face', self.look_at_selection),
         ])
         self.global_actions.extend(self.view_menu.actions())
+        # Keep the legacy Browser action and command-palette route.
+        projection = QtGui.QAction(tool_icon('projection'), 'Toggle orthographic / perspective', self.window)
+        projection.triggered.connect(lambda: self.view_controls.toggle_projection())
+        self.command_actions['projection'] = projection
+        self.global_actions.append(projection)
+
+        self.view_menu.addSeparator()
+        standard = self.view_menu.addMenu('Standard Views')
+        keys = ('top', 'bottom', 'front', 'back', 'right', 'left', 'isometric')
+        self.add_menu_commands(standard, [
+            (f'standard_view_{name}', f'{name.title()} (Ctrl+Alt+{index})', lambda view=name: self.set_standard_view(view))
+            for index, name in enumerate(keys, 1)
+        ])
+        self.global_actions.extend(standard.actions())
+
+        appearance = self.view_menu.addMenu('Workspace Appearance')
+        self.add_menu_commands(appearance, [
+            ('theme_system', 'Theme: System', lambda: self.set_theme('system')),
+            ('theme_light', 'Theme: Light', lambda: self.set_theme('light')),
+            ('theme_dark', 'Theme: Dark', lambda: self.set_theme('dark')),
+            ('preferences', 'Preferences…', self.open_preferences),
+            ('reset_workspace', 'Reset workspace layout', self.reset_workspace_layout),
+        ])
+        self.global_actions.extend(appearance.actions())
         top_layout.addStretch()
         self.tool_tabs_widgets["solid"] = tool_bar
         return tool_bar
     
+    def change_sketch_linetype(self, kind):
+        manager = self.action_manager
+        if not manager.sketch_editing:
+            return
+        tool = manager.active_tool
+        try:
+            if tool is not None and tool.type == 'line' and tool.is_drawing:
+                current = 'construction' if tool.is_construction else 'centerline' if tool.is_centerline else 'standard'
+                if kind != current:
+                    # Retain existing segments, starting the next linetype at
+                    # the exact same endpoint (normal coincidence rules apply).
+                    if len(tool.points) > 1:
+                        from UI.model.sketch_line_snap import line_point_name
+
+                        chain = manager.get_current_sketch_data()['sketch_func']
+                        index = next(index for index, current in enumerate(chain) if current is tool)
+                        endpoint = tool.points[-1].copy()
+                        reference = line_point_name(index, len(tool.points) - 1)
+                        # Do not publish the first half on its own: the shared
+                        # endpoint and both linetypes are committed together.
+                        tool.stop_drawing()
+                        manager.set_sketch_linetype(kind, apply_selection=False)
+                        manager.activate_line_mode()
+                        manager.active_tool.start_from(endpoint, reference)
+                        self.set_ribbon_action(getattr(self, 'active_ribbon_action', None), manager.active_tool)
+                    else:
+                        manager.set_sketch_linetype(kind, apply_selection=False)
+                        tool.is_construction = manager.construction_mode
+                        tool.is_centerline = manager.centerline_mode
+            else:
+                self.disable_active_tool()
+                manager.set_sketch_linetype(kind)
+        except ValueError as exc:
+            self.report_status(str(exc))
+        button = getattr(self, 'sketch_construction_toggle', None)
+        if button is not None:
+            with QtCore.QSignalBlocker(button):
+                button.setChecked(manager.construction_mode)
+        self.update_tool_state()
+
     def create_finish_sketch_button(self):
         finish = QtWidgets.QToolButton()
         finish.setObjectName('finishSketch')
@@ -3333,6 +4537,8 @@ class LayoutManager:
         manager = self.action_manager
         if not manager.sketch_editing:
             return
+        if (spatial := getattr(manager, 'inline_spatial_session', None)) is not None and not spatial.finish():
+            return
         self.disable_active_tool()
         try:
             manager.exit_sketch_mode()
@@ -3344,6 +4550,18 @@ class LayoutManager:
         if not manager.profiles and not manager.sketch_spatial_actors:
             manager.status_callback('Sketch finished. Connect the endpoints to create a closed profile.')
 
+    def start_inline_spatial(self, kind):
+        palette = getattr(self, 'sketch_palette', None)
+        if palette is None or not palette.spatial_editor.enabled:
+            return False
+        self.disable_active_tool()
+        try:
+            if palette.spatial_editor.start(kind):
+                self.plotter.setFocus()
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+        return True
+
     def create_scetch_tab(self):
         tool_bar, top_layout = self.ribbon_layout()
         self.sketch_actions = {}
@@ -3354,7 +4572,8 @@ class LayoutManager:
                 QtWidgets.QMessageBox.information(self.window, "Sketch", "Select a sketch plane first.")
                 return
             self.disable_active_tool()
-            self.action_manager.activate_line_mode()
+            if not self.start_inline_spatial('line'):
+                self.action_manager.activate_line_mode()
         def start_circle(*, diameter=False):
             if not self.action_manager.sketch_editing:
                 QtWidgets.QMessageBox.information(self.window, "Sketch", "Select a sketch plane first.")
@@ -3366,7 +4585,8 @@ class LayoutManager:
                 QtWidgets.QMessageBox.information(self.window, "Sketch", "Select a sketch plane first.")
                 return
             self.disable_active_tool()
-            self.action_manager.activate_curve_mode(tangent=tangent)
+            if tangent or not self.start_inline_spatial('arc'):
+                self.action_manager.activate_curve_mode(tangent=tangent)
         def start_ellipse_arc():
             if not self.action_manager.sketch_editing:
                 QtWidgets.QMessageBox.information(self.window, "Sketch", "Select a sketch plane first.")
@@ -3379,7 +4599,8 @@ class LayoutManager:
                 QtWidgets.QMessageBox.information(self.window, 'Sketch', 'Select a sketch plane first.')
                 return
             self.disable_active_tool()
-            self.action_manager.activate_spline_mode(kind)
+            if kind != 'fit_spline' or not self.start_inline_spatial(kind):
+                self.action_manager.activate_spline_mode(kind)
 
         def start_parametric_slot(method):
             try:
@@ -3628,27 +4849,32 @@ class LayoutManager:
         spacing = QtWidgets.QDoubleSpinBox()
         spacing.setObjectName("gridSpacing")
         spacing.setDecimals(4)
-        spacing.setRange(0.0001, 1000000)
+        spacing.setRange(0.001, 1000000)
         spacing.setValue(self.action_manager.grid_step)
         spacing.setKeyboardTracking(False)
-        spacing.valueChanged.connect(self.action_manager.set_grid_step)
+        spacing.valueChanged.connect(self.set_sketch_grid_step)
         spacing_layout.addWidget(spacing)
         spacing_action = QtWidgets.QWidgetAction(grid_menu)
         spacing_action.setDefaultWidget(spacing_widget)
         grid_menu.addAction(spacing_action)
+        def sync_sketch_grid():
+            manager = self.action_manager
+            for control, value in ((visible_action, manager.grid_visible), (grid_snap_action, manager.snap_to_grid),
+                                   (point_snap_action, manager.snap_to_points)):
+                with QtCore.QSignalBlocker(control):
+                    control.setChecked(value)
+            with QtCore.QSignalBlocker(spacing):
+                spacing.setValue(manager.grid_step)
+
+        grid_menu.aboutToShow.connect(sync_sketch_grid)
         grid_button.setMenu(grid_menu)
         top_layout.addWidget(grid_button)
 
         construction = QtWidgets.QCheckBox("Construction")
         construction.setToolTip("New sketch geometry is a reference and will not create profiles")
         construction.setChecked(self.action_manager.construction_mode)
-        def toggle_construction(checked):
-            self.disable_active_tool()
-            try:
-                self.action_manager.set_sketch_linetype('construction' if checked else 'standard')
-            except ValueError as exc:
-                self.report_status(str(exc))
-        construction.toggled.connect(toggle_construction)
+        construction.toggled.connect(
+            lambda checked: self.change_sketch_linetype('construction' if checked else 'standard'))
         self.sketch_construction_toggle = construction
         top_layout.addWidget(construction)
         top_layout.addStretch() 
@@ -3729,6 +4955,8 @@ class LayoutManager:
 
     def disable_active_tool(self, *, cancel_drawing=False):
         manager = self.action_manager
+        if (spatial := getattr(manager, 'inline_spatial_session', None)) is not None:
+            spatial.stop()
         if getattr(manager, 'sketch_modifier', None) is not None:
             self.stop_sketch_modifier()
         tool = manager.active_tool

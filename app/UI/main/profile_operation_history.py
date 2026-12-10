@@ -142,6 +142,7 @@ class ProfileOperationHistory(ActionManager):
                 _choose(dialog.second_extent, args.get('second_extent', 'distance'))
             elif args.get('symmetric'):
                 _choose(dialog.direction, 'symmetric')
+                _choose(dialog.measurement, args.get('distance_measurement', 'half'))
             if target := args.get('target'):
                 _choose(dialog.target, target['kind'])
                 if target['kind'] == 'plane':
@@ -155,14 +156,18 @@ class ProfileOperationHistory(ActionManager):
                     _choose(dialog.start_plane, start)
                 else:
                     dialog.start_selection = start
-                    dialog.pick_start.setText('Saved face · Change')
+                    dialog.start_label = 'Saved face'
+            elif args.get('start_offset_mode') or args.get('offset', 0):
+                _choose(dialog.start, 'offset')
             if target := args.get('second_target'):
                 _choose(dialog.second_target, target['kind'])
                 if target['kind'] == 'plane':
                     _choose(dialog.second_plane, target)
                 else:
                     dialog.second_selection = target
-                    dialog.pick_second.setText('Saved target · Change')
+                    dialog.second_label = 'Saved target'
+            _choose(dialog.target_extend, args.get('target_extend', 'to_target'))
+            _choose(dialog.second_target_extend, args.get('second_target_extend', 'to_target'))
             dialog.reverse.setChecked(args.get('reverse', False))
             dialog.thin.setChecked(bool(args.get('thickness')))
             _choose(dialog.wall, args.get('wall', 'symmetric'))

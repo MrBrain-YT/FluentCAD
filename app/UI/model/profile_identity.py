@@ -1,4 +1,5 @@
 """Conservative profile identity from sketch boundary provenance."""
+from hashlib import sha256
 import json
 import numpy as np
 import build123d as cad
@@ -8,9 +9,24 @@ from UI.model.sketch_projection_curves import sketch_curve_name
 
 def profile_keys(profiles, entities, tools, normal, linked_edges=(), corner_edges=(), corner_sources=None):
     candidates, source_tokens = [], {}
+    has_text = False
     for entity, tool in zip(entities, tools):
         if getattr(tool, 'is_construction', False): continue
         kind = entity.get('type')
+        if kind == 'text':
+            center = entity.get('center')
+            if not isinstance(center, str):
+                continue
+            # The named anchor is stable across placement, path and size
+            # edits. The text/font signature prevents an equal edge ordinal
+            # in replacement text from silently selecting another glyph.
+            spec = json.dumps([entity['text'], entity.get('font', 'Arial')], ensure_ascii=True)
+            signature = sha256(spec.encode('ascii')).hexdigest()
+            for ordinal, edge in indexed_sketch_edges(tool, normal):
+                identity = json.dumps(['text', center, signature, ordinal], separators=(',', ':'))
+                candidates.append((identity, edge, kind))
+            has_text = True
+            continue
         if kind not in ('line', 'circle', 'arc', 'ellipse', 'slot', 'spline', 'fit_spline', 'nurbs', 'periodic_nurbs'):
             continue
         references = entity.get('points', [entity.get('center')])
@@ -25,14 +41,27 @@ def profile_keys(profiles, entities, tools, normal, linked_edges=(), corner_edge
         identity = json.dumps(['linked', name], separators=(',', ':'))
         candidates.append((identity, edge, 'linked'))
     candidates.extend((name, edge, 'corner') for name, edge in corner_edges)
+    # Font outlines can have hundreds of edges. Reject distant candidates
+    # by bounds before running the exact Open CASCADE distance tests.
+    tolerance = 1e-5
+    if has_text and candidates:
+        boxes = [edge.bounding_box() for _, edge, _ in candidates]
+        lower = np.array([tuple(box.min) for box in boxes]) - 2 * tolerance
+        upper = np.array([tuple(box.max) for box in boxes]) + 2 * tolerance
     keys = []
     for face in profiles:
         tokens, sides, matched_corners, valid = set(), {}, [], True
         center = np.asarray(tuple(face.center()), dtype=float)
         for edge in face.edges():
-            samples = [cad.Vertex(*tuple(edge.position_at(t))) for t in (.2,.5,.8)]
-            matches = [(name, source, kind) for name, source, kind in candidates
-                       if all(vertex.distance_to(source) < 1e-5 for vertex in samples)]
+            points = [tuple(edge.position_at(t)) for t in (.2, .5, .8)]
+            possible = candidates
+            if has_text and candidates:
+                minimum, maximum = np.min(points, axis=0), np.max(points, axis=0)
+                nearby = np.flatnonzero(np.all((lower <= minimum) & (upper >= maximum), axis=1))
+                possible = (candidates[i] for i in nearby)
+            samples = [cad.Vertex(*point) for point in points]
+            matches = [(name, source, kind) for name, source, kind in possible
+                       if all(vertex.distance_to(source) < tolerance for vertex in samples)]
             if len(matches) != 1:
                 valid = False; break
             name, source, kind = matches[0]
@@ -55,3 +84,11 @@ def profile_keys(profiles, entities, tools, normal, linked_edges=(), corner_edge
                 tokens.add(json.dumps(['corner', name], separators=(',', ':')))
         keys.append(json.dumps([sorted(tokens), sorted(sides.items())], separators=(',', ':')) if valid and tokens else None)
     return [key if key is not None and keys.count(key) == 1 else None for key in keys]
+
+
+def has_text_profile_boundary(key):
+    """Text replacements may reuse edge ordinals; never guess by position."""
+    try:
+        return any(json.loads(token)[0] == 'text' for token in json.loads(key)[0])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return False

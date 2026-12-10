@@ -29,6 +29,10 @@ class PanelInputs:
         tabs_enabled = tabs.isEnabled() if tabs is not None else False
         if tabs is not None:
             tabs.setEnabled(False)
+        palette = getattr(owner, 'sketch_palette', None)
+        palette_enabled = palette.isEnabled() if palette is not None else False
+        if palette is not None:
+            palette.setEnabled(False)
         for widget in previous:
             widget.hide()
         loop = QtCore.QEventLoop()
@@ -50,6 +54,8 @@ class PanelInputs:
                 owner.operation_panel.queue_reposition()
         else:
             owner.operation_panel.hide()
+        if palette is not None:
+            palette.setEnabled(palette_enabled)
         if tabs is not None:
             tabs.setEnabled(tabs_enabled)
         for shortcut, enabled in shortcuts:

@@ -4,6 +4,7 @@ import pyvista as pv
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.profiles import sketch_edges
+from UI.model.object_visibility import OBJECT_CATEGORIES
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
@@ -58,6 +59,8 @@ class ProjectSelection:
         manager.clear_scene_selection(render=False)
         for key in keys:
             kind, identity = key
+            if not manager.object_visibility.visible(OBJECT_CATEGORIES.get(kind)):
+                continue
             if kind == 'body':
                 self._select_body(identity)
             elif kind in ('sketch', 'legacy_sketch'):
@@ -80,17 +83,19 @@ class ProjectSelection:
         manager = self.manager
         if manager.current_part is None:
             return
-        body = manager.current_part.solids()[index]
-        body_faces = set(body.faces())
+        face_indices = manager.solid_body_face_ids(index)
+        if not face_indices:
+            return
         actor = manager.plotter.actors.get('main_part')
         if actor is not None and actor.GetVisibility():
-            visible_faces = set(actor.mapper.dataset.cell_data['face_id'])
-            face_indices = {i for i, face in enumerate(manager.current_part.faces())
-                            if i in visible_faces and face in body_faces}
-            if face_indices:
-                manager.selected_face_ids.update(face_indices)
+            visible_faces = manager._face_cache.present_faces(actor.mapper.dataset)
+            shown = face_indices & visible_faces
+            if shown:
+                manager.selected_face_ids.update(shown)
                 return
-        mesh = b123d_to_pro_mesh(body)
+        mesh = manager.canonical_body_subset(face_indices)
+        if mesh is None or not mesh.n_points:
+            mesh = b123d_to_pro_mesh(manager.current_part.solids()[index])
         edges = mesh.extract_feature_edges(boundary_edges=True, non_manifold_edges=False, manifold_edges=False)
         if edges.n_points:
             self._outline(('body', index), edges)

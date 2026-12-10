@@ -1,0 +1,121 @@
+"""Model-space measurement for actual OCC faces, edges, points and solids."""
+
+from dataclasses import dataclass
+import math
+
+import build123d as cad
+
+
+@dataclass(frozen=True)
+class GeometryQuantity:
+    key: str
+    value: float
+    unit: str
+
+
+@dataclass(frozen=True)
+class PairMeasurement:
+    distance_mm: float
+    first_point: tuple[float, float, float]
+    second_point: tuple[float, float, float]
+    angle_deg: float | None = None
+    xyz_delta_mm: tuple[float, float, float] | None = None
+    center_distance_mm: float | None = None
+    center_points: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+
+
+def geometry_quantities(shape):
+    """Report only quantities valid for the selected topology."""
+    if isinstance(shape, cad.Vertex):
+        point = tuple(shape.center())
+        return tuple(GeometryQuantity(axis, float(value), 'length') for axis, value in zip('XYZ', point))
+    if isinstance(shape, cad.Edge):
+        rows = [GeometryQuantity('length', float(shape.length), 'length')]
+        if shape.geom_type == cad.GeomType.CIRCLE:
+            radius = float(shape.radius)
+            rows.extend([GeometryQuantity('radius', radius, 'length'),
+                         GeometryQuantity('diameter', radius * 2, 'length')])
+        return tuple(rows)
+    if isinstance(shape, cad.Face):
+        rows = [GeometryQuantity('area', float(shape.area), 'area'),
+                GeometryQuantity('loop_length', sum(float(wire.length) for wire in shape.wires()), 'length')]
+        if shape.geom_type == cad.GeomType.CYLINDER:
+            radius = float(shape.radius)
+            rows.extend([GeometryQuantity('radius', radius, 'length'),
+                         GeometryQuantity('diameter', radius * 2, 'length')])
+        return tuple(rows)
+    solids = list(shape.solids()) if hasattr(shape, 'solids') else ()
+    if solids:
+        bounds = shape.bounding_box().size
+        rows = [GeometryQuantity('volume', float(shape.volume), 'volume'),
+                GeometryQuantity('area', float(shape.area), 'area')]
+        rows.extend(GeometryQuantity(f'size_{axis}', float(value), 'length')
+                    for axis, value in zip('xyz', tuple(bounds)))
+        return tuple(rows)
+    raise ValueError('Choose a vertex, edge, face, or solid body to measure.')
+
+
+def _oriented_axis(shape):
+    if isinstance(shape, cad.Face) and shape.geom_type == cad.GeomType.PLANE:
+        return 'plane', tuple(shape.normal_at())
+    if isinstance(shape, cad.Edge) and shape.geom_type == cad.GeomType.LINE:
+        return 'edge', tuple(shape.tangent_at(0.5))
+    return None
+
+
+def _angle(first, second):
+    a, b = _oriented_axis(first), _oriented_axis(second)
+    if a is None or b is None:
+        return None
+    length = math.hypot(*a[1]) * math.hypot(*b[1])
+    if not length:
+        return None
+    cosine = min(1., abs(sum(left * right for left, right in zip(a[1], b[1]))) / length)
+    # Plane normals and straight edge directions are not oriented by the
+    # selection order; report the smaller angle between the geometric loci.
+    radians = math.acos(cosine) if a[0] == b[0] else math.asin(cosine)
+    return math.degrees(radians)
+
+
+def _center_distance(first, second):
+    if not any(isinstance(shape, cad.Edge) for shape in (first, second)):
+        return None, None
+    centers = []
+    for shape in (first, second):
+        if isinstance(shape, cad.Vertex):
+            centers.append(tuple(shape.center()))
+        elif isinstance(shape, cad.Edge) and shape.geom_type == cad.GeomType.CIRCLE:
+            centers.append(tuple(shape.arc_center))
+        else:
+            return None, None
+    return math.dist(*centers), tuple(centers)
+
+
+def measure_pair(first, second):
+    """Exact minimum distance, two closest points, and applicable secondary data."""
+    distance, a, b = first.distance_to_with_closest_points(second)
+    points = tuple(float(value) for value in a), tuple(float(value) for value in b)
+    if not math.isfinite(distance) or not all(math.isfinite(value) for point in points for value in point):
+        raise ValueError('A finite minimum distance could not be calculated.')
+    delta = (tuple(q - p for p, q in zip(*points))
+             if isinstance(first, cad.Vertex) and isinstance(second, cad.Vertex) else None)
+    center_distance, centers = _center_distance(first, second)
+    return PairMeasurement(float(distance), *points, _angle(first, second), delta, center_distance, centers)
+
+
+def format_geometry_quantity(quantity, unit, decimals):
+    """Format world millimeters using the correct linear, square or cubic scale."""
+    from UI.model.document_units import LENGTH_UNITS
+
+    if type(decimals) is not int or not 0 <= decimals <= 8:
+        raise ValueError('Choose a display precision between 0 and 8 decimal places.')
+    if quantity.unit == 'angle':
+        value, suffix = quantity.value, '°'
+    else:
+        if unit not in LENGTH_UNITS:
+            raise ValueError('Choose a supported measurement unit.')
+        power, raised = {'length': (1, ''), 'area': (2, '²'), 'volume': (3, '³')}[quantity.unit]
+        value, suffix = quantity.value / LENGTH_UNITS[unit] ** power, f' {unit}{raised}'
+    if abs(value) < .5 * 10 ** -decimals:
+        value = 0.
+    return f'{value:.{decimals}f}{suffix}'

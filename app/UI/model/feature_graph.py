@@ -4,6 +4,7 @@ References identify complete feature results, not faces or edges. This module is
 independent from the legacy snapshot timeline until that data can be migrated.
 """
 from dataclasses import dataclass, field, replace
+from time import perf_counter_ns
 from copy import copy, deepcopy
 import ast
 import json
@@ -15,12 +16,16 @@ import build123d as cad
 from UI.model.expressions import evaluate_expression
 from UI.model.solid_operations import build_primitive, build_extrusion, build_revolution
 from UI.model.transforms import move_copy, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
+from UI.model.timeline_timing import record_feature_timing
 from UI.model.geometry_references import resolve_reference
 from UI.model.body_visibility import describe_body, resolve_body_reference, resolve_solid_body_reference
 from UI.model.operation_geometry import affected_bodies, extrusion_target, revolution_axis, revolution_limit, thin_sketch_chains
 from UI.model.sketch_links import freeze_sketch_geometry, rebuild_sketch_link, restore_sketch_geometry, validate_sketch_links
 from UI.model.parametric_sketch import ParametricSketch, build_sketch
-from UI.model.surface_operations import fillet_edges, chamfer_edges, shell_faces, hole_at_face_center, hole_locations, offset_solid
+from UI.model.chamfer_operations import ChamferSpec, chamfer_groups
+from UI.model.hole_position_refs import hole_reference_offsets, resolve_hole_reference
+from UI.model.surface_operations import (DEFAULT_HOLE_TIP_ANGLE, fillet_edge_groups, fillet_edges, chamfer_edges,
+                                         shell_faces, hole_at_face_center, hole_locations, offset_solid)
 
 
 class RebuildError(ValueError):
@@ -92,8 +97,9 @@ def sketch_profile_index(sketch, selection):
         matches = [i for i, candidate in enumerate(sketch.profile_keys) if candidate == key]
         if len(matches) == 1:
             return matches[0]
+        from UI.model.profile_identity import has_text_profile_boundary
         witness = selection.get('profile_witness')
-        if witness is not None and not matches and sketch.profiles:
+        if witness is not None and not matches and sketch.profiles and not has_text_profile_boundary(key):
             from UI.model.geometry_references import _frame, _vector
             faces = [face.moved(sketch.plane.location.inverse()) for face in sketch.profiles]
             minimum, span = _frame(cad.Compound(faces))
@@ -145,6 +151,35 @@ def resolve_parameters(expressions):
     return values
 
 
+def feature_dependencies(feature):
+    """Explicit CAD-feature references used by graph edits and preflight checks."""
+    args = feature.parameters
+    dependencies = {feature.input_id}
+    if isinstance(base := args.get('base_id'), str):
+        dependencies.add(base)
+    for field, id_key in (('links', 'source_id'), ('sections', 'sketch_id'),
+                          ('profiles', 'sketch_id'), ('tools', 'feature_id')):
+        refs = args.get(field)
+        if isinstance(refs, list):
+            dependencies.update(ref[id_key] for ref in refs if isinstance(ref, dict)
+                                and isinstance(ref.get(id_key), str))
+    for field in ('guides', 'path', 'guide', 'curves'):
+        refs = args.get(field)
+        if isinstance(refs, list):
+            dependencies.update(ref[0] for ref in refs if isinstance(ref, list) and ref and isinstance(ref[0], str))
+    dependencies.update(ref['feature_id'] for ref in geometry_references(args))
+    if feature.kind == 'hole' and isinstance(args.get('centers'), dict):
+        dependencies.add(args['centers'].get('sketch_id'))
+    if feature.kind == 'feature_pattern':
+        dependencies.update((args.get('seed_id'), args.get('before_id')))
+    if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
+        dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
+    for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral'):
+        if isinstance(selection := args.get(field), dict) and isinstance(selection.get('feature_id'), str):
+            dependencies.add(selection['feature_id'])
+    return {entry for entry in dependencies if isinstance(entry, str)}
+
+
 class FeatureGraph:
     def __init__(self, features=(), parameters=None, *, previous=None):
         self._features = tuple(deepcopy(tuple(features)))
@@ -179,6 +214,25 @@ class FeatureGraph:
             setattr(prefix, name, {key: value for key, value in getattr(self, name).items() if key in ids})
         return prefix
 
+    def inserting(self, step, features):
+        """Return a rebuilt graph with new, explicitly linked steps at a boundary."""
+        if type(step) is not int or not 0 <= step <= len(self._features):
+            raise ValueError('Invalid history marker position.')
+        additions = tuple(features)
+        if not additions or not all(isinstance(item, Feature) for item in additions):
+            raise ValueError('Choose at least one feature to insert.')
+        ids = {item.id for item in self._features}
+        available = {item.id for item in self._features[:step]}
+        for item in additions:
+            if item.id in ids:
+                raise ValueError('An inserted feature already exists in history.')
+            if not feature_dependencies(item).issubset(available):
+                raise ValueError('An inserted feature cannot refer to a later step.')
+            available.add(item.id)
+            ids.add(item.id)
+        return FeatureGraph((*self._features[:step], *additions, *self._features[step:]),
+                            self._parameters, previous=self)
+
     def replacing(self, feature):
         return FeatureGraph([feature if saved.id == feature.id else saved for saved in self._features],
                             self._parameters, previous=self)
@@ -201,7 +255,7 @@ class FeatureGraph:
         return self.results.get(self.latest_solid_id)
 
     @staticmethod
-    def _build(features, parameters, previous=None):
+    def _build(features, parameters, previous=None, *, timings=None):
         values = resolve_parameters(parameters)
         results, blocked, seen = {}, {}, set()
         body_names, link_issues, measurements = {}, {}, {}
@@ -236,11 +290,13 @@ class FeatureGraph:
                 raise ValueError('Pattern count must be a whole number from 1 to 100.')
             return int(numeric)
         for feature in features[start:]:
+            started = perf_counter_ns() if timings is not None else 0
             if not feature.id or feature.id in seen:
                 raise RebuildError('Duplicate or empty feature identifier.', feature.id)
             seen.add(feature.id)
             if feature.suppressed:
                 blocked[feature.id] = 'Suppressed'
+                record_feature_timing(timings, feature, started, 'suppressed')
                 continue
             source = None
             if feature.input_id:
@@ -248,8 +304,10 @@ class FeatureGraph:
                     raise RebuildError('Dependency is missing or occurs later in the timeline.', feature.id)
                 if feature.input_id not in results:
                     blocked[feature.id] = f'Dependency {feature.input_id} is suppressed or blocked.'
+                    record_feature_timing(timings, feature, started, 'blocked')
                     continue
                 source = results[feature.input_id]
+            failed = False
             try:
                 args = feature.parameters
                 full_source, body_index = source, None
@@ -364,6 +422,9 @@ class FeatureGraph:
                     result = build_sketch(source, args.get('entities'), number, args.get('points'), args.get('constraints'),
                                           linked, independent, offsets=args.get('offsets'), corners=args.get('corners'),
                                           mirrors=args.get('mirrors'), patterns=args.get('patterns'))
+                    if 'inline_spatial_curves' in args:
+                        from UI.model.inline_spatial_geometry import with_inline_spatial_geometry
+                        result = with_inline_spatial_geometry(result, args['inline_spatial_curves'])
                 elif feature.kind == 'loft':
                     from UI.model.loft_end_conditions import resolve_loft_support
                     from UI.model.loft_rims import resolve_hole_matches, section_rims
@@ -560,7 +621,8 @@ class FeatureGraph:
                             if target_id in blocked:
                                 blocked[feature.id] = f'Target plane {target_id} is suppressed or blocked.'
                                 continue
-                            target = extrusion_target(selection, base, base_id, body_names.get(base_id), results)
+                            target = extrusion_target(selection, base, base_id, body_names.get(base_id), results,
+                                                      extend=args.get('target_extend', 'to_target'))
                         start = args.get('start')
                         if start:
                             start_id = start.get('feature_id')
@@ -578,7 +640,9 @@ class FeatureGraph:
                             if second_id in blocked:
                                 blocked[feature.id] = f'Opposite target {second_id} is suppressed or blocked.'
                                 continue
-                            second_target = extrusion_target(second_target, base, base_id, body_names.get(base_id), results)
+                            second_target = extrusion_target(
+                                second_target, base, base_id, body_names.get(base_id), results,
+                                extend=args.get('second_target_extend', 'to_target'))
                         result = build_extrusion(profiles, normal, number(args.get('distance', 0)),
                             args.get('operation', 'new_body'), base, number(args.get('offset', 0)),
                             number(args.get('taper', 0)), bool(args.get('symmetric', False)),
@@ -588,7 +652,12 @@ class FeatureGraph:
                             thickness=number(args['thickness']) if 'thickness' in args else None,
                             wall=args.get('wall', 'symmetric'),
                             affected=affected_bodies(args.get('affected'), base, base_id, body_names.get(base_id)),
-                            second_extent=args.get('second_extent'), second_target=second_target)
+                            second_extent=args.get('second_extent'), second_target=second_target,
+                            distance_measurement=args.get('distance_measurement', 'half'),
+                            target_offset=number(args.get('target_offset', 0)),
+                            second_target_offset=number(args.get('second_target_offset', 0)),
+                            target_extend=args.get('target_extend', 'to_target'),
+                            second_target_extend=args.get('second_target_extend', 'to_target'))
                     else:
                         sketch_axis = args.get('sketch_axis')
                         if 'axis_selection' in args:
@@ -652,15 +721,69 @@ class FeatureGraph:
                                               args.get('axis', 'Z'), [number(x) for x in args.get('center', (0, 0, 0))])
                 elif feature.kind in ('fillet', 'chamfer'):
                     if source is None: raise ValueError('Edge operation requires an input feature.')
-                    refs = args['edges']
-                    if not isinstance(refs, list) or not refs: raise ValueError('Select one or more edges.')
-                    if any(ref.get('kind') != 'edge' for ref in refs): raise ValueError('Expected edge references.')
-                    indices = [resolve_reference(ref, source, feature.input_id, body_names=body_names.get(feature.input_id)) for ref in refs]
-                    if feature.kind == 'fillet':
+                    def selected_edges(refs):
+                        if not isinstance(refs, list) or not refs or any(
+                                not isinstance(ref, dict) or ref.get('kind') != 'edge' for ref in refs):
+                            raise ValueError('Select one or more edges in every selection set.')
+                        return [resolve_reference(ref, source, feature.input_id,
+                                                  body_names=body_names.get(feature.input_id)) for ref in refs]
+
+                    if feature.kind == 'fillet' and 'full_round' in args:
+                        from UI.model.full_round_fillet import rebuild_full_round_fillet
+
+                        result = rebuild_full_round_fillet(source, args['full_round'], feature.input_id,
+                                                           body_names.get(feature.input_id))
+                    elif feature.kind == 'fillet' and 'rule_fillet' in args:
+                        from UI.model.rule_fillet import rebuild_rule_fillet
+
+                        result = rebuild_rule_fillet(source, args['rule_fillet'], number(args['radius']),
+                                                     feature.input_id, body_names.get(feature.input_id))
+                    elif feature.kind == 'fillet' and 'edge_groups' in args:
+                        groups = args['edge_groups']
+                        if not isinstance(groups, list) or not groups or any(
+                                not isinstance(group, dict) for group in groups):
+                            raise ValueError('A fillet needs at least one selection set.')
+                        def radius_points(group):
+                            points = group.get('radius_points', [])
+                            if not isinstance(points, list) or any(not isinstance(point, dict) for point in points):
+                                raise ValueError('Invalid fillet radius points.')
+                            return [(number(point['position_percent']), number(point['radius'])) for point in points]
+
+                        result = fillet_edge_groups(source, [
+                            (selected_edges(group['edges']), number(group['radius']),
+                             number(group['end_radius']) if group.get('end_radius') is not None else None,
+                             radius_points(group))
+                            for group in groups])
+                    elif feature.kind == 'fillet':
                         end = number(args['end_radius']) if args.get('end_radius') is not None else None
-                        result = fillet_edges(source, indices, number(args['radius']), end)
+                        result = fillet_edges(source, selected_edges(args['edges']), number(args['radius']), end)
+                    elif 'edge_groups' in args:
+                        def chamfer_groups_from_data(groups):
+                            if not isinstance(groups, list) or any(not isinstance(group, dict) for group in groups):
+                                raise ValueError('Invalid chamfer selection sets.')
+                            names = body_names.get(feature.input_id)
+                            for group in groups:
+                                picks = []
+                                for pick in group['picks']:
+                                    edge, = selected_edges([pick['edge']])
+                                    face = pick.get('side')
+                                    if face is not None:
+                                        if face.get('kind') != 'face':
+                                            raise ValueError('Expected chamfer reference face.')
+                                        face = resolve_reference(face, source, feature.input_id, body_names=names)
+                                    picks.append((edge, face))
+                                yield ChamferSpec(tuple(picks), group['mode'], number(group['distance']),
+                                                  number(group.get('second_distance', 1)), number(group.get('angle', 45)),
+                                                  bool(group.get('flip', False)))
+                        result = chamfer_groups(source, chamfer_groups_from_data(args['edge_groups']))
                     else:
-                        result = chamfer_edges(source, indices, number(args['distance']))
+                        result = chamfer_edges(source, selected_edges(args['edges']), number(args['distance']))
+                elif feature.kind == 'shell' and 'target' in args:
+                    from UI.model.shell_operation import rebuild_shell
+
+                    if body_index is not None:
+                        raise ValueError('Choose a single target body for Shell.')
+                    result = rebuild_shell(source, args, feature.input_id, body_names.get(feature.input_id), number)
                 elif feature.kind in ('shell', 'hole'):
                     if source is None: raise ValueError('Face operation requires an input feature.')
                     refs = args['faces'] if 'faces' in args and feature.kind == 'shell' else [args['face']]
@@ -695,13 +818,28 @@ class FeatureGraph:
                                     continue
                             target = extrusion_target(selection, full_source, feature.input_id,
                                                       body_names.get(feature.input_id), results)
+                        offsets = number(args.get('offset_u', 0)), number(args.get('offset_v', 0))
+                        references = args.get('position_references', [])
+                        if references:
+                            if centers or not isinstance(references, list) or len(references) > 2 or any(
+                                    not isinstance(record, dict) for record in references):
+                                raise ValueError('Invalid Hole position references.')
+                            edges = full_source.edges()
+                            names = body_names.get(feature.input_id)
+                            dimensions = [(edges[resolve_hole_reference(record.get('edge'), full_source,
+                                                                        feature.input_id, names)],
+                                           number(record['distance'])) for record in references]
+                            offsets = hole_reference_offsets(source.faces()[indices[0]], offsets, dimensions)
+                        drill_point = args.get('drill_point', 'flat')
+                        tip_angle = number(args.get('tip_angle', DEFAULT_HOLE_TIP_ANGLE)) if drill_point == 'angle' else DEFAULT_HOLE_TIP_ANGLE
                         result = hole_at_face_center(source, indices[0], number(args['diameter']), number(args['depth']),
-                            number(args.get('offset_u', 0)), number(args.get('offset_v', 0)), bool(args.get('through_all', False)),
+                            *offsets, bool(args.get('through_all', False)),
                             kind=args.get('hole_kind', 'simple'), head_diameter=number(args.get('head_diameter', 0)),
                             head_depth=number(args.get('head_depth', 0)), head_angle=number(args.get('head_angle', 90)),
                             locations=hole_locations(results, centers), flip=bool(args.get('flip', False)), target=target,
                             designation=args.get('designation'), tolerance=args.get('tolerance'),
-                            modeled=bool(args.get('modeled', True)), left=bool(args.get('left')))
+                            modeled=bool(args.get('modeled', True)), left=bool(args.get('left')),
+                            drill_point=drill_point, tip_angle=tip_angle)
                 elif feature.kind == 'combine':
                     from UI.model.combine_bodies import rebuild_combine
 
@@ -755,8 +893,9 @@ class FeatureGraph:
                     from UI.model.solid_details import rebuild_detail
                     dependencies = {ref[0] for ref in args.get('curves', ())}
                     dependencies.update(ref['sketch_id'] for ref in args.get('profiles', ()))
-                    if args.get('neutral', {}).get('feature_id'):
-                        dependencies.add(args['neutral']['feature_id'])
+                    for key in ('neutral', 'pull', 'parting_tool'):
+                        if (ref := args.get(key)) and ref.get('feature_id'):
+                            dependencies.add(ref['feature_id'])
                     if feature.id in dependencies or dependencies - seen:
                         raise ValueError('An operation source is missing or comes later in the timeline.')
                     if dependencies - results.keys():
@@ -783,13 +922,18 @@ class FeatureGraph:
                             raise ValueError(f'The parameter name {name} is already in use.')
                         values[name] = measure_dimension(dimension, result.constraint_status)
                         measurements.setdefault(feature.id, {})[name] = values[name]
+                from UI.model.body_lineage import body_names_for_feature
+                body_names[feature.id] = body_names_for_feature(feature, result, results, body_names, values)
             except Exception as exc:
+                failed = True
                 failure = RebuildError(f'{feature.name}: {exc}', feature.id)
                 failure.proposed = features, parameters
                 raise failure from exc
+            finally:
+                if timings is not None:
+                    status = 'failed' if failed else 'blocked' if feature.id in blocked else 'computed'
+                    record_feature_timing(timings, feature, started, status)
             results[feature.id] = result
-            from UI.model.body_lineage import body_names_for_feature
-            body_names[feature.id] = body_names_for_feature(feature, result, results, body_names, values)
         return results, blocked, body_names, link_issues, measurements
 
     def rebuild(self, *, previous=None):
@@ -871,30 +1015,7 @@ class FeatureGraph:
         removed = {feature_id}
         order = []
         for feature in self._features:
-            args = feature.parameters
-            dependencies = {feature.input_id}
-            if isinstance(base := args.get('base_id'), str):
-                dependencies.add(base)
-            for field, id_key in (('links', 'source_id'), ('sections', 'sketch_id'),
-                                  ('profiles', 'sketch_id'), ('tools', 'feature_id')):
-                refs = args.get(field)
-                if isinstance(refs, list):
-                    dependencies.update(ref[id_key] for ref in refs if isinstance(ref, dict)
-                                        and isinstance(ref.get(id_key), str))
-            for field in ('guides', 'path', 'guide', 'curves'):
-                refs = args.get(field)
-                if isinstance(refs, list):
-                    dependencies.update(ref[0] for ref in refs if isinstance(ref, list) and ref and isinstance(ref[0], str))
-            dependencies.update(ref['feature_id'] for ref in geometry_references(args))
-            if feature.kind == 'hole' and isinstance(args.get('centers'), dict):
-                dependencies.add(args['centers'].get('sketch_id'))
-            if feature.kind == 'feature_pattern':
-                dependencies.update((args.get('seed_id'), args.get('before_id')))
-            if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
-                dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
-            for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral'):
-                if isinstance(selection := args.get(field), dict) and isinstance(selection.get('feature_id'), str):
-                    dependencies.add(selection['feature_id'])
+            dependencies = feature_dependencies(feature)
             if feature.id in removed or removed.intersection(dependencies):
                 removed.add(feature.id)
                 order.append(feature)

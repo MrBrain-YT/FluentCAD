@@ -27,14 +27,53 @@ def commit_parametric_operation(manager, dialog):
         kind, params = 'rectangular_pattern', {'count_x': value('nx'), 'count_y': value('ny'), 'spacing_x': value('dx'), 'spacing_y': value('dy')}
     elif kind == 'circular':
         kind, params = 'circular_pattern', {'count': value('count'), 'angle': value('angle'), 'axis': c['axis'].currentText(), 'center': point('p')}
-    elif kind in ('fillet', 'chamfer', 'fillet_selected', 'chamfer_selected'):
-        selected = kind.endswith('_selected')
-        kind = kind.replace('_selected', '')
-        indices = dialog.edge_indices if selected else range(len(list(shape.edges())))
-        params = {'edges': [make_reference(source.id, shape, 'edge', i, body_names) for i in indices],
+    elif kind == 'fillet_selected' and getattr(dialog, 'full_round', None) is not None and dialog.uses_full_round():
+        from UI.model.full_round_fillet import full_round_references
+
+        kind = 'fillet'
+        params = {'full_round': full_round_references(
+            dialog.full_round.faces, lambda i: make_reference(source.id, shape, 'face', i, body_names))}
+    elif kind == 'fillet_selected' and getattr(dialog, 'rule_fillet', None) is not None and dialog.uses_rule_fillet():
+        kind = 'fillet'
+        mode, first, second = dialog.rule_fillet.geometry()
+        face_refs = lambda indices: [make_reference(source.id, shape, 'face', index, body_names)
+                                      for index in indices]
+        params = {'radius': value('rule_radius'),
+                  'rule_fillet': {'mode': mode, 'first': face_refs(first), 'second': face_refs(second)}}
+    elif kind == 'fillet_selected':
+        kind = 'fillet'
+        groups = []
+        for indices, radius, end, *points in dialog.fillet_values():
+            group = {'edges': [make_reference(source.id, shape, 'edge', i, body_names) for i in indices],
+                     'radius': radius}
+            if end is not None:
+                group['end_radius'] = end
+            if points and points[0]:
+                group['radius_points'] = [{'position_percent': position, 'radius': radius}
+                                          for position, radius in sorted(points[0])]
+            groups.append(group)
+        params = (groups[0] if len(groups) == 1 and 'end_radius' not in groups[0]
+                  else {'edge_groups': groups})
+    elif kind == 'chamfer_selected':
+        kind = 'chamfer'
+        groups = []
+        for spec in dialog.specs():
+            group = {'mode': spec.mode, 'distance': spec.distance, 'picks': []}
+            if spec.mode == 'two':
+                group.update(second_distance=spec.second, flip=spec.flip)
+            elif spec.mode == 'angle':
+                group['angle'] = spec.angle
+            for edge, face in spec.picks:
+                pick = {'edge': make_reference(source.id, shape, 'edge', edge, body_names)}
+                if spec.mode != 'equal':
+                    pick['side'] = make_reference(source.id, shape, 'face', face, body_names)
+                group['picks'].append(pick)
+            groups.append(group)
+        params = {'edge_groups': groups}
+    elif kind in ('fillet', 'chamfer'):
+        params = {'edges': [make_reference(source.id, shape, 'edge', i, body_names)
+                            for i in range(len(list(shape.edges())))],
                   'radius' if kind == 'fillet' else 'distance': value('value')}
-        if 'variable' in c and c['variable'].isChecked():
-            params['end_radius'] = value('end_radius')
     elif kind in ('shell', 'hole'):
         reference = make_reference(source.id, shape, 'face', dialog.face_index, body_names)
         if kind == 'shell':
@@ -44,12 +83,18 @@ def commit_parametric_operation(manager, dialog):
                 params = {'faces': [make_reference(source.id, shape, 'face', i, body_names)
                                     for i in sorted(dialog.face_indices)],
                           'thickness': thickness, 'outside': outside}
+        elif 'hole_kind' in c:
+            params = {'face': reference, **dialog.hole_parameters()}
+            if dimensions := dialog.hole_reference_dimensions():
+                reference = make_reference(source.id, shape, 'face', dialog.face_index, body_names, body_frame=True)
+                params['face'] = reference
+                params['position_references'] = [
+                    {'edge': make_reference(source.id, shape, 'edge', index, body_names, body_frame=True),
+                     'distance': distance} for index, distance in dimensions]
         else:
             params = {'face': reference, 'diameter': value('diameter'), 'depth': value('depth'),
                       'offset_u': value('offset_u'), 'offset_v': value('offset_v'),
                       'through_all': c['through'].isChecked()}
-            if 'hole_kind' in c:
-                params.update(dialog.hole_parameters())
         if len(shape.solids()) > 1:
             params['body_face'] = reference
     elif kind == 'offset':
@@ -61,7 +106,8 @@ def commit_parametric_operation(manager, dialog):
     if selected_body:
         if kind not in ('move', 'scale', 'mirror', 'rectangular_pattern', 'circular_pattern', 'offset', 'shell', 'hole'):
             raise ValueError('This operation cannot yet target a single body in parametric history.')
-        params['body_face'] = make_reference(source.id, shape, 'face', manager.selected_face_id, body_names)
+        selected_face = getattr(dialog, 'target_face_index', manager.selected_face_id)
+        params['body_face'] = make_reference(source.id, shape, 'face', selected_face, body_names)
     feature = Feature.create(dialog.windowTitle(), kind, params, source.id)
     data = graph.to_data()
     data['features'].append({'id': feature.id, 'name': feature.name, 'kind': feature.kind,

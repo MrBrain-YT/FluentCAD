@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>FluentCAD</title>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#13293f"/>
+  <!-- Front, top, and side faces of one extruded F. -->
+  <path d="M15 21l8-7h28l-8 7z M24 34l8-7h14l-8 7z" fill="#b9f4ff"/>
+  <path d="M43 21l8-7v9l-8 7z M38 34l8-7v9l-8 7z M24 52l8-7v-2h-8z" fill="#278caa"/>
+  <path d="M15 21h28v9H24v4h14v9H24v9h-9z" fill="#63dcf3"/>
+</svg>

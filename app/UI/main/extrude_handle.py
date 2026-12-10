@@ -3,7 +3,37 @@ import math
 import numpy as np
 import pyvista as pv
 import vtk
-from PySide6 import QtCore
+from PySide6 import QtCore, QtWidgets
+
+from UI.model.incremental_move import incremented_value
+
+
+def apply_handle_drag(handle, field, initial, delta, *, angular=False, dimensionless=False):
+    manager = getattr(getattr(handle, 'dialog', None), 'manager', None)
+    settings = None if dimensionless else getattr(manager, 'move_increments', None)
+    if not isinstance(settings, dict):
+        settings = None
+    target = incremented_value(initial, delta, settings, angular=angular)
+    if not math.isfinite(target):
+        return False
+    if isinstance(field, QtWidgets.QDoubleSpinBox):
+        target = min(field.maximum(), max(field.minimum(), target))
+    # In a snapped drag many mouse-move events land on the same step. Keep
+    # the current value and avoid requesting redundant preview geometry.
+    precision = getattr(field, 'decimals', None)
+    precision = precision() if callable(precision) else None
+    tolerance = .5 * 10. ** -precision if type(precision) is int else 0.
+    current = getattr(field, 'value', None)
+    current = current() if callable(current) else None
+    if isinstance(current, (int, float)) and math.isclose(current, target, rel_tol=0., abs_tol=tolerance):
+        return False
+    handle.updating = True
+    try:
+        field.setValue(target)
+    finally:
+        handle.updating = False
+    schedule_handle_sync(handle)
+    return True
 
 
 def world_per_pixel(camera, height, point=None):
@@ -261,29 +291,36 @@ class ExtrudeHandle:
         self.sync()
         observe_arrow_camera(self)
 
+    def distance_scale(self):
+        get_scale = getattr(self.dialog, 'distance_scale', None)
+        return get_scale() if get_scale is not None else 1.
+
     def sync(self, render=True):
         if self.updating:
             return
-        enabled = self.dialog.extent.currentData() == 'distance' and bool(getattr(self.dialog, 'indices', (0,)))
-        two = self.dialog.direction.currentData() in ('two', 'symmetric')
-        self.widgets['primary'].SetEnabled(enabled)
-        self.widgets['opposite'].SetEnabled(enabled and two)
-        if not enabled:
-            if getattr(self, 'hit_filter', None) is not None: self.hit_filter.segments.clear()
-            for key in self.widgets: remove_outline_arrow(self.plotter, 'extrude_arrow_' + key)
-            for editor in getattr(self, 'value_editors', {}).values(): editor.hide()
-            return
+        direction_mode = self.dialog.direction.currentData()
+        origin = getattr(self.dialog, 'start', None)
+        profile_start = origin is None or origin.currentData() in ('profile', 'offset')
+        has_profile = bool(getattr(self.dialog, 'indices', (0,))) and profile_start
+        primary = self.dialog.extent.currentData() == 'distance'
+        opposite_extent = getattr(self.dialog, 'second_extent', None)
+        opposite = (primary if direction_mode == 'symmetric' else direction_mode == 'two'
+                    and (opposite_extent is None or opposite_extent.currentData() == 'distance'))
+        visible = {'primary': has_profile and primary, 'opposite': has_profile and opposite}
         editors = getattr(self, 'value_editors', {})
-        if 'opposite' in editors:
-            editors['opposite'].setVisible(two and self.dialog.direction.currentData() == 'two')
-        if not two and 'extrude_arrow_opposite' in getattr(self.plotter, '_fluent_arrow_meshes', {}):
-            remove_outline_arrow(self.plotter, 'extrude_arrow_opposite')
         if getattr(self, 'hit_filter', None) is not None:
             self.hit_filter.segments.clear()
-        offset = self.dialog.offset.value()
-        distance = self.dialog.distance.value()
-        for key in ('primary', 'opposite'):
-            if key == 'opposite' and not two: continue
+        get_offset = getattr(self.dialog, 'effective_start_offset', self.dialog.offset.value)
+        offset = get_offset()
+        distance = self.dialog.distance.value() * self.distance_scale()
+        for key, enabled in visible.items():
+            self.widgets[key].SetEnabled(enabled)
+            show_editor = enabled and (key == 'primary' or direction_mode == 'two')
+            if key in editors:
+                editors[key].setVisible(show_editor)
+            if not enabled:
+                remove_outline_arrow(self.plotter, 'extrude_arrow_' + key)
+                continue
             value = distance if key == 'primary' or self.dialog.direction.currentData() == 'symmetric' else self.dialog.second_distance.value()
             direction = self.normal if key == 'primary' else -self.normal
             visual_direction = direction if value >= 0 else -direction
@@ -296,7 +333,7 @@ class ExtrudeHandle:
                               point, visual_direction, length)
             if getattr(self, 'hit_filter', None) is not None:
                 self.hit_filter.segments[key] = (self.anchor + self.normal * offset, point)
-            if key in editors and (key == 'primary' or self.dialog.direction.currentData() == 'two'):
+            if key in editors and show_editor:
                 editors[key].set_point(point)
         if render:
             self.plotter.render()
@@ -313,14 +350,9 @@ class ExtrudeHandle:
             return
         _, cursor, initial, (a, b, length) = self.drag_start
         position = getattr(self, '_pointer_position', None)
-        value = initial + projected_axis_delta(cursor, position if position is not None else cursor_position(self), a, b, length)
+        delta = projected_axis_delta(cursor, position if position is not None else cursor_position(self), a, b, length)
         field = self.dialog.second_distance if key == 'opposite' and self.dialog.direction.currentData() == 'two' else self.dialog.distance
-        self.updating = True
-        try:
-            field.setValue(value)
-        finally:
-            self.updating = False
-        schedule_handle_sync(self)
+        apply_handle_drag(self, field, initial, delta / self.distance_scale())
 
     def end_drag(self, *args):
         self.drag_start = None
@@ -404,13 +436,8 @@ class MoveAxisHandles:
         if self.drag_start is None or self.drag_start[0] != axis:
             return
         _, start, initial, (a,b,length) = self.drag_start
-        value = initial + projected_axis_delta(start, cursor_position(self), a, b, length)
-        self.updating = True
-        try:
-            self.dialog.controls['d' + axis].setValue(value)
-        finally:
-            self.updating = False
-        schedule_handle_sync(self)
+        delta = projected_axis_delta(start, cursor_position(self), a, b, length)
+        apply_handle_drag(self, self.dialog.controls['d' + axis], initial, delta)
 
     def end_drag(self):
         self.drag_start = None
@@ -522,16 +549,12 @@ class ParameterHandles:
         field = self.dialog.controls['r' + key] if self.mode == 'rotate' else self.dialog.controls['factor']
         current_angle = self.cursor_ring_angle(key) if self.mode == 'rotate' else None
         if self.mode == 'rotate':
-            value = initial + ring_drag_delta(self, start_angle, current_angle, start, cursor)
+            delta = ring_drag_delta(self, start_angle, current_angle, start, cursor)
         else:
             a, b, projected_length = projection
-            value = initial + projected_axis_delta(start, cursor_position(self), a, b, projected_length) / length
-        self.updating = True
-        try:
-            field.setValue(value)
-        finally:
-            self.updating = False
-        schedule_handle_sync(self)
+            delta = projected_axis_delta(start, cursor_position(self), a, b, projected_length) / length
+        apply_handle_drag(self, field, initial, delta, angular=self.mode == 'rotate',
+                          dimensionless=self.mode != 'rotate')
 
     def end_drag(self):
         self.drag_start = None
@@ -602,7 +625,9 @@ class OperationHandle:
 
     def geometry(self):
         manager, dialog = self.dialog.manager, self.dialog
-        if isinstance(self.axis, str) and self.axis == 'revolve':
+        if callable(frame := getattr(dialog, 'operation_handle_frame', None)):
+            center, direction = map(lambda value: np.asarray(value, dtype=float), frame(self.axis))
+        elif isinstance(self.axis, str) and self.axis == 'revolve':
             center, direction = manager.revolution_axis_geometry(dialog.index, dialog.current_axis())
             center = np.asarray(center, dtype=float)
         else:
@@ -623,13 +648,15 @@ class OperationHandle:
                     shape = list(shape.solids())[dialog.selected_body]
                 if getattr(dialog, 'kind', None) in ('hole', 'shell') and dialog.face_index >= 0:
                     face = list(manager.current_part.faces())[dialog.face_index]
-                    center = np.asarray(tuple(face.center()), dtype=float)
+                    center = (dialog.hole_center_points()[0] if dialog.kind == 'hole'
+                              else np.asarray(tuple(face.center()), dtype=float))
                     normal = np.asarray(tuple(face.normal_at()), dtype=float)
                     if self.axis == 'radial':
                         reference = np.array([0., 0., 1.]) if abs(normal[2]) < .9 else np.array([0., 1., 0.])
                         direction = np.cross(normal, reference)
                     else:
-                        direction = -normal if dialog.kind == 'hole' else normal
+                        direction = (-normal if dialog.kind == 'hole' and not dialog.controls['flip'].isChecked()
+                                     else normal)
                 else:
                     box = shape.bounding_box()
                     center = np.array([(box.min.X + box.max.X) / 2, (box.min.Y + box.max.Y) / 2,
@@ -652,7 +679,8 @@ class OperationHandle:
     def sync(self, render=True):
         if self.updating:
             return
-        enabled = self.field.isEnabled()
+        allowed = getattr(self.dialog, 'operation_handle_available', lambda: True)
+        enabled = self.field.isEnabled() and allowed()
         self.widget.SetEnabled(enabled)
         if not enabled:
             if self.hit_filter is not None: self.hit_filter.segments.clear()
@@ -708,16 +736,11 @@ class OperationHandle:
         cursor = tuple(cursor_position(self))
         current = self.cursor_angle() if self.angle else None
         if self.angle:
-            value = initial + ring_drag_delta(self, start_angle, current, start, cursor)
+            delta = ring_drag_delta(self, start_angle, current, start, cursor)
         else:
             a, b, length = projection
-            value = initial + projected_axis_delta(start, cursor_position(self), a, b, length)
-        self.updating = True
-        try:
-            self.field.setValue(value)
-        finally:
-            self.updating = False
-        schedule_handle_sync(self)
+            delta = projected_axis_delta(start, cursor_position(self), a, b, length)
+        apply_handle_drag(self, self.field, initial, delta, angular=self.angle)
 
     def end_drag(self, *args):
         self.drag_start = None

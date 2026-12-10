@@ -23,18 +23,33 @@ class TimelinePreview:
     def show(self, row):
         self.show_solid(self.graph.solid_id_at(row))
 
-    def show_solid(self, solid_id, *, pickable=False):
+    def show_solid(self, solid_id, *, pickable=False, mesh_filter=None):
         if solid_id != self.solid_id:
             mesh = b123d_to_pro_mesh(self.graph.results[solid_id]) if solid_id is not None else None
             if self.actor is not None:
                 self.plotter.remove_actor(self.actor, render=False)
                 self.actor = None
-            if mesh is not None:
+            if mesh is not None and mesh_filter is not None:
+                mesh = mesh_filter(mesh)
+            if mesh is not None and mesh.n_cells:
                 self.actor = self.plotter.add_mesh(mesh, color='#d1d8e2', smooth_shading=True,
                                                    pickable=pickable, reset_camera=False, render=False)
             self.solid_id = solid_id
         self.plotter.reset_camera_clipping_range()
         self.plotter.render()
+
+    def set_face_picking(self, enabled):
+        if self.actor is not None:
+            self.actor.SetPickable(enabled)
+
+    def picked_face(self, picker):
+        if picker is None or self.actor is None or picker.GetActor() != self.actor:
+            return None
+        ids = self.actor.GetMapper().GetInput().GetCellData().GetArray('face_id')
+        cell = picker.GetCellId()
+        if ids is None or not 0 <= cell < ids.GetNumberOfTuples():
+            return None
+        return int(ids.GetValue(cell)), tuple(picker.GetPickPosition())
 
     def close(self):
         if self.actor is not None:

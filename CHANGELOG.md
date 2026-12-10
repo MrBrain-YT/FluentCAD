@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Reworked Inspect → Interference for body selection in the viewport or Browser, explicit compute, actual overlap and optional coincident faces, sortable groups, copyable results and zoom to result.
+- Interference avoids comparing distant bodies in OCC; scan progress, cancellation and diagnostics keep incomplete checks distinct from a clean result.
+
+- Added command-first Section Analysis with an on-canvas distance arrow and rotation rings, hatch and color controls, and saved Analysis entries in the Browser.
+- Live sections reuse existing CAD tessellation instead of repeatedly rebuilding solids; saved cuts are view settings, not modeling steps.
+
+- Added Inspect → Measure (I) for exact distances, angles, arc centers and body dimensions, with two selection slots, live viewport annotations and copyable values in two unit systems.
+- Measuring works across the four CAD views and never creates a history entry or edits the model.
+
 ## v0.3.0
 
 ### Parametric Modeling and Workspace Tools

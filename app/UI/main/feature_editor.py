@@ -10,12 +10,14 @@ from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.surface_operations import DEFAULT_HOLE_TIP_ANGLE, HOLE_DRILL_POINTS, hole_drill_point_available
 
 
 _CHOICES = {
     'operation': ('new_body', 'join', 'cut', 'intersect'),
     'plane': ('XY', 'XZ', 'YZ'), 'axis': ('X', 'Y', 'Z'),
     'hole_kind': ('simple', 'counterbore', 'countersink'),
+    'drill_point': tuple(value for _, value in HOLE_DRILL_POINTS),
     'tolerance': ('6H', '6G', '6g', '6h'),
 }
 _VECTOR_LABELS = {
@@ -26,7 +28,7 @@ _VECTOR_LABELS = {
 _DIMENSIONS = {'box': ('Width', 'Depth', 'Height'), 'cylinder': ('Radius', 'Height'), 'sphere': ('Radius',),
                'cone': ('Bottom radius', 'Top radius', 'Height'), 'torus': ('Major radius', 'Tube radius')}
 _LENGTH_KEYS = {'distance', 'offset', 'thickness', 'outside', 'radius', 'end_radius', 'diameter', 'depth',
-                'head_depth', 'head_diameter', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'dimensions',
+                'head_depth', 'head_diameter', 'second_distance', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'dimensions',
                 'position', 'translation', 'pivot', 'center', 'origin', 'diameter_offset'}
 
 
@@ -52,9 +54,20 @@ class FeatureEditor(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout()
         layout.addLayout(form)
         for key, value in feature.parameters.items():
-            if key in ('type', 'base_id'):
+            if key in ('type', 'base_id') or feature.kind == 'hole' and key in ('drill_point', 'tip_angle'):
                 continue
-            if key in _VECTOR_LABELS and isinstance(value, (tuple, list)):
+            if feature.kind == 'hole' and key == 'position_references':
+                for index, record in enumerate(value):
+                    self.add_field(form, ('position_references', index, 'distance'),
+                                   f'Reference {index + 1} Distance', record['distance'])
+            elif (feature.kind == 'hole' and key in ('offset_u', 'offset_v')
+                  and len(feature.parameters.get('position_references') or ()) == 2):
+                continue
+            elif feature.kind == 'fillet' and key == 'edge_groups':
+                self.add_fillet_groups(form, value)
+            elif feature.kind == 'chamfer' and key == 'edge_groups':
+                self.add_chamfer_groups(form, value)
+            elif key in _VECTOR_LABELS and isinstance(value, (tuple, list)):
                 for index, field in enumerate(value):
                     axes = _VECTOR_LABELS[key]
                     self.add_field(form, (key, index), f'{_label(key)} {axes[index] if index < len(axes) else index + 1}', field)
@@ -64,6 +77,11 @@ class FeatureEditor(QtWidgets.QDialog):
                     self.add_field(form, (key, index), titles[index] if index < len(titles) else f'Dimension {index + 1}', field)
             elif isinstance(value, (bool, float, int, str)):
                 self.add_field(form, (key,), _label(key), value)
+                if feature.kind == 'hole' and key == 'depth':
+                    form.labelForField(self.fields[('depth',)][0]).setToolTip(
+                        'Depth for an angled drill point measures to the full-diameter shoulder.')
+                    self.add_field(form, ('drill_point',), 'Drill Point', feature.parameters.get('drill_point', 'flat'))
+                    self.add_field(form, ('tip_angle',), 'Tip Angle (°)', feature.parameters.get('tip_angle', DEFAULT_HOLE_TIP_ANGLE))
             elif value:
                 hint = QtWidgets.QLabel('Saved scene selection')
                 hint.setProperty('role', 'muted')
@@ -93,10 +111,44 @@ class FeatureEditor(QtWidgets.QDialog):
         self.history.show_solid(feature.input_id if feature.input_id in self.prefix.results
                                 and hasattr(self.prefix.results[feature.input_id], 'solids') else self.prefix.latest_solid_id)
         self.finished.connect(self.cleanup)
+        self.form = form
+        self.update_drill_point_rows()
         self.refresh()
 
+    def add_fillet_groups(self, form, groups):
+        for index, group in enumerate(groups):
+            count = len(group['edges'])
+            title = QtWidgets.QLabel(f'Selection Set {index + 1} · {count} ' + ('edge' if count == 1 else 'edges'))
+            title.setProperty('role', 'muted')
+            form.addRow(title)
+            variable = group.get('end_radius') is not None
+            self.add_field(form, ('edge_groups', index, 'radius'),
+                           f'Set {index + 1} ' + ('Start Radius' if variable else 'Radius'), group['radius'])
+            if variable:
+                self.add_field(form, ('edge_groups', index, 'end_radius'),
+                               f'Set {index + 1} End Radius', group['end_radius'])
+            for point_index, point in enumerate(group.get('radius_points', ())):
+                path = ('edge_groups', index, 'radius_points', point_index)
+                title = f'Point {point_index + 1}'
+                self.add_field(form, (*path, 'position_percent'), f'{title} Position (%)', point['position_percent'])
+                self.add_field(form, (*path, 'radius'), f'{title} Radius', point['radius'])
+
+    def add_chamfer_groups(self, form, groups):
+        from UI.model.chamfer_operations import CHAMFER_TYPES
+
+        labels = {mode: label for label, mode in CHAMFER_TYPES}
+        for index, group in enumerate(groups):
+            title = QtWidgets.QLabel(f'Selection Set {index + 1} · {labels[group["mode"]]}')
+            title.setProperty('role', 'muted')
+            form.addRow(title)
+            base = ('edge_groups', index)
+            self.add_field(form, (*base, 'distance'), f'Set {index + 1} Distance', group['distance'])
+            for key, label in (('second_distance', 'Distance 2'), ('angle', 'Angle (°)'), ('flip', 'Flip')):
+                if key in group:
+                    self.add_field(form, (*base, key), f'Set {index + 1} {label}', group[key])
+
     def add_field(self, form, path, title, value):
-        options = _CHOICES.get(path[0])
+        options = _CHOICES.get(path[-1])
         if isinstance(value, bool):
             field = QtWidgets.QCheckBox()
             field.setChecked(value)
@@ -109,10 +161,11 @@ class FeatureEditor(QtWidgets.QDialog):
             field.currentIndexChanged.connect(self.schedule)
         else:
             display = str(value)
-            unit = self.manager.document_units if path[0] in _LENGTH_KEYS else 'mm'
+            length = path[0] in _LENGTH_KEYS or path[-1] in _LENGTH_KEYS
+            unit = self.manager.document_units if length else 'mm'
             if unit != 'mm' and isinstance(value, (int, float)):
                 display = f'{value / LENGTH_UNITS[unit]:.12g}'
-            if path[0] in _LENGTH_KEYS:
+            if length:
                 title += f' ({unit})'
             field = QtWidgets.QLineEdit(display)
             field.setProperty('originalText', display)
@@ -122,10 +175,35 @@ class FeatureEditor(QtWidgets.QDialog):
         self.fields[path] = field, value
         form.addRow(title, field)
 
+    def drill_point_state(self):
+        if ('drill_point',) not in self.fields:
+            return False, False
+        through = self.fields.get(('through_all',))
+        threaded = self.fields.get(('designation',))
+        params = self.feature.parameters
+        available = hole_drill_point_available(
+            through_all=through[0].isChecked() if through is not None else params.get('through_all', False),
+            target=params.get('depth_target'),
+            designation=(threaded[0].text().strip() or None) if threaded is not None else params.get('designation'),
+        )
+        return available, available and self.fields[('drill_point',)][0].currentData() == 'angle'
+
+    def update_drill_point_rows(self):
+        visible, angled = self.drill_point_state()
+        if ('drill_point',) in self.fields:
+            self.form.setRowVisible(self.fields[('drill_point',)][0], visible)
+            self.form.setRowVisible(self.fields[('tip_angle',)][0], angled)
+
     def parameters(self):
         variables = self.prefix.values_for()
         parameters = deepcopy(self.feature.parameters)
+        _, angled = self.drill_point_state()
+        if self.feature.kind == 'hole' and not angled:
+            parameters.pop('drill_point', None)
+            parameters.pop('tip_angle', None)
         for path, (field, original) in self.fields.items():
+            if path in (('drill_point',), ('tip_angle',)) and not angled:
+                continue
             if isinstance(field, QtWidgets.QCheckBox):
                 value = field.isChecked()
             elif isinstance(field, QtWidgets.QComboBox):
@@ -134,26 +212,38 @@ class FeatureEditor(QtWidgets.QDialog):
                 value = field.text().strip()
                 if value == field.property('originalText'):
                     value = original
-                elif isinstance(original, (int, float)):
+                elif path[-1] == 'position_percent':
+                    try:
+                        value = float(value)
+                    except ValueError as exc:
+                        raise ValueError('Enter a numeric radius-point position between 0 and 100.') from exc
+                elif isinstance(original, (int, float)) or path[-1] == 'tip_angle':
                     value = length_expression(value, field.property('lengthUnit'))
                     evaluate_expression(value, variables)
                 elif not value:
                     raise ValueError(f'Enter a value for {_label(path[0])}.')
-                elif path[0] in _LENGTH_KEYS:
+                elif path[0] in _LENGTH_KEYS or path[-1] in _LENGTH_KEYS:
                     value = length_expression(value, field.property('lengthUnit'))
-            if len(path) == 1:
-                parameters[path[0]] = value
-            else:
-                parameters[path[0]] = list(parameters[path[0]])
-                parameters[path[0]][path[1]] = value
+            target = parameters
+            for key, next_key in zip(path, path[1:]):
+                if isinstance(target[key], tuple) and isinstance(next_key, int):
+                    target[key] = list(target[key])
+                target = target[key]
+            target[path[-1]] = value
         return parameters
 
     def schedule(self):
+        self.update_drill_point_rows()
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
         self.timer.start()
 
     def refresh(self):
         self.edited = self.result_shape = None
+        if self.preview is not None:
+            self.manager.plotter.remove_actor(self.preview, render=False)
+            self.preview = None
+        if self.history.actor is not None:
+            self.history.actor.SetVisibility(True)
         try:
             edited = replace(self.feature, parameters=self.parameters())
             preview = FeatureGraph([*self.prefix.features, edited], self.graph.parameters, previous=self.prefix)
@@ -164,8 +254,6 @@ class FeatureEditor(QtWidgets.QDialog):
             if isinstance(shape, cad.Plane):
                 geometry = cad.Face.make_rect(8., 8., shape)
             if isinstance(geometry, cad.Shape) and geometry.wrapped is not None:
-                if self.preview is not None:
-                    self.manager.plotter.remove_actor(self.preview, render=False)
                 self.preview = self.manager.plotter.add_mesh(b123d_to_pro_mesh(geometry), color='#51b4de',
                                                              opacity=.72, pickable=False, reset_camera=False, render=False)
                 if self.history.actor is not None:

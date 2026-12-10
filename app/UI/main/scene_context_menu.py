@@ -1,28 +1,42 @@
 """Build scene commands for the object beneath the pointer and the active tool."""
-from PySide6 import QtWidgets
+from PySide6 import QtGui, QtWidgets
 
 from UI.main.icons import tool_icon
+from UI.main.marking_menu import (
+    EAST, NORTH, NORTH_EAST, NORTH_WEST, SOUTH, SOUTH_EAST, SOUTH_WEST, WEST,
+    MarkingCommands,
+)
 from UI.model.transforms import body_index_for_face
 
 
 def build_scene_context_menu(owner, position):
     manager = owner.action_manager
     menu = QtWidgets.QMenu(owner.plotter)
-    radial = [None] * 8
+    primary = [None] * 8
+    sketch = [None] * 8 if sketch_level_available(owner) else None
+    commands_model = MarkingCommands(menu, primary, sketch)
+    translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda value: value)
 
-    def add(text, callback, icon, direction=None):
-        action = menu.addAction(tool_icon(icon), text)
-        action.triggered.connect(lambda _checked=False: callback())
-        if direction is not None:
-            radial[direction] = action
+    def add(text, callback, icon, *, wheel=None, enabled=True):
+        if wheel is None:
+            action = menu.addAction(tool_icon(icon), translate(text))
+        else:
+            actions, slot = wheel
+            action = QtGui.QAction(tool_icon(icon), translate(text), menu)
+            actions[slot] = action
+        action.setEnabled(enabled)
+        if callback is not None:
+            action.triggered.connect(lambda _checked=False: callback())
         return action
 
-    def command(key, text=None, direction=None):
+    def command(key, text=None, *, wheel=None):
         source = owner.sketch_actions.get(key) if manager.sketch_editing else None
         if source is None:
             source = owner.command_actions.get(key)
-        if source is not None and source.isEnabled():
-            add(text or source.text(), source.trigger, key, direction)
+        if source is not None:
+            available = source.isEnabled() and not owner.command_unavailable(key, source)
+            if available or wheel is not None:
+                add(text or source.text(), source.trigger, key, wheel=wheel, enabled=available)
 
     if manager.interaction_locked:
         dialog = getattr(owner, 'active_operation_dialog', None)
@@ -32,19 +46,20 @@ def build_scene_context_menu(owner, position):
             if buttons is None and hosted is not None and hosted[0] is dialog:
                 buttons = hosted[2]
             ok = buttons.button(QtWidgets.QDialogButtonBox.Ok) if buttons is not None else None
-            if ok is not None and ok.isEnabled():
-                add('Confirm operation', dialog.accept, 'finish', 0)
-            if getattr(dialog, 'picking_geometry', False) and hasattr(dialog, 'cancel_geometry_pick'):
-                add('Finish picking', dialog.cancel_geometry_pick, 'finish', 0)
-            add('Cancel operation', dialog.reject, 'delete_body', 2)
-        return menu, radial
+            picking = getattr(dialog, 'picking_geometry', False) and hasattr(dialog, 'cancel_geometry_pick')
+            if picking:
+                add('Finish picking', dialog.cancel_geometry_pick, 'finish', wheel=(primary, EAST))
+            elif ok is not None:
+                add('OK', ok.click, 'finish', wheel=(primary, EAST), enabled=ok.isEnabled())
+            add('Cancel', dialog.reject, 'delete_body', wheel=(primary, WEST))
+        return commands_model
     if manager.sketch_modifier is not None or manager.sketch_editing and getattr(manager.active_tool, 'is_drawing', False):
-        add('Confirm current input', owner.confirm_sketch_input, 'finish', 0)
-        add('Cancel current tool', lambda: owner.cancel_selection(skip_marking=True), 'delete_body', 2)
-        return menu, radial
+        add('OK', owner.confirm_sketch_input, 'finish', wheel=(primary, EAST))
+        add('Cancel', lambda: owner.cancel_selection(skip_marking=True), 'delete_body', wheel=(primary, WEST))
+        return commands_model
     if manager.selecting_sketch_plane:
-        add('Cancel plane selection', lambda: owner.cancel_selection(skip_marking=True), 'delete_body', 2)
-        return menu, radial
+        add('Cancel', lambda: owner.cancel_selection(skip_marking=True), 'delete_body', wheel=(primary, WEST))
+        return commands_model
 
     x, y = owner.scene_selection._display_point(position)
     interactor = owner.plotter.iren.interactor
@@ -76,33 +91,37 @@ def build_scene_context_menu(owner, position):
     finally:
         interactor.SetEventPosition(*previous)
 
+    last = getattr(owner, 'last_ribbon_action', None)
+    can_repeat = last is not None and last.isEnabled() and owner.last_ribbon_sketch == manager.sketch_editing
+    repeat_text = f'{translate("Repeat")} {last.text()}' if can_repeat else 'Repeat Last Command'
+    add(repeat_text, last.trigger if can_repeat else None, 'redo', wheel=(primary, NORTH), enabled=can_repeat)
+
     if manager.sketch_editing:
-        command('line', direction=1)
-        command('dimension', direction=3)
-        command('rectangle', direction=4)
-        command('circle', direction=7)
-        command('offset', direction=6)
-        add('Finish Sketch', owner.finish_sketch_button.click, 'finish', 0)
+        for key, slot in (('rectangle', NORTH_EAST), ('fit_spline', EAST), ('project', SOUTH_EAST),
+                          ('line', SOUTH), ('offset', SOUTH_WEST), ('dimension', WEST),
+                          ('circle_center_diameter', NORTH_WEST)):
+            command(key, wheel=(sketch, slot))
+        add('Finish Sketch', owner.finish_sketch_button.click, 'finish', wheel=(sketch, NORTH))
+        add('Finish Sketch', owner.finish_sketch_button.click, 'finish')
         add('Look at sketch plane', lambda: manager.align_camera_to_normal(manager.active_normal), 'view_menu')
         if target is not None:
             menu.addSeparator()
             owner.add_sketch_context_items(menu)
-        return menu, radial
+        _navigation(owner, add, menu)
+        return commands_model
 
-    if (last := getattr(owner, 'last_ribbon_action', None)) is not None and last.isEnabled() and not owner.last_ribbon_sketch:
-        add(f'Repeat {last.text()}', last.trigger, 'redo', 1)
-    command('fit', direction=3)
+    command('press_pull', wheel=(primary, NORTH_EAST))
+    command('hole', wheel=(primary, SOUTH_EAST))
+    command('sketch', text='Create Sketch', wheel=(primary, SOUTH))
+    command('move', text='Move / Copy', wheel=(primary, SOUTH_WEST))
+    add('Undo', manager.undo_solid, 'undo', wheel=(primary, WEST),
+        enabled=bool(manager.graph_undo or manager.undo_stack))
+    add('Redo', manager.redo_solid, 'redo', wheel=(primary, EAST),
+        enabled=bool(manager.graph_redo or manager.redo_stack))
     if empty_background and (navigation := getattr(owner, 'mouse_navigation', None)) is not None:
-        def choose_orbit_center():
-            owner.set_navigation_mode('orbit_center')
-            navigation.choose_orbit_center()
-        add('Set Orbit Center', choose_orbit_center, 'view_menu')
+        add('Set Orbit Center', lambda: owner.set_navigation_mode('orbit_center'), 'view_menu')
         if navigation.orbit_center is not None:
             add('Reset Orbit Center', navigation.set_orbit_center, 'view_menu')
-    command('sketch', text='Create Sketch', direction=0)
-    add('Undo', manager.undo_solid, 'undo', 2)
-    add('Redo', manager.redo_solid, 'redo', 5)
-    menu.addSeparator()
     if len(alternatives) > 1:
         other = menu.addMenu('Select Other')
         for label, selection in alternatives:
@@ -112,24 +131,24 @@ def build_scene_context_menu(owner, position):
     commands = owner.scene_context_commands
     kind = target[0] if target is not None else None
     if kind == 'edge' and manager.selected_edge_indices:
-        add('Fillet selected edges', commands['fillet_selected'], 'fillet', 0)
+        add('Fillet selected edges', commands['fillet_selected'], 'fillet')
         add('Chamfer selected edges', commands['chamfer_selected'], 'chamfer')
         command('inspect_edges')
     elif kind == 'face' and manager.selected_face_id >= 0:
-        add('Extrude selected face', commands['extrude'], 'extrude', 0)
+        add('Extrude selected face', commands['extrude'], 'extrude')
         command('press_pull')
         command('split_face')
         command('inspect')
         add('Look at face', owner.look_at_selection, 'view_menu')
         if manager.current_part.faces()[manager.selected_face_id].geom_type.name == 'PLANE':
-            add('Create Sketch on Face', owner.start_sketch_on_selected_face, 'sketch')
+            add('Create Sketch on Face', owner.open_sketch_command, 'sketch')
             add('Hole', commands['hole'], 'hole')
         add('Shell', commands['shell'], 'shell')
         add('Fillet face edges', commands['fillet_faces'], 'fillet')
         add('Chamfer face edges', commands['chamfer_faces'], 'chamfer')
     elif kind == 'profile':
         for key in ('extrude', 'revolve', 'sweep', 'loft', 'inspect'):
-            command(key, direction=0 if key == 'extrude' else None)
+            command(key)
     keys = manager.project_selection.keys() if kind is not None else set()
     body_keys = {key for key in keys if key[0] == 'body'}
     if len(body_keys) == 1:
@@ -138,9 +157,14 @@ def build_scene_context_menu(owner, position):
         add('Zoom to body', lambda: owner.zoom_to_project_body(body[1]), 'view_menu')
         add('Find in Timeline', lambda: owner.find_body_feature(body[1]), 'timeline_first')
         add('Rename body', lambda: owner.run_browser_object_command('rename', body), 'box')
-        add('Delete body…', lambda: owner.run_browser_object_command('delete', body), 'delete_body')
+        delete = lambda: owner.run_browser_object_command('delete', body)
+        add('Delete body…', delete, 'delete_body')
+        add('Delete', delete, 'delete_body', wheel=(primary, NORTH_WEST))
         command('inspect_body')
+    if len(body_keys) != 1:
+        add('Delete', None, 'delete_body', wheel=(primary, NORTH_WEST), enabled=False)
     if body_keys:
+        add('Appearance…', lambda: owner.open_appearance(body_keys), 'appearance')
         add('Isolate selected bodies', lambda: owner.isolate_objects(body_keys), 'view_options')
         if len(body_keys) == 1:
             add('Move / Copy', commands['move'], 'move')
@@ -149,9 +173,27 @@ def build_scene_context_menu(owner, position):
         sketch, = sketch_keys
         add('Edit Sketch', lambda: owner.run_browser_object_command('edit_sketch', sketch), 'sketch')
     if keys:
-        add('Hide selected objects', lambda: owner.set_objects_visible(keys, False), 'view_options', 4)
-        add('Clear selection', manager.clear_scene_selection, 'inspect', 7)
+        add('Hide selected objects', lambda: owner.set_objects_visible(keys, False), 'view_options')
+        add('Clear selection', manager.clear_scene_selection, 'inspect')
     if getattr(owner, 'isolated_visibility', None) is not None:
         add('Restore visibility', owner.end_isolation, 'view_options')
     add('Show all bodies and sketches', owner.show_all_geometry, 'view_options')
-    return menu, radial
+    _navigation(owner, add, menu)
+    return commands_model
+
+
+def sketch_level_available(owner):
+    manager = owner.action_manager
+    return (manager.sketch_editing and not manager.interaction_locked and not manager.selecting_sketch_plane
+            and manager.sketch_modifier is None and not getattr(manager.active_tool, 'is_drawing', False))
+
+
+def _navigation(owner, add, menu):
+    if not menu.isEmpty():
+        menu.addSeparator()
+    for mode, text, icon in (('pan', 'Pan', 'nav_pan'), ('zoom', 'Zoom', 'nav_zoom'),
+                             ('orbit', 'Orbit', 'nav_orbit')):
+        if mode != 'orbit' or not owner.action_manager.sketch_editing:
+            add(text, lambda m=mode: owner.set_navigation_mode(m), icon)
+    add('Fit', owner.command_actions['fit'].trigger, 'fit')
+    add('Shortcuts…', owner.show_command_search, 'inspect')

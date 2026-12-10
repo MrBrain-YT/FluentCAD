@@ -2,24 +2,28 @@
 from dataclasses import replace
 
 from PySide6 import QtWidgets
+import pyvista as pv
 from vtkmodules.vtkRenderingCore import vtkCamera
 
 from UI.main.extrude_dialog import ExtrudeDialog
+from UI.main.extrude_handle import create_operation_handles
+from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature, FeatureGraph, resolve_parameters
 from UI.model.geometry_references import make_reference
 from UI.model.metric_threads import METRIC_THREADS, matching_thread
 from UI.model.operation_geometry import resolve_operation_geometry
+from UI.model.offset_face_chain import TangentFaceGraph
 from UI.model.solid_details import rebuild_detail, thread_cylinder
 
 
-TITLES = {'press_pull': 'Press Pull', 'draft': 'Draft', 'thread': 'Thread', 'emboss': 'Emboss',
+TITLES = {'press_pull': 'Offset Face', 'draft': 'Draft', 'thread': 'Thread', 'emboss': 'Emboss',
           'rib': 'Rib', 'web': 'Web'}
 
 
 class SolidDetailDialog(ExtrudeDialog):
-    def __init__(self, manager, kind, parent=None, *, editing=None):
+    def __init__(self, manager, kind, parent=None, *, editing=None, face_indices=None):
         QtWidgets.QDialog.__init__(self, parent)
         self.manager, self.kind = manager, kind
         self.graph = manager.parametric_graph
@@ -32,15 +36,16 @@ class SolidDetailDialog(ExtrudeDialog):
         self.parting_pick = False
         self.parting_edge = None
         if editing is not None:
-            if not self.can_edit_thread(self.graph, editing):
-                raise ValueError('Choose an active Thread operation with an available input body.')
+            if not self.can_edit_on_body(self.graph, editing, kind):
+                raise ValueError(f'Choose an active {TITLES[kind]} operation with an available input body.')
             self.source = self.graph.results[editing.input_id]
             names = self.graph.body_names.get(editing.input_id)
             self.indices = [resolve_operation_geometry(ref, self.source, editing.input_id, names)[0]
                             for ref in editing.parameters['faces']]
         else:
             self.source = manager.current_part
-            self.indices = sorted(manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else set()))
+            selected = manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else set())
+            self.indices = sorted(selected if face_indices is None else face_indices)
         self.picking_geometry = not self.indices and kind not in ('rib', 'web')
         self.profiles, self.curves = manager.selected_sketch_operation_inputs() if self.graph and kind in ('rib', 'web', 'emboss') else ([], [])
         self.feature = editing or Feature.create(TITLES[kind], kind, {}, self.graph.latest_solid_id if self.graph else None)
@@ -51,8 +56,16 @@ class SolidDetailDialog(ExtrudeDialog):
         saved = self.feature.parameters
         variables = resolve_parameters(self.graph.parameters) if editing is not None else {}
         layout = QtWidgets.QVBoxLayout(self)
-        self.form = QtWidgets.QFormLayout()
-        if kind not in ('rib', 'web'):
+        self.form = compact_form() if kind == 'press_pull' else QtWidgets.QFormLayout()
+        if kind == 'press_pull':
+            layout.setContentsMargins(8, 7, 8, 7)
+            layout.setSpacing(5)
+            self.face_picker = SelectionInput('faces', self.toggle_faces, self.clear_offset_faces)
+            self.form.addRow('Faces', self.face_picker)
+            self.face_topology = TangentFaceGraph(self.source)
+            self.included_faces = ()
+            self._offset_outline_selection = ()
+        elif kind not in ('rib', 'web'):
             self.pick = QtWidgets.QPushButton()
             self.pick.clicked.connect(self.toggle_faces)
             self.form.addRow('Faces', self.pick)
@@ -82,7 +95,9 @@ class SolidDetailDialog(ExtrudeDialog):
         positive = (.001, 1e6)
         signed = (-1e6, 1e6)
         if kind == 'press_pull':
-            number('distance', 'Offset', 1., signed, True)
+            checkbox('tangent_chain', 'Tangent Chain', editing is None)
+            self.controls['tangent_chain'].setToolTip('Include adjoining faces that meet smoothly.')
+            number('distance', 'Distance', 1., signed, True)
         if kind == 'draft':
             checkbox('parting', 'Draft both sides of a parting line')
             self.neutral = QtWidgets.QComboBox()
@@ -160,18 +175,28 @@ class SolidDetailDialog(ExtrudeDialog):
             self.saved_camera.DeepCopy(manager.plotter.camera)
             self.history_preview.show_solid(editing.input_id, pickable=True)
             manager.plotter.reset_camera(render=False, bounds=self.history_preview.actor.bounds)
-            self.finished.connect(self.restore_thread_scene)
+            self.finished.connect(self.restore_edit_scene)
         self.update_preview()
+        if kind == 'press_pull':
+            try:
+                self.handle = create_operation_handles(self, [(self.controls['distance'], 'Z', False)])
+            except (AttributeError, RuntimeError, ValueError):
+                self.handle = None
+
+    @staticmethod
+    def can_edit_on_body(graph, feature, kind):
+        return (graph is not None and kind in ('thread', 'press_pull') and feature.kind == kind
+                and feature.id in graph.results and feature.input_id in graph.body_names
+                and bool(feature.parameters.get('faces')))
 
     @staticmethod
     def can_edit_thread(graph, feature):
-        return (graph is not None and feature.kind == 'thread' and feature.id in graph.results
-                and feature.input_id in graph.body_names and bool(feature.parameters.get('faces')))
+        return SolidDetailDialog.can_edit_on_body(graph, feature, 'thread')
 
     def preview_body(self):
         return self.history_preview.actor if self.history_preview is not None else super().preview_body()
 
-    def restore_thread_scene(self):
+    def restore_edit_scene(self):
         self.manager.plotter.camera.DeepCopy(self.saved_camera)
         self.history_preview.close()
 
@@ -232,6 +257,52 @@ class SolidDetailDialog(ExtrudeDialog):
         self.picking_geometry = not self.picking_geometry
         self.update_preview()
 
+    def clear_offset_faces(self):
+        self.indices.clear()
+        self.picking_geometry = True
+        self.update_preview()
+
+    def operation_handle_available(self):
+        return self.kind == 'press_pull' and bool(self.indices) and not self.picking_geometry
+
+    def operation_handle_frame(self, _axis=None):
+        face = self.face_topology.faces[self.indices[0]]
+        point = face.position_at(.35, .5)
+        return tuple(point), tuple(face.normal_at(point))
+
+    def update_offset_faces(self):
+        self.included_faces = (self.face_topology.chain(self.indices) if self.controls['tangent_chain'].isChecked()
+                               else tuple(sorted(set(self.indices))))
+        count = len(self.included_faces)
+        label = f'{count} selected' if count else 'Select'
+        if count > len(self.indices):
+            label += f' · {count - len(self.indices)} tangent'
+        self.face_picker.set_selection(label, bool(count), picking=self.picking_geometry)
+        # Keep a single actor and rebuild its polylines only when membership changes.
+        if self.included_faces != self._offset_outline_selection:
+            self._offset_outline_selection = self.included_faces
+            self.manager.plotter.remove_actor('offset_face_chain', render=False)
+            if count:
+                from OCP.TopTools import TopTools_IndexedMapOfShape
+                mapper = TopTools_IndexedMapOfShape()
+                meshes = []
+                for index in self.included_faces:
+                    for edge in self.face_topology.faces[index].edges():
+                        if not mapper.Contains(edge.wrapped) and edge.length > 1.e-7:
+                            mapper.Add(edge.wrapped)
+                            meshes.append(self.manager.sketch_edge_mesh(edge))
+                if meshes:
+                    self.manager.plotter.add_mesh(pv.merge(meshes, merge_points=False),
+                                                  name='offset_face_chain', color=self.manager.selection_color,
+                                                  line_width=3, pickable=False, reset_camera=False, render=False)
+
+    def clear_preview(self, *args):
+        if self.kind == 'press_pull':
+            self.manager.plotter.remove_actor('offset_face_chain', render=False)
+            if (body := self.preview_body()) is not None and hasattr(self, '_body_original_opacity'):
+                body.GetProperty().SetOpacity(self._body_original_opacity)
+        super().clear_preview(*args)
+
     def change_neutral(self):
         self.parting_pick = False
         self.neutral_pick = self.neutral.currentData() == 'face' and self.neutral_face is None
@@ -245,6 +316,8 @@ class SolidDetailDialog(ExtrudeDialog):
         self.update_preview()
 
     def pick_instruction(self):
+        if self.kind == 'press_pull':
+            return 'Click a face to offset. Click it again to remove it.'
         if self.kind == 'thread':
             return 'Click a cylindrical face to define the thread.'
         if self.parting_pick:
@@ -252,7 +325,8 @@ class SolidDetailDialog(ExtrudeDialog):
         return 'Click the planar neutral face.' if self.neutral_pick else 'Click the faces in the scene. Click Done to preview.'
 
     def scene_click(self):
-        if not self.picking_geometry:
+        modifying_offset = self.kind == 'press_pull' and self.manager.control_modifier_active()
+        if not self.picking_geometry and not modifying_offset:
             return
         if self.parting_pick:
             index = self.manager._edge_at_cursor(straight_only=True)
@@ -270,6 +344,11 @@ class SolidDetailDialog(ExtrudeDialog):
         elif self.kind in ('thread', 'emboss'):
             self.indices = [index]
             self.picking_geometry = False
+        elif self.kind == 'press_pull' and self.controls['tangent_chain'].isChecked() and index in self.included_faces:
+            # Clicking an automatically included face toggles its connected
+            # group, not an invisible redundant seed.
+            component = self.face_topology.chain((index,))
+            self.indices[:] = [seed for seed in self.indices if seed not in component]
         elif index in self.indices:
             self.indices.remove(index)
         else:
@@ -333,11 +412,13 @@ class SolidDetailDialog(ExtrudeDialog):
             features = [*features, feature]
         else:
             features = [feature if item.id == feature.id else item for item in features]
-        self.candidate = FeatureGraph(features, self.graph.parameters)
+        self.candidate = FeatureGraph(features, self.graph.parameters, previous=self.graph)
         return self.candidate.results[feature.id]
 
     def update_preview(self):
-        if self.kind not in ('rib', 'web'):
+        if self.kind == 'press_pull':
+            self.update_offset_faces()
+        elif self.kind not in ('rib', 'web'):
             label = f'{len(self.indices)} selected' if self.indices else 'Select in scene'
             self.pick.setText(f'Done · {label}' if self.picking_geometry else label)
         if self.kind == 'thread':
@@ -352,5 +433,12 @@ class SolidDetailDialog(ExtrudeDialog):
                                         'Parting edge · Change' if self.parting_edge else 'Choose parting edge (optional)')
         if self.kind in ('rib', 'web'):
             self.form.setRowVisible(self.controls['depth'], not self.controls['to_next'].isChecked())
-        self._update_common_preview()
+        self._update_common_preview(live_geometry=self.kind == 'press_pull' and bool(self.indices))
+        if self.kind == 'press_pull':
+            if self.result_shape is None:
+                self.manager.plotter.remove_actor('extrude_preview', render=False)
+                if (body := self.preview_body()) is not None:
+                    body.SetVisibility(True)
+                    if hasattr(self, '_body_original_opacity'):
+                        body.GetProperty().SetOpacity(self._body_original_opacity)
         self._finish_preview()

@@ -330,6 +330,26 @@ class ExtrusionOperationsTest(unittest.TestCase):
         self.assertGreater(result.volume, 16)
         self.assertLess(result.volume, 17)
 
+    def test_to_object_offset_translates_the_limit_without_moving_the_profile(self):
+        profile = Face.make_rect(2, 2)
+        normal = (0, 0, 1)
+        body = Box(6, 6, 4).moved(Pos(0, 0, -6))
+        shifted = build_extrusion(profile, normal, 0, extent='to_object', target=body,
+                                  target_offset=2., reverse=True)
+        self.assertAlmostEqual(shifted.bounding_box().min.Z, -6)
+        self.assertAlmostEqual(shifted.bounding_box().max.Z, 0)
+        self.assertAlmostEqual(body.bounding_box().max.Z, -4)
+
+        cylinder = Cylinder(4, 8).moved(Rot(90, 0, 0)).moved(Pos(0, 0, 8))
+        face = next(item for item in cylinder.faces() if item.geom_type.name == 'CYLINDER')
+        original = build_extrusion(profile, normal, 0, extent='to_object', target=(cylinder, face))
+        moved = build_extrusion(profile, normal, 0, extent='to_object', target=(cylinder, face),
+                                target_offset=1.5)
+        self.assertAlmostEqual(moved.volume - original.volume, 6., places=5)
+        self.assertTrue(any(item.geom_type.name == 'CYLINDER' for item in moved.faces()))
+        with self.assertRaisesRegex(ValueError, 'ahead'):
+            build_extrusion(profile, normal, 0, extent='to_object', target=Plane((0, 0, 4)), target_offset=-5.)
+
     def setUp(self):
         self.body = Box(4, 4, 4, align=(Align.CENTER, Align.CENTER, Align.MIN))
         self.face = Face.make_rect(2, 2, Plane(origin=(0, 0, 4)))
@@ -577,6 +597,7 @@ class ConstructionPlaneTest(unittest.TestCase):
             def __init__(self, mesh):
                 self.mesh, self.visible, self.pickable = mesh, True, True
             def SetVisibility(self, value): self.visible = value
+            def GetVisibility(self): return self.visible
             def SetPickable(self, value): self.pickable = value
             def GetMapper(self): return SimpleNamespace(GetInput=lambda: self.mesh)
         class Plotter:
@@ -660,7 +681,8 @@ class ConstructionPlaneTest(unittest.TestCase):
         self.assertTrue(manager.cancel_pending_selection())
         self.assertFalse(manager.selecting_sketch_plane)
         actor = manager.plotter.actors[manager.construction_planes[0]['name']]
-        self.assertFalse(actor.pickable)
+        self.assertTrue(actor.pickable)
+        self.assertTrue(actor.visible)
         manager.plotter.render.assert_called_once()
 
 
@@ -855,16 +877,18 @@ class MorePrimitivesAndViewsTest(unittest.TestCase):
         manager.current_part = Rot(25, 35, 10) * Box(4, 6, 8)
         manager.selected_face_id = 0
         face = list(manager.current_part.faces())[0]
-        camera = SimpleNamespace(position=(10., 10., 10.), focal_point=(0., 0., 0.), up=(0., 0., 1.))
+        from vtk import vtkCamera
+        camera = vtkCamera()
+        camera.SetPosition(10., 10., 10.)
         plotter = SimpleNamespace(camera=camera, enable_parallel_projection=Mock(), render=Mock())
         ui = LayoutManager.__new__(LayoutManager)
         ui.action_manager, ui.plotter = manager, plotter
         self.assertTrue(ui.look_at_selection())
-        np.testing.assert_allclose(camera.focal_point, tuple(face.center()), atol=1e-7)
-        direction = np.asarray(camera.position) - np.asarray(camera.focal_point)
+        np.testing.assert_allclose(camera.GetFocalPoint(), tuple(face.center()), atol=1e-7)
+        direction = np.asarray(camera.GetPosition()) - np.asarray(camera.GetFocalPoint())
         direction /= np.linalg.norm(direction)
         np.testing.assert_allclose(direction, tuple(face.normal_at()), atol=1e-7)
-        self.assertAlmostEqual(np.dot(camera.up, direction), 0, places=7)
+        self.assertAlmostEqual(np.dot(camera.GetViewUp(), direction), 0, places=7)
         manager.current_part = Cylinder(2, 4)
         manager.selected_face_id = next(i for i, f in enumerate(manager.current_part.faces()) if f.geom_type.name != 'PLANE')
         self.assertFalse(ui.look_at_selection())
@@ -1213,6 +1237,17 @@ class ExtrusionHandleTest(unittest.TestCase):
         handle.sync.assert_called_once()
         self.assertFalse(handle.updating)
 
+    def test_symmetric_whole_length_drag_updates_twice_the_endpoint_displacement(self):
+        handle = ExtrudeHandle.__new__(ExtrudeHandle)
+        field = SimpleNamespace(setValue=Mock())
+        handle.plotter = SimpleNamespace(iren=SimpleNamespace(get_event_position=lambda: (0, 150)))
+        handle.dialog = SimpleNamespace(distance=field, distance_scale=lambda: .5,
+                                        direction=SimpleNamespace(currentData=lambda: 'symmetric'))
+        handle.drag_start = ('primary', (0, 100), 6., ((0, 0), (0, 100), 2.))
+        handle.updating, handle.sync = False, Mock()
+        handle.drag()
+        field.setValue.assert_called_once_with(8.)
+
     def test_two_sided_extrude_controls_each_distance(self):
         handle = ExtrudeHandle.__new__(ExtrudeHandle)
         first, second = SimpleNamespace(setValue=Mock()), SimpleNamespace(setValue=Mock())
@@ -1482,8 +1517,8 @@ class TimelineTest(unittest.TestCase):
     def test_scene_fillet_preserves_edge_reference_in_history(self):
         box = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': [4, 4, 4]})
         graph = FeatureGraph([box])
-        dialog = SimpleNamespace(kind='fillet_selected', controls={'value': SimpleNamespace(value=lambda: .25)},
-                                 edge_indices=[0], scope=None, windowTitle=lambda: 'Fillet')
+        dialog = SimpleNamespace(kind='fillet_selected', controls={}, fillet_values=lambda: [([0], .25, None)],
+                                 scope=None, windowTitle=lambda: 'Fillet')
         manager = SimpleNamespace(parametric_graph=graph, install_parametric_graph=Mock())
         commit_parametric_operation(manager, dialog)
         candidate = manager.install_parametric_graph.call_args.args[0]

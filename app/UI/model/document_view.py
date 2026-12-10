@@ -1,8 +1,16 @@
 """Serialized camera and display state for a FluentCAD document."""
 import math
 
-
-DISPLAY_MODES = ('shaded', 'edges', 'wireframe', 'hidden', 'xray')
+from UI.model.appearance_palette import validate_appearance_palette
+from UI.model.body_appearance import validate_body_appearances
+from UI.model.display_styles import DISPLAY_MODES
+from UI.model.canvas_environment import validate_canvas_environment
+from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
+from UI.model.object_visibility import validate_hidden_categories
+from UI.model.incremental_move import DEFAULT_MOVE_INCREMENTS, validate_move_increments
+from UI.model.section_analysis import SectionBook
+from UI.model.mass_analysis import MassBook
+from UI.model.surface_analysis import SurfaceBook
 
 
 def validate_camera(data):
@@ -31,12 +39,17 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'expanded', 'grid', 'timeline_groups', 'axes', 'sets'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'home_fit', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     for key in ('camera', 'home'):
         if key in value and value[key] is not None:
             result[key] = validate_camera(value[key])
+    home_fit = value.get('home_fit', False)
+    if type(home_fit) is not bool or home_fit and 'home' not in result:
+        raise ValueError('Invalid Home view fit setting.')
+    if home_fit:
+        result['home_fit'] = True
     named = value.get('named', {})
     if (not isinstance(named, dict) or len(named) > 100 or
             any(not isinstance(name, str) or not name.strip() or len(name) > 80 for name in named)):
@@ -46,6 +59,33 @@ def validate_document_view(value):
     if display not in DISPLAY_MODES:
         raise ValueError('Invalid viewport display style.')
     result['display'] = display
+    if 'environment' in value:
+        environment = validate_canvas_environment(value['environment'])
+        if environment != 'theme':
+            result['environment'] = environment
+    if 'projection' in value:
+        if value['projection'] != 'orthofaces':
+            raise ValueError('Invalid hybrid camera projection mode.')
+        result['projection'] = 'orthofaces'
+    hidden = validate_hidden_categories(value.get('hidden_categories', []))
+    if hidden:
+        result['hidden_categories'] = hidden
+    if 'viewports' in value:
+        from UI.model.viewport_layout import validate_viewport_settings
+        if viewports := validate_viewport_settings(value['viewports']):
+            result['viewports'] = viewports
+    if 'section_analyses' in value:
+        sections = SectionBook.load(value['section_analyses'])
+        if sections.entries:
+            result['section_analyses'] = sections.serialize()
+    if 'mass_analyses' in value:
+        mass_analyses = MassBook.load(value['mass_analyses'])
+        if mass_analyses.entries:
+            result['mass_analyses'] = mass_analyses.serialize()
+    if 'surface_analyses' in value:
+        surfaces = SurfaceBook.load(value['surface_analyses'])
+        if surfaces.entries:
+            result['surface_analyses'] = surfaces.serialize()
     expanded = value.get('expanded', [])
     if not isinstance(expanded, list) or any(not isinstance(name, str) or len(name) > 80 for name in expanded):
         raise ValueError('Invalid project tree state.')
@@ -54,6 +94,28 @@ def validate_document_view(value):
     if type(grid) is not bool:
         raise ValueError('Invalid viewport grid state.')
     result['grid'] = grid
+    if 'layout_grid' in value:
+        result['layout_grid'] = validate_layout_grid(value['layout_grid'])
+    if 'move_increments' in value:
+        move_increments = validate_move_increments(value['move_increments'])
+        if move_increments != DEFAULT_MOVE_INCREMENTS:
+            result['move_increments'] = move_increments
+    if 'grid_lock_mm' in value:
+        locked = validate_snap_increment(value['grid_lock_mm'])
+        if locked is not None:
+            result['grid_lock_mm'] = locked
+    if 'sketch_snap_mm' in value:
+        increment = validate_snap_increment(value['sketch_snap_mm'])
+        if increment is not None:
+            result['sketch_snap_mm'] = increment
+    if 'body_appearances' in value:
+        appearances = validate_body_appearances(value['body_appearances'])
+        if appearances:
+            result['body_appearances'] = appearances
+    if 'appearance_palette' in value:
+        palette = validate_appearance_palette(value['appearance_palette'])
+        if palette:
+            result['appearance_palette'] = palette
     axes = value.get('axes', True)
     if type(axes) is not bool:
         raise ValueError('Invalid viewport axes state.')

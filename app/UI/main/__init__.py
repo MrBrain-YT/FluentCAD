@@ -3,14 +3,27 @@ from pathlib import Path
 
 from PySide6 import QtWidgets, QtGui, QtCore
 
+from .app_icon import application_icon
+
 
 
 def open_window():
+    if sys.platform == 'win32' and not getattr(sys, 'frozen', False):
+        # A source run would otherwise inherit the Python executable's identity.
+        # Let packaged builds use Explorer's identity for their own executable.
+        from ctypes import c_long, c_wchar_p, windll
+        set_app_id = windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        set_app_id.argtypes = (c_wchar_p,)
+        set_app_id.restype = c_long
+        set_app_id('MrBrainYT.FluentCAD')
     app = QtWidgets.QApplication(sys.argv)
+    icon = application_icon()
+    app.setWindowIcon(icon)
     app.setStyle('Fusion')
     splash = show_splash_screen()
     window = QtWidgets.QMainWindow()
     window.setWindowTitle("Fluent CAD")
+    window.setWindowIcon(icon)
     # Create central widget
     central_widget = QtWidgets.QWidget()
     # load app libs

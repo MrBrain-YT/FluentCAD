@@ -1006,7 +1006,7 @@ class OperationPanelTest(unittest.TestCase):
         owner.shortcuts = [owner.escape_shortcut]
         owner.add_timeline()
         owner.refresh_timeline()
-        owner.history_preview_button.click()
+        owner.history_preview_action.trigger()
         self.assertTrue(manager.interaction_locked)
         self.assertFalse(main_actor.GetVisibility())
         self.assertFalse(owner.tool_tabs.isEnabled())
@@ -1027,14 +1027,14 @@ class OperationPanelTest(unittest.TestCase):
         self.assertIsNone(owner.timeline_preview.actor)
         self.assertIs(manager.current_part, current_shape)
 
-        owner.history_preview_button.click()
+        owner.history_preview_action.trigger()
         self.assertIsNone(owner.timeline_preview)
         self.assertTrue(main_actor.GetVisibility())
         self.assertFalse(manager.interaction_locked)
         self.assertTrue(owner.tool_tabs.isEnabled())
         self.assertEqual(owner.timeline_widget.currentRow(), 3)
 
-        owner.history_preview_button.click()
+        owner.history_preview_action.trigger()
         owner.history_play_button.click()
         timer = owner.history_playback_timer
         self.assertTrue(timer.isActive())
@@ -1180,15 +1180,22 @@ class OperationPanelTest(unittest.TestCase):
         finished.assert_called_once_with(QtWidgets.QDialog.Accepted)
         panel.close()
 
-    def test_clipping_keeps_nearby_geometry_and_far_bound(self):
-        camera = SimpleNamespace(GetParallelProjection=lambda: False, GetClippingRange=lambda: (1., 100.),
-                                 SetClippingRange=Mock())
-        renderer = SimpleNamespace(ComputeVisiblePropBounds=lambda: (-1, 1, -1, 1, -1, 1),
-                                   ResetCameraClippingRange=Mock())
-        manager = ActionManager(None)
-        manager.plotter = SimpleNamespace(camera=camera, renderer=renderer)
-        manager.refresh_camera_clipping()
-        camera.SetClippingRange.assert_called_once_with(.001, 120.)
+    def test_perspective_clipping_preserves_depth_precision_and_nearby_geometry(self):
+        for camera_z, expected_near in ((10., 1.), (1.01, .009), (.5, .001)):
+            with self.subTest(camera_z=camera_z):
+                camera = SimpleNamespace(GetParallelProjection=lambda: False,
+                                         GetClippingRange=lambda: (1., 100.),
+                                         GetPosition=lambda: (0., 0., camera_z),
+                                         GetDirectionOfProjection=lambda: (0., 0., -1.),
+                                         SetClippingRange=Mock())
+                renderer = SimpleNamespace(ComputeVisiblePropBounds=lambda: (-1, 1, -1, 1, -1, 1),
+                                           ResetCameraClippingRange=Mock())
+                manager = ActionManager(None)
+                manager.plotter = SimpleNamespace(camera=camera, renderer=renderer)
+                manager.refresh_camera_clipping()
+                (near, far), _ = camera.SetClippingRange.call_args
+                self.assertAlmostEqual(near, expected_near)
+                self.assertEqual(far, 120.)
 
     def test_origin_planes_fit_depth_with_the_empty_scene_camera(self):
         import numpy as np
@@ -1327,7 +1334,9 @@ class OperationPanelTest(unittest.TestCase):
         self.assertFalse(plane.GetVisibility() or outline.GetVisibility())
         origin_xy.setCheckState(0, QtCore.Qt.Checked)
         self.assertTrue(plane.GetVisibility() and outline.GetVisibility())
-        manager.selecting_sketch_plane = True
+        manager._clear_origin_planes()
+        manager.activate_sketch_mode()
+        outline = manager.origin_plane_outlines[name]
         self.assertTrue(manager.cancel_pending_selection())
         self.assertNotIn(name, plotter.actors)
         self.assertFalse(overlay.HasViewProp(outline))
@@ -1476,6 +1485,7 @@ class OperationPanelTest(unittest.TestCase):
         viewport.resize(800, 600)
         panel = OperationPanel(viewport)
         layout = QtWidgets.QVBoxLayout(panel)
+        layout.setContentsMargins(1, 1, 1, 1)
         title = QtWidgets.QToolButton()
         title.setCheckable(True)
         title.setChecked(True)
@@ -1486,6 +1496,7 @@ class OperationPanelTest(unittest.TestCase):
         scroll.setWidget(content)
         layout.addWidget(title)
         layout.addWidget(scroll)
+        title.toggled.connect(scroll.setVisible)
         panel.title, panel.content, panel.scroll = title, content, scroll
         panel.navigation_size = lambda: (140, 140)
         navigation = QtCore.QRect(660, 0, 140, 140)
@@ -1706,6 +1717,27 @@ class OperationPanelTest(unittest.TestCase):
         handle.end_drag.assert_called_once()
         hit.dispose()
 
+    def test_cube_paints_and_picks_all_regions_without_an_opengl_frame(self):
+        import numpy as np
+        from UI.main.navigation_cube import CubeScene
+
+        scene = CubeScene()
+        renderer = scene.renderer
+        for dark, size in ((False, (84, 66)), (True, (192, 180))):
+            for direction, vertices, name in REGIONS:
+                with self.subTest(dark=dark, region=name):
+                    normal = np.asarray(direction, dtype=float)
+                    forward = tuple(-normal / np.linalg.norm(normal))
+                    up = (0, 0, 1) if direction[0] or direction[1] else (0, 1, 0)
+                    image = scene.render(size, forward, up, dark, direction)
+                    renderer.SetWorldPoint(*vertices.mean(axis=0), 1.)
+                    renderer.WorldToDisplay()
+                    x, y, _ = renderer.GetDisplayPoint()
+                    self.assertEqual(scene.pick(x, y), (direction, name))
+                    self.assertEqual(image.pixelColor(round(x), size[1] - 1 - round(y)).alpha(), 255)
+                    self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+                    self.assertTrue(scene.window.GetNeverRendered())
+
     def test_navigation_cube_selects_face_edge_corner_and_home(self):
         import math
         import numpy as np
@@ -1731,6 +1763,7 @@ class OperationPanelTest(unittest.TestCase):
         cube.dragRequested.connect(transition.drag)
         cube.gestureStarted.connect(transition.stop)
         cube.rollRequested.connect(transition.roll)
+        cube.faceStepRequested.connect(transition.step_face)
         viewport.show()
         self.app.processEvents()
         self.assertEqual(cube.geometry().right(), viewport.width() - 13)
@@ -1750,7 +1783,8 @@ class OperationPanelTest(unittest.TestCase):
         self.assertFalse(cube.mask().contains(cube.home.geometry().topLeft()))
         for button in cube.roll_buttons:
             point = button.pos() + QtCore.QPoint(13, 11)
-            self.assertTrue(cube.mask().contains(point))
+            self.assertTrue(button.isHidden())
+            self.assertFalse(cube.mask().contains(point))
 
         def set_front():
             camera.SetFocalPoint(2, 3, 4)
@@ -1788,6 +1822,18 @@ class OperationPanelTest(unittest.TestCase):
             self.assertAlmostEqual(camera.GetParallelScale(), 6.)
 
         set_front()
+        # Cube rendering is independent of the model viewport's GL context.
+        self.assertIsInstance(cube.scene.window, vtk.vtkGenericOpenGLRenderWindow)
+        self.assertTrue(cube.scene.window.GetNeverRendered())
+        image = cube._image()
+        self.assertEqual(image.pixelColor(image.width() // 2, image.height() // 2).alpha(), 255)
+        self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+        self.assertTrue(cube.scene.window.GetNeverRendered())
+        self.app.processEvents()
+        for button in cube.face_buttons.values():
+            self.assertTrue(button.isVisible())
+            self.assertTrue(cube.mask().contains(button.geometry().topLeft() + QtCore.QPoint(2, 3)))
+        self.assertTrue(cube.mask().contains(cube.canvas.center()))
         click((0, -1, 1))
         set_front()
         click((1, -1, 1))
@@ -1800,6 +1846,10 @@ class OperationPanelTest(unittest.TestCase):
         click((1, 0, 0))
 
         set_front()
+        self.app.processEvents()
+        for button in cube.roll_buttons:
+            self.assertTrue(button.isVisible())
+            self.assertTrue(cube.mask().contains(button.pos() + QtCore.QPoint(13, 11)))
         for button, up in zip(cube.roll_buttons, ((1., 0., 0.), (0., 0., 1.))):
             QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton, pos=QtCore.QPoint(13, 11))
             self.assertEqual(transition.animation.state(), QtCore.QAbstractAnimation.Running)
@@ -2026,6 +2076,23 @@ class OperationPanelTest(unittest.TestCase):
         send(QtCore.QEvent.MouseButtonRelease, 180, 100)
         viewport.mousePressEvent.assert_called_once()
 
+    def test_closing_home_requests_a_fresh_native_canvas_frame(self):
+        from UI.main.document_tabs import StartPanel
+
+        viewport = QtWidgets.QWidget()
+        self.addCleanup(viewport.close)
+        plotter = Mock(spec=QtWidgets.QWidget)
+        plotter.isVisible.return_value = True
+        owner = SimpleNamespace(viewport=viewport, plotter=plotter, command_actions={})
+        documents = Mock()
+        documents.owner = owner
+        panel = StartPanel(owner, documents)
+        viewport.show()
+        panel.show()
+        plotter.update.reset_mock()
+        panel.hide()
+        plotter.update.assert_called_once_with()
+
     def test_selected_faces_have_the_same_color_at_an_oblique_angle(self):
         import build123d as cad
         import numpy as np
@@ -2053,6 +2120,36 @@ class OperationPanelTest(unittest.TestCase):
             rgb = image[image.shape[0] - 1 - round(y), round(x), :3]
             np.testing.assert_allclose(rgb, pv.Color(SELECTION_COLOR).int_rgb, atol=2)
 
+    def test_perspective_highlight_has_uniform_face_color(self):
+        import build123d as cad
+        import numpy as np
+        import pyvista as pv
+        from UI.model.ActionManager import SELECTION_COLOR
+
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(None)
+        manager.update_plotter(plotter)
+        manager.display_result(cad.Box(1400., 8., 950.))
+        plotter.disable_parallel_projection()
+        plotter.view_vector((.37, -1., .42), viewup=(0, 0, 1))
+        plotter.show(auto_close=False)
+        index, = (i for i, face in enumerate(manager.current_part.faces()) if face.normal_at().Y < -.99)
+        manager.selected_face_ids = {index}
+        manager._highlight_selected_faces()
+
+        image = plotter.screenshot()
+        expected = np.asarray(pv.Color(SELECTION_COLOR).int_rgb)
+        renderer = plotter.renderer
+        for world in ((0, -4, 0), (-550, -4, 350), (550, -4, -350)):
+            renderer.SetWorldPoint(*world, 1.)
+            renderer.WorldToDisplay()
+            x, y, _ = renderer.GetDisplayPoint()
+            x, y = round(x), image.shape[0] - 1 - round(y)
+            patch = image[y-4:y+5, x-4:x+5, :3]
+            self.assertEqual(patch.shape, (9, 9, 3))
+            self.assertLessEqual(np.abs(patch.astype(int) - expected).max(), 2)
+
     def test_extrude_panel_fits_without_scrollbars(self):
         viewport = QtWidgets.QFrame()
         viewport.resize(900, 700)
@@ -2078,6 +2175,80 @@ class OperationPanelTest(unittest.TestCase):
         self.assertEqual(dialog.distance.buttonSymbols(), QtWidgets.QAbstractSpinBox.NoButtons)
         dialog.reject()
         viewport.close()
+
+    def test_extrude_and_fillet_keep_footer_and_scrollable_fields_beside_viewcube(self):
+        from UI.main.extrude_dialog import SolidFeatureDialog
+        from UI.main.theme import apply_theme
+
+        for kind in ('Extrude', 'Fillet'):
+            with self.subTest(kind=kind):
+                window = QtWidgets.QMainWindow()
+                self.addCleanup(window.close)
+                render = QtWidgets.QFrame(window)
+                window.setCentralWidget(render)
+                owner = LayoutManager.__new__(LayoutManager)
+                owner.render_container = render
+                owner.show_scene_context_menu = Mock()
+                owner.browser_toggle = QtWidgets.QToolButton(render)
+                owner.view_menu = QtWidgets.QMenu(render)
+                owner.command_actions = {key: owner.view_menu.addAction(key) for key in ('fit', 'projection')}
+                with patch('UI.main.content.QtInteractor', side_effect=lambda parent, **kwargs: QtWidgets.QWidget(parent)):
+                    LayoutManager.add_3d_viewport(owner)
+                theme_before = self.app.palette()
+                self.addCleanup(self.app.setPalette, theme_before)
+                apply_theme(window, dark=kind == 'Fillet')
+                font = window.font()
+                font.setPixelSize(15)
+                window.setFont(font)
+                window.resize(760, 230)
+                window.show()
+                self.app.processEvents()
+
+                manager = ActionManager(Mock(actors={}))
+                if kind == 'Extrude':
+                    dialog = ExtrudeDialog(manager, None)
+                    dialog.direction.setCurrentIndex(dialog.direction.findData('two'))
+                else:
+                    with patch('UI.main.extrude_dialog.create_operation_handles', return_value=None):
+                        dialog = SolidFeatureDialog(manager, 'fillet_selected', edge_indices=[])
+                    dialog.radius_type.setCurrentIndex(1)
+                owner.operation_panel.navigation_size = lambda: (150, 150)
+                owner.show_operation_panel(dialog)
+                owner.operation_panel.host_buttons(dialog)
+                panel = owner.operation_panel
+                for _ in range(4):
+                    self.app.processEvents()
+                cube = QtCore.QRect(owner.viewport.width() - 150, 0, 150, 150)
+                self.assertLess(panel.geometry().right(), cube.left(), panel.geometry())
+                self.assertTrue(owner.viewport.rect().contains(panel.geometry()), panel.geometry())
+                scroll = owner.operation_scroll.verticalScrollBar()
+                self.assertGreater(scroll.maximum(), 0)
+                self.assertGreater(owner.operation_scroll.viewport().height(), 55)
+
+                footer = panel.footer
+                for button in dialog.buttons.buttons():
+                    local = QtCore.QRect(button.mapTo(panel, QtCore.QPoint()), button.size())
+                    self.assertTrue(panel.rect().contains(local), (button.text(), local))
+                footer_position = footer.pos()
+                scroll.setValue(scroll.maximum())
+                self.assertEqual(footer.pos(), footer_position)
+                self.assertIs(dialog.buttons.parentWidget(), footer)
+                owner.operation_title.click()
+                self.app.processEvents()
+                self.assertTrue(owner.operation_scroll.isHidden())
+                self.assertTrue(footer.isVisible())
+                self.assertLess(panel.height(), 90)
+                owner.operation_title.click()
+                window.resize(860, 850)
+                for _ in range(4):
+                    self.app.processEvents()
+                self.assertEqual(panel.geometry().right(), owner.viewport.width() - 13)
+                self.assertEqual(scroll.maximum(), 0)
+                dismissed = Mock()
+                dialog.rejected.connect(dismissed)
+                QtTest.QTest.mouseClick(dialog.buttons.button(QtWidgets.QDialogButtonBox.Cancel), QtCore.Qt.LeftButton)
+                dismissed.assert_called_once_with()
+                panel.return_buttons(dialog)
 
     def test_viewport_mouse_pan_orbit_and_cursor_zoom(self):
         import numpy as np
@@ -2270,6 +2441,210 @@ class OperationPanelTest(unittest.TestCase):
         self.assertEqual(feature.parameters['target']['reference']['feature_id'], target.id)
         graph.set_parameters({'height': 8, 'radius': 1.5})
         self.assertAlmostEqual(graph.results[feature.id].volume, 160 + 7 * 3.25 * math.pi)
+
+    def test_extrude_auto_selects_only_one_visible_profile_and_cancel_clears_it(self):
+        import math
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        plane = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Profiles', 'planar_sketch', {
+            'points': {'left': [-5, 0], 'right': [5, 0]},
+            'entities': [{'type': 'circle', 'center': 'left', 'radius': 1},
+                         {'type': 'circle', 'center': 'right', 'radius': 2}],
+        }, plane.id)
+        owner = self.solid_ribbon_owner(FeatureGraph([plane, sketch]))
+        manager = owner.action_manager
+        manager.show_parametric_profiles(sketch.id)
+        profiles = manager.profiles
+        small = min(range(len(profiles)), key=lambda i: profiles[i]['face'].area)
+        large = 1 - small
+        small_actor = manager.plotter.actors[profiles[small]['name']]
+        large_actor = manager.plotter.actors[profiles[large]['name']]
+
+        owner.command_actions['extrude'].trigger()
+        self.assertEqual(owner.active_operation_dialog.indices, ())
+        owner.active_operation_dialog.reject()
+
+        manager.object_visibility.set(small_actor, 'sketch', False)
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.indices, (large,))
+        self.assertEqual(manager.selected_profile_indices, [large])
+        self.assertAlmostEqual(dialog.result_shape.volume, 40 * math.pi)
+        self.assertFalse(small_actor.GetVisibility())
+        dialog.reject()
+        self.assertEqual(manager.extrusion_profile_indices(), ())
+        self.assertFalse(small_actor.GetVisibility())
+
+        # Manually selecting a profile takes precedence and is not reset
+        # as if it were the automatic selection.
+        manager.object_visibility.set(small_actor, 'sketch', True)
+        manager._select_profile(picked_actor=small_actor)
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.indices, (small,))
+        dialog.reject()
+        self.assertEqual(manager.extrusion_profile_indices(), (small,))
+
+        manager.selected_profile_indices.clear()
+        manager._refresh_profile_selection()
+        manager.object_visibility.set_hidden({'sketch'})
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.indices, ())
+        self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        dialog.reject()
+
+        manager.object_visibility.set_hidden(set())
+        small_actor.PickableOff()
+        self.assertTrue(large_actor.GetVisibility())
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.indices, (large,))
+        dialog.accept()
+        graph = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertEqual(graph.features[-1].kind, 'extrude')
+        self.assertAlmostEqual(graph.results[graph.features[-1].id].volume, 40 * math.pi)
+
+    def test_extrude_two_object_offsets_are_independent_and_survive_timeline_edit(self):
+        import math
+        from UI.main.profile_operation_history import ProfileOperationHistory
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        base = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Profile', 'planar_sketch', {
+            'points': {'center': [0, 0]},
+            'entities': [{'type': 'circle', 'center': 'center', 'radius': 2}],
+        }, base.id)
+        front = Feature.create('Above', 'datum_plane', {'origin': [0, 0, 'height']})
+        back = Feature.create('Below', 'datum_plane', {'origin': [0, 0, -6]})
+        owner = self.solid_ribbon_owner(FeatureGraph([base, sketch, front, back], {'height': 9, 'gap': 2}))
+        manager = owner.action_manager
+        manager.show_parametric_profiles(sketch.id)
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+
+        def choose(combo, value):
+            index = combo.findData(value)
+            self.assertGreaterEqual(index, 0)
+            combo.setCurrentIndex(index)
+
+        choose(dialog.direction, 'two')
+        choose(dialog.extent, 'to_object')
+        choose(dialog.target, 'plane')
+        choose(dialog.target_plane, {'kind': 'plane', 'feature_id': front.id})
+        choose(dialog.second_extent, 'to_object')
+        choose(dialog.second_target, 'plane')
+        choose(dialog.second_plane, {'kind': 'plane', 'feature_id': back.id})
+        dialog.target_offset.load_parameter('gap', manager.parametric_graph.values_for())
+        dialog.second_target_offset.setValue(-1.5)
+        dialog.flush_preview()
+        self.assertTrue(dialog.form.isRowVisible(dialog.target_offset))
+        self.assertTrue(dialog.form.isRowVisible(dialog.second_target_offset))
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+        bounds = dialog.result_shape.bounding_box()
+        self.assertAlmostEqual(bounds.min.Z, -4.5)
+        self.assertAlmostEqual(bounds.max.Z, 11)
+        self.assertAlmostEqual(dialog.result_shape.volume, 62 * math.pi)
+
+        dialog.accept()
+        rebuilt = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        feature = rebuilt.features[-1]
+        self.assertEqual(feature.parameters['target_offset'], 'gap')
+        self.assertEqual(feature.parameters['second_target_offset'], -1.5)
+        rebuilt.set_parameters({'height': 10, 'gap': 3})
+        self.assertAlmostEqual(rebuilt.results[feature.id].bounding_box().max.Z, 13)
+        self.assertAlmostEqual(rebuilt.results[feature.id].bounding_box().min.Z, -4.5)
+
+        history = ProfileOperationHistory(manager, manager.parametric_graph.features[-1])
+        edit = history.dialog(owner.window)
+        self.addCleanup(edit.close)
+        self.assertEqual(edit.target_offset.stored_expression(), 'gap')
+        self.assertAlmostEqual(edit.second_target_offset.value(), -1.5)
+        edit.second_target_offset.setValue(2.)
+        edit.flush_preview()
+        edited = history.rebuild_with(edit)
+        self.assertAlmostEqual(edited.results[feature.id].bounding_box().min.Z, -8.)
+        self.assertAlmostEqual(edited.results[feature.id].bounding_box().max.Z, 11.)
+        edit.reject()
+
+    def test_extrude_accepts_text_and_the_panel_surrounding_it(self):
+        from UI.model.feature_graph import Feature, FeatureGraph, sketch_profile_index
+
+        font = 'Arial' if sys.platform == 'win32' else 'DejaVu Sans'
+        plane = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Inscription', 'planar_sketch', {
+            'points': {'text': [0, 0], 'a': [-20, -8], 'b': [20, -8], 'c': [20, 8], 'd': [-20, 8]},
+            'entities': [{'type': 'line', 'points': ['a', 'b', 'c', 'd', 'a']},
+                         {'type': 'text', 'center': 'text', 'text': 'B8B', 'size': 10, 'font': font}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        profile = graph.results[sketch.id]
+        surrounds_text = max(range(len(profile.profiles)), key=lambda index: profile.profiles[index].area)
+        lettering = sorted((i for i, face in enumerate(profile.profiles) if len(face.inner_wires()) == 2),
+                           key=lambda index: profile.profiles[index].center().X)
+        self.assertEqual(len(lettering), 3)
+        self.assertEqual(len({profile.profile_keys[i] for i in lettering}), 3)
+        self.assertGreaterEqual(len(profile.profiles[surrounds_text].inner_wires()), 3)
+        for indices in ([surrounds_text], [lettering[0], lettering[-1]]):
+            with self.subTest(indices=indices):
+                owner = self.solid_ribbon_owner(FeatureGraph.from_data(graph.to_data()))
+                manager = owner.action_manager
+                manager.show_parametric_profiles(sketch.id)
+                for index in indices:
+                    actor = manager.plotter.actors[manager.profiles[index]['name']]
+                    manager._select_profile(toggle=True, picked_actor=actor)
+                owner.command_actions['extrude'].trigger()
+                dialog = owner.active_operation_dialog
+                dialog.distance.setValue(2.)
+                dialog.flush_preview()
+                self.assertEqual(list(dialog.indices), indices)
+                self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+                expected = 2 * sum(profile.profiles[i].area for i in indices)
+                self.assertAlmostEqual(dialog.result_shape.volume, expected, places=5)
+                with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+                    dialog.accept()
+                    warning.assert_not_called()
+                reopened = FeatureGraph.from_data(manager.parametric_graph.to_data())
+                feature = reopened.features[-1]
+                self.assertEqual(feature.kind, 'extrude')
+                self.assertAlmostEqual(reopened.results[feature.id].volume, expected, places=5)
+                reference = feature.parameters.get('profiles', [feature.parameters])
+                rebuilt_sketch = reopened.results[sketch.id]
+                self.assertEqual([sketch_profile_index(rebuilt_sketch, ref) for ref in reference], indices)
+
+    def test_text_on_path_profile_tracks_placement_but_never_switches_after_replacement(self):
+        from copy import deepcopy
+        from UI.model.feature_graph import Feature, FeatureGraph, RebuildError, sketch_profile_index
+
+        font = 'Arial' if sys.platform == 'win32' else 'DejaVu Sans'
+        plane = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Text on path', 'planar_sketch', {
+            'points': {'text': [0, 0], 'a': [0, 0], 'b': [90, 0]},
+            'entities': [{'type': 'line', 'points': ['a', 'b'], 'construction': True},
+                         {'type': 'text', 'center': 'text', 'text': 'B8B', 'size': 7, 'font': font,
+                          'curve': 0, 'path_position': .2}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        profile = graph.results[sketch.id]
+        candidates = [i for i, face in enumerate(profile.profiles) if len(face.inner_wires()) == 2]
+        self.assertEqual(len(candidates), 3)
+        index = max(candidates, key=lambda i: profile.profiles[i].center().X)
+        reference = ActionManager.profile_selection_parameters(profile, index)
+        feature = Feature.create('Letter extrusion', 'extrude', {'distance': 3., **reference}, sketch.id)
+        graph = FeatureGraph([plane, sketch, feature])
+        position = deepcopy(sketch.parameters)
+        position['entities'][1]['path_position'] = .55
+        graph.edit(sketch.id, parameters=position)
+        changed = graph.results[sketch.id]
+        after = changed.profiles[sketch_profile_index(changed, reference)]
+        self.assertGreater(after.center().X, profile.profiles[index].center().X + 10.)
+        self.assertAlmostEqual(graph.results[feature.id].volume, profile.profiles[index].area * 3, places=5)
+        replaced = deepcopy(position)
+        replaced['entities'][1]['text'] = 'B8BD'
+        with self.assertRaisesRegex(RebuildError, 'missing or ambiguous'):
+            graph.edit(sketch.id, parameters=replaced)
+        self.assertAlmostEqual(graph.results[feature.id].volume, profile.profiles[index].area * 3, places=5)
 
     def test_revolve_ribbon_preselects_external_sketch_axis_and_rebuilds(self):
         import math

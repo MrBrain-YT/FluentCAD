@@ -1,14 +1,32 @@
 """Document-specific camera, bookmarks and display controls."""
-import pyvista as pv
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from copy import deepcopy
+from vtkmodules.vtkRenderingAnnotation import vtkAxesActor
 
-from UI.main.workspace_controls import chrome_button
+from UI.main.canvas_environment import EnvironmentControls
+from UI.main.canvas_full_screen import CanvasFullScreen
+from UI.main.display_edge_overlay import DisplayEdgeOverlay
+from UI.main.graphics_menu import GraphicsMenu
+from UI.main.hybrid_projection import HybridProjection
+from UI.main.hidden_edge_dialog import HiddenEdgeDialog
+from UI.main.icons import tool_icon
+from UI.main.layout_grid import (LayoutGridDialog, LayoutGridOverlay, SecondaryLayoutGrid,
+                                 SnapIncrementDialog, layout_grid_plan)
+from UI.main.move_increment_dialog import MoveIncrementDialog
+from UI.main.named_views_dialog import NamedViewsDialog
+from UI.main.navigation_cube import CUBE_SIZES
+from UI.main.viewport_focus import ViewportFocus
+from UI.main.viewport_origin import ViewportOriginOutlines
+from UI.main.viewport_surface_style import apply_viewport_surface_style
+from UI.model.viewport_display_state import ViewportDisplayState
+from UI.model.incremental_move import DEFAULT_MOVE_INCREMENTS, validate_move_increments
+from UI.model.multi_view_scene import MultiViewScene
 from UI.model.document_view import validate_document_view
-
-
-DISPLAY_LABELS = {'shaded': 'Shaded', 'edges': 'Shaded with edges',
-                  'wireframe': 'Wireframe', 'hidden': 'Hidden line removal', 'xray': 'Transparent'}
+from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, DISPLAY_STYLES, validate_hidden_edges
+from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
+from UI.model.named_views import NamedViewDraft
+from UI.model.object_visibility import CATEGORY_LABELS
+from UI.model.view_projection import project_camera
 
 
 class ViewControls:
@@ -16,56 +34,577 @@ class ViewControls:
         self.owner = owner
         self.named = {}
         self.display = 'shaded'
+        self.edge_dimming_preview = None
+        self.edge_style_preview = None
         self.grid = False
+        self.layout_grid = validate_layout_grid(None)
+        self.sketch_snap_mm = None
+        self.grid_lock_mm = None
+        self.grid_overlay = LayoutGridOverlay(owner, self)
+        self.edge_overlay = DisplayEdgeOverlay(owner.plotter.renderer)
+        self.viewport_scene = None
+        self.viewport_focus = None
+        self.secondary_overlays = {}
+        self.secondary_origins = {}
+        self.secondary_grids = {}
+        self.viewport_display = ViewportDisplayState()
+        self.hybrid_projection = HybridProjection(owner, self.camera, self.sync_projection,
+                                                 self._camera_commands_allowed)
+        owner.model_browser.body_visibility_changed.connect(self.refresh_model_style)
         self.menu = owner.view_menu
-        self.style_menu = self.menu.addMenu('Visual style')
-        self.style_actions = {}
-        for key, title in DISPLAY_LABELS.items():
-            action = self.style_menu.addAction(title)
+        self.menu.setToolTipsVisible(True)
+        other_actions = tuple(self.menu.actions())
+        first = other_actions[0] if other_actions else None
+        self.projection_menu = QtWidgets.QMenu('Camera', self.menu)
+        self.projection_options = {}
+        group = QtGui.QActionGroup(self.projection_menu)
+        for parallel, label in ((True, 'Orthographic'), (False, 'Perspective')):
+            action = self.projection_menu.addAction(label)
             action.setCheckable(True)
+            group.addAction(action)
+            action.triggered.connect(lambda _checked=False, parallel=parallel: self.set_projection(parallel))
+            self.projection_options[parallel] = action
+        hybrid_action = self.projection_menu.addAction('Perspective with Ortho Faces')
+        hybrid_action.setCheckable(True)
+        group.addAction(hybrid_action)
+        hybrid_action.triggered.connect(self.enable_hybrid_projection)
+        self.projection_options['orthofaces'] = hybrid_action
+        self.projection_menu.aboutToShow.connect(self.sync_projection)
+
+        self.style_menu = QtWidgets.QMenu('Visual Style', self.menu)
+        self.menu.insertMenu(first, self.style_menu)
+        self.style_actions = {}
+        style_group = QtGui.QActionGroup(self.style_menu)
+        for key, title in DISPLAY_LABELS.items():
+            if key == 'wireframe' or key == 'xray':
+                self.style_menu.addSeparator()
+            action = self.style_menu.addAction(tool_icon(f'style_{key}'), title)
+            action.setCheckable(True)
+            style_group.addAction(action)
             action.triggered.connect(lambda _checked=False, key=key: self.set_display(key))
             self.style_actions[key] = action
-        self.grid_action = self.menu.addAction('Model grid')
+        self.style_menu.addSeparator()
+        self.dim_edges_action = self.style_menu.addAction('Hidden Edge Dimming…', self.edit_hidden_edges)
+        self.style_menu.aboutToShow.connect(self.sync_visual_style)
+        self.environment = EnvironmentControls(owner, self.menu, first, self._environment_changed)
+        self.environment.menu.aboutToShow.connect(self._sync_environment_commands)
+        self.graphics = GraphicsMenu(owner, self.menu, first)
+        self.visibility_menu = QtWidgets.QMenu('Object Visibility', self.menu)
+        self.menu.insertMenu(first, self.visibility_menu)
+        self.visibility_actions = {}
+        for category, label in CATEGORY_LABELS.items():
+            action = self.visibility_menu.addAction(label)
+            action.setCheckable(True)
+            action.setToolTip('Show or hide this category without changing individual Browser visibility')
+            action.triggered.connect(lambda checked, key=category: self.set_object_category(key, checked))
+            self.visibility_actions[category] = action
+        self.visibility_menu.aboutToShow.connect(self.sync_object_visibility)
+        self.sync_object_visibility()
+        self.menu.insertMenu(first, self.projection_menu)
+
+        self.grid_action = QtGui.QAction('Layout Grid', self.menu)
         self.grid_action.setCheckable(True)
         self.grid_action.toggled.connect(self.set_grid)
-        self.axes_action = self.menu.addAction('Show origin axes')
+        self.axes_action = QtGui.QAction('Show origin axes', self.menu)
         self.axes_action.setCheckable(True)
         self.axes_action.setChecked(True)
-        self.axes_action.toggled.connect(owner.model_origin_axes.SetVisibility)
+        self.axes_action.toggled.connect(lambda visible: self.set_origin_axes(visible))
+        self.set_origin_axes(True)
         self.axes_action.toggled.connect(owner.plotter.render)
-        self.menu.addAction('Save current view…', self.save_view)
-        self.menu.addAction('Manage saved views…', self.manage_views)
-        self.menu.addAction('Set current view as Home', self.set_home)
-        self.menu.addAction('Reset Home view', self.reset_home)
-        self.menu.addAction('Orbit around selection', self.center_on_selection)
+
+        self.menu.addSeparator()
+        self.more_view_menu = self.menu.addMenu('More View Commands')
+        for action in other_actions:
+            self.more_view_menu.addAction(action)
+            self.menu.removeAction(action)
+        self.named_menu = self.more_view_menu.addMenu('Named Views')
+        self.named_menu.aboutToShow.connect(self.refresh_named_menu)
+        home = self.more_view_menu.addMenu('Home View')
+        self.home_options = self._add_home_commands(home)
+        home.aboutToShow.connect(lambda: self._sync_home_commands(self.home_options))
+        self.cube_menu = None
+        if cube := getattr(owner, 'navigation_cube', None):
+            self.cube_menu = QtWidgets.QMenu(owner.window)
+            self.cube_menu.setAccessibleName('ViewCube commands')
+            self.cube_menu.addAction('Home', self.go_home)
+            self.cube_menu.addSeparator()
+            self.cube_menu.addActions(self.projection_menu.actions())
+            self.cube_menu.addSeparator()
+            self.cube_home_options = self._add_home_commands(self.cube_menu)
+            self.cube_menu.addSeparator()
+            presets = self.cube_menu.addMenu('ViewCube Size')
+            size_group = QtGui.QActionGroup(presets)
+            self.cube_sizes = {}
+            for name, size in (('Automatic', None), *reversed(tuple(CUBE_SIZES.items()))):
+                action = presets.addAction(name)
+                action.setCheckable(True)
+                size_group.addAction(action)
+                action.triggered.connect(lambda _checked=False, size=size: self.set_cube_size(size))
+                self.cube_sizes[size] = action
+            self.cube_menu.aboutToShow.connect(self._sync_cube_menu)
+            cube.menuRequested.connect(self.cube_menu.popup)
+        self.more_view_menu.addAction('Orbit around selection', self.center_on_selection)
+        self.menu.addSeparator()
+        self.full_screen = CanvasFullScreen(
+            owner.window, lambda title: owner.shell_language.text(title) if hasattr(owner, 'shell_language') else title)
+        self.menu.addAction(self.full_screen.command)
+        self.menu.aboutToShow.connect(self.full_screen.sync)
+        self.viewport_menu = getattr(owner, 'viewport_layout_menu', None)
+        if self.viewport_menu is None:
+            self.viewport_menu = QtWidgets.QMenu('Viewports', self.menu)
+        self.viewport_actions = {}
+        viewport_group = QtGui.QActionGroup(self.viewport_menu)
+        for key, label in (('single', 'Single View'), ('quad', 'Multiple Views')):
+            action = self.viewport_menu.addAction(label)
+            action.setCheckable(True)
+            viewport_group.addAction(action)
+            action.triggered.connect(lambda _checked=False, layout=key: self.set_viewport_layout(layout))
+            self.viewport_actions[key] = action
+        self.viewport_menu.addSeparator()
+        self.reset_viewports_action = self.viewport_menu.addAction('Reset Views', self.reset_viewports)
+        self.sync_viewports_action = self.viewport_menu.addAction('Synchronize Views')
+        self.sync_viewports_action.setCheckable(True)
+        self.sync_viewports_action.triggered.connect(self.synchronize_viewports)
+        self.viewport_menu.addSeparator()
+        self.active_style_menu = self.viewport_menu.addMenu('Active View: Visual Style')
+        self.active_style_menu.addActions(self.style_menu.actions())
+        self.active_camera_menu = self.viewport_menu.addMenu('Active View: Camera')
+        self.active_camera_menu.addActions(self.projection_menu.actions())
+        self.active_camera_menu.aboutToShow.connect(self.sync_projection)
+        self.active_style_menu.aboutToShow.connect(self.sync_visual_style)
+        self.copy_viewport_style_action = self.viewport_menu.addAction('Apply Style to All Views',
+                                                                       self.copy_active_style)
+
+        self.viewport_menu.aboutToShow.connect(self.sync_viewport_menu)
+        self.menu.aboutToShow.connect(self.sync_display_menu)
+        self.sync_viewport_menu()
         self.set_display(self.display)
 
     @property
     def camera(self):
         return self.owner.camera_transition
 
-    def set_display(self, style):
-        self.display = style
+    def _camera_commands_allowed(self):
+        manager = self.owner.action_manager
+        panel = getattr(self.owner, 'panel_inputs', None)
+        operation = getattr(self.owner, 'active_operation_dialog', None)
+        locked = manager.interaction_locked and not (getattr(operation, 'measure_read_only', False)
+                                                      or getattr(operation, 'scene_read_only', False))
+        return not (locked or manager.sketch_editing or manager.pending_sketch
+                    or manager.selecting_sketch_plane or getattr(panel, 'active_dialog', None) is not None)
+
+    def bind_viewport_layout(self):
+        if self.viewport_scene is not None:
+            return
+        owner = self.owner
+        self.viewport_scene = MultiViewScene(owner.plotter, before_activate=self.camera.stop,
+                                             after_activate=self.refresh_viewport_layout,
+                                             after_mirror_sync=self._sync_mirror_surface,
+                                             extra_geometry=owner.action_manager.shared_selection_geometry,
+                                             after_camera_sync=self._sync_secondary_grid,
+                                             excluded_geometry=[part[0] for part in LayoutGridOverlay.PARTS],
+                                             show_chrome=True)
+        # Installed last so press/wheel reaches the existing gesture and CAD
+        # input handlers only after the pane has its proper canonical renderer.
+        self.viewport_focus = ViewportFocus(owner.plotter, self.viewport_scene, self._camera_commands_allowed)
+        owner.mouse_navigation.input_rect = self.viewport_focus.viewport_rect
+        owner.scene_selection.input_rect = self.viewport_focus.viewport_rect
+        owner.plotter.destroyed.connect(self.close_viewport_layout)
+        self.sync_viewport_menu()
+
+    def close_viewport_layout(self):
+        for overlay in self.secondary_overlays.values():
+            overlay.close()
+        self.secondary_overlays.clear()
+        for overlay in self.secondary_origins.values():
+            overlay.close()
+        self.secondary_origins.clear()
+        for grid in self.secondary_grids.values():
+            grid.close()
+        self.secondary_grids.clear()
+        if self.viewport_scene is not None:
+            self.viewport_scene.close()
+
+    def sync_viewport_menu(self):
+        scene = self.viewport_scene
+        layout = scene.layout if scene is not None else 'single'
+        allowed = scene is not None and self._camera_commands_allowed()
+        for option, action in self.viewport_actions.items():
+            action.setChecked(option == layout)
+            action.setEnabled(bool(allowed))
+        self.reset_viewports_action.setEnabled(bool(allowed and layout == 'quad'))
+        self.sync_viewports_action.setEnabled(bool(allowed and layout == 'quad'))
+        self.sync_viewports_action.setChecked(bool(scene and scene.synchronized))
+        self.copy_viewport_style_action.setEnabled(bool(allowed and layout == 'quad'))
+        self.active_style_menu.menuAction().setVisible(layout == 'quad')
+        self.active_camera_menu.menuAction().setVisible(layout == 'quad')
+        self.active_style_menu.setEnabled(allowed)
+        self.active_camera_menu.setEnabled(allowed)
+
+
+    def set_viewport_layout(self, layout):
+        if self.viewport_scene is None or not self._camera_commands_allowed():
+            self.sync_viewport_menu()
+            return False
+        scene = self.viewport_scene
+        if layout == 'quad' and scene.layout == 'single':
+            self.viewport_display.initialize(self.display, self.hybrid_projection.enabled)
+            self.viewport_display.set(scene.active, self.display, self.hybrid_projection.enabled)
+        changed = scene.set_layout(layout)
+        if changed and (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+        return changed
+
+    def synchronize_viewports(self, checked):
+        scene = self.viewport_scene
+        if scene is None or scene.layout != 'quad' or not self._camera_commands_allowed():
+            self.sync_viewport_menu()
+            return False
+        scene.set_synchronized(checked)
+        self.owner.plotter.render()
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+        return True
+
+    def reset_viewports(self):
+        if self.viewport_scene is None or not self._camera_commands_allowed():
+            return False
+        return self.viewport_scene.reset_from_current()
+
+    def _active_display_pane(self):
+        scene = self.viewport_scene
+        return scene.active if scene is not None and scene.layout == 'quad' else None
+
+    def _remember_active_display(self):
+        if (key := self._active_display_pane()) is not None:
+            self.viewport_display.set(key, self.display, self.hybrid_projection.enabled)
+
+    def copy_active_style(self):
+        scene = self.viewport_scene
+        if self._active_display_pane() is None or not self._camera_commands_allowed():
+            return False
+        for key in scene.cameras:
+            self.viewport_display.set(key, self.display, self.viewport_display.uses_hybrid(key))
+        self.refresh_display()
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+        return True
+
+    def refresh_viewport_layout(self):
+        if (key := self._active_display_pane()) is not None:
+            self.display = self.viewport_display.style(key, self.display)
+            self.hybrid_projection.set_enabled(self.viewport_display.uses_hybrid(key))
+        self.sync_display_actions()
+        self.refresh_display()
+        self.sync_projection()
+        self.sync_viewport_menu()
+
+    def _sync_mirror_surface(self, renderer, mirror):
+        if (scene := self.viewport_scene) is None:
+            return
+        key = next((key for key, pane in scene.secondary.items() if pane.renderer == renderer), None)
+        if key is None:
+            return
+        mode = self.viewport_display.style(key, self.display)
+        overlay = self.secondary_overlays.get(renderer)
+        apply_viewport_surface_style(mirror.actor('main_part'), mode, linework=bool(overlay and overlay.installed))
+        renderer.SetUseHiddenLineRemoval(DISPLAY_STYLES[mode].depth_mask)
+        self._sync_secondary_origin(renderer, mirror)
+
+    def _sync_secondary_origin(self, renderer, mirror):
+        names = self.owner.action_manager.start_helper_planes
+        origin_props = {name: actor for name in names if (actor := mirror.actor(name)) is not None}
+        if origin_props:
+            if renderer not in self.secondary_origins:
+                self.secondary_origins[renderer] = ViewportOriginOutlines(renderer)
+            self.secondary_origins[renderer].sync(origin_props)
+        elif renderer in self.secondary_origins:
+            self.secondary_origins.pop(renderer).close()
+
+    def _sync_secondary_grid(self, renderer):
+        if self.grid or renderer in self.secondary_grids:
+            if renderer not in self.secondary_grids:
+                self.secondary_grids[renderer] = SecondaryLayoutGrid(renderer)
+            self.secondary_grids[renderer].refresh(self, self.owner.action_manager)
+
+    def _render_secondary_styles(self, high_contrast):
+        scene = self.viewport_scene
+        if scene is None:
+            return
+        panes = {pane.renderer: (key, pane.mirror.actor('main_part')) for key, pane in scene.secondary.items()}
+        for overlays in (self.secondary_overlays, self.secondary_origins, self.secondary_grids):
+            for renderer in tuple(overlays):
+                if renderer not in panes:
+                    overlays.pop(renderer).close()
+        browser = self.owner.model_browser
+        part = self.owner.action_manager.current_part
+        for renderer, (key, actor) in panes.items():
+            self._sync_secondary_origin(renderer, scene.secondary[key].mirror)
+            axes = self.owner.model_origin_axes
+            # The non-pickable world-axis prop is renderer-agnostic and
+            # already shares visibility with the Origins category checkbox.
+            if isinstance(axes, vtkAxesActor) and not renderer.HasViewProp(axes):
+                renderer.AddViewProp(axes)
+            overlay = self.secondary_overlays.get(renderer)
+            if overlay is None:
+                overlay = self.secondary_overlays[renderer] = DisplayEdgeOverlay(
+                    renderer, shared_geometry=self.edge_overlay)
+            mode = self.viewport_display.style(key, self.display)
+            linework = overlay.show(mode, part, actor, browser.hidden_bodies, high_contrast=high_contrast,
+                                    hidden_dimming=self._hidden_edge_dimming(), manage_depth_mask=False)
+            apply_viewport_surface_style(actor, mode, linework=linework)
+            self._sync_inspection_opacity(actor)
+            renderer.SetUseHiddenLineRemoval(DISPLAY_STYLES[mode].depth_mask)
+
+    def sync_grid_lock_menu(self):
+        if (action := getattr(self, 'grid_lock_action', None)) is not None:
+            action.setChecked(self.grid_lock_mm is not None)
+        if (action := getattr(self, 'sketch_increment_action', None)) is not None:
+            action.setEnabled(self.grid_lock_mm is None)
+
+    def set_grid_lock(self, enabled):
+        owner = self.owner
+        if enabled and self.grid_lock_mm is None:
+            if owner.action_manager.sketch_editing:
+                # The design grid is not on screen during an edit; use its
+                # last visible spacing rather than the sketch camera.
+                plan = self.grid_overlay.last
+            else:
+                plan = layout_grid_plan(owner.plotter.renderer, self, owner.action_manager, include_hidden=True)
+            step = plan.step if plan is not None else self.layout_grid['major_mm'] / self.layout_grid['subdivisions']
+            try:
+                self.grid_lock_mm = validate_snap_increment(step)
+            except ValueError as exc:
+                owner.report_status(str(exc))
+                self.sync_grid_lock_menu()
+                return False
+        elif not enabled:
+            self.grid_lock_mm = None
+        self.apply_sketch_increment(self.sketch_snap_mm)
+        self.sync_grid_lock_menu()
+        self.refresh_grid()
+        owner.plotter.render()
+        if (documents := getattr(owner, 'documents', None)) is not None:
+            documents.refresh()
+        return True
+
+    def sync_move_increment_action(self):
+        if (action := getattr(self, 'incremental_move_action', None)) is not None:
+            action.setChecked(self.owner.action_manager.move_increments['enabled'])
+
+    def set_incremental_move(self, enabled):
+        manager = self.owner.action_manager
+        manager.move_increments = {**manager.move_increments, 'enabled': bool(enabled)}
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+
+    def edit_move_increments(self):
+        owner = self.owner
+        manager = owner.action_manager
+        dialog = MoveIncrementDialog(manager.move_increments, manager.document_units, owner.window)
+        if owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+            return False
+        manager.move_increments = dialog.settings()
+        self.sync_move_increment_action()
+        if (documents := getattr(owner, 'documents', None)) is not None:
+            documents.refresh()
+        return True
+
+    def set_origin_axes(self, visible):
+        self.owner.action_manager.object_visibility.set(self.owner.model_origin_axes, 'origin', visible)
+
+    def _visibility_commands_allowed(self):
+        manager = self.owner.action_manager
+        panel = getattr(self.owner, 'panel_inputs', None)
+        return not (manager.interaction_locked or manager.selecting_sketch_plane
+                    or manager.profile_selection_callback is not None
+                    or getattr(panel, 'active_dialog', None) is not None)
+
+    def sync_object_visibility(self):
+        state = self.owner.action_manager.object_visibility
+        allowed = self._visibility_commands_allowed()
+        for category, action in self.visibility_actions.items():
+            with QtCore.QSignalBlocker(action):
+                action.setChecked(state.visible(category))
+                action.setEnabled(allowed)
+
+    def set_object_category(self, category, visible):
+        if not self._visibility_commands_allowed():
+            self.sync_object_visibility()
+            return False
+        state = self.owner.action_manager.object_visibility
+        hidden = state.hidden - {category} if visible else state.hidden | {category}
+        if hidden != state.hidden:
+            self.owner.action_manager.set_hidden_object_categories(hidden)
+            self.owner.plotter.render()
+            if (documents := getattr(self.owner, 'documents', None)) is not None:
+                documents.refresh()
+        self.sync_object_visibility()
+        return True
+
+    def sync_projection(self):
+        self.edge_overlay.sync_camera()
+        current = 'orthofaces' if self.hybrid_projection.enabled else bool(self.camera.camera.GetParallelProjection())
+        for choice, action in self.projection_options.items():
+            action.setChecked(current == choice)
+            action.setEnabled(self._camera_commands_allowed())
+
+    def enable_hybrid_projection(self):
+        if not self._camera_commands_allowed():
+            self.owner.report_status('Finish the active operation before switching projection.')
+            self.sync_projection()
+            return False
+        self.hybrid_projection.set_enabled(True)
+        self._remember_active_display()
+        self.sync_projection()
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+        return True
+
+    def toggle_projection(self):
+        return self.set_projection(not self.camera.camera.GetParallelProjection())
+
+    def set_projection(self, parallel):
+        if not self._camera_commands_allowed():
+            self.owner.report_status('Finish the active operation before switching projection.')
+            self.sync_projection()
+            return False
+        before = self.camera.snapshot()
+        after = None
+        if before['parallel'] != parallel:
+            width, height = self.owner.plotter.renderer.GetSize()
+            try:
+                after = project_camera(before, parallel, aspect=max(width, 1) / max(height, 1),
+                                       horizontal_angle=bool(self.camera.camera.GetUseHorizontalViewAngle()))
+            except ValueError as exc:
+                self.owner.report_status(str(exc))
+                self.sync_projection()
+                return False
+        self.hybrid_projection.set_enabled(False)
+        if after is not None:
+            self.camera.restore(after)
+            self.owner.report_status('Orthographic view' if parallel else 'Perspective view')
+        self._remember_active_display()
+        self.sync_projection()
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+        return True
+
+    def sync_display_menu(self):
+        active = self._active_display_pane()
+        local = f'Applies to the active view: {active.title()}' if active is not None else 'Applies to this view'
+        self.style_menu.menuAction().setToolTip(local)
+        self.projection_menu.menuAction().setToolTip(local)
+        for menu in (self.environment.menu, self.graphics.preset_menu, self.graphics.effects_menu, self.visibility_menu):
+            menu.menuAction().setToolTip('Applies to all views')
+        self.sync_visual_style()
+        self.sync_projection()
+        self._sync_environment_commands()
+
+    def sync_visual_style(self):
+        self.sync_display_actions()
+        self.dim_edges_action.setEnabled(self._camera_commands_allowed())
+
+    def sync_display_actions(self):
         for key, action in self.style_actions.items():
             with QtCore.QSignalBlocker(action):
-                action.setChecked(key == style)
-        self.refresh_display()
+                action.setChecked(key == self.display)
 
-    def refresh_display(self):
+    def set_display(self, style, *, remember=True):
+        self.display = style
+        if remember:
+            self._remember_active_display()
+        self.sync_display_actions()
+        self.refresh_display()
+        if remember and (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+
+    def _hidden_edge_dimming(self):
+        if self.edge_dimming_preview is not None:
+            return self.edge_dimming_preview
+        return getattr(self.owner, 'preferences', {}).get('hidden_edge_dimming', DEFAULT_EDGE_STRENGTH)
+
+    def edit_hidden_edges(self):
+        if not self._camera_commands_allowed():
+            return False
+        owner = self.owner
+        dialog = HiddenEdgeDialog(self._hidden_edge_dimming(), owner.window)
+        initial = self.display
+        temporary = {'hidden': 'wireframe_hidden', 'wireframe': 'wireframe_hidden'}.get(initial, 'shaded_hidden')
+
+        def preview(value):
+            self.edge_dimming_preview = validate_hidden_edges(value)
+            self.edge_style_preview = None if DISPLAY_STYLES[initial].hidden_edges else temporary
+            self.refresh_display()
+
+        dialog.preview.connect(preview)
+        try:
+            preview(dialog.value)
+            if owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+                return False
+            owner.preferences['hidden_edge_dimming'] = dialog.value
+            owner.settings.setValue('preferences/hidden_edge_dimming', dialog.value)
+            return True
+        finally:
+            self.edge_dimming_preview = None
+            self.edge_style_preview = None
+            self.refresh_display()
+            dialog.deleteLater()
+
+    def _sync_inspection_opacity(self, actor, *, primary=False):
+        operation = getattr(self.owner, 'active_operation_dialog', None)
+        if getattr(operation, 'kind', None) == 'interference':
+            operation.overlay.after_display_style(actor, primary=primary)
+
+    def refresh_model_style(self):
         plotter = self.owner.plotter
         actor = plotter.actors.get('main_part')
-        if actor is not None:
-            prop = actor.GetProperty()
-            prop.SetEdgeVisibility(self.display == 'edges')
-            prop.SetOpacity(.28 if self.display == 'xray' else 1.)
-            if self.display in ('wireframe', 'hidden'):
-                prop.SetRepresentationToWireframe()
-            else:
-                prop.SetRepresentationToSurface()
+        browser = self.owner.model_browser
+        mode = self.edge_style_preview or self.display
+        style = DISPLAY_STYLES[mode]
+        high_contrast = getattr(self.owner, 'theme_mode', None) == 'contrast'
+        scene = self.viewport_scene
+        quad = scene is not None and scene.layout == 'quad'
+        if quad:
+            # One owner manages triangle edge flags on the shared picker mesh.
+            any_depth_mask = style.depth_mask or any(
+                DISPLAY_STYLES[self.viewport_display.style(key, self.display)].depth_mask
+                for key in scene.secondary)
+            self.edge_overlay.configure_depth_mask(actor, any_depth_mask)
+        linework = self.edge_overlay.show(mode, self.owner.action_manager.current_part, actor,
+                                          browser.hidden_bodies, high_contrast=high_contrast,
+                                          hidden_dimming=self._hidden_edge_dimming(),
+                                          manage_depth_mask=not quad)
+        apply_viewport_surface_style(actor, mode, linework=linework)
+        self._sync_inspection_opacity(actor, primary=True)
+        browser.set_appearance_display(style.faces)
         if hasattr(plotter.renderer, 'SetUseHiddenLineRemoval'):
-            plotter.renderer.SetUseHiddenLineRemoval(self.display == 'hidden')
+            plotter.renderer.SetUseHiddenLineRemoval(style.depth_mask)
+        if quad:
+            scene.sync()
+        self._render_secondary_styles(high_contrast)
+        if (sections := getattr(self.owner, 'section_analysis', None)) is not None:
+            sections.refresh(render=False)
+
+    def refresh_display(self):
+        self.hybrid_projection.queue()
+        self.refresh_model_style()
         self.refresh_grid()
-        plotter.render()
+        self.owner.plotter.render()
+
+    def _sync_environment_commands(self):
+        enabled = self._camera_commands_allowed()
+        for action in self.environment.actions.values():
+            action.setEnabled(enabled)
+
+    def _environment_changed(self):
+        self.refresh_display()
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+
+    def set_theme_background(self, bottom, top):
+        self.environment.set_theme(bottom, top)
+        self.refresh_display()
 
     def set_grid(self, visible):
         self.grid = visible
@@ -73,20 +612,41 @@ class ViewControls:
         self.owner.plotter.render()
 
     def refresh_grid(self):
-        plotter = self.owner.plotter
-        manager = self.owner.action_manager
-        actor = plotter.actors.get('model_layout_grid')
-        if not self.grid or manager.sketch_editing:
-            if actor is not None:
-                actor.SetVisibility(False)
-            return
-        if actor is None:
-            size = max(10., plotter.camera.GetParallelScale() * 5.)
-            grid = pv.Plane(i_size=size, j_size=size, i_resolution=20, j_resolution=20)
-            actor = plotter.add_mesh(grid, name='model_layout_grid', style='wireframe', color='#8296ac',
-                                     opacity=.35, lighting=False, pickable=False, reset_camera=False, render=False)
-            actor.UseBoundsOff()
-        actor.SetVisibility(True)
+        self.grid_overlay.refresh()
+
+    def edit_grid_settings(self):
+        if not self._camera_commands_allowed():
+            return False
+        owner = self.owner
+        dialog = LayoutGridDialog(self.layout_grid, owner.action_manager.document_units, owner.window)
+        if owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+            return False
+        self.layout_grid = dialog.settings()
+        self.grid_overlay.refresh_and_render()
+        if hasattr(owner, 'documents'):
+            owner.documents.refresh()
+        return True
+
+    def default_sketch_increment(self):
+        return getattr(self.owner, 'preferences', {}).get('grid_step', 1.)
+
+    def apply_sketch_increment(self, value):
+        self.sketch_snap_mm = validate_snap_increment(value)
+        chosen = self.default_sketch_increment() if value is None else self.sketch_snap_mm
+        self.owner.action_manager.set_grid_step(self.grid_lock_mm if self.grid_lock_mm is not None else chosen)
+
+    def edit_sketch_increment(self):
+        owner = self.owner
+        manager = owner.action_manager
+        if (self.grid_lock_mm is not None or manager.interaction_locked or manager.selecting_sketch_plane
+                or owner.panel_inputs.active_dialog is not None):
+            return False
+        dialog = SnapIncrementDialog(self.sketch_snap_mm, self.default_sketch_increment(), manager.document_units, owner.window)
+        if owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+            return False
+        self.apply_sketch_increment(dialog.value())
+        owner.update_tool_state()
+        return True
 
     def center_on_selection(self):
         manager = self.owner.action_manager
@@ -104,96 +664,236 @@ class ViewControls:
         else:
             self.owner.report_status('Select a vertex or face to set the orbit center.')
 
-    def set_home(self):
-        if not self.owner.action_manager.sketch_editing:
+    def _add_home_commands(self, menu):
+        set_home = menu.addMenu('Set Current View as Home')
+        fixed = set_home.addAction('Fixed Distance', lambda: self.set_home(False))
+        fit = set_home.addAction('Fit to View', lambda: self.set_home(True))
+        for action in (fixed, fit):
+            action.setCheckable(True)
+        reset = menu.addAction('Reset Home View', self.reset_home)
+        return set_home, fixed, fit, reset
+
+    def _sync_home_commands(self, commands):
+        submenu, fixed, fit, reset = commands
+        allowed = self._camera_commands_allowed()
+        custom = self.camera.home_pose is not None
+        submenu.setEnabled(allowed)
+        fixed.setChecked(custom and not self.camera.home_fit)
+        fit.setChecked(custom and self.camera.home_fit)
+        reset.setEnabled(allowed and custom)
+
+    def _sync_cube_menu(self):
+        self.sync_projection()
+        self._sync_home_commands(self.cube_home_options)
+        self.cube_menu.actions()[0].setEnabled(self._camera_commands_allowed())
+        cube = self.owner.navigation_cube
+        selected = None if cube.automatic_size else cube.configured_size
+        for size, action in self.cube_sizes.items():
+            action.setChecked(size == selected)
+
+    def set_cube_size(self, size):
+        cube = self.owner.navigation_cube
+        automatic = size is None
+        fixed = cube.configured_size if automatic else size
+        cube.set_cube_size(fixed, automatic=automatic)
+        self.owner.preferences.update(cube_size=fixed, cube_auto=automatic)
+        self.owner.settings.setValue('preferences/cube_size', fixed)
+        self.owner.settings.setValue('preferences/cube_auto', automatic)
+
+    def _sync_home_label(self):
+        if cube := getattr(self.owner, 'navigation_cube', None):
+            mode = ('Fit to View' if self.camera.home_fit else 'Fixed Distance') if self.camera.home_pose else None
+            cube.set_home_label(mode)
+
+    def go_home(self):
+        if self._camera_commands_allowed():
+            self.camera.home()
+
+    def set_home(self, fit=False):
+        if self._camera_commands_allowed():
             self.camera.home_pose = self.camera.snapshot()
+            self.camera.home_fit = bool(fit)
+            self._sync_home_label()
             self.owner.report_status('Current camera saved as Home.')
 
     def reset_home(self):
-        self.camera.home_pose = None
+        if self._camera_commands_allowed():
+            self.camera.home_pose = None
+            self.camera.home_fit = False
+            self._sync_home_label()
+
+    def refresh_named_menu(self):
+        menu = self.named_menu
+        menu.clear()
+        allowed = self._camera_commands_allowed()
+        menu.addAction('New Named View…', self.save_view).setEnabled(allowed)
+        menu.addAction('Manage Named Views…', self.manage_views).setEnabled(allowed)
+        if self.named:
+            menu.addSeparator()
+        for name in self.named:
+            action = menu.addAction(name.replace('&', '&&'))
+            action.setEnabled(allowed)
+            action.triggered.connect(lambda _checked=False, name=name: self.apply_view(name))
+
+    def _commit_named(self, draft):
+        self.named = draft.data()
+        self.owner.model_browser.set_named_views(self.named)
+        if hasattr(self.owner, 'documents'):
+            self.owner.documents.refresh()
 
     def save_view(self):
         owner = self.owner
-        if owner.action_manager.sketch_editing:
-            return
-        name, ok = owner.panel_inputs.getText(owner.window, 'Save view', 'View name')
-        name = name.strip()
-        if not ok or not name:
-            return
-        if len(name) > 80 or len(self.named) >= 100 and name not in self.named:
-            owner.report_status('Use a name up to 80 characters. A project can contain 100 saved views.')
-            return
-        if name in self.named and QtWidgets.QMessageBox.question(owner.window, 'Replace view', f'Replace {name}?') != QtWidgets.QMessageBox.Yes:
-            return
-        self.named[name] = self.camera.snapshot()
-        owner.model_browser.set_named_views(self.named)
+        if not self._camera_commands_allowed():
+            return False
+        name, ok = owner.panel_inputs.getText(owner.window, 'New Named View', 'View name')
+        if not ok:
+            return False
+        draft = NamedViewDraft(self.named)
+        try:
+            if existing := draft.matching_name(name):
+                answer = QtWidgets.QMessageBox.question(owner.window, 'Replace view', f'Replace {existing}?',
+                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+                if answer != QtWidgets.QMessageBox.Yes:
+                    return False
+                draft.update(existing, self.camera.snapshot())
+            else:
+                draft.add(name, self.camera.snapshot())
+        except ValueError as exc:
+            owner.report_status(str(exc))
+            return False
+        self._commit_named(draft)
+        return True
 
     def apply_view(self, name):
-        if name in self.named and not self.owner.action_manager.sketch_editing:
+        if name in self.named and self._camera_commands_allowed():
             self.camera.restore(self.named[name], animated=True)
+            return True
+        return False
+
+    def rename_view(self, old):
+        if old not in self.named or not self._camera_commands_allowed():
+            return False
+        owner = self.owner
+        name, ok = owner.panel_inputs.getText(owner.window, 'Rename view', 'View name', text=old)
+        if not ok:
+            return False
+        draft = NamedViewDraft(self.named)
+        try:
+            draft.rename(old, name)
+        except ValueError as exc:
+            owner.report_status(str(exc))
+            return False
+        self._commit_named(draft)
+        return True
+
+    def update_view(self, name):
+        if name not in self.named or not self._camera_commands_allowed():
+            return False
+        draft = NamedViewDraft(self.named)
+        draft.update(name, self.camera.snapshot())
+        self._commit_named(draft)
+        return True
+
+    def remove_view(self, name):
+        if name not in self.named or not self._camera_commands_allowed():
+            return False
+        answer = QtWidgets.QMessageBox.question(self.owner.window, 'Delete Named View', f'Delete {name}?',
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+        if answer != QtWidgets.QMessageBox.Yes:
+            return False
+        draft = NamedViewDraft(self.named)
+        draft.remove([name])
+        self._commit_named(draft)
+        return True
 
     def manage_views(self):
-        owner = self.owner
-        if owner.action_manager.sketch_editing:
-            return
-        dialog = QtWidgets.QDialog(owner.window)
-        dialog.setWindowTitle('Saved views')
-        layout = QtWidgets.QVBoxLayout(dialog)
-        views = QtWidgets.QListWidget()
-        views.addItems(self.named)
-        views.setCurrentRow(0)
-        layout.addWidget(views)
-        row = QtWidgets.QHBoxLayout()
-        layout.addLayout(row)
-        pending = self.named.copy()
-
-        def edit(command):
-            item = views.currentItem()
-            if item is None:
-                return
-            name = item.text()
-            if command == 'Update from camera':
-                pending[name] = self.camera.snapshot()
-            elif command == 'Rename':
-                updated, accepted = owner.panel_inputs.getText(owner.window, 'Rename view', 'View name', text=name)
-                updated = updated.strip()
-                if accepted and updated and len(updated) <= 80 and updated not in pending:
-                    pending[updated] = pending.pop(name)
-                    item.setText(updated)
-            else:
-                pending.pop(name)
-                views.takeItem(views.currentRow())
-
-        for label in ('Update from camera', 'Rename', 'Remove'):
-            button = QtWidgets.QPushButton(label)
-            button.clicked.connect(lambda _checked=False, label=label: edit(label))
-            row.addWidget(button)
-        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        if owner.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted:
-            self.named = pending
-            owner.model_browser.set_named_views(self.named)
+        if not self._camera_commands_allowed():
+            return False
+        dialog = NamedViewsDialog(self.owner, self.named, self.camera)
+        if self.owner.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+            return False
+        self._commit_named(dialog.draft)
+        return True
 
     def snapshot(self):
-        return {'camera': self.camera.snapshot(), 'home': self.camera.home_pose, 'named': self.named.copy(),
+        result = {'camera': self.camera.snapshot(), 'home': self.camera.home_pose, 'named': self.named.copy(),
                 'display': self.display, 'expanded': self.owner.model_browser.expanded_groups(), 'grid': self.grid,
+                'layout_grid': self.layout_grid.copy(),
                 'timeline_groups': deepcopy(self.owner.timeline_groups), 'axes': self.axes_action.isChecked(),
                 'sets': deepcopy(self.owner.selection_sets.sets)}
+        if hidden := self.owner.action_manager.object_visibility.hidden:
+            result['hidden_categories'] = [key for key in CATEGORY_LABELS if key in hidden]
+        if self.environment.current != 'theme':
+            result['environment'] = self.environment.current
+        if self.viewport_scene is not None and (views := self.viewport_scene.snapshot()):
+            result['viewports'] = {**views, **self.viewport_display.snapshot()}
+        if self.camera.home_pose and self.camera.home_fit:
+            result['home_fit'] = True
+        if self.hybrid_projection.enabled:
+            result['projection'] = 'orthofaces'
+        if appearances := self.owner.model_browser.body_appearance_snapshot():
+            result['body_appearances'] = appearances
+        if (sections := getattr(self.owner, 'section_analysis', None)) is not None and (saved := sections.snapshot()):
+            result['section_analyses'] = saved
+        if (mass := getattr(self.owner, 'mass_analysis', None)) is not None and (saved := mass.snapshot()):
+            result['mass_analyses'] = saved
+        if (surface := getattr(self.owner, 'surface_analysis', None)) is not None and (saved := surface.snapshot()):
+            result['surface_analyses'] = saved
+        if palette := self.owner.model_browser.appearance_palette_snapshot():
+            result['appearance_palette'] = palette
+        if (increment := self.owner.action_manager.move_increments) != DEFAULT_MOVE_INCREMENTS:
+            result['move_increments'] = increment.copy()
+        if self.grid_lock_mm is not None:
+            result['grid_lock_mm'] = self.grid_lock_mm
+        if self.sketch_snap_mm is not None:
+            result['sketch_snap_mm'] = self.sketch_snap_mm
+        return result
 
     def restore(self, data, *, restore_camera=True):
         settings = validate_document_view(data)
+        self.hybrid_projection.set_enabled(False)
         self.named = settings.get('named', {})
         self.owner.timeline_groups = settings.get('timeline_groups', [])
         self.owner.selection_sets.sets = settings.get('sets', {})
         self.owner.selection_sets.refresh()
         self.camera.home_pose = settings.get('home')
+        self.camera.home_fit = settings.get('home_fit', False)
+        self._sync_home_label()
         self.owner.model_browser.set_named_views(self.named)
         self.owner.model_browser.restore_expansion(settings.get('expanded', []))
-        self.set_display(settings.get('display', self.owner.default_display_style()))
+        self.owner.model_browser.set_body_appearances(settings.get('body_appearances', []))
+        self.owner.model_browser.set_appearance_palette(settings.get('appearance_palette', []))
+        self.layout_grid = settings.get('layout_grid', validate_layout_grid(None))
+        self.grid_lock_mm = settings.get('grid_lock_mm')
+        self.apply_sketch_increment(settings.get('sketch_snap_mm'))
+        self.sync_grid_lock_menu()
+        self.owner.action_manager.move_increments = validate_move_increments(settings.get('move_increments'))
+        self.sync_move_increment_action()
+        self.environment.set(settings.get('environment', 'theme'), notify=False)
+        self.set_display(settings.get('display', self.owner.default_display_style()), remember=False)
         self.grid_action.setChecked(settings.get('grid', False))
+        self.refresh_grid()
         self.axes_action.setChecked(settings.get('axes', True))
+        self.owner.action_manager.set_hidden_object_categories(settings.get('hidden_categories', []))
+        self.sync_object_visibility()
+        self.owner.plotter.render()
         if restore_camera and 'camera' in settings:
             self.camera.restore(settings['camera'])
+        saved_viewports = settings.get('viewports', {})
+        use_hybrid = settings.get('projection') == 'orthofaces'
+        if saved_viewports:
+            self.viewport_display.restore(saved_viewports, self.display, use_hybrid)
+        else:
+            self.viewport_display.clear()
+        if self.viewport_scene is not None and (self.viewport_scene.layout != 'single' or saved_viewports):
+            self.viewport_scene.restore(saved_viewports, restore_camera=restore_camera)
+        if not saved_viewports or self.viewport_scene is None:
+            self.hybrid_projection.set_enabled(use_hybrid)
+        self.sync_projection()
+        if (sections := getattr(self.owner, 'section_analysis', None)) is not None:
+            sections.restore(settings.get('section_analyses'))
+        if (mass := getattr(self.owner, 'mass_analysis', None)) is not None:
+            mass.restore(settings.get('mass_analyses'))
+        if (surface := getattr(self.owner, 'surface_analysis', None)) is not None:
+            surface.restore(settings.get('surface_analyses'))
         self.owner.apply_timeline_groups()

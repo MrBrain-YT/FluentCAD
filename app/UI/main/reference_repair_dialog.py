@@ -32,7 +32,11 @@ def failed_selections(graph, feature):
         source = graph.results.get(source_id)
         if source is not None and hasattr(source, 'solids') and source.solids():
             try:
-                resolve_reference(ref, source, source_id, body_names=graph.body_names.get(source_id))
+                if feature.kind == 'hole' and path[0] == 'position_references':
+                    from UI.model.hole_position_refs import resolve_hole_reference
+                    resolve_hole_reference(ref, source, source_id, graph.body_names.get(source_id))
+                else:
+                    resolve_reference(ref, source, source_id, body_names=graph.body_names.get(source_id))
             except ValueError as exc:
                 yield path, ref, str(exc)
     args = feature.parameters

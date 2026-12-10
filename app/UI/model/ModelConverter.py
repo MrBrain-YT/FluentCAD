@@ -5,10 +5,17 @@ from OCP.TopAbs import TopAbs_REVERSED
 from OCP.TopLoc import TopLoc_Location
 
 
-def b123d_to_pro_mesh(part, tol=0.001, ang=0.1):
+CAD_NODE = 'FluentCAD_CADNode'
+CAD_UV = 'FluentCAD_CADParameters'
+CAD_SOURCE = 'FluentCAD_CADSource'
+
+
+def b123d_to_pro_mesh(part, tol=0.001, ang=0.1, *, capture_parameters=False):
     all_verts = []
     all_tris = []
     face_ids = []
+    face_nodes = []
+    face_params = []
     v_count = 0
 
     # Mesh the shape once. Meshing one Face at a time repeatedly starts OCC's
@@ -32,6 +39,17 @@ def b123d_to_pro_mesh(part, tol=0.001, ang=0.1):
             t_np[:, [1, 2]] = t_np[:, [2, 1]]
         t_np += v_count - 1  # OCC indices start at 1; VTK indices start at 0.
 
+        if capture_parameters:
+            # Other CAD operations may discard OCC's triangulation after it
+            # has been displayed. Keep its UV provenance with the displayed
+            # mesh, while still doing all differential work only on demand.
+            node_ids = np.empty((len(v_np), 2), dtype=np.int32)
+            node_ids[:, 0] = i
+            node_ids[:, 1] = np.arange(1, len(v_np) + 1, dtype=np.int32)
+            face_nodes.append(node_ids)
+            params = (np.array([poly.UVNode(index).Coord() for index in nodes], dtype=np.float64)
+                      if poly.HasUVNodes() else np.full((len(v_np), 2), np.nan))
+            face_params.append(params)
         all_verts.append(v_np)
         all_tris.append(t_np)
         face_ids.append(np.full(len(t_np), i, dtype=np.int32))
@@ -43,6 +61,12 @@ def b123d_to_pro_mesh(part, tol=0.001, ang=0.1):
     cells = pv.CellArray.from_regular_cells(np.concatenate(all_tris), deep=True)
     mesh = pv.PolyData(np.concatenate(all_verts), faces=cells)
     mesh.cell_data['face_id'] = np.concatenate(face_ids)
+    if capture_parameters:
+        mesh.point_data[CAD_NODE] = np.concatenate(face_nodes)
+        mesh.point_data[CAD_UV] = np.concatenate(face_params)
+        mesh.field_data[CAD_SOURCE] = np.array([id(part)], dtype=np.uint64)
+        mesh.set_active_scalars('face_id', preference='cell')
+
     mesh.cell_data['original_cell_ids'] = np.arange(mesh.n_cells, dtype=np.int32)
 
     # OCC already orients the triangles. Disconnected face meshes cannot

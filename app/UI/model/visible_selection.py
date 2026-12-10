@@ -4,7 +4,7 @@ import vtk
 from vtk.util.numpy_support import vtk_to_numpy
 
 
-def visible_cells(renderer, start, end):
+def visible_cells(renderer, start, end, solid=None):
     width, height = renderer.GetRenderWindow().GetSize()
     if width <= 0 or height <= 0:
         return {}
@@ -14,7 +14,20 @@ def visible_cells(renderer, start, end):
     selector.SetRenderer(renderer)
     selector.SetFieldAssociation(vtk.vtkDataObject.FIELD_ASSOCIATION_CELLS)
     selector.SetArea(x0, y0, x1, y1)
-    result = selector.Select()
+    # Hidden-line style uses a depth-only solid with no triangle wires.
+    # Select its actual faces for the ID pass, not its temporary draw style.
+    prop = solid.GetProperty() if solid is not None else None
+    wire = prop is not None and prop.GetRepresentation() == vtk.VTK_WIREFRAME
+    if wire:
+        hidden_lines = renderer.GetUseHiddenLineRemoval()
+        renderer.SetUseHiddenLineRemoval(False)
+        prop.SetRepresentationToSurface()
+    try:
+        result = selector.Select()
+    finally:
+        if wire:
+            prop.SetRepresentationToWireframe()
+            renderer.SetUseHiddenLineRemoval(hidden_lines)
     visible = {}
     if result is not None:
         for i in range(result.GetNumberOfNodes()):

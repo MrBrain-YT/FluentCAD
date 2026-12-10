@@ -16,18 +16,30 @@ RED = '#cc5551'
 
 
 class Glyph:
-    def __init__(self, painter):
+    def __init__(self, painter, chrome_colors=None):
         self.painter = painter
+        self.chrome_colors = chrome_colors
+
+    def color(self, value):
+        source = QtGui.QColor(value)
+        if self.chrome_colors is None:
+            return source
+        ink, surface = self.chrome_colors
+        # Keep light fills distinguishable from outlines in both themes.
+        lightness = (11 * source.red() + 16 * source.green() + 5 * source.blue()) / 32
+        fill = min(.82, max(0., (lightness - 142) / 118))
+        return QtGui.QColor(*(round(a + (b - a) * fill)
+                              for a, b in zip(ink.getRgb()[:3], surface.getRgb()[:3])))
 
     def pen(self, color, width, dashed):
-        pen = QtGui.QPen(QtGui.QColor(color), width, QtCore.Qt.DashLine if dashed else QtCore.Qt.SolidLine,
+        pen = QtGui.QPen(self.color(color), width, QtCore.Qt.DashLine if dashed else QtCore.Qt.SolidLine,
                          QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
         if dashed:
             pen.setDashPattern([2.0, 2.0])
         self.painter.setPen(pen)
 
     def brush(self, fill):
-        self.painter.setBrush(QtGui.QColor(fill) if fill else QtCore.Qt.NoBrush)
+        self.painter.setBrush(self.color(fill) if fill else QtCore.Qt.NoBrush)
 
     @staticmethod
     def points(points):
@@ -151,7 +163,22 @@ def _solid(g, key):
         g.cube(10, 6, 7, 11)
         g.cube(23, 10, 6, 11, top='#ded2ed', left='#c3a9dc', right='#9f7cbe')
         g.line((21, 4), (13, 28), color=ACCENT, dashed=True)
-    elif key in ('split_face', 'hole', 'shell', 'offset_solid', 'delete_body'):
+    elif key in ('hole_point_flat', 'hole_point_angle'):
+        # Cross section: a bore enters the top of a solid block.
+        g.rect(5, 6, 22, 20, fill=LIGHT)
+        bottom = ((21, 20), (16, 24), (11, 20)) if key == 'hole_point_angle' else ((21, 21), (11, 21))
+        g.polygon((11, 6), (21, 6), *bottom, fill=SHADE)
+        g.line((16, 3), (16, 24), color=ACCENT, width=1., dashed=True)
+    elif key in ('shell_sharp', 'shell_rounded'):
+        g.rect(4, 5, 24, 22, fill=LIGHT, radius=5 if key == 'shell_rounded' else 0)
+        g.rect(9, 10, 14, 12, fill=SHADE, radius=2 if key == 'shell_rounded' else 0)
+        g.arrow((10, 16), (3, 16))
+    elif key == 'press_pull':
+        g.polygon((4, 9), (14, 4), (14, 22), (4, 27), fill=LIGHT)
+        g.polygon((14, 4), (22, 8), (22, 25), (14, 22), fill=MID)
+        g.line((7, 10), (7, 24), color=TEAL, width=2.3)
+        g.arrow((18, 17), (29, 17), color=ACCENT)
+    elif key in ('split_face', 'hole', 'shell', 'offset_solid', 'offset_face', 'delete_body'):
         g.cube(16, 5, 10, 12)
         if key == 'split_face':
             g.line((11, 12.5), (21, 7.5), color=ACCENT, width=2.4)
@@ -161,7 +188,9 @@ def _solid(g, key):
         elif key == 'shell':
             g.polygon((9, 10), (16, 6.5), (23, 10), (16, 13.5), fill='#355e80')
             g.line((10, 10), (16, 12), (22, 10), color=LIGHT, width=1)
-        elif key == 'offset_solid':
+        elif key in ('offset_solid', 'offset_face'):
+            if key == 'offset_face':
+                g.polygon((16, 16), (26, 11), (26, 23), (16, 28), fill=LIGHT, color=TEAL)
             g.arrow((22, 15), (29, 11))
         else:
             g.line((9, 7), (25, 24), color=RED, width=2.6)
@@ -468,6 +497,41 @@ def _utility(g, key):
         g.line((22, 8), (12, 16), (22, 24))
         if key in ('timeline_first', 'timeline_last'):
             g.line((7, 8), (7, 24))
+    elif key == 'section_analysis':
+        g.cube(13, 5, 8, 11)
+        g.polygon((16, 7), (27, 3), (27, 22), (16, 28), fill='#ded2ed', color=VIOLET)
+        for y in (12, 17, 22):
+            g.line((17, y + 4), (25, y - 3), color=VIOLET, width=1.)
+    elif key == 'draft_analysis':
+        g.polygon((8, 24), (12, 9), (24, 9), (28, 24), fill=LIGHT)
+        g.line((8, 24), (12, 9), color=ACCENT, width=2.6)
+        g.arrow((18, 19), (18, 3), TEAL)
+    elif key == 'comb_analysis':
+        g.curve((4, 25), (10, 4), (23, 7), (29, 22), color=INK, width=2.)
+        for a, b in (((8, 17), (4, 12)), ((12, 12), (9, 4)), ((17, 11), (17, 3)),
+                     ((22, 13), (24, 6)), ((26, 17), (30, 11))):
+            g.line(a, b, color=TEAL, width=1.6)
+    elif key == 'curvature_analysis':
+        g.polygon((4, 21), (11, 7), (21, 6), (28, 12), (25, 24), (10, 28), fill=LIGHT)
+        g.curve((8, 24), (11, 16), (12, 11), (19, 7), color=VIOLET, width=2.1)
+        g.curve((14, 26), (18, 19), (19, 15), (24, 10), color=TEAL, width=2.1)
+        g.curve((21, 25), (22, 21), (24, 17), (27, 16), color=ACCENT, width=2.1)
+    elif key == 'zebra_analysis':
+        g.oval(16, 16, 11., fill=LIGHT)
+        g.curve((8, 11), (11, 12), (15, 20), (12, 25), color=SHADE, width=2.1)
+        g.curve((14, 5), (15, 11), (23, 16), (19, 26), color=INK, width=2.1)
+        g.curve((21, 7), (22, 10), (27, 16), (25, 21), color=SHADE, width=2.1)
+    elif key == 'center_of_mass':
+        g.oval(16, 16, 8, fill=LIGHT)
+        g.line((16, 3), (16, 29), color=TEAL)
+        g.line((3, 16), (29, 16), color=TEAL)
+        g.dot(16, 16, color=INK)
+    elif key == 'app_home':
+        g.polygon((5, 15), (16, 5), (27, 15), (24, 15), (24, 27), (8, 27), (8, 15), fill=LIGHT)
+        g.line((13, 26), (13, 19), (19, 19), (19, 26), color=INK)
+    elif key == 'app_new_tab':
+        g.line((16, 7), (16, 25), color=INK, width=2.6)
+        g.line((7, 16), (25, 16), color=INK, width=2.6)
     elif key.startswith('inspect'):
         g.oval(13, 13, 8, fill=LIGHT)
         g.line((19, 19), (27, 27), width=2.8)
@@ -480,6 +544,49 @@ def _utility(g, key):
         g.line((5, 16), (5, 24), (16, 24), color=INK, dashed=True)
         g.line((17, 17), (27, 27), color=ACCENT)
         g.line((27, 17), (17, 27), color=ACCENT)
+    elif key == 'nav_orbit':
+        g.oval(16, 16, 8, 8, fill=LIGHT)
+        g.arc(4, 10, 24, 12, 210, 305)
+        g.head((27, 16), (22, 21), color=INK)
+    elif key == 'direct_model':
+        g.polygon((5, 14), (15, 8), (26, 13), (16, 20), fill=LIGHT)
+        g.polygon((5, 14), (16, 20), (16, 28), (5, 22), fill=MID)
+        g.polygon((16, 20), (26, 13), (26, 21), (16, 28), fill=LIGHT)
+        g.line((16, 4), (16, 13), color=TEAL)
+        g.head((16, 7), (16, 13), color=TEAL)
+    elif key == 'nav_look':
+        g.polygon((4, 20), (17, 15), (28, 20), (15, 26), fill=LIGHT)
+        g.line((16, 5), (16, 17), color=TEAL)
+        g.head((16, 10), (16, 17), color=TEAL)
+    elif key == 'nav_pan':
+        g.polygon((8, 16), (10, 15), (13, 18), (13, 7), (15, 5), (17, 7),
+                  (17, 13), (19, 10), (22, 13), (24, 13), (26, 16), (24, 23),
+                  (21, 28), (14, 28), (11, 24), fill=LIGHT)
+    elif key in ('nav_zoom', 'nav_window'):
+        if key == 'nav_window':
+            g.rect(3, 5, 23, 18, fill=LIGHT, radius=1)
+            g.line((9, 15), (9, 10), (20, 10), (20, 17), (9, 17), (9, 15), dashed=True)
+        else:
+            g.oval(12, 12, 8, fill=LIGHT)
+            g.line((10, 12), (15, 12), color=TEAL)
+            g.line((12.5, 9.5), (12.5, 14.5), color=TEAL)
+        g.line((18, 18), (27, 27), width=2.8)
+    elif key == 'nav_viewports':
+        g.rect(4, 5, 24, 21, fill=LIGHT, radius=1)
+        g.line((16, 5), (16, 26), color=TEAL)
+        g.line((4, 15.5), (28, 15.5), color=TEAL)
+    elif key == 'nav_display':
+        g.rect(4, 5, 24, 17, fill=LIGHT, radius=1)
+        g.line((12, 27), (20, 27))
+        g.line((16, 23), (16, 27))
+        g.line((8, 17), (14, 12), (19, 15), (23, 10), color=TEAL)
+    elif key == 'nav_more':
+        for x in (8, 16, 24):
+            g.dot(x, 16, INK)
+    elif key == 'compute_all':
+        g.arc(5, 5, 22, 22, 48, 260)
+        g.head((22, 24), (25, 16), color=INK)
+        g.line((11, 16), (15, 20), (22, 12), color=TEAL)
     elif key == 'fit':
         g.rect(10, 10, 12, 12, fill=LIGHT)
         for x, dx in ((4, 5), (28, -5)):
@@ -500,6 +607,37 @@ def _utility(g, key):
         g.polygon((6, 4), (22, 4), (27, 9), (27, 27), (6, 27), fill=MID)
         g.rect(10, 5, 11, 7, fill=LIGHT)
         g.rect(10, 17, 13, 9, fill=LIGHT)
+    elif key == 'data_panel':
+        for x in (8, 16, 24):
+            for y in (8, 16, 24):
+                g.rect(x - 2, y - 2, 4, 4, fill=MID, radius=.8)
+    elif key.startswith('style_'):
+        style = key.removeprefix('style_')
+        shaded = style in ('shaded', 'edges', 'shaded_hidden', 'xray')
+        if shaded:
+            colors = ('#d4e5ef', '#abc6d9', '#7798b1') if style != 'xray' else ('#edf7fc', '#d2e8f4', '#b9dbe9')
+            g.cube(top=colors[0], left=colors[1], right=colors[2])
+        else:
+            g.polygon((16, 5), (27, 11), (27, 23), (16, 29), (5, 23), (5, 11), color=SHADE)
+            g.line((5, 11), (16, 17), (27, 11), color=SHADE)
+            g.line((16, 17), (16, 29), color=SHADE)
+        if style in ('wireframe', 'wireframe_hidden', 'shaded_hidden'):
+            g.line((16, 5), (16, 17), color=VIOLET, width=1.1, dashed=True)
+            g.line((5, 23), (16, 17), (27, 23), color=VIOLET, width=1.1, dashed=True)
+        if style == 'edges':
+            g.line((5, 11), (16, 17), (27, 11), color=INK, width=2.)
+            g.line((16, 17), (16, 28), color=INK, width=2.)
+    elif key == 'appearance':
+        g.oval(15, 15, 11, 10, fill=LIGHT)
+        g.oval(10, 11, 2.2, fill=TEAL, color=TEAL)
+        g.oval(17, 9.5, 2.2, fill=VIOLET, color=VIOLET)
+        g.oval(22, 14, 2.2, fill=ACCENT, color=ACCENT)
+        g.oval(10, 19, 2.2, fill=RED, color=RED)
+        g.line((16, 25), (25, 16), color=SHADE, width=3)
+        g.polygon((15, 24), (20, 24), (14, 30), fill=MID)
+    elif key == 'close_panel':
+        g.line((9, 9), (23, 23), color=SHADE)
+        g.line((23, 9), (9, 23), color=SHADE)
     elif key in ('browser', 'grid', 'view_options'):
         if key == 'browser':
             g.rect(4, 6, 24, 20, fill=LIGHT, radius=2)
@@ -533,7 +671,7 @@ def _utility(g, key):
 
 SOLID = set('box cylinder sphere cone torus extrude revolve sweep loft combine split_body split_face '
             'fillet fillet_all fillet_selected chamfer chamfer_all chamfer_selected shell offset_solid '
-            'hole delete_body frozen_body view_menu projection'.split())
+            'shell_sharp shell_rounded hole hole_point_flat hole_point_angle press_pull offset_face delete_body frozen_body view_menu projection'.split())
 SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_rectangle circle circle_center_diameter '
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
@@ -560,9 +698,10 @@ def _draw(g, key):
         _utility(g, key)
 
 
-@lru_cache(maxsize=160)
-def _raster_icon(kind):
+@lru_cache(maxsize=224)
+def _raster_icon(kind, ink=None, surface=None):
     icon = QtGui.QIcon()
+    chrome_colors = None if ink is None else (QtGui.QColor(ink), QtGui.QColor(surface))
     for size in (32, 64):
         pixmap = QtGui.QPixmap(size, size)
         pixmap.fill(QtCore.Qt.transparent)
@@ -570,7 +709,7 @@ def _raster_icon(kind):
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
         painter.scale(size / 32, size / 32)
         try:
-            _draw(Glyph(painter), kind)
+            _draw(Glyph(painter, chrome_colors), kind)
         finally:
             painter.end()
         icon.addPixmap(pixmap)
@@ -579,3 +718,10 @@ def _raster_icon(kind):
 
 def tool_icon(kind):
     return QtGui.QIcon(_raster_icon(kind if isinstance(kind, str) else 'feature'))
+
+
+def chrome_icon(kind, palette):
+    """Use neutral shell icons without changing the model/feature symbols."""
+    ink = palette.color(QtGui.QPalette.ColorRole.WindowText).name()
+    surface = palette.color(QtGui.QPalette.ColorRole.Button).name()
+    return QtGui.QIcon(_raster_icon(kind, ink, surface))

@@ -1,0 +1,47 @@
+"""Small graphics presets shared by Preferences and the viewport menu."""
+from dataclasses import dataclass
+
+
+GRAPHICS_PRESET_NAMES = ('Performance', 'Balanced', 'Quality', 'Custom')
+EFFECT_KEYS = ('edges', 'advanced_transparency')
+
+
+@dataclass(frozen=True)
+class GraphicsOptions:
+    preset: str = 'Balanced'
+    antialias: bool = True
+    transparency: bool = True
+    peels: int = 8
+
+    @classmethod
+    def from_preferences(cls, values):
+        preset = values.get('quality', 'Balanced')
+        if preset == 'Performance':
+            return cls(preset, False, False, 4)
+        if preset not in GRAPHICS_PRESET_NAMES:
+            preset = 'Balanced'
+        return cls(preset, bool(values.get('edges', True)),
+                   bool(values.get('advanced_transparency', True)), 24 if preset == 'Quality' else 8)
+
+    def preferences(self):
+        return {'quality': self.preset, 'edges': self.antialias, 'advanced_transparency': self.transparency}
+
+    def choose(self, preset):
+        if preset not in GRAPHICS_PRESET_NAMES:
+            raise ValueError('Unknown graphics preset.')
+        if preset == 'Performance':
+            return GraphicsOptions(preset, False, False, 4)
+        if preset == 'Custom':
+            return GraphicsOptions(preset, self.antialias, self.transparency, 8)
+        return GraphicsOptions(preset, True, True, 24 if preset == 'Quality' else 8)
+
+    def change_effect(self, key, value):
+        if key not in EFFECT_KEYS:
+            raise ValueError('Unknown graphics effect.')
+        return GraphicsOptions('Custom', bool(value) if key == 'edges' else self.antialias,
+                               bool(value) if key == 'advanced_transparency' else self.transparency, 8)
+
+    def apply(self, renderer):
+        renderer.SetUseFXAA(self.antialias)
+        renderer.SetUseDepthPeeling(self.transparency)
+        renderer.SetMaximumNumberOfPeels(self.peels)

@@ -1,0 +1,996 @@
+"""Command-first Modify operations through their actual Design shortcuts."""
+import math
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+import pyvista as pv
+from UI.main.content import LayoutManager
+from UI.model.ActionManager import ActionManager
+from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.transforms import body_index_for_face
+
+
+class FusionModifyFlowTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        owner = self.owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.central_widget = QtWidgets.QWidget()
+        owner.window.setCentralWidget(owner.central_widget)
+        owner.main_layout = owner.get_main_layout()
+        owner.tool_tabs_widgets, owner.command_actions, owner.global_actions = {}, {}, []
+        owner.add_timeline = Mock()
+        owner.report_status = Mock()
+        owner.timeline_preview = None
+        owner.settings = Mock()
+        owner.settings.value.side_effect = lambda name, default=None, **kwargs: default
+        owner.shortcuts, owner.shortcut_registry = [], {}
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        owner.action_manager = manager = ActionManager(plotter)
+        owner.add_workspace()
+        widgets = QtWidgets.QVBoxLayout(owner.render_container)
+        owner.plotter = QtWidgets.QWidget()
+        owner.plotter.setFocusPolicy(QtCore.Qt.StrongFocus)
+        self.search = QtWidgets.QLineEdit()
+        widgets.addWidget(self.search)
+        widgets.addWidget(owner.plotter, 1)
+        owner.operation_panel = QtWidgets.QFrame()
+        panel = QtWidgets.QVBoxLayout(owner.operation_panel)
+        owner.operation_title = QtWidgets.QToolButton()
+        panel.addWidget(owner.operation_title)
+        owner.operation_scroll = QtWidgets.QScrollArea()
+        owner.operation_content = QtWidgets.QWidget()
+        owner.operation_scroll.setWidget(owner.operation_content)
+        QtWidgets.QVBoxLayout(owner.operation_content)
+        panel.addWidget(owner.operation_scroll)
+        widgets.addWidget(owner.operation_panel)
+        owner.operation_panel.hide()
+        owner.active_operation_dialog = None
+        owner.register_design_shortcuts()
+        feature = Feature.create('Block', 'primitive', {'type': 'box', 'dimensions': [10, 8, 6]})
+        manager.install_parametric_graph(FeatureGraph([feature]), reset_history=True)
+        handles = patch('UI.main.extrude_dialog.create_operation_handles', return_value=None)
+        handles.start()
+        self.addCleanup(handles.stop)
+        for part in ('MoveAxisHandles', 'ParameterHandles'):
+            handle = patch(f'UI.main.extrude_dialog.{part}')
+            handle.start()
+            self.addCleanup(handle.stop)
+        self.addCleanup(self.close_dialog)
+        owner.window.resize(1000, 620)
+        owner.window.show()
+        owner.window.activateWindow()
+        self.app.processEvents()
+
+    def close_dialog(self):
+        if self.owner.active_operation_dialog is not None:
+            self.owner.active_operation_dialog.reject()
+
+    def press_f(self, target):
+        target.setFocus()
+        self.app.processEvents()
+        QtTest.QTest.keyClick(target, QtCore.Qt.Key_F)
+
+    def test_command_first_pick_preview_apply_and_undo(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.kind, 'fillet_selected')
+        self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        self.assertIn('edges', dialog.message.text())
+        manager._edge_at_cursor = Mock(return_value=0)
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, [0])
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertTrue(ok.isEnabled())
+        self.assertLess(dialog.result_shape.volume, original.volume)
+        self.assertIn('extrude_preview', manager.plotter.actors)
+        self.assertIn('fillet_input_edges', manager.plotter.actors)
+        self.assertTrue(manager.plotter.actors['main_part'].GetVisibility())
+        self.assertIs(manager.current_part, original)
+        self.assertFalse(manager.graph_undo)
+
+        dialog.controls['value'].setValue(0)
+        dialog.flush_preview()
+        self.assertFalse(ok.isEnabled())
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        dialog.controls['value'].setValue(.75)
+        dialog.flush_preview()
+        self.assertTrue(ok.isEnabled())
+        ok.click()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertEqual(len(manager.graph_undo), 1)
+        fillet = manager.parametric_graph.features[-1]
+        self.assertEqual(fillet.kind, 'fillet')
+        self.assertEqual(len(fillet.parameters['edges']), 1)
+        self.assertNotIn('fillet_input_edges', manager.plotter.actors)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_locked_preview_ctrl_adds_and_removes_real_edges_without_reopening_picker(self):
+        owner, manager = self.owner, self.owner.action_manager
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (0, 0, 30), (0, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 7
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        iren = plotter.iren.interactor
+
+        def point(y, *, ctrl=False):
+            renderer = plotter.renderer
+            renderer.SetWorldPoint(0., y, 3., 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            iren.SetEventPosition(round(x), round(y))
+            iren.SetControlKey(int(ctrl))
+
+        point(3.96)
+        manager._on_hover()
+        self.assertIsNotNone(manager.hover_actor)
+        manager._on_click()
+        first, = dialog.edge_indices
+        dialog.controls['value'].setValue(.6)
+        dialog.flush_preview()
+        original_preview = dialog.result_shape
+        dialog.toggle_edge_pick()
+        self.assertFalse(dialog.picking_geometry)
+        self.assertIs(dialog.result_shape, original_preview)
+
+        point(-3.96)
+        manager._on_hover()
+        self.assertIsNone(manager.hover_actor)
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, [first])
+
+        point(-3.96, ctrl=True)
+        manager._on_hover()
+        self.assertIsNotNone(manager.hover_actor)
+        manager._on_click()
+        self.assertEqual(len(dialog.edge_indices), 2)
+        self.assertLess(dialog.result_shape.volume, original_preview.volume)
+        self.assertFalse(dialog.picking_geometry)
+
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, [first])
+        self.assertAlmostEqual(dialog.result_shape.volume, original_preview.volume)
+        self.assertAlmostEqual(dialog.controls['value'].value(), .6)
+        point(3.96, ctrl=True)
+        manager._on_hover()
+        self.assertIsNotNone(manager.hover_actor)
+        dialog.reject()
+        self.assertIsNone(manager.hover_actor)
+        self.assertIsNone(manager.operation_scene_hover)
+        self.assertIsNone(manager.operation_scene_click)
+        self.assertEqual(manager.selected_edge_indices, set())
+        self.assertFalse(manager.graph_undo)
+
+    def test_rule_fillet_command_derives_shared_edges_and_rebuilds_saved_faces(self):
+        from UI.model.rule_fillet import rule_fillet_edges
+        from UI.model.surface_operations import fillet_edge_groups
+
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertFalse(dialog.uses_rule_fillet())
+        dialog.fillet_type.setCurrentIndex(dialog.fillet_type.findData('rule'))
+        rule = dialog.rule_fillet
+        rule.rule.setCurrentIndex(rule.rule.findData('between'))
+        faces = list(original.faces())
+        top = next(i for i, face in enumerate(faces) if face.normal_at().Z > .9)
+        side = next(i for i, face in enumerate(faces) if face.normal_at().Y > .9)
+        manager._get_face_under_mouse = Mock(return_value=(top, None))
+        manager._on_click()
+        self.assertIsNone(dialog.result_shape)
+        rule.inputs[1].button.click()
+        self.assertEqual(rule.active, 1)
+        manager._on_click()
+        self.assertIn('other set', dialog.message.text())
+        manager._get_face_under_mouse.return_value = side, None
+        manager._on_click()
+        self.assertEqual(rule.geometry(), ('between', (top,), (side,)))
+        edges = rule_fillet_edges(original, 'between', (top,), (side,))
+        self.assertEqual(len(edges), 1)
+        dialog.controls['rule_radius'].setValue(.75)
+        dialog.flush_preview()
+        expected = fillet_edge_groups(original, [(edges, .75, None)])
+        self.assertAlmostEqual(dialog.result_shape.volume, expected.volume)
+        self.assertFalse(manager.graph_undo)
+        dlg_ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertTrue(dlg_ok.isEnabled(), dialog.message.text())
+        dlg_ok.click()
+        self.assertIsNone(owner.active_operation_dialog)
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.kind, 'fillet')
+        self.assertNotIn('edges', feature.parameters)
+        self.assertEqual(feature.parameters['rule_fillet']['first'][0]['kind'], 'face')
+        rebuilt = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertAlmostEqual(rebuilt.results[feature.id].volume, expected.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_full_round_command_uses_three_roles_and_undoes_one_exact_feature(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.fillet_type.setCurrentIndex(dialog.fillet_type.findData('full_round'))
+        full = dialog.full_round
+        self.assertFalse(dialog.form.isRowVisible(dialog.controls['value']))
+        self.assertFalse(dialog.form.isRowVisible(dialog.controls['rule_radius']))
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        top, side, opposite, wrong_side = [
+            next(i for i, face in enumerate(original.faces()) if sign * getattr(face.normal_at(), axis) > .9)
+            for axis, sign in [('Z', 1), ('Y', 1), ('Y', -1), ('X', 1)]]
+        manager._get_face_under_mouse = Mock()
+
+        def click(index):
+            manager._get_face_under_mouse.return_value = index, None
+            manager._on_click()
+
+        click(top)
+        click(top)
+        self.assertIn('already used', dialog.message.text())
+        click(side)
+        self.assertFalse(ok.isEnabled())
+        click(wrong_side)
+        self.assertIn('rectangular box', dialog.message.text())
+        self.assertFalse(ok.isEnabled())
+        full.inputs[2].clear_button.click()
+        click(opposite)
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        self.assertEqual(full.faces, [top, side, opposite])
+        preview_volume = dialog.result_shape.volume
+        self.assertLess(preview_volume, original.volume)
+        self.assertFalse(manager.graph_undo)
+        ok.click()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.kind, 'fillet')
+        self.assertEqual(set(feature.parameters), {'full_round'})
+        self.assertTrue(all(ref['kind'] == 'face' for ref in feature.parameters['full_round'].values()))
+        restored = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertAlmostEqual(restored.results[feature.id].volume, preview_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_radius_type_switches_fields_and_clear_button_empties_selection(self):
+        owner, manager = self.owner, self.owner.action_manager
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.radius_type.currentText(), 'Constant')
+        self.assertFalse(dialog.form.isRowVisible(dialog.controls['end_radius']))
+        self.assertFalse(dialog.edge_input.clear_button.isEnabled())
+        manager._edge_at_cursor = Mock(return_value=0)
+        manager._on_click()
+        dialog.radius_type.setCurrentIndex(1)
+        dialog.flush_preview()
+        self.assertTrue(dialog.controls['variable'].isChecked())
+        self.assertTrue(dialog.form.isRowVisible(dialog.controls['end_radius']))
+        self.assertEqual(dialog.form.labelForField(dialog.controls['value']).text(), 'Start Radius')
+        self.assertIsNotNone(dialog.result_shape)
+        dialog.edge_input.clear_button.click()
+        self.assertFalse(dialog.edge_input.clear_button.isEnabled())
+        self.assertFalse(dialog.edge_indices)
+        self.assertIsNone(dialog.result_shape)
+
+    def test_preselection_toggle_clear_and_cancel_restore_source(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        actor = manager.plotter.actors['main_part']
+        original_opacity = actor.GetProperty().GetOpacity()
+        manager.selected_edge_indices = {0}
+        manager.redraw_selected_edges(render=False)
+        old_marker = manager.edge_selection_actors[0]
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.edge_indices, [0])
+        self.assertIsNotNone(dialog.result_shape)
+        self.assertFalse(old_marker.GetVisibility())
+        manager._edge_at_cursor = Mock(return_value=0)
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, [])
+        self.assertIsNone(dialog.result_shape)
+        manager._on_click()
+        dialog.clear_edge_pick()
+        self.assertEqual(dialog.edge_indices, [])
+        manager._on_click()
+        dialog.reject()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertIs(manager.current_part, original)
+        self.assertEqual(manager.selected_edge_indices, {0})
+        self.assertTrue(old_marker.GetVisibility())
+        self.assertAlmostEqual(actor.GetProperty().GetOpacity(), original_opacity)
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        self.assertFalse(manager.graph_undo)
+
+    def test_fillet_sets_switch_remove_and_edit_as_one_timeline_feature(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        manager._edge_at_cursor = Mock(return_value=0)
+        manager._on_click()
+        dialog.controls['value'].setValue(.5)
+        dialog.fillet_set_list.add_button.click()
+        self.assertEqual(len(dialog.fillet_sets), 2)
+        self.assertFalse(ok.isEnabled())
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, [])
+        self.assertIn('already in selection set 1', dialog.message.text())
+        manager._edge_at_cursor.return_value = 6
+        manager._on_click()
+        dialog.controls['value'].setValue(1.1)
+        dialog.flush_preview()
+        preview = dialog.result_shape
+        first_volume = preview.volume
+        row = dialog.fillet_set_list.table.topLevelItem(0)
+        dialog.fillet_set_list.table.setCurrentItem(row)
+        self.assertEqual(dialog.edge_indices, [0])
+        self.assertAlmostEqual(dialog.controls['value'].value(), .5)
+        self.assertIs(dialog.result_shape, preview)  # Selecting another row must not rerun OCC.
+        dialog.fillet_set_list.add_button.click()
+        self.assertEqual(len(dialog.fillet_sets), 3)
+        dialog.fillet_set_list.remove_button.click()
+        self.assertEqual(len(dialog.fillet_sets), 2)
+        self.assertEqual(dialog.edge_indices, [6])
+        self.assertAlmostEqual(dialog.controls['value'].value(), 1.1)
+        self.assertAlmostEqual(dialog.result_shape.volume, first_volume)
+
+        ok.click()
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual([group['radius'] for group in feature.parameters['edge_groups']], [.5, 1.1])
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertAlmostEqual(FeatureGraph.from_data(graph.to_data()).results[feature.id].volume, first_volume)
+
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        field, _ = editor.fields['edge_groups', 1, 'radius']
+        field.setText('100')
+        editor.refresh()
+        self.assertIsNone(editor.preview)
+        self.assertFalse(editor.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        self.assertTrue(editor.history.actor.GetVisibility())
+        field.setText('1.35')
+        editor.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertEqual(manager.parametric_graph.features[-1].id, feature.id)
+        self.assertLess(manager.current_part.volume, first_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, first_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_radius_points_preview_cleanup_and_timeline(self):
+        owner, manager = self.owner, self.owner.action_manager
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertTrue(dialog.radius_points.isHidden())
+        manager._edge_at_cursor = Mock(return_value=0)
+        manager._on_click()
+        dialog.radius_type.setCurrentIndex(1)
+        dialog.controls['value'].setValue(.5)
+        dialog.flush_preview()
+        linear_volume = dialog.result_shape.volume
+        points = dialog.radius_points
+        self.assertTrue(points.add_button.isEnabled())
+        points.add_button.click()
+        points.position.setValue(25)
+        points.radius.setValue(1.25)
+        dialog.flush_preview()
+        rounded_volume = dialog.result_shape.volume
+        self.assertLess(rounded_volume, linear_volume - .5)
+        self.assertIn('fillet_radius_points-labels', manager.plotter.actors)
+        points.add_button.click()
+        points.position.setValue(25)
+        dialog.flush_preview()
+        self.assertIn('different position', dialog.message.text())
+        self.assertIsNone(dialog.result_shape)
+        points.remove_button.click()
+        dialog.flush_preview()
+        self.assertAlmostEqual(dialog.result_shape.volume, rounded_volume)
+        dialog.radius_type.setCurrentIndex(0)
+        dialog.flush_preview()
+        self.assertFalse(points.isEnabled())
+        self.assertNotIn('fillet_radius_points-labels', manager.plotter.actors)
+        dialog.radius_type.setCurrentIndex(1)
+        dialog.flush_preview()
+        self.assertAlmostEqual(dialog.result_shape.volume, rounded_volume)
+        dialog.accept()
+        self.assertNotIn('fillet_radius_points-labels', manager.plotter.actors)
+        self.assertNotIn('fillet_radius_points-points', manager.plotter.actors)
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        point = feature.parameters['edge_groups'][0]['radius_points'][0]
+        self.assertEqual(point, {'position_percent': 25., 'radius': 1.25})
+        self.assertAlmostEqual(FeatureGraph.from_data(graph.to_data()).results[feature.id].volume, rounded_volume)
+
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        editor.fields['edge_groups', 0, 'radius_points', 0, 'position_percent'][0].setText('60')
+        editor.fields['edge_groups', 0, 'radius_points', 0, 'radius'][0].setText('1.55')
+        editor.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        point = manager.parametric_graph.features[-1].parameters['edge_groups'][0]['radius_points'][0]
+        self.assertEqual(point['position_percent'], 60.)
+        self.assertLess(manager.current_part.volume, rounded_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, rounded_volume)
+
+    def test_chamfer_locked_preview_ctrl_edits_actual_edge_and_reference_face(self):
+        owner, manager = self.owner, self.owner.action_manager
+        # Other Qt tests can leave a synthetic global keyboard modifier behind.
+        qt_modifiers = self.enterContext(patch.object(QtWidgets.QApplication, 'keyboardModifiers',
+                                                       return_value=QtCore.Qt.NoModifier))
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (0, 0, 30), (0, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 7
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        owner.command_actions['chamfer_selected'].trigger()
+        dialog = owner.active_operation_dialog
+        iren = plotter.iren.interactor
+
+        def point(y, *, ctrl=False):
+            renderer = plotter.renderer
+            renderer.SetWorldPoint(0., y, 3., 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            iren.SetEventPosition(round(x), round(y))
+            iren.SetControlKey(int(ctrl))
+
+        point(3.96)
+        face, _ = manager._get_face_under_mouse()
+        self.assertGreaterEqual(face, 0)
+        manager._on_hover()
+        self.assertIsNotNone(manager.hover_actor)
+        manager._on_click()
+        first, = dialog.edge_indices
+        self.assertEqual(dialog.groups[0].picks[first], face)
+        dialog.mode.setCurrentIndex(dialog.mode.findData('two'))
+        dialog.distance.setValue(.65)
+        dialog.second.setValue(1.25)
+        dialog.flush_preview()
+        result = dialog.result_shape
+        self.assertIsNotNone(result, dialog.message.text())
+        dialog.toggle_pick()
+        self.assertFalse(dialog.picking_geometry)
+        self.assertIs(dialog.result_shape, result)
+
+        point(-3.96)
+        manager._on_hover()
+        self.assertIsNone(manager.hover_actor)
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, [first])
+
+        point(-3.96, ctrl=True)
+        manager._on_hover()
+        self.assertIsNotNone(manager.hover_actor)
+        manager._on_click()
+        self.assertEqual(len(dialog.edge_indices), 2)
+        self.assertEqual(set(dialog.groups[0].picks.values()), {face})
+        self.assertLess(dialog.result_shape.volume, result.volume)
+        self.assertFalse(dialog.picking_geometry)
+        manager._on_click()
+        self.assertEqual(dialog.groups[0].picks, {first: face})
+        self.assertAlmostEqual(dialog.result_shape.volume, result.volume)
+        self.assertAlmostEqual(dialog.second.value(), 1.25)
+
+        point(3.96)
+        qt_modifiers.return_value = QtCore.Qt.MetaModifier
+        manager._on_click()
+        self.assertFalse(dialog.edge_indices)
+        self.assertTrue(dialog.picking_geometry)
+        self.assertIsNone(dialog.result_shape)
+        dialog.reject()
+        self.assertIsNone(manager.operation_scene_hover)
+        self.assertIsNone(manager.operation_scene_click)
+        self.assertIsNone(manager.hover_actor)
+        self.assertFalse(manager.graph_undo)
+
+    def test_chamfer_command_picks_groups_and_rebuilds_timeline(self):
+        from UI.main.chamfer_dialog import ChamferDialog
+        from UI.model.chamfer_operations import chamfer_reference_face
+
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        dialog = ChamferDialog(manager, owner.window)
+        owner.show_scene_operation(dialog, 'Chamfer')
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertFalse(ok.isEnabled())
+        manager._get_face_under_mouse = Mock(return_value=(chamfer_reference_face(original, 0), None))
+        manager._edge_on_face = Mock(return_value=0)
+        manager._on_click()
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        self.assertEqual(dialog.edge_indices, [0])
+        self.assertIn('chamfer_input_edges', manager.plotter.actors)
+        dialog.mode.setCurrentIndex(dialog.mode.findData('two'))
+        dialog.second.setValue(1.6)
+        dialog.flip.setChecked(True)
+        dialog.flush_preview()
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        dialog.set_list.add_button.click()
+        self.assertFalse(ok.isEnabled())
+        manager._on_click()
+        self.assertIn('already', dialog.message.text())
+        manager._get_face_under_mouse.return_value = (chamfer_reference_face(original, 6), None)
+        manager._edge_on_face.return_value = 6
+        manager._on_click()
+        dialog.mode.setCurrentIndex(dialog.mode.findData('angle'))
+        dialog.angle.setValue(55)
+        dialog.flush_preview()
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        preview = dialog.result_shape
+        self.assertLess(preview.volume, original.volume)
+        self.assertIs(manager.current_part, original)
+        ok.click()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertNotIn('chamfer_input_edges', manager.plotter.actors)
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual(feature.kind, 'chamfer')
+        groups = feature.parameters['edge_groups']
+        self.assertEqual([group['mode'] for group in groups], ['two', 'angle'])
+        self.assertTrue(groups[0]['flip'])
+        self.assertEqual(groups[1]['picks'][0]['side']['kind'], 'face')
+        self.assertAlmostEqual(FeatureGraph.from_data(graph.to_data()).results[feature.id].volume, preview.volume)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        field = editor.fields['edge_groups', 1, 'angle'][0]
+        field.setText('65')
+        editor.accept()
+        self.assertLess(manager.current_part.volume, preview.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, preview.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def open_hole(self):
+        from UI.main.extrude_dialog import SolidFeatureDialog
+
+        owner, manager = self.owner, self.owner.action_manager
+        dialog = SolidFeatureDialog(manager, 'hole', owner.window)
+        owner.show_scene_operation(dialog, 'Hole')
+        return dialog
+
+    def test_hole_at_point_face_picker_extent_and_history(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        dialog = self.open_hole()
+        self.assertEqual(dialog.controls['placement'].currentText(), 'At Point')
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertFalse(ok.isEnabled())
+        face = next(i for i, face in enumerate(original.faces()) if face.normal_at().Z > .99)
+        manager._get_face_under_mouse = Mock(return_value=(face, None))
+        manager.cell_picker = Mock()
+        manager.cell_picker.GetPickPosition.return_value = (2., 1., 3.)
+        manager._on_click()
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(dialog.controls['offset_u'].value(), -2.)
+        self.assertAlmostEqual(dialog.controls['offset_v'].value(), -1.)
+        self.assertFalse(dialog.result_shape.is_inside((2., 1., 1.)))
+        self.assertTrue(dialog.result_shape.is_inside((0., 0., 1.)))
+        self.assertIn('hole_centers', manager.plotter.actors)
+
+        dialog.controls['extent'].setCurrentIndex(dialog.controls['extent'].findData('to'))
+        dialog.flush_preview()
+        self.assertFalse(ok.isEnabled())
+        dialog.depth_button.click()
+        bottom = next(i for i, face in enumerate(original.faces()) if face.normal_at().Z < -.99)
+        manager._get_face_under_mouse.return_value = (bottom, None)
+        manager._on_click()
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        to_volume = dialog.result_shape.volume
+
+        dialog.controls['extent'].setCurrentIndex(dialog.controls['extent'].findData('all'))
+        dialog.flush_preview()
+        self.assertAlmostEqual(dialog.result_shape.volume, to_volume)
+        ok.click()
+        graph = manager.parametric_graph
+        hole = graph.features[-1]
+        self.assertTrue(hole.parameters['through_all'])
+        self.assertNotIn('depth_target', hole.parameters)
+        self.assertAlmostEqual(hole.parameters['offset_u'], -2.)
+        self.assertNotIn('hole_centers', manager.plotter.actors)
+        reopened = FeatureGraph.from_data(graph.to_data())
+        self.assertFalse(reopened.results[hole.id].is_inside((2., 1., 1.)))
+        self.assertTrue(reopened.results[hole.id].is_inside((0., 0., 1.)))
+        owner.edit_feature_settings(hole)
+        editor = owner.active_operation_dialog
+        editor.fields['offset_u',][0].setText('-3.5')
+        editor.accept()
+        self.assertTrue(manager.current_part.is_inside((2., 1., 1.)))
+        self.assertFalse(manager.current_part.is_inside((3.5, 1., 1.)))
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, to_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_hole_reference_pick_rejects_parallel_and_edits_history(self):
+        owner, manager = self.owner, self.owner.action_manager
+        part = manager.current_part
+        dialog = self.open_hole()
+        face = next(i for i, face in enumerate(part.faces()) if face.normal_at().Z > .99)
+        manager._get_face_under_mouse = Mock(return_value=(face, None))
+        manager.cell_picker = Mock()
+        manager.cell_picker.GetPickPosition.return_value = (2., 1., 3.)
+        manager._on_click()
+        boundary = part.faces()[face].edges()
+
+        def edge_index(edge):
+            return next(i for i, candidate in enumerate(part.edges()) if candidate.is_same(edge))
+
+        left = edge_index(min(boundary, key=lambda edge: edge.center().X))
+        right = edge_index(max(boundary, key=lambda edge: edge.center().X))
+        front = edge_index(min(boundary, key=lambda edge: edge.center().Y))
+        dialog.reference_inputs[0].button.click()
+        manager._edge_on_face = Mock(return_value=left)
+        manager._on_click()
+        self.assertAlmostEqual(dialog.controls['reference_1'].value(), 7.)
+        self.assertEqual(dialog.hole_reference_edges, [left, None])
+        dialog.reference_inputs[1].button.click()
+        manager._edge_on_face.return_value = right
+        manager._on_click()
+        self.assertIn('parallel', dialog.message.text())
+        self.assertEqual(dialog.hole_reference_edges, [left, None])
+        manager._edge_on_face.return_value = front
+        manager._on_click()
+        self.assertEqual(dialog.hole_reference_edges, [left, front])
+        self.assertFalse(dialog.controls['offset_u'].isEnabled())
+        self.assertAlmostEqual(dialog.controls['reference_2'].value(), 5.)
+        dialog.controls['reference_1'].setValue(4.)
+        dialog.controls['reference_2'].setValue(2.)
+        dialog.flush_preview()
+        self.assertFalse(dialog.result_shape.is_inside((-1., -2., 1.)))
+        self.assertIn('hole_reference_edges', manager.plotter.actors)
+        dialog.reference_inputs[1].clear_button.click()
+        self.assertTrue(dialog.controls['offset_v'].isEnabled())
+        self.assertFalse(dialog.result_shape.is_inside((-1., -2., 1.)))
+        dialog.reference_inputs[1].button.click()
+        manager._on_click()
+        dialog.accept()
+        self.assertNotIn('hole_reference_edges', manager.plotter.actors)
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual([ref['distance'] for ref in feature.parameters['position_references']], [4., 2.])
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        self.assertNotIn(('offset_u',), editor.fields)
+        editor.fields['position_references', 0, 'distance'][0].setText('6')
+        editor.accept()
+        self.assertFalse(manager.current_part.is_inside((1., -2., 1.)))
+        self.assertTrue(manager.current_part.is_inside((-1., -2., 1.)))
+        self.assertTrue(manager.undo_solid())
+        self.assertFalse(manager.current_part.is_inside((-1., -2., 1.)))
+
+    def test_hole_from_sketch_no_fallback_and_points_follow_edits(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.owner.action_manager
+        base = manager.parametric_graph.features[0]
+        plane = Feature.create('Top', 'datum_plane', {'origin': [0, 0, 3]})
+        sketch = Feature.create('Centers', 'planar_sketch',
+                                {'points': {'A': [-2, 1], 'B': [2, -1]}, 'entities': []}, plane.id)
+        manager.install_parametric_graph(FeatureGraph([base, plane, sketch]), reset_history=True)
+        manager.show_browser_sketch(sketch.id)
+        self.assertTrue(manager.sketch_spatial_by_feature[sketch.id])
+        shape = manager.current_part
+        face = next(i for i, side in enumerate(shape.faces()) if side.normal_at().Z > .99)
+        manager._get_face_under_mouse = Mock(return_value=(face, None))
+        manager.cell_picker = Mock()
+        manager.cell_picker.GetPickPosition.return_value = (0., 2., 3.)
+        dialog = self.open_hole()
+        manager._on_click()
+        self.assertAlmostEqual(dialog.controls['offset_v'].value(), -2.)
+        dialog.controls['placement'].setCurrentIndex(1)
+        self.assertIsNone(dialog.result_shape)
+        self.assertTrue(dialog.picking_centers)
+        self.assertAlmostEqual(dialog.controls['offset_v'].value(), 0.)
+        renderer = manager.plotter.renderer
+        renderer.ResetCamera()
+
+        def pick(x, y, modifiers):
+            renderer.SetWorldPoint(x, y, 3., 1.)
+            renderer.WorldToDisplay()
+            position = renderer.GetDisplayPoint()[:2]
+            with (patch.object(manager.plotter.iren, 'get_event_position', return_value=position),
+                  patch.object(QtWidgets.QApplication, 'keyboardModifiers', return_value=modifiers)):
+                manager._on_click()
+
+        pick(-2, 1, QtCore.Qt.NoModifier)
+        self.assertEqual(dialog.center_names, ['A'])
+        pick(2, -1, QtCore.Qt.ControlModifier)
+        self.assertEqual(dialog.center_names, ['A', 'B'])
+        self.assertFalse(dialog.result_shape.is_inside((-2., 1., 1.)))
+        self.assertFalse(dialog.result_shape.is_inside((2., -1., 1.)))
+        dialog.controls['placement'].setCurrentIndex(0)
+        self.assertAlmostEqual(dialog.controls['offset_v'].value(), -2.)
+        self.assertFalse(dialog.result_shape.is_inside((0., 2., 1.)))
+        dialog.controls['placement'].setCurrentIndex(1)
+        self.assertEqual(dialog.center_names, ['A', 'B'])
+        dialog.accept()
+        graph = manager.parametric_graph
+        hole = graph.features[-1]
+        self.assertEqual(hole.parameters['centers']['points'], ['A', 'B'])
+        edited = replace(sketch, parameters={'points': {'A': [-3.5, 1], 'B': [2, -1]}, 'entities': []})
+        rebuilt = graph.replacing(edited).results[hole.id]
+        self.assertTrue(rebuilt.is_inside((-2., 1., 1.)))
+        self.assertFalse(rebuilt.is_inside((-3.5, 1., 1.)))
+
+    def test_text_focus_and_sketch_mode_do_not_open_solid_fillet(self):
+        self.press_f(self.search)
+        self.assertEqual(self.search.text(), 'f')
+        self.assertIsNone(self.owner.active_operation_dialog)
+        self.owner.action_manager.sketch_editing = True
+        self.press_f(self.owner.plotter)
+        self.assertIsNone(self.owner.active_operation_dialog)
+
+    def setup_two_bodies(self):
+        manager = self.owner.action_manager
+        first = manager.parametric_graph.features[0]
+        second = Feature.create('Second', 'primitive', {
+            'type': 'box', 'dimensions': [3, 3, 3], 'position': [20, 0, 0],
+        }, first.id)
+        manager.install_parametric_graph(FeatureGraph([first, second]), reset_history=True)
+        return manager
+
+    def press_m(self, target):
+        target.setFocus()
+        self.app.processEvents()
+        QtTest.QTest.keyClick(target, QtCore.Qt.Key_M)
+
+    def test_move_after_open_applies_to_one_body_and_undoes(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.current_part
+        xs = [body.center().X for body in original.solids()]
+        moving = xs.index(max(xs))
+        face = next(i for i, _ in enumerate(original.faces()) if body_index_for_face(original, i) == moving)
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.kind, 'move')
+        self.assertEqual(dialog.scope.currentData(), 'selected')
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertFalse(ok.isEnabled())
+        self.assertIsNone(dialog.selected_body)
+        dialog.controls['dX'].setValue(5)
+        dialog.flush_preview()
+        self.assertFalse(ok.isEnabled())
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        manager._get_face_under_mouse = Mock(return_value=(face, None))
+        manager._on_click()
+        self.assertEqual(dialog.selected_body, moving)
+        self.assertTrue(ok.isEnabled())
+        self.assertEqual(manager.selected_face_id, -1)
+        self.assertEqual(sorted(round(body.center().X, 4) for body in dialog.result_shape.solids()),
+                         sorted([round(min(xs), 4), round(max(xs) + 5, 4)]))
+        self.assertIs(manager.current_part, original)
+
+        field = dialog.controls['dX']
+        field.lineEdit().setText('oops')
+        dialog.accept()
+        self.assertIs(owner.active_operation_dialog, dialog)
+        self.assertFalse(manager.graph_undo)
+        field.lineEdit().setText('5')
+        dialog.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertEqual(len(manager.graph_undo), 1)
+        move = manager.parametric_graph.features[-1]
+        self.assertEqual(move.kind, 'move')
+        self.assertIn('body_face', move.parameters)
+        self.assertEqual(sorted(round(body.center().X, 4) for body in manager.current_part.solids()),
+                         sorted([round(min(xs), 4), round(max(xs) + 5, 4)]))
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(sorted(round(body.center().X, 4) for body in manager.current_part.solids()),
+                         sorted(round(x, 4) for x in xs))
+
+    def test_move_all_is_explicit_and_abort_does_not_change_model(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.current_part
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.scope.setCurrentIndex(dialog.scope.findData('all'))
+        self.assertFalse(dialog.picking_geometry)
+        self.assertIsNone(dialog.result_shape)  # No-op move does not create an operation.
+        dialog.controls['dY'].setValue(4)
+        dialog.flush_preview()
+        for body in dialog.result_shape.solids():
+            self.assertAlmostEqual(body.center().Y, 4)
+        dialog.scope.setCurrentIndex(dialog.scope.findData('selected'))
+        self.assertTrue(dialog.picking_geometry)
+        self.assertIsNone(dialog.result_shape)
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        dialog.reject()
+        self.assertIs(manager.current_part, original)
+        self.assertFalse(manager.graph_undo)
+        self.assertIsNone(manager.operation_scene_click)
+
+    def test_move_copy_retains_one_original_and_copies_only_selected_body(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        original_x = sorted(round(body.center().X, 4) for body in manager.current_part.solids())
+        faces = manager.current_part.faces()
+        manager.selected_face_id = next(i for i, face in enumerate(faces) if face.center().X > 15)
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertFalse(dialog.picking_geometry)
+        dialog.controls['dX'].setValue(8)
+        dialog.controls['copy'].setChecked(True)
+        dialog.flush_preview()
+        self.assertEqual(len(dialog.result_shape.solids()), 3)
+        dialog.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertEqual(sorted(round(body.center().X, 4) for body in manager.current_part.solids()),
+                         original_x + [original_x[-1] + 8])
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 2)
+
+    def test_move_uses_sketch_action_and_leaves_text_input_alone(self):
+        owner = self.owner
+        self.press_m(self.search)
+        self.assertEqual(self.search.text(), 'm')
+        self.assertIsNone(owner.active_operation_dialog)
+        owner.action_manager.sketch_editing = True
+        action = next(a for a in owner.move_commands() if a is not owner.command_actions['move'])
+        self.assertIsInstance(action, QtGui.QAction)
+        owner.sketch_tools.start = Mock()
+        self.press_m(owner.plotter)
+        owner.sketch_tools.start.assert_called_once_with('move')
+        self.assertIsNone(owner.active_operation_dialog)
+
+    def press_q(self, target):
+        target.setFocus()
+        self.app.processEvents()
+        QtTest.QTest.keyClick(target, QtCore.Qt.Key_Q)
+
+    def test_press_pull_picks_face_offsets_and_undoes(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_q(owner.plotter)
+        picker = owner.active_operation_dialog
+        self.assertEqual(picker.windowTitle(), 'Press Pull')
+        self.assertTrue(manager.interaction_locked)
+        with patch.object(manager, 'press_pull_target', return_value=None):
+            manager._on_click()
+        self.assertIs(owner.active_operation_dialog, picker)
+        face = max(enumerate(original.faces()), key=lambda pair: pair[1].center().Z)[0]
+        with patch.object(manager, 'press_pull_target', return_value=('face', face, None)):
+            manager._on_click()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.windowTitle(), 'Offset Face')
+        self.assertEqual(dialog.indices, [face])
+        self.assertEqual(manager.selected_face_id, -1)
+        self.assertIs(manager.current_part, original)
+        self.assertFalse(manager.graph_undo)
+        self.assertGreater(dialog.result_shape.volume, original.volume)
+        dialog.controls['distance'].setValue(0)
+        dialog.flush_preview()
+        self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        dialog.controls['distance'].setValue(-1.5)
+        dialog.flush_preview()
+        self.assertLess(dialog.result_shape.volume, original.volume)
+        dialog.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertEqual(manager.parametric_graph.features[-1].kind, 'press_pull')
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_press_pull_edge_routes_and_cancel_restores_original(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_q(owner.plotter)
+        with patch.object(manager, 'press_pull_target', return_value=('edge', 0, None)):
+            manager._on_click()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.kind, 'fillet_selected')
+        self.assertEqual(dialog.edge_indices, [0])
+        self.assertFalse(manager.selected_edge_indices)
+        self.assertLess(dialog.result_shape.volume, original.volume)
+        dialog.reject()
+        self.assertFalse(manager.interaction_locked)
+        self.assertIsNone(manager.operation_scene_click)
+        self.assertIs(manager.current_part, original)
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        self.assertFalse(manager.graph_undo)
+
+    def test_press_pull_extrudes_a_profile_without_an_existing_body(self):
+        owner, manager = self.owner, self.owner.action_manager
+        datum = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch',
+                                {'entities': [{'type': 'circle', 'center': [0, 0], 'radius': 2}]}, datum.id)
+        manager.install_parametric_graph(FeatureGraph([datum, sketch]), allow_empty=True, reset_history=True)
+        manager.show_parametric_profiles(sketch.id)
+        profile = manager.profiles[0]
+        actor = manager.plotter.actors[profile['name']]
+        self.assertIsNone(manager.current_part)
+        self.press_q(owner.plotter)
+        picker = Mock()
+        picker.GetActor.return_value = actor
+        picker.GetPickPosition.return_value = (0., 0., 0.)
+        with patch.object(manager, '_pick_actor', return_value=picker) as pick:
+            manager._on_click()
+        pick.assert_called_once_with([actor])
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.windowTitle(), 'Extrude')
+        self.assertEqual(dialog.indices, (0,))
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        dialog.reject()
+        self.assertFalse(manager.selected_profile_indices)
+        self.assertNotIn('pick_point', profile)
+
+        self.press_q(owner.plotter)
+        with patch.object(manager, '_pick_actor', return_value=picker):
+            manager._on_click()
+        dialog = owner.active_operation_dialog
+        dialog.accept()
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertAlmostEqual(manager.current_part.volume, 40 * math.pi)
+        self.assertTrue(manager.undo_solid())
+        self.assertIsNone(manager.current_part)
+
+    def test_press_pull_respects_text_focus_and_existing_operations(self):
+        owner, manager = self.owner, self.owner.action_manager
+        self.press_q(self.search)
+        self.assertEqual(self.search.text(), 'q')
+        self.assertIsNone(owner.active_operation_dialog)
+        manager.sketch_editing = True
+        self.press_q(owner.plotter)
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertTrue(manager.sketch_editing)
+        manager.sketch_editing = False
+        manager.selected_edge_indices = {0}
+        self.press_q(owner.plotter)
+        fillet = owner.active_operation_dialog
+        self.assertEqual(fillet.edge_indices, [0])
+        owner.open_press_pull()
+        self.assertIs(owner.active_operation_dialog, fillet)
+        fillet.reject()
+
+        manager.selected_edge_indices.clear()
+        self.press_q(owner.plotter)
+        owner.cancel_selection()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertIsNone(manager.operation_scene_click)
+        self.assertFalse(manager.graph_undo)
+
+    def test_press_pull_distinguishes_edge_and_face_and_skips_hidden_body(self):
+        manager = self.owner.action_manager
+        actor = manager.plotter.actors['main_part']
+        picker = Mock()
+        picker.GetActor.return_value = actor
+        picker.GetCellId.return_value = 0
+        face_id = int(actor.mapper.dataset.cell_data['face_id'][0])
+        with patch.object(manager, '_pick_actor', return_value=picker), patch.object(manager, '_edge_on_face') as edge:
+            edge.return_value = 0
+            self.assertEqual(manager.press_pull_target(), ('edge', 0, None))
+            edge.assert_called_once_with(face_id, tolerance=8.)
+            edge.return_value = None
+            self.assertEqual(manager.press_pull_target(), ('face', face_id, None))
+        actor.SetVisibility(False)
+        with patch.object(manager, '_pick_actor', return_value=None) as pick:
+            self.assertIsNone(manager.press_pull_target())
+        pick.assert_called_once_with([])
+
+
+if __name__ == '__main__':
+    unittest.main()

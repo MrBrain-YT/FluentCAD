@@ -5,6 +5,8 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
+from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, display_label
+from UI.model.graphics_options import GRAPHICS_PRESET_NAMES
 
 
 PREFERENCES = {
@@ -12,13 +14,15 @@ PREFERENCES = {
         ('theme', 'Theme', 'system', ('system', 'light', 'dark', 'contrast')),
         ('language', 'Interface language', 'English', ('English', 'Russian')),
         ('text_scale', 'Text scale (%)', 100, (85, 200)),
-        ('icon_size', 'Toolbar icon size', 28, (18, 44)),
+        ('icon_size', 'Toolbar icon size', 32, (18, 44)),
         ('compact', 'Compact toolbar', False, None),
+        ('ribbon_labels', 'Show toolbar command names', False, None),
         ('tooltips', 'Show tooltips', True, None),
         ('command_hints', 'Show drawing hints', True, None),
     ),
     'navigation': (
         ('cube_size', 'Navigation cube size', 142, (96, 235)),
+        ('cube_auto', 'Resize navigation cube with the canvas', False, None),
         ('middle_orbits', 'Middle button orbits', False, None),
         ('invert_zoom', 'Reverse wheel direction', False, None),
         ('zoom_speed', 'Zoom speed (%)', 120, (105, 175)),
@@ -27,9 +31,11 @@ PREFERENCES = {
         ('touchpad', 'Touchpad pan and pinch gestures', False, None),
     ),
     'graphics': (
-        ('quality', 'Graphics preset', 'Balanced', ('Balanced', 'Performance', 'Quality')),
+        ('quality', 'Graphics preset', 'Balanced', GRAPHICS_PRESET_NAMES),
         ('edges', 'Smooth edges (FXAA)', True, None),
-        ('display', 'Default visual style', 'Shaded', ('Shaded', 'Shaded with edges', 'Wireframe', 'Hidden line removal', 'Transparent')),
+        ('advanced_transparency', 'Advanced Transparency', True, None),
+        ('display', 'Default visual style', 'Shaded', tuple(DISPLAY_LABELS.values())),
+        ('hidden_edge_dimming', 'Hidden edge dimming (%)', DEFAULT_EDGE_STRENGTH, (0, 100)),
         ('outline_style', 'Selection highlights', 'Standard', ('Standard', 'High contrast')),
     ),
     'modeling': (
@@ -42,7 +48,8 @@ PREFERENCES = {
         ('select_through', 'Select through model', True, None),
     ),
     'files': (
-        ('startup', 'Show start screen', True, None),
+        # The old startup key was saved as True even without an explicit opt-in.
+        ('home_auto_show', 'Show Home automatically', False, None),
         ('recovery_on_start', 'Show available recovery files on the start screen', True, None),
         ('recovery_interval', 'Recovery interval (seconds)', 10, (5, 600)),
         ('recovery_folder', 'Recovery folder', '', None),
@@ -58,6 +65,8 @@ def preference_values(settings):
             value = settings.value(f'preferences/{key}', default, type=type(default))
             if key == 'theme':
                 value = settings.value('appearance/theme', default, type=str)
+            if key == 'display':
+                value = display_label(value)
             if options is not None:
                 if isinstance(default, (int, float)):
                     value = min(options[1], max(options[0], value))

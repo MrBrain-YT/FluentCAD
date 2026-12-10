@@ -54,13 +54,22 @@ class SceneSelectionGesture(QtCore.QObject):
         self.dragging = False
         self.points = None
         self.shape = None
+        self.paint_position = None
+        self.paint_sampled = set()
+        self.paint_hits = {}
+        self.input_rect = viewport.rect
         self.band = SelectionBand(viewport)
         self.band.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.band.hide()
         viewport.installEventFilter(self)
 
-    def cancel(self):
+    def cancel(self, *, render=True):
         active = self.press is not None
+        if self.shape == 'paint':
+            self.manager.clear_scene_paint_preview(render=render)
+            self.paint_position = None
+            self.paint_sampled.clear()
+            self.paint_hits.clear()
         self.press = None
         self.dragging = False
         self.points = None
@@ -69,10 +78,33 @@ class SceneSelectionGesture(QtCore.QObject):
         self.band.hide()
         return active
 
+    def _bounded_point(self, point):
+        point = point.toPoint()
+        rect = self.input_rect()
+        return QtCore.QPoint(min(rect.right(), max(rect.left(), point.x())),
+                             min(rect.bottom(), max(rect.top(), point.y())))
+
     def _display_point(self, point):
         width, height = self.viewport.ren_win.GetSize()
         return (point.x() * (width / max(1, self.viewport.width())),
                 height - 1 - point.y() * (height / max(1, self.viewport.height())))
+
+    def sample_paint(self, end, *, preview):
+        start = self.paint_position
+        samples = []
+        for point in paint_samples([start, end]):
+            pixel = tuple(round(axis) for axis in self._display_point(point))
+            if pixel not in self.paint_sampled:
+                samples.append(pixel)
+                self.paint_sampled.add(pixel)
+        self.paint_position = end
+        if samples:
+            picked = self.manager.pick_scene_paint_targets(samples)
+            if picked is not None:
+                new_hits = dict.fromkeys(target for target in picked if target not in self.paint_hits)
+                self.paint_hits.update(new_hits)
+                if preview and new_hits:
+                    self.manager.preview_scene_paint_targets(new_hits)
 
     def eventFilter(self, watched, event):
         if watched is not self.viewport:
@@ -84,6 +116,8 @@ class SceneSelectionGesture(QtCore.QObject):
             if kind != QtCore.QEvent.Leave:
                 self.cancel()
         if kind == QtCore.QEvent.Wheel:
+            if self.shape == 'paint':
+                self.cancel()
             self.manager.clear_scene_hover()
         if kind == QtCore.QEvent.MouseButtonPress:
             if (event.button() == QtCore.Qt.LeftButton and self.manager.scene_selection_enabled()
@@ -96,6 +130,8 @@ class SceneSelectionGesture(QtCore.QObject):
                 self.shape = shape
                 if self.shape in ('lasso', 'paint'):
                     self.points = [event.position().toPoint()]
+                if self.shape == 'paint':
+                    self.paint_position = self.points[0]
                 return True
             self.manager.clear_scene_hover()
         if self.press is None:
@@ -105,18 +141,20 @@ class SceneSelectionGesture(QtCore.QObject):
             return False
         start = self.press.position().toPoint()
         if kind == QtCore.QEvent.MouseMove and event.buttons() & QtCore.Qt.LeftButton:
-            end = event.position().toPoint()
+            end = self._bounded_point(event.position())
             if not self.dragging and (end - start).manhattanLength() < QtWidgets.QApplication.startDragDistance():
                 return True
             if not self.dragging:
                 self.manager.clear_scene_hover()
                 self.dragging = True
             if self.points is not None:
+                if self.shape == 'paint':
+                    self.sample_paint(end, preview=True)
                 if (self.points[-1] - end).manhattanLength() >= 3:
                     self.points.append(end)
                 self.band.path = [*self.points, end] if end != self.points[-1] else self.points
                 self.band.paint = self.shape == 'paint'
-                self.band.crossing = lasso_crossing(self.band.path, end.x() < start.x())
+                self.band.crossing = not self.band.paint and lasso_crossing(self.band.path, end.x() < start.x())
                 self.band.setGeometry(self.viewport.rect())
                 self.band.raise_()
                 self.band.show()
@@ -135,19 +173,22 @@ class SceneSelectionGesture(QtCore.QObject):
         if kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
             press, dragging = self.press, self.dragging
             points, shape = self.points, self.shape
+            end = self._bounded_point(event.position())
+            if dragging and shape == 'paint':
+                self.sample_paint(end, preview=False)
+                painted = tuple(self.paint_hits)
+                self.cancel(render=False)
+                toggle = bool(event.modifiers() & QtCore.Qt.ControlModifier)
+                extend = toggle or bool(event.modifiers() & QtCore.Qt.ShiftModifier)
+                self.manager.select_scene_paint_targets(painted, extend=extend, toggle=toggle)
+                return True
             self.cancel()
             if dragging:
-                end = event.position().toPoint()
                 modifiers = event.modifiers()
                 toggle = bool(modifiers & QtCore.Qt.ControlModifier)
                 extend = toggle or bool(modifiers & QtCore.Qt.ShiftModifier)
                 selection = {'toggle': True} if toggle else {}
                 crossing = end.x() < start.x()
-                if shape == 'paint':
-                    points.append(end)
-                    samples = [self._display_point(point) for point in paint_samples(points)]
-                    self.manager.select_scene_paint(samples, extend=extend, **selection)
-                    return True
                 if points is not None and len(points) >= 3:
                     points.append(end)
                     crossing = lasso_crossing(points, crossing)

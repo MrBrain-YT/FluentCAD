@@ -255,9 +255,16 @@ DETAIL_KINDS = {'press_pull', 'draft', 'thread', 'emboss', 'rib', 'web'}
 def rebuild_detail(kind, args, shape, source_id, results, names, number):
     if shape is None or not hasattr(shape, 'solids') or not shape.solids():
         raise ValueError('Create a solid body first.')
+    if kind == 'draft' and 'draft_type' in args:
+        from UI.model.draft_operation import rebuild_draft
+        return rebuild_draft(shape, args, source_id, results, names, number)
     face_refs = args.get('faces', [])
     selection = [resolve_operation_geometry(ref, shape, source_id, names)[0] for ref in face_refs]
-    faces = [list(shape.faces())[index] for index in selection]
+    if kind == 'press_pull' and args.get('tangent_chain', False):
+        from UI.model.offset_face_chain import offset_tangent_faces
+        return offset_tangent_faces(shape, selection, number(args['distance']))
+    all_faces = shape.faces() if selection else ()
+    faces = [all_faces[index] for index in selection]
     if kind == 'press_pull':
         return press_pull(shape, faces, number(args['distance']))
     if kind == 'draft':

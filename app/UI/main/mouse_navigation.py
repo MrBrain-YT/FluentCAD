@@ -5,6 +5,8 @@ import vtk
 
 
 class MouseNavigation(QtCore.QObject):
+    mode_changed = QtCore.Signal(object)
+
     def __init__(self, viewport, manager):
         super().__init__(viewport)
         self.viewport = viewport
@@ -12,6 +14,12 @@ class MouseNavigation(QtCore.QObject):
         self.previous = None
         self.active_button = None
         self.mode = None
+        self.look_at_click = lambda _pixel: False
+        self.look_at_origin = None
+        self.window_origin = None
+        self.window_band = QtWidgets.QRubberBand(QtWidgets.QRubberBand.Rectangle, viewport)
+        self.window_band.setObjectName('zoomWindowBand')
+        self.window_band.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.orbit_center = None
         self.pivot_marker = QtWidgets.QWidget(viewport)
         self.pivot_marker.setFixedSize(8, 8)
@@ -25,12 +33,17 @@ class MouseNavigation(QtCore.QObject):
         self.touchpad_gestures = False
         self.picker = vtk.vtkCellPicker()
         self.picker.PickFromListOn()
+        self.input_rect = viewport.rect
         viewport.installEventFilter(self)
 
     def eventFilter(self, watched, event):
         if watched is not self.viewport:
             return False
         kind = event.type()
+        if self.mode == 'zoom_window' and self.window_event(event):
+            return True
+        if self.mode == 'look_at' and self.look_at_event(event):
+            return True
         if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
             if self.mode == 'orbit_center' and event.button() == QtCore.Qt.LeftButton:
                 self.active_button = event.button()
@@ -109,10 +122,86 @@ class MouseNavigation(QtCore.QObject):
         return False
 
     def set_mode(self, mode):
+        changed = mode != self.mode
         self.mode = mode
+        self.look_at_origin = None
         self.previous = self.active_button = None
+        self.clear_zoom_window()
         self.pivot_marker.hide()
         self.manager.viewport_navigation_mode = mode
+        if changed:
+            self.mode_changed.emit(mode)
+
+    def look_at_event(self, event):
+        kind = event.type()
+        if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
+            if event.button() == QtCore.Qt.LeftButton:
+                self.look_at_origin = event.position()
+                return True
+        elif kind == QtCore.QEvent.MouseMove and self.look_at_origin is not None:
+            return True
+        elif kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
+            origin, self.look_at_origin = self.look_at_origin, None
+            if (origin is not None and (event.position() - origin).manhattanLength() <=
+                    QtWidgets.QApplication.startDragDistance() and self.look_at_click(self._pixel(event.position()))):
+                self.set_mode(None)
+            return True
+        elif kind in (QtCore.QEvent.Hide, QtCore.QEvent.UngrabMouse, QtCore.QEvent.WindowDeactivate):
+            self.look_at_origin = None
+        return False
+
+    def clear_zoom_window(self):
+        self.window_origin = None
+        self.window_band.hide()
+
+    def window_event(self, event):
+        kind = event.type()
+        if kind == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
+            self.window_origin = event.position().toPoint()
+            self.window_band.setGeometry(QtCore.QRect(self.window_origin, QtCore.QSize()))
+            self.window_band.show()
+            return True
+        if kind == QtCore.QEvent.MouseMove and self.window_origin is not None:
+            if event.buttons() & QtCore.Qt.LeftButton:
+                area = QtCore.QRect(self.window_origin, event.position().toPoint()).normalized()
+                self.window_band.setGeometry(area.intersected(self.input_rect()))
+            else:
+                self.clear_zoom_window()
+            return True
+        if kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
+            if self.window_origin is not None:
+                area = QtCore.QRect(self.window_origin, event.position().toPoint()).normalized()
+                self.clear_zoom_window()
+                if self.zoom_to_window(area):
+                    self.set_mode(None)
+                    self.manager.status_callback('Zoomed to the selected area.')
+                else:
+                    self.manager.status_callback('Drag a larger rectangle, or press Escape to cancel.')
+            return True
+        if kind in (QtCore.QEvent.Hide, QtCore.QEvent.UngrabMouse, QtCore.QEvent.WindowDeactivate):
+            self.clear_zoom_window()
+        return False
+
+    def zoom_to_window(self, area):
+        area = area.normalized().intersected(self.input_rect())
+        if area.width() < 8 or area.height() < 8:
+            return False
+        bounds = self.input_rect()
+        width, height = bounds.width(), bounds.height()
+        camera = self.viewport.camera
+        midpoint = QtCore.QPointF(area.center())
+        target = self._unproject(self._pixel(midpoint), self._focal_depth())
+        self._translate(target - np.asarray(camera.GetFocalPoint()))
+        # Scale around the newly centered focal point rather than picking under
+        # the pointer again. Leave a small margin around the rectangle.
+        factor = max(1., .94 * min(width / area.width(), height / area.height()))
+        if camera.GetParallelProjection():
+            camera.SetParallelScale(np.clip(camera.GetParallelScale() / factor, 1e-6, 1e9))
+        else:
+            distance = camera.GetDistance()
+            camera.Dolly(distance / np.clip(distance / factor, 1e-6, 1e9))
+        self._refresh()
+        return True
 
     def _pixel(self, point):
         width, height = self.viewport.ren_win.GetSize()

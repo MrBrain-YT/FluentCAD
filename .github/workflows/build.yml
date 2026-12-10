@@ -71,13 +71,23 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24 +extension GLX' python -m unittest discover -s tests -v
+      - name: Подготовить значок Windows
+        if: runner.os == 'Windows'
+        run: python scripts/build_app_icon.py build/fluentcad.ico
       - name: Собрать приложение
         run: >-
           python -m PyInstaller --noconfirm --clean --onedir --windowed
-          --name FluentCAD --paths app --add-data "app/UI/images:UI/images"
+          --name FluentCAD --paths app
+          --add-data "app/UI/images/splash.png:UI/images"
+          --add-data "app/UI/images/fluentcad.svg:UI/images"
+          --add-data "example:example"
+          ${{ runner.os == 'Windows' && '--icon build/fluentcad.ico' || '' }}
           --collect-all build123d --collect-all OCP --collect-all pyvista
           --collect-all pyvistaqt --collect-all vtkmodules
           --collect-all lib3mf app/main.py
+      - name: Проверить значок Windows в EXE
+        if: runner.os == 'Windows'
+        run: python scripts/check_exe_icon.py dist/FluentCAD/FluentCAD.exe build/fluentcad.ico
       - name: Проверить сборку Windows без интерфейса
         if: runner.os == 'Windows'
         timeout-minutes: 2

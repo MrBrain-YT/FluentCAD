@@ -26,18 +26,19 @@ class SketchModifierPanel(QtWidgets.QWidget):
         self.message.setTextFormat(QtCore.Qt.PlainText)
         self.form = QtWidgets.QFormLayout()
         self.form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+        self.form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
 
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setContentsMargins(10, 9, 10, 9)
         layout.addWidget(self.message)
         layout.addLayout(self.form)
-        footer = QtWidgets.QHBoxLayout()
-        footer.addStretch()
+        footer = QtWidgets.QDialogButtonBox()
         self.apply_button = self._button(apply_text, self.confirm) if apply_text else None
         if self.apply_button is not None:
-            footer.addWidget(self.apply_button)
-        footer.addWidget(self._button('Done', done))
-        layout.addLayout(footer)
+            footer.addButton(self.apply_button, QtWidgets.QDialogButtonBox.ApplyRole)
+        self.done_button = self._button('Done', done)
+        footer.addButton(self.done_button, QtWidgets.QDialogButtonBox.AcceptRole)
+        layout.addWidget(footer)
 
     @staticmethod
     def _button(text, callback):
