@@ -226,6 +226,13 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.assertTrue(owner.documents.start.isVisible())
         self.assertTrue(owner.home_button.isChecked())
 
+    def test_home_remains_hidden_if_preferences_are_not_available(self):
+        owner = self.owner
+        del owner.preferences
+        owner.documents.refresh()
+        self.assertTrue(owner.documents.start.isHidden())
+        self.assertFalse(owner.home_button.isChecked())
+
     def test_home_automatic_visibility_requires_opt_in(self):
         owner = self.owner
         owner.settings.setValue('preferences/home_auto_show', True)
