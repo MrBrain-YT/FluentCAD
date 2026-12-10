@@ -22,6 +22,7 @@ from UI.model.body_visibility import describe_body, resolve_body_reference, reso
 from UI.model.operation_geometry import affected_bodies, extrusion_target, revolution_axis, revolution_limit, thin_sketch_chains
 from UI.model.sketch_links import freeze_sketch_geometry, rebuild_sketch_link, restore_sketch_geometry, validate_sketch_links
 from UI.model.parametric_sketch import ParametricSketch, build_sketch
+from UI.model.chamfer_operations import ChamferSpec, chamfer_groups
 from UI.model.surface_operations import fillet_edge_groups, fillet_edges, chamfer_edges, shell_faces, hole_at_face_center, hole_locations, offset_solid
 
 
@@ -714,6 +715,25 @@ class FeatureGraph:
                     elif feature.kind == 'fillet':
                         end = number(args['end_radius']) if args.get('end_radius') is not None else None
                         result = fillet_edges(source, selected_edges(args['edges']), number(args['radius']), end)
+                    elif 'edge_groups' in args:
+                        def chamfer_groups_from_data(groups):
+                            if not isinstance(groups, list) or any(not isinstance(group, dict) for group in groups):
+                                raise ValueError('Invalid chamfer selection sets.')
+                            names = body_names.get(feature.input_id)
+                            for group in groups:
+                                picks = []
+                                for pick in group['picks']:
+                                    edge, = selected_edges([pick['edge']])
+                                    face = pick.get('side')
+                                    if face is not None:
+                                        if face.get('kind') != 'face':
+                                            raise ValueError('Expected chamfer reference face.')
+                                        face = resolve_reference(face, source, feature.input_id, body_names=names)
+                                    picks.append((edge, face))
+                                yield ChamferSpec(tuple(picks), group['mode'], number(group['distance']),
+                                                  number(group.get('second_distance', 1)), number(group.get('angle', 45)),
+                                                  bool(group.get('flip', False)))
+                        result = chamfer_groups(source, chamfer_groups_from_data(args['edge_groups']))
                     else:
                         result = chamfer_edges(source, selected_edges(args['edges']), number(args['distance']))
                 elif feature.kind in ('shell', 'hole'):

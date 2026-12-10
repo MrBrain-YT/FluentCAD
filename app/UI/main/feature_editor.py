@@ -26,7 +26,7 @@ _VECTOR_LABELS = {
 _DIMENSIONS = {'box': ('Width', 'Depth', 'Height'), 'cylinder': ('Radius', 'Height'), 'sphere': ('Radius',),
                'cone': ('Bottom radius', 'Top radius', 'Height'), 'torus': ('Major radius', 'Tube radius')}
 _LENGTH_KEYS = {'distance', 'offset', 'thickness', 'outside', 'radius', 'end_radius', 'diameter', 'depth',
-                'head_depth', 'head_diameter', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'dimensions',
+                'head_depth', 'head_diameter', 'second_distance', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'dimensions',
                 'position', 'translation', 'pivot', 'center', 'origin', 'diameter_offset'}
 
 
@@ -56,6 +56,8 @@ class FeatureEditor(QtWidgets.QDialog):
                 continue
             if feature.kind == 'fillet' and key == 'edge_groups':
                 self.add_fillet_groups(form, value)
+            elif feature.kind == 'chamfer' and key == 'edge_groups':
+                self.add_chamfer_groups(form, value)
             elif key in _VECTOR_LABELS and isinstance(value, (tuple, list)):
                 for index, field in enumerate(value):
                     axes = _VECTOR_LABELS[key]
@@ -114,6 +116,20 @@ class FeatureEditor(QtWidgets.QDialog):
                 title = f'Point {point_index + 1}'
                 self.add_field(form, (*path, 'position_percent'), f'{title} Position (%)', point['position_percent'])
                 self.add_field(form, (*path, 'radius'), f'{title} Radius', point['radius'])
+
+    def add_chamfer_groups(self, form, groups):
+        from UI.model.chamfer_operations import CHAMFER_TYPES
+
+        labels = {mode: label for label, mode in CHAMFER_TYPES}
+        for index, group in enumerate(groups):
+            title = QtWidgets.QLabel(f'Selection Set {index + 1} · {labels[group["mode"]]}')
+            title.setProperty('role', 'muted')
+            form.addRow(title)
+            base = ('edge_groups', index)
+            self.add_field(form, (*base, 'distance'), f'Set {index + 1} Distance', group['distance'])
+            for key, label in (('second_distance', 'Distance 2'), ('angle', 'Angle (°)'), ('flip', 'Flip')):
+                if key in group:
+                    self.add_field(form, (*base, key), f'Set {index + 1} {label}', group[key])
 
     def add_field(self, form, path, title, value):
         options = _CHOICES.get(path[-1])

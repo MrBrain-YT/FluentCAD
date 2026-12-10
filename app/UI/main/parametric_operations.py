@@ -41,11 +41,25 @@ def commit_parametric_operation(manager, dialog):
             groups.append(group)
         params = (groups[0] if len(groups) == 1 and 'end_radius' not in groups[0]
                   else {'edge_groups': groups})
-    elif kind in ('fillet', 'chamfer', 'chamfer_selected'):
-        selected = kind.endswith('_selected')
-        kind = kind.replace('_selected', '')
-        indices = dialog.edge_indices if selected else range(len(list(shape.edges())))
-        params = {'edges': [make_reference(source.id, shape, 'edge', i, body_names) for i in indices],
+    elif kind == 'chamfer_selected':
+        kind = 'chamfer'
+        groups = []
+        for spec in dialog.specs():
+            group = {'mode': spec.mode, 'distance': spec.distance, 'picks': []}
+            if spec.mode == 'two':
+                group.update(second_distance=spec.second, flip=spec.flip)
+            elif spec.mode == 'angle':
+                group['angle'] = spec.angle
+            for edge, face in spec.picks:
+                pick = {'edge': make_reference(source.id, shape, 'edge', edge, body_names)}
+                if spec.mode != 'equal':
+                    pick['side'] = make_reference(source.id, shape, 'face', face, body_names)
+                group['picks'].append(pick)
+            groups.append(group)
+        params = {'edge_groups': groups}
+    elif kind in ('fillet', 'chamfer'):
+        params = {'edges': [make_reference(source.id, shape, 'edge', i, body_names)
+                            for i in range(len(list(shape.edges())))],
                   'radius' if kind == 'fillet' else 'distance': value('value')}
     elif kind in ('shell', 'hole'):
         reference = make_reference(source.id, shape, 'face', dialog.face_index, body_names)

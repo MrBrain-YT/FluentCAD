@@ -13,12 +13,12 @@ class FilletSet:
     points: list[tuple[float, float]] = field(default_factory=list)
 
 
-class FilletSetList(QtWidgets.QWidget):
+class EdgeSetList(QtWidgets.QWidget):
     selection_changed = QtCore.Signal(int)
     added = QtCore.Signal()
     removed = QtCore.Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, command, dimension, parent=None):
         super().__init__(parent)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -39,8 +39,8 @@ class FilletSetList(QtWidgets.QWidget):
                 self.remove_button = button
         layout.addLayout(bar)
         self.table = QtWidgets.QTreeWidget()
-        self.table.setAccessibleName('Fillet selection sets')
-        self.table.setHeaderLabels(['Selection Set', 'Type', 'Radius'])
+        self.table.setAccessibleName(f'{command} selection sets')
+        self.table.setHeaderLabels(['Selection Set', 'Type', dimension])
         self.table.setRootIsDecorated(False)
         self.table.setUniformRowHeights(True)
         self.table.setAllColumnsShowFocus(True)
@@ -55,27 +55,37 @@ class FilletSetList(QtWidgets.QWidget):
         if item is not None:
             self.selection_changed.emit(self.table.indexOfTopLevelItem(item))
 
-    def show_sets(self, sets, active, display_length):
+    def show_rows(self, rows, active):
         with QtCore.QSignalBlocker(self.table):
-            while self.table.topLevelItemCount() > len(sets):
+            while self.table.topLevelItemCount() > len(rows):
                 self.table.takeTopLevelItem(self.table.topLevelItemCount() - 1)
-            for index, group in enumerate(sets):
+            for index, (count, mode, measure) in enumerate(rows):
                 item = self.table.topLevelItem(index)
                 if item is None:
                     item = QtWidgets.QTreeWidgetItem(self.table)
-                count = len(group.edges)
                 selection = f'{index + 1}: {count} edge' + ('s' if count != 1 else '')
-                radius = display_length(group.radius)
-                if group.variable:
-                    radius += ' → ' + display_length(group.end_radius)
-                for col, value in enumerate((selection, 'Variable' if group.variable else 'Constant', radius)):
+                for col, value in enumerate((selection, mode, measure)):
                     item.setText(col, value)
                     item.setToolTip(col, value)
             self.table.setCurrentItem(self.table.topLevelItem(active))
         row = max(self.table.fontMetrics().height() + 4, self.table.sizeHintForRow(0))
         self.table.setFixedHeight(self.table.header().sizeHint().height() + 2 * self.table.frameWidth()
-                                  + row * max(2, min(4, len(sets))))
-        self.remove_button.setEnabled(len(sets) > 1)
+                                  + row * max(2, min(4, len(rows))))
+        self.remove_button.setEnabled(len(rows) > 1)
+
+
+class FilletSetList(EdgeSetList):
+    def __init__(self, parent=None):
+        super().__init__('Fillet', 'Radius', parent)
+
+    def show_sets(self, sets, active, display_length):
+        rows = []
+        for group in sets:
+            radius = display_length(group.radius)
+            if group.variable:
+                radius += ' → ' + display_length(group.end_radius)
+            rows.append((len(group.edges), 'Variable' if group.variable else 'Constant', radius))
+        self.show_rows(rows, active)
 
 
 class RadiusPoints(QtWidgets.QWidget):

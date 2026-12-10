@@ -285,6 +285,63 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, rounded_volume)
 
+    def test_chamfer_command_picks_groups_and_rebuilds_timeline(self):
+        from UI.main.chamfer_dialog import ChamferDialog
+        from UI.model.chamfer_operations import chamfer_reference_face
+
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        dialog = ChamferDialog(manager, owner.window)
+        owner.show_scene_operation(dialog, 'Chamfer')
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertFalse(ok.isEnabled())
+        manager._get_face_under_mouse = Mock(return_value=(chamfer_reference_face(original, 0), None))
+        manager._edge_on_face = Mock(return_value=0)
+        manager._on_click()
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        self.assertEqual(dialog.edge_indices, [0])
+        self.assertIn('chamfer_input_edges', manager.plotter.actors)
+        dialog.mode.setCurrentIndex(dialog.mode.findData('two'))
+        dialog.second.setValue(1.6)
+        dialog.flip.setChecked(True)
+        dialog.flush_preview()
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        dialog.set_list.add_button.click()
+        self.assertFalse(ok.isEnabled())
+        manager._on_click()
+        self.assertIn('already', dialog.message.text())
+        manager._get_face_under_mouse.return_value = (chamfer_reference_face(original, 6), None)
+        manager._edge_on_face.return_value = 6
+        manager._on_click()
+        dialog.mode.setCurrentIndex(dialog.mode.findData('angle'))
+        dialog.angle.setValue(55)
+        dialog.flush_preview()
+        self.assertTrue(ok.isEnabled(), dialog.message.text())
+        preview = dialog.result_shape
+        self.assertLess(preview.volume, original.volume)
+        self.assertIs(manager.current_part, original)
+        ok.click()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertNotIn('chamfer_input_edges', manager.plotter.actors)
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual(feature.kind, 'chamfer')
+        groups = feature.parameters['edge_groups']
+        self.assertEqual([group['mode'] for group in groups], ['two', 'angle'])
+        self.assertTrue(groups[0]['flip'])
+        self.assertEqual(groups[1]['picks'][0]['side']['kind'], 'face')
+        self.assertAlmostEqual(FeatureGraph.from_data(graph.to_data()).results[feature.id].volume, preview.volume)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        field = editor.fields['edge_groups', 1, 'angle'][0]
+        field.setText('65')
+        editor.accept()
+        self.assertLess(manager.current_part.volume, preview.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, preview.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
     def test_text_focus_and_sketch_mode_do_not_open_solid_fillet(self):
         self.press_f(self.search)
         self.assertEqual(self.search.text(), 'f')

@@ -5,6 +5,7 @@ runner --interaction-only exercises the same input/document/geometry paths
 without treating the embedded render window as visual evidence.
 """
 import argparse
+import math
 import os
 from pathlib import Path
 import sys
@@ -328,6 +329,45 @@ def run(args, scratch):
         from UI.model.feature_graph import Feature,FeatureGraph
         feature=Feature.create('Audit second test block','primitive',{'type':'box','dimensions':[5,6,7]})
         m.install_parametric_graph(FeatureGraph([feature]),reset_history=True)
+        l.set_standard_view('top')
+        l.command_actions['chamfer_selected'].trigger()
+        chamfer = l.active_operation_dialog
+        assert chamfer is not None and chamfer.windowTitle() == 'Chamfer'
+        chamfer_ok = chamfer.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        assert not chamfer_ok.isEnabled()
+        upper = m.current_part.bounding_box().max.Z
+        straight = [edge for edge in m.current_part.edges()
+                    if abs(edge.center().Z - upper) < .002 and abs(edge.length - 6.) < .002]
+        assert len(straight) == 2
+        click(tuple(min(straight, key=lambda edge: edge.center().X).center()))
+        assert len(chamfer.edge_indices) == 1
+        chamfer.mode.setCurrentIndex(chamfer.mode.findData('two'))
+        chamfer.distance.setValue(.45)
+        chamfer.second.setValue(1.1)
+        chamfer.flip.setChecked(True)
+        chamfer.flush_preview()
+        assert chamfer_ok.isEnabled(), chamfer.message.text()
+        chamfer.set_list.add_button.click()
+        click(tuple(max(straight, key=lambda edge: edge.center().X).center()))
+        assert len(chamfer.edge_indices) == 1
+        chamfer.mode.setCurrentIndex(chamfer.mode.findData('angle'))
+        chamfer.distance.setValue(.5)
+        chamfer.angle.setValue(60)
+        chamfer.flush_preview()
+        process()
+        assert chamfer_ok.isEnabled(), chamfer.message.text()
+        capture_menu('operation-chamfer-angle', l.operation_panel)
+        chamfer.set_list.table.setCurrentItem(chamfer.set_list.table.topLevelItem(0))
+        process()
+        capture_menu('operation-chamfer-two-distances', l.operation_panel)
+        chamfer_ok.click(); process()
+        bevel_volume = m.current_part.volume
+        assert abs(bevel_volume - (210 - 3 * (.45 * 1.1 + .5 ** 2 * math.sqrt(3)))) < 1.e-5
+        key(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+        assert abs(m.current_part.volume - 210.) < 1.e-6
+        key(QtCore.Qt.Key_Y, QtCore.Qt.ControlModifier)
+        assert abs(m.current_part.volume - bevel_volume) < 1.e-6
+        info('chamfer groups undo/redo', bevel_volume, latest())
         with patch.object(QtWidgets.QFileDialog,'getSaveFileName',return_value=(str(second),'FluentCAD')):
             assert l.documents.save()
         assert second.is_file() and file.is_file()
@@ -336,10 +376,20 @@ def run(args, scratch):
             l.document_tabs.moveTab(1, 0)
             process()
             assert l.documents.current is original_state and l.documents.index == 0
-            assert abs(m.current_part.volume - 210.) < 1.e-6
+            assert abs(m.current_part.volume - bevel_volume) < 1.e-6
             l.document_tabs.moveTab(0, 1)
             process()
             assert l.documents.current is original_state and l.documents.index == 1
+        l.documents.close(1);process()
+        assert l.documents.open_file(path=second);process()
+        assert abs(m.current_part.volume - bevel_volume) < 1.e-6
+        saved_chamfer = m.parametric_graph.features[-1]
+        assert [group['mode'] for group in saved_chamfer.parameters['edge_groups']] == ['two', 'angle']
+        l.edit_feature_settings(saved_chamfer);process()
+        chamfer_editor = l.active_operation_dialog
+        assert chamfer_editor.result_shape is not None
+        assert ('edge_groups', 1, 'angle') in chamfer_editor.fields
+        chamfer_editor.reject();process()
         l.document_tabs.setCurrentIndex(0);process()
         assert abs(m.current_part.volume-finished)<1.e-6
         l.documents.close(0);process()

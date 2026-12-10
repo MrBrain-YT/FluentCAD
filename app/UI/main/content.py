@@ -31,6 +31,7 @@ from UI.main.command_palette import CommandPalette
 from UI.main.ribbon_overflow import RibbonOverflow
 from UI.main.view_controls import ViewControls
 from UI.main.sketch_palette import SketchPalette
+from UI.main.chamfer_dialog import ChamferDialog
 from UI.main.feature_editor import FeatureEditor
 from UI.main.timeline_widget import (ERROR_ROLE, GROUP_ROLE, INACTIVE_ROLE, WARNING_ROLE, TimelineScrollRail,
                                      TimelineList, timeline_control_icon)
@@ -2060,7 +2061,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog))
-        scene_pick = scene_pick or isinstance(dialog, ReferenceRepairDialog)
+        scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         self.tool_tabs.setEnabled(False)
@@ -2117,7 +2118,7 @@ class LayoutManager:
                                                              dialog.angle.value(), dialog.operation.currentData(),
                                                              **dialog.feature_options())
                     elif manager.parametric_graph is not None and isinstance(
-                            dialog, (TransformDialog, SolidFeatureDialog, CombineDialog, SplitBodyDialog, SplitFaceDialog)):
+                            dialog, (TransformDialog, SolidFeatureDialog, ChamferDialog, CombineDialog, SplitBodyDialog, SplitFaceDialog)):
                         from UI.main.parametric_operations import commit_parametric_operation
                         commit_parametric_operation(manager, dialog)
                     else:
@@ -2381,7 +2382,7 @@ class LayoutManager:
         needs_body = {'appearance', 'inspect', 'inspect_model', 'inspect_body', 'inspect_edges',
                       'section_analysis', 'interference', 'center_of_mass', 'draft_analysis', 'zebra_analysis',
                       'curvature_analysis', 'comb_analysis', 'shell', 'hole', 'fillet_all',
-                      'fillet_selected', 'chamfer_all', 'thread', 'draft', 'split_face', 'split_body', 'combine'}
+                      'fillet_selected', 'chamfer_selected', 'chamfer_all', 'thread', 'draft', 'split_face', 'split_body', 'combine'}
         if key in needs_body and manager.current_part is None:
             return translate('Create or open a solid body first.')
         if key == 'inspect_edges' and not manager.selected_edge_indices:
@@ -3788,10 +3789,8 @@ class LayoutManager:
             if manager.current_part is None:
                 self.report_status("Create or import a solid body first.")
                 return
-            if kind == "chamfer_selected" and not manager.selected_edge_indices:
-                QtWidgets.QMessageBox.information(self.window, "Modify", "Select one or more edges first.")
-                return
-            dialog = SolidFeatureDialog(manager, kind, self.window)
+            dialog = (ChamferDialog(manager, self.window) if kind == 'chamfer_selected'
+                      else SolidFeatureDialog(manager, kind, self.window))
             self.show_scene_operation(dialog, "Modify")
 
         def solid_detail(kind):
@@ -3877,7 +3876,7 @@ class LayoutManager:
             ("feature_pattern", "Pattern Features", self.open_feature_pattern),
             ("face_pattern", "Pattern Selected Faces", lambda: self.open_feature_pattern(from_faces=True)),
             ("fillet_selected", "Fillet", lambda: solid_feature("fillet_selected")),
-            ("chamfer_selected", "Chamfer selected edges", lambda: solid_feature("chamfer_selected")),
+            ("chamfer_selected", "Chamfer", lambda: solid_feature("chamfer_selected")),
             ("fillet_all", "Fillet all edges", lambda: solid_feature("fillet")),
             ("chamfer_all", "Chamfer all edges", lambda: solid_feature("chamfer")),
             ("shell", "Shell", lambda: solid_feature("shell")),
@@ -3896,7 +3895,7 @@ class LayoutManager:
             ("delete_body", "Delete selected body", delete_selected_body),
             ("compute_all", "Compute All", self.compute_all),
             ("timeline_compute_time", "Timeline Compute Time…", self.show_timeline_compute_time),
-        ], {"move", "press_pull", "fillet_selected", "shell", "combine"})
+        ], {"move", "press_pull", "fillet_selected", "chamfer_selected", "shell", "combine"})
 
         def create_offset_plane():
             manager = self.action_manager
