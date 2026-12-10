@@ -1733,6 +1733,7 @@ class OperationPanelTest(unittest.TestCase):
         cube.dragRequested.connect(transition.drag)
         cube.gestureStarted.connect(transition.stop)
         cube.rollRequested.connect(transition.roll)
+        cube.faceStepRequested.connect(transition.step_face)
         viewport.show()
         self.app.processEvents()
         self.assertEqual(cube.geometry().right(), viewport.width() - 13)
@@ -1791,6 +1792,16 @@ class OperationPanelTest(unittest.TestCase):
             self.assertAlmostEqual(camera.GetParallelScale(), 6.)
 
         set_front()
+        cube.scene.software_paint = True
+        cube.scene.state = None
+        image = cube._image()
+        self.assertEqual(image.pixelColor(image.width() // 2, image.height() // 2).alpha(), 255)
+        self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+        self.app.processEvents()
+        for button in cube.face_buttons.values():
+            self.assertTrue(button.isVisible())
+            self.assertTrue(cube.mask().contains(button.geometry().topLeft() + QtCore.QPoint(2, 3)))
+        self.assertTrue(cube.mask().contains(cube.canvas.center()))
         click((0, -1, 1))
         set_front()
         click((1, -1, 1))

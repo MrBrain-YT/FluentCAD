@@ -22,6 +22,7 @@ PREFERENCES = {
     ),
     'navigation': (
         ('cube_size', 'Navigation cube size', 142, (96, 235)),
+        ('cube_auto', 'Resize navigation cube with the canvas', False, None),
         ('middle_orbits', 'Middle button orbits', False, None),
         ('invert_zoom', 'Reverse wheel direction', False, None),
         ('zoom_speed', 'Zoom speed (%)', 120, (105, 175)),

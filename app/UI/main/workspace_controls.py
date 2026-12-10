@@ -90,6 +90,20 @@ class ViewportNavigation(QtWidgets.QFrame):
             self.reposition()
         return super().eventFilter(watched, event)
 
+    def sync_overflow_indicator(self):
+        hidden = [control for control in self.controls.values() if control.button.isHidden()]
+        active = next((control for control in hidden if control.action is not None and
+                       (control.action.isChecked() or control.button.property('navigationActive'))), None)
+        name = 'More navigation tools'
+        if active is not None:
+            name += f' · {active.action.text()}'
+        self.overflow.setToolTip(name)
+        self.overflow.setAccessibleName(name)
+        if self.overflow.property('navigationActive') != (active is not None):
+            self.overflow.setProperty('navigationActive', active is not None)
+            self.overflow.style().unpolish(self.overflow)
+            self.overflow.style().polish(self.overflow)
+
     def reposition(self):
         viewport = self.parentWidget()
         layout = self.layout()
@@ -126,6 +140,7 @@ class ViewportNavigation(QtWidgets.QFrame):
             layout.removeWidget(self.overflow)
             layout.addWidget(self.overflow)
             self.overflow.setVisible(count < len(controls))
+        self.sync_overflow_indicator()
         self.adjustSize()
         self.move(max(0, (viewport.width() - self.width()) // 2),
                   max(0, viewport.height() - self.height() - 7))

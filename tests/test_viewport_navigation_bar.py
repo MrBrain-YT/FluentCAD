@@ -92,6 +92,24 @@ class ViewportNavigationBarTest(unittest.TestCase):
                 self.assertTrue(all(control.button.isVisible() for control in bar.controls.values()))
         self.assertEqual(self.fit.call_count, 2)
 
+    def test_overflow_indicates_hidden_active_command_and_clears_on_escape(self):
+        owner = self.owner
+        bar = owner.navigation
+        owner.window.resize(145, 275)
+        self.app.processEvents()
+        owner.fit_options['zoom_window'].trigger()
+        self.assertTrue(bar.controls['fit'].button.isHidden())
+        self.assertTrue(bar.overflow.property('navigationActive'))
+        self.assertIn('Zoom Window', bar.overflow.accessibleName())
+        owner.window.resize(760, 420)
+        self.app.processEvents()
+        self.assertTrue(bar.controls['fit'].button.property('navigationActive'))
+        self.assertFalse(bar.overflow.property('navigationActive'))
+        owner.window.resize(145, 275)
+        self.app.processEvents()
+        owner.cancel_selection()
+        self.assertFalse(bar.overflow.property('navigationActive'))
+
     def test_mode_switch_orbit_style_snap_menu_and_escape(self):
         owner = self.owner
         mouse = owner.mouse_navigation

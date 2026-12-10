@@ -14,6 +14,7 @@ from UI.main.layout_grid import (LayoutGridDialog, LayoutGridOverlay, SecondaryL
                                  SnapIncrementDialog, layout_grid_plan)
 from UI.main.move_increment_dialog import MoveIncrementDialog
 from UI.main.named_views_dialog import NamedViewsDialog
+from UI.main.navigation_cube import CUBE_SIZES
 from UI.main.viewport_focus import ViewportFocus
 from UI.main.viewport_origin import ViewportOriginOutlines
 from UI.main.viewport_surface_style import apply_viewport_surface_style
@@ -124,6 +125,16 @@ class ViewControls:
             self.cube_menu.addActions(self.projection_menu.actions())
             self.cube_menu.addSeparator()
             self.cube_home_options = self._add_home_commands(self.cube_menu)
+            self.cube_menu.addSeparator()
+            presets = self.cube_menu.addMenu('ViewCube Size')
+            size_group = QtGui.QActionGroup(presets)
+            self.cube_sizes = {}
+            for name, size in (('Automatic', None), *reversed(tuple(CUBE_SIZES.items()))):
+                action = presets.addAction(name)
+                action.setCheckable(True)
+                size_group.addAction(action)
+                action.triggered.connect(lambda _checked=False, size=size: self.set_cube_size(size))
+                self.cube_sizes[size] = action
             self.cube_menu.aboutToShow.connect(self._sync_cube_menu)
             cube.menuRequested.connect(self.cube_menu.popup)
         self.menu.addAction('Orbit around selection', self.center_on_selection)
@@ -655,6 +666,19 @@ class ViewControls:
         self.sync_projection()
         self._sync_home_commands(self.cube_home_options)
         self.cube_menu.actions()[0].setEnabled(self._camera_commands_allowed())
+        cube = self.owner.navigation_cube
+        selected = None if cube.automatic_size else cube.configured_size
+        for size, action in self.cube_sizes.items():
+            action.setChecked(size == selected)
+
+    def set_cube_size(self, size):
+        cube = self.owner.navigation_cube
+        automatic = size is None
+        fixed = cube.configured_size if automatic else size
+        cube.set_cube_size(fixed, automatic=automatic)
+        self.owner.preferences.update(cube_size=fixed, cube_auto=automatic)
+        self.owner.settings.setValue('preferences/cube_size', fixed)
+        self.owner.settings.setValue('preferences/cube_auto', automatic)
 
     def _sync_home_label(self):
         if cube := getattr(self.owner, 'navigation_cube', None):

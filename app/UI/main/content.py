@@ -354,7 +354,7 @@ class LayoutManager:
         self.sync_orbit_presentation()
         navigation.touchpad_gestures = settings['touchpad']
         self.camera_transition.animations_enabled = settings['animate']
-        self.navigation_cube.set_cube_size(settings['cube_size'])
+        self.navigation_cube.set_cube_size(settings['cube_size'], automatic=settings.get('cube_auto', False))
         self.view_controls.graphics.apply_preferences()
         if manager.current_part is None and manager.parametric_graph is None:
             self.view_controls.set_display(self.default_display_style())
@@ -401,6 +401,11 @@ class LayoutManager:
             summary.refresh()
         if (palette := getattr(self, 'sketch_palette', None)) is not None:
             palette.refresh()
+        if (cube := getattr(self, 'navigation_cube', None)) is not None:
+            controls = getattr(self, 'view_controls', None)
+            allowed = controls._camera_commands_allowed() if controls else (
+                not manager.sketch_editing and not manager.interaction_locked and not manager.selecting_sketch_plane)
+            cube.set_rotatable(allowed)
         if (finish := getattr(self, 'finish_sketch_button', None)) is not None:
             sketch = self.tool_tabs_widgets.get('sketch')
             if manager.sketch_editing and sketch is not None:
@@ -3311,6 +3316,8 @@ class LayoutManager:
                 button.setChecked(mode == key)
         if hasattr(self, 'fit_button'):
             self.refresh_fit_menu()
+        if hasattr(self, 'navigation'):
+            self.navigation.sync_overflow_indicator()
 
     def toggle_navigation(self):
         self.navigation.setVisible(self.navigation.isHidden())
@@ -3327,9 +3334,12 @@ class LayoutManager:
         self.navigation_cube.viewRequested.connect(self.camera_transition.orient)
         self.navigation_cube.dragRequested.connect(self.camera_transition.drag)
         self.navigation_cube.rollRequested.connect(self.camera_transition.roll)
+        self.navigation_cube.faceStepRequested.connect(self.camera_transition.step_face)
         self.navigation_cube.gestureStarted.connect(self.camera_transition.stop)
         self.operation_panel.navigation_size = lambda: (self.navigation_cube.width() + 8,
                                                         self.navigation_cube.height() + 8)
+        self.navigation_cube.sizeChanged.connect(self.operation_panel.queue_reposition)
+        self.navigation_cube.sizeChanged.connect(self.sketch_palette.reposition)
         self.operation_panel.queue_reposition()
 
         axes = self.plotter.add_axes_at_origin(labels_off=True, line_width=2)

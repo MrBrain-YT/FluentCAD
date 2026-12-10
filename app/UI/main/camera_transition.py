@@ -7,6 +7,8 @@ from PySide6 import QtCore
 from scipy.spatial.transform import Rotation, Slerp
 import vtk
 
+from UI.model.view_projection import is_standard_face_view
+
 
 def _orientation(outward, up):
     outward = np.array(outward, dtype=float, copy=True)
@@ -79,6 +81,31 @@ class CameraTransition(QtCore.QObject):
         up = (0, 0, 1) if direction[0] or direction[1] else (0, 1, 0)
         target = _Pose(_orientation(direction, up), start.center, start.distance, start.scale)
         self._start(start, target)
+
+    def step_face(self, screen_side):
+        """Fold the current view by 90° over the corresponding screen edge."""
+        if screen_side not in ('left', 'right', 'up', 'down') or not self._can_rotate():
+            return False
+        if not is_standard_face_view(self.camera.GetDirectionOfProjection()):
+            return False
+        start = _Pose.read(self.camera)
+        right, _up, outward = start.orientation.as_matrix().T
+        face = np.identity(3)[int(np.argmax(np.abs(outward)))]
+        face *= np.sign(np.dot(face, outward))
+        # Even when the user has rolled the face, choose the nearest
+        # neighboring world face in each screen direction and keep that roll.
+        sideways = right - np.dot(right, face) * face
+        next_right = np.identity(3)[int(np.argmax(np.abs(sideways)))]
+        next_right *= np.sign(np.dot(next_right, sideways))
+        next_up = np.cross(face, next_right)
+        next_face = {'left': -next_right, 'right': next_right, 'up': next_up, 'down': -next_up}[screen_side]
+        axis = np.cross(outward, next_face)
+        length = np.linalg.norm(axis)
+        angle = np.arctan2(length, np.dot(outward, next_face))
+        target = _Pose(Rotation.from_rotvec(axis * angle / length) * start.orientation,
+                       start.center, start.distance, start.scale)
+        self._start(start, target)
+        return True
 
     def roll(self, direction):
         if not self._can_rotate():

@@ -131,6 +131,31 @@ class BrowserCubeParityTest(unittest.TestCase):
         transition.home()
         self.assert_pose(transition.snapshot(), transition.home_pose)
 
+    def test_adjacent_faces_preserve_center_scale_and_rolled_screen_axes(self):
+        parent, transition, _ = self.transition()
+        transition.orient((0, -1, 0))
+        camera = transition.camera
+        before = transition.snapshot()
+        self.assertTrue(transition.step_face('right'))
+        self.assertEqual(tuple(round(v) for v in camera.GetDirectionOfProjection()), (-1, 0, 0))
+        self.assertEqual(tuple(round(v) for v in camera.GetViewUp()), (0, 0, 1))
+        self.assertTrue(transition.step_face('left'))
+        self.assert_pose(transition.snapshot(), before)
+        transition.roll(1)
+        self.assertTrue(transition.step_face('up'))
+        self.assertEqual(tuple(round(v) for v in camera.GetDirectionOfProjection()), (-1, 0, 0))
+        self.assertEqual(camera.GetFocalPoint(), tuple(before['focal']))
+        self.assertAlmostEqual(camera.GetParallelScale(), before['scale'])
+        transition.orient((1, -1, 1))
+        pose = transition.snapshot()
+        self.assertFalse(transition.step_face('up'))
+        self.assertEqual(transition.snapshot(), pose)
+        transition.orient((0, -1, 0))
+        transition.manager.sketch_editing = True
+        transition.manager.status_callback = lambda _message: None
+        self.assertFalse(transition.step_face('right'))
+        self.assertEqual(tuple(round(v) for v in camera.GetDirectionOfProjection()), (0, 1, 0))
+
     def test_fixed_home_and_saved_compatibility(self):
         parent, transition, _ = self.transition()
         transition.home_pose = transition.snapshot()
