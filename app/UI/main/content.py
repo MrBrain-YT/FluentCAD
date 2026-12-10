@@ -1220,7 +1220,10 @@ class LayoutManager:
             if chosen == find_browser:
                 self.browser_toggle.setChecked(True)
                 self.select_project_objects([browser_key])
-                self.model_browser.scrollToItem(self.model_browser.object_rows[browser_key])
+                if panel := getattr(self, 'browser_panel', None):
+                    panel.reveal_object(browser_key)
+                else:
+                    self.model_browser.scrollToItem(self.model_browser.object_rows[browser_key])
                 return
             if chosen == find_window:
                 box = shape.bounding_box()
@@ -3165,6 +3168,7 @@ class LayoutManager:
         self.browser_panel.user_width = 272
         self.settings.setValue('layout/browser_width', 272)
         self.browser_panel.reposition()
+        self.browser_panel.search_toggle.setChecked(False)
         self.browser_panel.search.clear()
         self.navigation.setVisible(True)
         self.navigation_cube.setVisible(True)
@@ -3205,7 +3209,7 @@ class LayoutManager:
         self.plotter.renderer.SetMaximumNumberOfPeels(8)
         self.plotter.renderer.SetOcclusionRatio(0.0)
         self.camera_transition = CameraTransition(self.viewport, self.plotter, self.action_manager)
-        self.navigation_cube = NavigationCube(self.viewport, self.plotter.camera, self.camera_transition.home)
+        self.navigation_cube = NavigationCube(self.viewport, self.plotter.camera, lambda: self.view_controls.go_home())
         self.navigation_cube.viewRequested.connect(self.camera_transition.orient)
         self.navigation_cube.dragRequested.connect(self.camera_transition.drag)
         self.navigation_cube.rollRequested.connect(self.camera_transition.roll)

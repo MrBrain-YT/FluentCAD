@@ -113,8 +113,19 @@ class ViewControls:
         self.named_menu = self.menu.addMenu('Named Views')
         self.named_menu.aboutToShow.connect(self.refresh_named_menu)
         home = self.menu.addMenu('Home View')
-        home.addAction('Set current view as Home', self.set_home)
-        home.addAction('Reset Home view', self.reset_home)
+        self.home_options = self._add_home_commands(home)
+        home.aboutToShow.connect(lambda: self._sync_home_commands(self.home_options))
+        self.cube_menu = None
+        if cube := getattr(owner, 'navigation_cube', None):
+            self.cube_menu = QtWidgets.QMenu(owner.window)
+            self.cube_menu.setAccessibleName('ViewCube commands')
+            self.cube_menu.addAction('Home', self.go_home)
+            self.cube_menu.addSeparator()
+            self.cube_menu.addActions(self.projection_menu.actions())
+            self.cube_menu.addSeparator()
+            self.cube_home_options = self._add_home_commands(self.cube_menu)
+            self.cube_menu.aboutToShow.connect(self._sync_cube_menu)
+            cube.menuRequested.connect(self.cube_menu.popup)
         self.menu.addAction('Orbit around selection', self.center_on_selection)
         self.menu.addSeparator()
         self.full_screen = CanvasFullScreen(
@@ -622,14 +633,50 @@ class ViewControls:
         else:
             self.owner.report_status('Select a vertex or face to set the orbit center.')
 
-    def set_home(self):
+    def _add_home_commands(self, menu):
+        set_home = menu.addMenu('Set Current View as Home')
+        fixed = set_home.addAction('Fixed Distance', lambda: self.set_home(False))
+        fit = set_home.addAction('Fit to View', lambda: self.set_home(True))
+        for action in (fixed, fit):
+            action.setCheckable(True)
+        reset = menu.addAction('Reset Home View', self.reset_home)
+        return set_home, fixed, fit, reset
+
+    def _sync_home_commands(self, commands):
+        submenu, fixed, fit, reset = commands
+        allowed = self._camera_commands_allowed()
+        custom = self.camera.home_pose is not None
+        submenu.setEnabled(allowed)
+        fixed.setChecked(custom and not self.camera.home_fit)
+        fit.setChecked(custom and self.camera.home_fit)
+        reset.setEnabled(allowed and custom)
+
+    def _sync_cube_menu(self):
+        self.sync_projection()
+        self._sync_home_commands(self.cube_home_options)
+        self.cube_menu.actions()[0].setEnabled(self._camera_commands_allowed())
+
+    def _sync_home_label(self):
+        if cube := getattr(self.owner, 'navigation_cube', None):
+            mode = ('Fit to View' if self.camera.home_fit else 'Fixed Distance') if self.camera.home_pose else None
+            cube.set_home_label(mode)
+
+    def go_home(self):
+        if self._camera_commands_allowed():
+            self.camera.home()
+
+    def set_home(self, fit=False):
         if self._camera_commands_allowed():
             self.camera.home_pose = self.camera.snapshot()
+            self.camera.home_fit = bool(fit)
+            self._sync_home_label()
             self.owner.report_status('Current camera saved as Home.')
 
     def reset_home(self):
         if self._camera_commands_allowed():
             self.camera.home_pose = None
+            self.camera.home_fit = False
+            self._sync_home_label()
 
     def refresh_named_menu(self):
         menu = self.named_menu
@@ -736,6 +783,8 @@ class ViewControls:
             result['environment'] = self.environment.current
         if self.viewport_scene is not None and (views := self.viewport_scene.snapshot()):
             result['viewports'] = {**views, **self.viewport_display.snapshot()}
+        if self.camera.home_pose and self.camera.home_fit:
+            result['home_fit'] = True
         if self.hybrid_projection.enabled:
             result['projection'] = 'orthofaces'
         if appearances := self.owner.model_browser.body_appearance_snapshot():
@@ -764,6 +813,8 @@ class ViewControls:
         self.owner.selection_sets.sets = settings.get('sets', {})
         self.owner.selection_sets.refresh()
         self.camera.home_pose = settings.get('home')
+        self.camera.home_fit = settings.get('home_fit', False)
+        self._sync_home_label()
         self.owner.model_browser.set_named_views(self.named)
         self.owner.model_browser.restore_expansion(settings.get('expanded', []))
         self.owner.model_browser.set_body_appearances(settings.get('body_appearances', []))

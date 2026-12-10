@@ -7,6 +7,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 import vtk
 from vtk.util.numpy_support import vtk_to_numpy
 
+from UI.model.view_projection import is_standard_face_view
+
 AXIS_NAMES = (
     ('Left', 'Right'),
     ('Front', 'Back'),
@@ -254,17 +256,21 @@ class NavigationCube(QtWidgets.QFrame):
     dragRequested = QtCore.Signal(tuple, tuple)
     gestureStarted = QtCore.Signal()
     rollRequested = QtCore.Signal(int)
+    menuRequested = QtCore.Signal(QtCore.QPoint)
 
     def __init__(self, parent, camera, go_home):
         super().__init__(parent)
         self.setObjectName('navigationCube')
         self.setAccessibleName('Navigation cube')
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
         # The VTK viewport is a native child window. Keep its sibling opaque to
         # the window system and cut away the background with the silhouette.
         self.setAttribute(QtCore.Qt.WA_NativeWindow)
         self.setFixedSize(142, 148)
         self.setMouseTracking(True)
         self.home = HomeButton(self, go_home)
+        self.home.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.home.customContextMenuRequested.connect(lambda point: self.menuRequested.emit(self.home.mapToGlobal(point)))
         self.roll_buttons = [RollButton(self, direction) for direction in (1, -1)]
         for button, direction in zip(self.roll_buttons, (1, -1)):
             button.clicked.connect(lambda _checked=False, direction=direction: self.rollRequested.emit(direction))
@@ -276,6 +282,7 @@ class NavigationCube(QtWidgets.QFrame):
         self.canvas = QtCore.QRect(6, 24, 130, 122)
         self.mask_state = None
         self.destroyed.connect(self.scene.window.Finalize)
+        self._sync_roll_buttons()
         self._watch_camera()
         parent.installEventFilter(self)
         self.reposition()
@@ -293,6 +300,7 @@ class NavigationCube(QtWidgets.QFrame):
         def refresh(_camera, _event):
             widget = widget_ref()
             if widget is not None:
+                widget._sync_roll_buttons()
                 widget.update()
 
         observer = camera.AddObserver('ModifiedEvent', refresh)
@@ -302,6 +310,12 @@ class NavigationCube(QtWidgets.QFrame):
         if watched is self.parentWidget() and event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
             self.reposition()
         return super().eventFilter(watched, event)
+
+    def _sync_roll_buttons(self):
+        face = is_standard_face_view(self._camera.GetDirectionOfProjection())
+        for button in self.roll_buttons:
+            if button.isHidden() == face:
+                button.setVisible(face)
 
     def reposition(self):
         self.home.adjustSize()
@@ -331,7 +345,7 @@ class NavigationCube(QtWidgets.QFrame):
     def paintEvent(self, event):
         super().paintEvent(event)
         image = self._image()
-        state = image.cacheKey(), self.home.geometry()
+        state = image.cacheKey(), self.home.geometry(), tuple(button.isHidden() for button in self.roll_buttons)
         if state != self.mask_state:
             alpha = image.scaled(self.canvas.size(), QtCore.Qt.IgnoreAspectRatio,
                                  QtCore.Qt.SmoothTransformation).createAlphaMask(QtCore.Qt.ThresholdDither)
@@ -339,6 +353,8 @@ class NavigationCube(QtWidgets.QFrame):
             home = QtGui.QRegion(self.home.outline).translated(state[1].topLeft())
             mask = silhouette.united(home)
             for button in self.roll_buttons:
+                if button.isHidden():
+                    continue
                 mask = mask.united(QtGui.QRegion(button.outline).translated(button.pos()))
             if self.mask() != mask:
                 self.setMask(mask)
@@ -353,6 +369,16 @@ class NavigationCube(QtWidgets.QFrame):
         z = np.sqrt(1 - radius) if radius <= .5 else .5 / np.sqrt(radius)
         vector = np.array((x, y, z))
         return tuple(vector / np.linalg.norm(vector))
+
+    def contextMenuEvent(self, event):
+        self._end_drag()
+        self.menuRequested.emit(event.globalPos())
+        event.accept()
+
+    def set_home_label(self, mode=None):
+        label = 'Home · Isometric view' if mode is None else f'Home · {mode}'
+        self.home.setToolTip(label)
+        self.home.setAccessibleName(label)
 
     def mouseMoveEvent(self, event):
         point = event.position()

@@ -32,15 +32,39 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         self.title.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
         self.title.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         self.title.setAccessibleName('Expand or collapse project browser')
-        layout.addWidget(self.title)
+        header = QtWidgets.QFrame(self)
+        header.setObjectName('modelBrowserHeader')
+        header_layout = QtWidgets.QHBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 2, 0)
+        header_layout.setSpacing(1)
+        header_layout.addWidget(self.title, 1)
+        self.search_toggle = self._header_button('Find in Browser', tool_icon('inspect'))
+        self.search_toggle.setCheckable(True)
+        header_layout.addWidget(self.search_toggle)
+        self.tree_menu_button = self._header_button('Browser options', tool_icon('view_options'))
+        self.tree_menu_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        header_layout.addWidget(self.tree_menu_button)
+        layout.addWidget(header)
         self.search = QtWidgets.QLineEdit()
         self.search.setPlaceholderText('Find in project')
         self.search.setAccessibleName('Filter project tree')
         self.search.setClearButtonEnabled(True)
+        self.search.hide()
+        self.search.installEventFilter(self)
         layout.addWidget(self.search)
         self.tree = ModelBrowser(self)
         layout.addWidget(self.tree)
         self.search.textChanged.connect(self.tree.filter_objects)
+        self.search_toggle.toggled.connect(self._toggle_search)
+        self.find_shortcut = QtGui.QShortcut(QtGui.QKeySequence.Find, self)
+        self.find_shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+        self.find_shortcut.activated.connect(self.open_search)
+        menu = QtWidgets.QMenu(self.tree_menu_button)
+        menu.addAction('Find in Browser…', self.open_search)
+        menu.addSeparator()
+        menu.addAction('Expand All', lambda: self._set_all_expanded(True))
+        menu.addAction('Collapse All', lambda: self._set_all_expanded(False))
+        self.tree_menu_button.setMenu(menu)
         self.title.toggled.connect(self._toggle_tree)
         self.tree.itemExpanded.connect(self.reposition)
         self.tree.itemCollapsed.connect(self.reposition)
@@ -53,13 +77,71 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         self.resize_grip.installEventFilter(self)
         self.reposition()
 
+    def _header_button(self, name, icon):
+        button = QtWidgets.QToolButton(self)
+        button.setObjectName('modelBrowserHeaderButton')
+        button.setIcon(icon)
+        button.setIconSize(QtCore.QSize(15, 15))
+        button.setAccessibleName(name)
+        button.setToolTip(name)
+        button.setFocusPolicy(QtCore.Qt.StrongFocus)
+        return button
+
+    def open_search(self):
+        self.search_toggle.setChecked(True)
+        self.search.setFocus()
+
+    def _toggle_search(self, enabled):
+        if enabled:
+            self.title.setChecked(True)
+            self.search.show()
+            self.search.setFocus()
+        else:
+            had_focus = self.search.hasFocus()
+            self.search.clear()
+            self.search.hide()
+            if had_focus:
+                self.tree.setFocus()
+        self.reposition()
+
+    def _set_all_expanded(self, expanded):
+        self.title.setChecked(True)
+        self.search_toggle.setChecked(False)
+        with QtCore.QSignalBlocker(self.tree):
+            for group in self.tree.groups.values():
+                if not group.isHidden():
+                    group.setExpanded(expanded)
+            self.tree.document.setExpanded(True)
+        self.reposition()
+
+    def reveal_object(self, key):
+        item = self.tree.object_rows.get(tuple(key))
+        if item is None:
+            return False
+        self.title.setChecked(True)
+        self.search_toggle.setChecked(False)
+        if self.tree.query:
+            self.tree.filter_objects('')
+        self.tree.document.setExpanded(True)
+        item.parent().setExpanded(True)
+        self.tree.setCurrentItem(item, 0, QtCore.QItemSelectionModel.NoUpdate)
+        self.tree.scrollToItem(item, QtWidgets.QAbstractItemView.PositionAtCenter)
+        return True
+
     def _toggle_tree(self, expanded):
         self.title.setArrowType(QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow)
         self.tree.setVisible(expanded)
-        self.search.setVisible(expanded)
+        self.search.setVisible(expanded and self.search_toggle.isChecked())
         self.reposition()
 
     def eventFilter(self, watched, event):
+        if (watched is getattr(self, 'search', None)
+                and event.type() in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress)
+                and event.key() == QtCore.Qt.Key_Escape):
+            event.accept()
+            if event.type() == QtCore.QEvent.KeyPress:
+                self.search_toggle.setChecked(False)
+            return True
         if watched is getattr(self, 'resize_grip', None):
             if event.type() == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
                 self.drag_origin = event.globalPosition().x(), self.user_width
@@ -85,7 +167,9 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         height = self.title.sizeHint().height() + 2
         if self.title.isChecked():
             self.tree.doItemsLayout()
-            height += self.search.sizeHint().height() + self.tree.visible_rows_height()
+            height += self.tree.visible_rows_height()
+            if self.search_toggle.isChecked():
+                height += self.search.sizeHint().height()
         max_height = max(1, parent.height() - 2 * margin)
         self.setGeometry(margin, margin, width, min(height, max_height))
         if hasattr(self, 'resize_grip'):
@@ -194,6 +278,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.manager = None
         self.object_rows = {}
         self.query = ''
+        self.unfiltered_expansion = None
         self.hidden_bodies = set()
         self.hidden_body_refs = []
         self.hidden_body_ids = []
@@ -521,9 +606,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.tree_changed.emit()
 
     def expanded_groups(self):
+        if self.unfiltered_expansion is not None:
+            return self.unfiltered_expansion[1].copy()
         return [name for name, item in self.groups.items() if item.isExpanded()]
 
     def restore_expansion(self, groups):
+        if self.unfiltered_expansion is not None:
+            self.unfiltered_expansion = self.unfiltered_expansion[0], list(groups)
+            return
         for name, item in self.groups.items():
             item.setExpanded(name in groups)
         self.tree_changed.emit()
@@ -571,6 +661,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def filter_objects(self, text):
         self.query = text
         words = text.casefold().split()
+        if words and self.unfiltered_expansion is None:
+            self.unfiltered_expansion = self.document.isExpanded(), self.expanded_groups()
+            self.document.setExpanded(True)
         for label, group in self.groups.items():
             any_visible = not words or all(word in label.casefold() for word in words)
             for index in range(group.childCount()):
@@ -582,7 +675,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             group.setHidden(not any_visible or empty_geometry)
             if words and any_visible:
                 group.setExpanded(True)
-        self.tree_changed.emit()
+        if not words and self.unfiltered_expansion is not None:
+            root, expansion = self.unfiltered_expansion
+            self.unfiltered_expansion = None
+            self.document.setExpanded(root)
+            self.restore_expansion(expansion)
+        else:
+            self.tree_changed.emit()
 
     def selected_object_keys(self):
         return [tuple(key) for item in self.selectedItems()

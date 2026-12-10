@@ -44,6 +44,7 @@ class CameraTransition(QtCore.QObject):
         self._applying = False
         self.animations_enabled = True
         self.home_pose = None
+        self.home_fit = False
         self.animation = QtCore.QVariantAnimation(self)
         self.animation.setDuration(280)
         self.animation.setStartValue(0.)
@@ -91,7 +92,8 @@ class CameraTransition(QtCore.QObject):
         if not self._can_rotate():
             return
         if self.home_pose is not None:
-            self.restore(self.home_pose, animated=True)
+            pose = self._fit_home_pose() if self.home_fit else self.home_pose
+            self.restore(pose, animated=True)
             return
         self.stop()
         start = _Pose.read(self.camera)
@@ -107,6 +109,31 @@ class CameraTransition(QtCore.QObject):
             self.plotter.renderer.camera_set = camera_set
             self._applying = False
         self._start(start, target)
+
+    def _fit_home_pose(self):
+        """Fit visible props without rendering or changing the starting pose."""
+        self.stop()
+        renderer = self.plotter.renderer
+        bounds = renderer.ComputeVisiblePropBounds()
+        if not all(np.isfinite(bounds)) or any(bounds[i] > bounds[i + 1] for i in (0, 2, 4)):
+            return self.home_pose
+        camera = self.camera
+        before = vtk.vtkCamera()
+        before.DeepCopy(camera)
+        self._applying = True
+        try:
+            home = self.home_pose
+            camera.SetPosition(*home['position'])
+            camera.SetFocalPoint(*home['focal'])
+            camera.SetViewUp(*home['up'])
+            camera.SetParallelProjection(home['parallel'])
+            camera.SetParallelScale(home['scale'])
+            camera.SetViewAngle(home['angle'])
+            renderer.ResetCamera(*bounds)
+            return self.snapshot()
+        finally:
+            camera.DeepCopy(before)
+            self._applying = False
 
     def _start(self, start, target):
         self.stop()

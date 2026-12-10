@@ -1752,7 +1752,8 @@ class OperationPanelTest(unittest.TestCase):
         self.assertFalse(cube.mask().contains(cube.home.geometry().topLeft()))
         for button in cube.roll_buttons:
             point = button.pos() + QtCore.QPoint(13, 11)
-            self.assertTrue(cube.mask().contains(point))
+            self.assertTrue(button.isHidden())
+            self.assertFalse(cube.mask().contains(point))
 
         def set_front():
             camera.SetFocalPoint(2, 3, 4)
@@ -1802,6 +1803,10 @@ class OperationPanelTest(unittest.TestCase):
         click((1, 0, 0))
 
         set_front()
+        self.app.processEvents()
+        for button in cube.roll_buttons:
+            self.assertTrue(button.isVisible())
+            self.assertTrue(cube.mask().contains(button.pos() + QtCore.QPoint(13, 11)))
         for button, up in zip(cube.roll_buttons, ((1., 0., 0.), (0., 0., 1.))):
             QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton, pos=QtCore.QPoint(13, 11))
             self.assertEqual(transition.animation.state(), QtCore.QAbstractAnimation.Running)

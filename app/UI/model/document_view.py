@@ -39,12 +39,17 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'home_fit', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     for key in ('camera', 'home'):
         if key in value and value[key] is not None:
             result[key] = validate_camera(value[key])
+    home_fit = value.get('home_fit', False)
+    if type(home_fit) is not bool or home_fit and 'home' not in result:
+        raise ValueError('Invalid Home view fit setting.')
+    if home_fit:
+        result['home_fit'] = True
     named = value.get('named', {})
     if (not isinstance(named, dict) or len(named) > 100 or
             any(not isinstance(name, str) or not name.strip() or len(name) > 80 for name in named)):

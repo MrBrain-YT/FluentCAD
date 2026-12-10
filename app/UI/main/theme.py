@@ -193,6 +193,14 @@ def apply_theme(window, dark, high_contrast=False):
         QLabel[role="error"] {{ color: {c['error']}; }}
         QLabel#sceneValueGrip {{ color: {c['muted']}; }}
         QFrame#modelBrowserPanel {{ background: {c['panel']}; border: 1px solid {c['border']}; }}
+        QFrame#modelBrowserHeader {{ background: {c['well']}; border-bottom: 1px solid {c['border']}; }}
+        QToolButton#modelBrowserHeaderButton {{
+            border: 1px solid transparent; border-radius: 2px; min-width: 19px; min-height: 19px;
+            background: transparent; padding: 0 2px;
+        }}
+        QToolButton#modelBrowserHeaderButton:hover, QToolButton#modelBrowserHeaderButton:checked,
+        QToolButton#modelBrowserHeaderButton:focus {{ background: {c['hover']}; border-color: {c['tool_border']}; }}
+        QToolButton#modelBrowserHeaderButton::menu-indicator {{ image: none; }}
         QToolButton#modelBrowserTitle {{ background: {c['well']}; color: {c['text']}; border: 0;
             border-bottom: 1px solid {c['border']}; text-align: left; padding: 4px 7px; font-weight: 600; }}
         QFrame#modelBrowserPanel QLineEdit {{ border: 0; border-bottom: 1px solid {c['border']}; padding: 3px 6px; }}

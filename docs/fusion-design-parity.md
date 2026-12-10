@@ -476,3 +476,22 @@
   несколько групп радиусов и переключатель Tangent Chain пока не перенесены.
 - Эталон Autodesk: [Extrude](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/SLD-REF-EXTRUDE.htm)
   и [Fillet](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/SLD-REF-FILLET.htm).
+
+### Browser и ViewCube
+
+- Browser по умолчанию занимает только место под заголовок и дерево. Кнопка
+  поиска или Ctrl+F внутри Browser открывает фильтр; Esc закрывает его и
+  восстанавливает раскрытие папок до поиска. Кнопки Expand All и Collapse All
+  работают через меню заголовка. Это локальный фильтр объектов FluentCAD.
+- Свернуть Browser, ввести фильтр, который скрывает нужное тело, затем вызвать
+  Find in Browser у выдавливания в Timeline. Дерево раскрывается до тела,
+  сбрасывает мешающий фильтр и прокручивает к выбранной строке. Видимость тела
+  не переключается. [Действие в Fusion](https://help.autodesk.com/cloudhelp/ENU/Fusion-Designs/files/ASM-USE-TIMELINE.htm).
+- Правый клик по ViewCube или по кнопке Home открывает Home, режимы проекции и
+  Set Current View as Home. Fixed Distance возвращает сохранённый масштаб и
+  положение. Fit to View сохраняет направление, но заново вписывает видимые
+  объекты. Стрелки поворота на 90° видны на осевых видах и скрыты при
+  изометрии и свободном вращении. Настройка Home хранится в .fcad отдельно
+  для каждого документа.
+  Сверить Home после смены вида и после закрытия и открытия проекта.
+  [Смена Home в Autodesk Fusion](https://www.autodesk.com/support/technical/article/caas/sfdcarticles/sfdcarticles/How-to-change-the-default-position-for-Home-view-in-Fusion-360.html).

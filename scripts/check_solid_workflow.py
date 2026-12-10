@@ -229,6 +229,46 @@ def run(args, scratch):
         key(QtCore.Qt.Key_Y,QtCore.Qt.ControlModifier)
         assert abs(m.current_part.volume-finished)<1.e-6
         info('fillet undo/redo',finished,latest())
+        if capture_dir:
+            browser = l.browser_panel
+            browser.open_search()
+            browser.search.setText('not a real body name')
+            assert browser.tree.object_rows[('body', 0)].isHidden()
+            browser.title.setChecked(False)
+            graph = m.parametric_graph
+            edit_index = next(i for i, feature in enumerate(graph.features) if feature.kind == 'extrude')
+
+            def choose_find_in_browser(menu, position):
+                return next(action for action in menu.actions() if action.text() == 'Find in Browser')
+
+            with patch.object(l, 'execute_timeline_menu', choose_find_in_browser):
+                l.parametric_context_menu(edit_index, QtCore.QPoint())
+            process()
+            assert browser.title.isChecked() and browser.search.isHidden()
+            assert ('body', 0) in m.project_selection.keys()
+            assert browser.tree.currentItem() is browser.tree.object_rows[('body', 0)]
+            assert not browser.tree.currentItem().isHidden()
+            capture_menu('browser-revealed', browser)
+            l.set_standard_view('front')
+            l.camera_transition.animations_enabled = False
+            l.plotter.camera.SetParallelScale(40.)
+            old_home = l.camera_transition.snapshot()
+            home = l.navigation_cube.home
+            anchor = home.rect().center()
+            app.sendEvent(home, QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Mouse, anchor, home.mapToGlobal(anchor)))
+            process()
+            menu = l.view_controls.cube_menu
+            assert menu.isVisible()
+            assert {action.text() for action in menu.actions()} >= {'Home', 'Orthographic', 'Perspective', 'Set Current View as Home'}
+            capture_menu('viewcube-context', menu)
+            l.view_controls.cube_home_options[2].trigger()
+            menu.hide()
+            l.set_standard_view('top')
+            home.click()
+            process()
+            assert l.camera_transition.home_fit and abs(l.plotter.camera.GetDirectionOfProjection()[1]) > .99
+            assert l.camera_transition.snapshot()['scale'] < old_home['scale']
+            l.camera_transition.animations_enabled = True
         folder = output
         file=folder/'Audit-Bracket.fcad'
         second=folder/'Audit-Second.fcad'
@@ -247,6 +287,8 @@ def run(args, scratch):
         l.documents.close(0);process()
         assert l.documents.open_file(path=file);process()
         assert abs(m.current_part.volume-finished)<1.e-6
+        if capture_dir:
+            assert l.camera_transition.home_fit and l.camera_transition.home_pose == old_home
         assert l.document_tabs.count()==2
         info('save/switch/reopen',file.name,second.name,latest())
         graph_before=m.parametric_graph
