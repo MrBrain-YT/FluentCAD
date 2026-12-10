@@ -255,7 +255,7 @@ class Documents:
         self.tabs.setTabToolTip(self.index, document.path or document.title)
         available = not (manager.sketch_editing or manager.selecting_sketch_plane or manager.interaction_locked)
         empty = manager.current_part is None and manager.parametric_graph is None
-        automatic = getattr(owner, 'show_start_screen', True) and empty and not getattr(self, 'home_dismissed', False)
+        automatic = owner.preferences.get('home_auto_show', False) and empty and not self.home_dismissed
         show = available and (getattr(self, 'home_open', False) or automatic)
         if not available:
             self.home_open = False

@@ -48,7 +48,8 @@ PREFERENCES = {
         ('select_through', 'Select through model', True, None),
     ),
     'files': (
-        ('startup', 'Show start screen', True, None),
+        # The old startup key was saved as True even without an explicit opt-in.
+        ('home_auto_show', 'Show Home automatically', False, None),
         ('recovery_on_start', 'Show available recovery files on the start screen', True, None),
         ('recovery_interval', 'Recovery interval (seconds)', 10, (5, 600)),
         ('recovery_folder', 'Recovery folder', '', None),

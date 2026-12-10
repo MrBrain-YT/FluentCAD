@@ -338,7 +338,6 @@ class LayoutManager:
             self.settings.setValue('appearance/theme', settings['theme'])
         self.theme_mode = settings['theme']
         self.default_document_units = settings['units']
-        self.show_start_screen = settings['startup']
         manager = self.action_manager
         if manager.current_part is None and manager.parametric_graph is None and not manager.sketch_editing:
             manager.document_units = self.default_document_units

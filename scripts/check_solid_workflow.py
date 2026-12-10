@@ -138,10 +138,13 @@ def run(args, scratch):
     try:
         info('startup',window.size(),l.plotter.size(),l.plotter.devicePixelRatioF())
         if capture_dir:
+            assert l.documents.start.isHidden() and not l.home_button.isChecked()
+            l.home_button.click()
+            process()
             assert l.documents.start.isVisible() and l.home_button.isChecked()
             l.home_button.click()
             process()
-            assert l.documents.start.isHidden()
+            assert l.documents.start.isHidden() and not l.home_button.isChecked()
             old_document = l.documents.current
             l.new_document_button.click()
             process()

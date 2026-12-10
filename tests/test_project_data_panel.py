@@ -13,6 +13,7 @@ from build123d import Box
 from PySide6 import QtCore, QtTest, QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.document_tabs import Documents
+from UI.main.preferences import preference_values
 from UI.main.theme import apply_theme
 from UI.model.ActionManager import ActionManager
 from UI.model.snapshot import save_snapshot
@@ -208,6 +209,32 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.assertEqual(len(docs.documents), 1)
         self.assertIs(docs.current, keep)
         self.assertTrue(second.is_file())
+
+    def test_home_is_hidden_on_blank_designs_after_upgrading_old_settings(self):
+        owner = self.owner
+        owner.document_fingerprint = lambda: None  # The actual shell has no fingerprint for a blank design.
+        owner.settings.setValue('preferences/startup', True)
+        owner.preferences = preference_values(owner.settings)
+        owner.documents.refresh()
+        self.assertTrue(owner.documents.start.isHidden())
+        self.assertFalse(owner.home_button.isChecked())
+        self.assertTrue(owner.documents.new())
+        self.assertTrue(owner.documents.start.isHidden())
+        owner.documents.close(owner.documents.index)
+        self.assertTrue(owner.documents.start.isHidden())
+        owner.home_button.click()
+        self.assertTrue(owner.documents.start.isVisible())
+        self.assertTrue(owner.home_button.isChecked())
+
+    def test_home_automatic_visibility_requires_opt_in(self):
+        owner = self.owner
+        owner.settings.setValue('preferences/home_auto_show', True)
+        owner.preferences = preference_values(owner.settings)
+        owner.documents.refresh()
+        self.assertTrue(owner.documents.start.isVisible())
+        self.assertTrue(owner.home_button.isChecked())
+        owner.documents.dismiss_home()
+        self.assertTrue(owner.documents.start.isHidden())
 
     def test_home_is_local_and_does_not_replace_the_active_design(self):
         owner = self.owner

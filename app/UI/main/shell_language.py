@@ -81,6 +81,7 @@ _RU = {
     'Start 3D curve': 'Начать 3D-кривую', 'Add point': 'Добавить точку',
     'Finish curve': 'Завершить кривую', 'Remove curve': 'Удалить кривую', 'Set point': 'Изменить точку',
     'To Adjacent Faces': 'До соседних граней', 'To Selected Face': 'До выбранной грани',
+    'Show Home automatically': 'Показывать Home автоматически',
     'Sketch Palette': 'Палитра эскиза', 'Look at sketch plane': 'Взгляд на плоскость эскиза',
     'Finish sketch': 'Завершить эскиз', 'Finish Sketch': 'Завершить эскиз', 'Create Sketch': 'Создать эскиз',
     'Create sketch': 'Создать эскиз', 'Create Sketch on Face': 'Создать эскиз на грани',
