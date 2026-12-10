@@ -700,9 +700,16 @@ class FeatureGraph:
                         if not isinstance(groups, list) or not groups or any(
                                 not isinstance(group, dict) for group in groups):
                             raise ValueError('A fillet needs at least one selection set.')
+                        def radius_points(group):
+                            points = group.get('radius_points', [])
+                            if not isinstance(points, list) or any(not isinstance(point, dict) for point in points):
+                                raise ValueError('Invalid fillet radius points.')
+                            return [(number(point['position_percent']), number(point['radius'])) for point in points]
+
                         result = fillet_edge_groups(source, [
                             (selected_edges(group['edges']), number(group['radius']),
-                             number(group['end_radius']) if group.get('end_radius') is not None else None)
+                             number(group['end_radius']) if group.get('end_radius') is not None else None,
+                             radius_points(group))
                             for group in groups])
                     elif feature.kind == 'fillet':
                         end = number(args['end_radius']) if args.get('end_radius') is not None else None

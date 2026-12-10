@@ -30,11 +30,14 @@ def commit_parametric_operation(manager, dialog):
     elif kind == 'fillet_selected':
         kind = 'fillet'
         groups = []
-        for indices, radius, end in dialog.fillet_values():
+        for indices, radius, end, *points in dialog.fillet_values():
             group = {'edges': [make_reference(source.id, shape, 'edge', i, body_names) for i in indices],
                      'radius': radius}
             if end is not None:
                 group['end_radius'] = end
+            if points and points[0]:
+                group['radius_points'] = [{'position_percent': position, 'radius': radius}
+                                          for position, radius in sorted(points[0])]
             groups.append(group)
         params = (groups[0] if len(groups) == 1 and 'end_radius' not in groups[0]
                   else {'edge_groups': groups})

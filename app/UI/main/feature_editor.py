@@ -109,6 +109,11 @@ class FeatureEditor(QtWidgets.QDialog):
             if variable:
                 self.add_field(form, ('edge_groups', index, 'end_radius'),
                                f'Set {index + 1} End Radius', group['end_radius'])
+            for point_index, point in enumerate(group.get('radius_points', ())):
+                path = ('edge_groups', index, 'radius_points', point_index)
+                title = f'Point {point_index + 1}'
+                self.add_field(form, (*path, 'position_percent'), f'{title} Position (%)', point['position_percent'])
+                self.add_field(form, (*path, 'radius'), f'{title} Radius', point['radius'])
 
     def add_field(self, form, path, title, value):
         options = _CHOICES.get(path[-1])
@@ -150,6 +155,11 @@ class FeatureEditor(QtWidgets.QDialog):
                 value = field.text().strip()
                 if value == field.property('originalText'):
                     value = original
+                elif path[-1] == 'position_percent':
+                    try:
+                        value = float(value)
+                    except ValueError as exc:
+                        raise ValueError('Enter a numeric radius-point position between 0 and 100.') from exc
                 elif isinstance(original, (int, float)):
                     value = length_expression(value, field.property('lengthUnit'))
                     evaluate_expression(value, variables)

@@ -229,6 +229,62 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, original.volume)
 
+    def test_radius_points_preview_cleanup_and_timeline(self):
+        owner, manager = self.owner, self.owner.action_manager
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertTrue(dialog.radius_points.isHidden())
+        manager._edge_at_cursor = Mock(return_value=0)
+        manager._on_click()
+        dialog.radius_type.setCurrentIndex(1)
+        dialog.controls['value'].setValue(.5)
+        dialog.flush_preview()
+        linear_volume = dialog.result_shape.volume
+        points = dialog.radius_points
+        self.assertTrue(points.add_button.isEnabled())
+        points.add_button.click()
+        points.position.setValue(25)
+        points.radius.setValue(1.25)
+        dialog.flush_preview()
+        rounded_volume = dialog.result_shape.volume
+        self.assertLess(rounded_volume, linear_volume - .5)
+        self.assertIn('fillet_radius_points-labels', manager.plotter.actors)
+        points.add_button.click()
+        points.position.setValue(25)
+        dialog.flush_preview()
+        self.assertIn('different position', dialog.message.text())
+        self.assertIsNone(dialog.result_shape)
+        points.remove_button.click()
+        dialog.flush_preview()
+        self.assertAlmostEqual(dialog.result_shape.volume, rounded_volume)
+        dialog.radius_type.setCurrentIndex(0)
+        dialog.flush_preview()
+        self.assertFalse(points.isEnabled())
+        self.assertNotIn('fillet_radius_points-labels', manager.plotter.actors)
+        dialog.radius_type.setCurrentIndex(1)
+        dialog.flush_preview()
+        self.assertAlmostEqual(dialog.result_shape.volume, rounded_volume)
+        dialog.accept()
+        self.assertNotIn('fillet_radius_points-labels', manager.plotter.actors)
+        self.assertNotIn('fillet_radius_points-points', manager.plotter.actors)
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        point = feature.parameters['edge_groups'][0]['radius_points'][0]
+        self.assertEqual(point, {'position_percent': 25., 'radius': 1.25})
+        self.assertAlmostEqual(FeatureGraph.from_data(graph.to_data()).results[feature.id].volume, rounded_volume)
+
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        editor.fields['edge_groups', 0, 'radius_points', 0, 'position_percent'][0].setText('60')
+        editor.fields['edge_groups', 0, 'radius_points', 0, 'radius'][0].setText('1.55')
+        editor.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        point = manager.parametric_graph.features[-1].parameters['edge_groups'][0]['radius_points'][0]
+        self.assertEqual(point['position_percent'], 60.)
+        self.assertLess(manager.current_part.volume, rounded_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, rounded_volume)
+
     def test_text_focus_and_sketch_mode_do_not_open_solid_fillet(self):
         self.press_f(self.search)
         self.assertEqual(self.search.text(), 'f')

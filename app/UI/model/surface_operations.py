@@ -2,6 +2,7 @@
 import math
 import numpy as np
 import build123d as cad
+from UI.model.fillet_radius_law import add_point_radius_law, validated_radius_points
 from UI.model.solid_operations import build_extrusion
 
 
@@ -78,17 +79,22 @@ def fillet_edge_groups(shape, groups):
     """Build all rounds against the same input; never remap edges on a partially rounded shape."""
     from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 
-    groups = list(groups)
-    if not groups or any(not indices for indices, _, _ in groups):
+    groups = [(*group, ()) if len(group) == 3 else group for group in groups]
+    if not groups or any(not indices for indices, _, _, _ in groups):
         raise ValueError('Select one or more edges in every selection set.')
     used = set()
-    for indices, radius, end in groups:
+    checked_groups = []
+    for indices, radius, end, points in groups:
+        if points and (end is None or len(indices) != 1):
+            raise ValueError('Radius points require Variable and one straight edge.')
+        checked_groups.append((indices, radius, end, validated_radius_points(points)))
         _positive(radius, 'Radius')
         if end is not None:
             _positive(end, 'End radius')
         if used.intersection(indices):
             raise ValueError('An edge can belong to only one fillet selection set.')
         used.update(indices)
+    groups = checked_groups
     source_edges = list(shape.edges()) if shape is not None else []
     if any(type(index) is not int or not 0 <= index < len(source_edges) for index in used):
         raise ValueError('Select one or more valid edges first.')
@@ -107,7 +113,7 @@ def fillet_edge_groups(shape, groups):
             if index is not None:
                 edges[index] = edge
                 pending.remove(index)
-        local_groups = [(local, radius, end) for indices, radius, end in groups
+        local_groups = [(local, radius, end, points) for indices, radius, end, points in groups
                         if (local := [i for i in indices if i in edges])]
         if local_groups:
             result = _fillet_solid(cad.Part([solid]), local_groups, edges, BRepFilletAPI_MakeFillet)
@@ -120,7 +126,7 @@ def fillet_edge_groups(shape, groups):
 
 
 def _fillet_solid(body, groups, edges, make_fillet):
-    if len(groups) == 1 and groups[0][2] in (None, groups[0][1]):
+    if len(groups) == 1 and not groups[0][3] and groups[0][2] in (None, groups[0][1]):
         result = _validate(body.fillet(groups[0][1], list(edges.values())))
         if len(result.solids()) != 1:
             raise ValueError('A fillet must preserve the original solid.')
@@ -129,8 +135,8 @@ def _fillet_solid(body, groups, edges, make_fillet):
     builder = make_fillet(body.wrapped)
     contours = {}
     try:
-        for group_index, (indices, radius, end) in enumerate(groups):
-            variable = end is not None and end != radius
+        for group_index, (indices, radius, end, points) in enumerate(groups):
+            variable = end is not None and (end != radius or points)
             for index in sorted(set(indices)):
                 edge = edges[index].wrapped
                 contour = builder.Contour(edge)
@@ -140,7 +146,9 @@ def _fillet_solid(body, groups, edges, make_fillet):
                     if variable:
                         raise ValueError('Select only one edge per tangent contour for a variable radius.')
                     continue
-                if variable:
+                if points:
+                    add_point_radius_law(builder, edges[index], radius, end, points)
+                elif variable:
                     builder.Add(radius, end, edge)
                 else:
                     builder.Add(radius, edge)

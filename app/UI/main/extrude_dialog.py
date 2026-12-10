@@ -8,7 +8,8 @@ from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.extrude_handle import ExtrudeHandle, MoveAxisHandles, ParameterHandles, CompositeHandles, create_operation_handles
 from UI.main.scene_pick_field import allow_clear
 from UI.main.icons import tool_icon
-from UI.main.fillet_sets import FilletSet, FilletSetList
+from UI.main.fillet_sets import FilletSet, FilletSetList, RadiusPoints
+from UI.model.fillet_radius_law import radius_point_endpoints
 from UI.main.operation_fields import OperationType, SelectionInput, compact_form, operation_heading
 
 
@@ -1378,6 +1379,10 @@ class SolidFeatureDialog(ExtrudeDialog):
                 self.controls[key] = field
                 form.addRow(field)
         layout.addLayout(form)
+        if kind == 'fillet_selected':
+            self.radius_points = RadiusPoints(self.number(.75, 0., 1000000.), self)
+            self.radius_points.changed.connect(self.request_preview)
+            layout.addWidget(self.radius_points)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setProperty('role', 'error')
@@ -1405,7 +1410,8 @@ class SolidFeatureDialog(ExtrudeDialog):
 
     def fillet_values(self):
         self._save_active_fillet_set()
-        return [(group.edges, group.radius, group.end_radius if group.variable else None)
+        return [(group.edges, group.radius, group.end_radius if group.variable else None,
+                 tuple(group.points) if group.variable else ())
                 for group in self.fillet_sets]
 
     def select_fillet_set(self, index, *, save=True):
@@ -1443,7 +1449,40 @@ class SolidFeatureDialog(ExtrudeDialog):
     def set_document_units(self, unit):
         super().set_document_units(unit)
         if self.kind == 'fillet_selected':
+            self.radius_points.radius.set_length_unit(unit)
             self._show_fillet_sets()
+            self.radius_points.refresh(self.radius_points._selected())
+
+    def _fillet_endpoints(self):
+        if len(self.edge_indices) != 1:
+            return None
+        shape, index = self.manager.current_part, self.edge_indices[0]
+        cache = getattr(self, '_radius_point_edge_cache', None)
+        if cache is None or cache[0] is not shape or cache[1] != index:
+            try:
+                ends = radius_point_endpoints(shape, index)
+            except (ValueError, RuntimeError, IndexError):
+                ends = None
+            cache = self._radius_point_edge_cache = shape, index, ends
+        return cache[2]
+
+    def _clear_radius_point_labels(self):
+        for suffix in ('points', 'labels'):
+            self.manager.plotter.remove_actor(f'fillet_radius_points-{suffix}', render=False)
+
+    def _show_radius_points(self, group, endpoints):
+        self.radius_points.setProperty('defaultRadius', (group.radius + group.end_radius) / 2)
+        self.radius_points.bind(group.points, endpoints is not None, visible=group.variable)
+        plotter = self.manager.plotter
+        self._clear_radius_point_labels()
+        if endpoints is None or not group.variable or not group.points:
+            return
+        start, end = map(np.asarray, endpoints)
+        percentages = [0., *(point[0] for point in group.points), 100.]
+        plotter.add_point_labels(np.asarray([start + (end - start) * position / 100 for position in percentages]),
+                                 [f'{position:g}%' for position in percentages], name='fillet_radius_points',
+                                 font_size=12, point_size=7, pickable=False, always_visible=True,
+                                 reset_camera=False, render=False)
 
     def _show_fillet_sets(self):
         field = self.controls['value']
@@ -1462,6 +1501,7 @@ class SolidFeatureDialog(ExtrudeDialog):
     def clear_preview(self, *args):
         if self.kind == 'fillet_selected':
             self.manager.plotter.remove_actor('fillet_input_edges', render=False)
+            self._clear_radius_point_labels()
             body = self.preview_body()
             if body is not None and hasattr(self, '_body_original_opacity'):
                 body.GetProperty().SetOpacity(self._body_original_opacity)
@@ -1624,7 +1664,8 @@ class SolidFeatureDialog(ExtrudeDialog):
         if self.kind == 'chamfer':
             return op.chamfer_all(shape, c['value'].value())
         if self.kind == 'fillet_selected':
-            groups = tuple((tuple(indices), radius, end) for indices, radius, end in self.fillet_values())
+            groups = tuple((tuple(indices), radius, end, points)
+                           for indices, radius, end, points in self.fillet_values())
             cache = getattr(self, '_fillet_shape_cache', None)
             if cache is not None and cache[0] is shape and cache[1] == groups:
                 return cache[2]
@@ -1699,7 +1740,9 @@ class SolidFeatureDialog(ExtrudeDialog):
         elif self.kind == 'fillet_selected':
             self._save_active_fillet_set()
             self._show_fillet_sets()
-            variable = self.controls['variable'].isChecked()
+            group = self.fillet_sets[self.active_fillet_set]
+            variable = group.variable
+            self._show_radius_points(group, self._fillet_endpoints() if variable else None)
             start = self.form.labelForField(self.controls['value'])
             start.setText('Start Radius' if variable else 'Radius')
             self.controls['end_radius'].setEnabled(variable)

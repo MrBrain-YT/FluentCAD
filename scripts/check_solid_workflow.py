@@ -255,7 +255,19 @@ def run(args, scratch):
         process()
         assert f.form.isRowVisible(f.controls['end_radius'])
         assert ok.isEnabled(), f.message.text()
-        capture_menu('operation-fillet-sets', l.operation_panel)
+        volume_with_ends = f.result_shape.volume
+        points = f.radius_points
+        assert points.add_button.isEnabled()
+        points.add_button.click()
+        points.position.setValue(35)
+        points.radius.setValue(1.15)
+        f.flush_preview()
+        process()
+        assert ok.isEnabled(), f.message.text()
+        assert f.result_shape.volume < volume_with_ends
+        assert 'fillet_radius_points-labels' in m.plotter.actors
+        l.operation_scroll.ensureWidgetVisible(points, 0, 4)
+        capture_menu('operation-fillet-radius-points', l.operation_panel)
         f.fillet_set_list.table.setCurrentItem(f.fillet_set_list.table.topLevelItem(0))
         assert ok.isEnabled() and not f.form.isRowVisible(f.controls['end_radius'])
         ok.click();process()
@@ -338,11 +350,13 @@ def run(args, scratch):
         fillet = next(step for step in m.parametric_graph.features if step.kind == 'fillet')
         groups = fillet.parameters['edge_groups']
         assert [group['radius'] for group in groups] == [.6, .85] and groups[1]['end_radius'] == .55
+        assert groups[1]['radius_points'] == [{'position_percent': 35., 'radius': 1.15}]
         l.edit_feature_settings(fillet)
         process()
         editor = l.active_operation_dialog
         assert editor.result_shape is not None, editor.message.text()
         assert ('edge_groups', 1, 'end_radius') in editor.fields
+        assert ('edge_groups', 1, 'radius_points', 0, 'position_percent') in editor.fields
         capture_menu('timeline-edit-fillet-sets', l.operation_panel)
         editor.reject()
         process()
