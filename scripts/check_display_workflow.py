@@ -68,6 +68,33 @@ def run(args, scratch):
         QtTest.QTest.mouseClick(menu, QtCore.Qt.LeftButton, pos=item.center())
         app.processEvents()
 
+    def desktop_quad_sample(name):
+        # QWidget.grab() and a framebuffer read can both succeed even if a
+        # native child is covering the renderer on screen. Sample the window
+        # system's composite, below the Browser and outside the input panel.
+        renderer_widget = view.plotter
+        screen = window.screen()
+        pixmap = screen.grabWindow(0)
+        frame = pixmap.toImage()
+        origin = renderer_widget.mapToGlobal(QtCore.QPoint()) - screen.geometry().topLeft()
+        factor = pixmap.devicePixelRatio()
+        width, height = renderer_widget.width(), renderer_widget.height()
+        assert frame.width() >= (origin.x() + width) * factor
+        assert frame.height() >= (origin.y() + height) * factor
+        screen_image = frame.copy(round(origin.x() * factor), round(origin.y() * factor),
+                                  round(width * factor), round(height * factor))
+        assert screen_image.save(str(destination / f'{name}.png'))
+        rgb = screen_image.convertToFormat(screen_image.Format.Format_RGB888)
+        pixels = np.frombuffer(rgb.constBits(), dtype=np.uint8).reshape(rgb.height(), rgb.bytesPerLine())
+        pixels = pixels[:, :rgb.width() * 3].reshape(rgb.height(), rgb.width(), 3)
+        # Probe body/background well inside each pane, excluding floating
+        # controls which can legitimately cover parts of a quadrant.
+        for x0, y0, x1, y1 in ((.28, .18, .38, .36), (.65, .12, .76, .35),
+                               (.20, .66, .32, .80), (.64, .66, .76, .80)):
+            sample = pixels[int(y0 * rgb.height()):int(y1 * rgb.height()),
+                            int(x0 * rgb.width()):int(x1 * rgb.width())].astype(int)
+            assert np.count_nonzero(sample.max(axis=2) > 40) > sample.shape[0] * sample.shape[1] // 2, name
+
     def camera_for(key):
         scene = controls.viewport_scene
         return scene.primary_camera if scene.active == key else scene.cameras[key]
@@ -107,6 +134,30 @@ def run(args, scratch):
         pick(controls.viewport_menu, controls.viewport_actions['quad'])
         scene = controls.viewport_scene
         assert scene.layout == 'quad' and scene.active == 'model'
+        if args.quad_compositor:
+            desktop_quad_sample('quad-before-named-view')
+            errors = []
+
+            def name_view():
+                prompt = view.panel_inputs.active_dialog
+                try:
+                    assert prompt is not None
+                    desktop_quad_sample('quad-during-named-view')
+                    assert scene.active == 'model'
+                    prompt.setTextValue('Quad check')
+                    prompt.accept()
+                except Exception as exc:
+                    errors.append(exc)
+                    if prompt is not None:
+                        prompt.reject()
+
+            QtCore.QTimer.singleShot(100, name_view)
+            saved = controls.save_view()
+            if errors:
+                raise errors[0]
+            assert saved and 'Quad check' in controls.named
+            desktop_quad_sample('quad-after-named-view')
+            print('PASS desktop compositor with four views and New Named View', flush=True)
         pick(controls.environment.menu, controls.environment.actions['photo_booth'], 'display-environment')
         pick(controls.style_menu, controls.style_actions['edges'], 'display-visual-style')
         pick(controls.projection_menu, controls.projection_options['orthofaces'])
@@ -171,6 +222,8 @@ def main():
     parser.add_argument('--scale', type=float, default=1.)
     parser.add_argument('--dark', action='store_true')
     parser.add_argument('--capture-only', action='store_true')
+    parser.add_argument('--quad-compositor', action='store_true',
+                        help='Verify pixels from the desktop compositor with a visible, unobstructed app window')
     parser.add_argument('--captures', required=True)
     args = parser.parse_args()
     os.environ['QT_SCALE_FACTOR'] = str(args.scale)

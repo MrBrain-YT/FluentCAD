@@ -84,6 +84,52 @@ class RenderedMultiViewTest(unittest.TestCase):
         renderer.WorldToDisplay()
         return renderer.GetDisplayPoint()[:2]
 
+    def test_pane_chrome_keeps_scene_pixels_and_follows_focus_and_resize(self):
+        source = self.scene
+        source.close()
+        self.controls.viewport_scene = self.scene = MultiViewScene(self.plotter, show_chrome=True)
+        self.controls.set_viewport_layout('quad')
+        self.plotter.show(auto_close=False)
+        self.assertEqual(len(self.scene.chrome), 4)
+
+        def verify(active_number):
+            for renderer, chrome in self.scene.chrome.items():
+                self.assertTrue(renderer.HasViewProp(chrome.border))
+                self.assertTrue(renderer.HasViewProp(chrome.label))
+                self.assertFalse(chrome.border.GetPickable() or chrome.label.GetPickable())
+                self.assertFalse(chrome.border.GetUseBounds() or chrome.label.GetUseBounds())
+                x1, y1, _ = chrome.corners.GetPoint(2)
+                self.assertGreater(x1, renderer.GetSize()[0] - 8)
+                self.assertGreater(y1, renderer.GetSize()[1] - 8)
+                if renderer is self.scene.primary:
+                    self.assertEqual(chrome.label.GetInput().strip(), str(active_number))
+                    self.assertGreater(chrome.border.GetProperty().GetColor()[2], .9)
+                else:
+                    self.assertLess(chrome.border.GetProperty().GetColor()[2], .6)
+            # Ignore borders and labels: each pane must actually contain
+            # non-background model pixels in its interior, not just chrome.
+            image = self.plotter.screenshot(return_img=True)[..., :3].astype(int)
+            half_y, half_x = (value // 2 for value in image.shape[:2])
+            for y in (0, half_y):
+                for x in (0, half_x):
+                    interior = image[y + 35:y + half_y - 35, x + 35:x + half_x - 35]
+                    color_variation = np.max(np.abs(interior - image[y + 14, x + 35]), axis=2)
+                    self.assertGreater(np.count_nonzero(color_variation > 24), 200)
+
+        verify(2)
+        former = self.scene.secondary['right'].renderer
+        former_chrome = self.scene.chrome[former]
+        self.assertTrue(self.scene.activate('right'))
+        self.assertFalse(former.HasViewProp(former_chrome.border))
+        self.plotter.window_size = (621, 461)
+        self.plotter.render()
+        verify(4)
+        decorations = tuple(self.scene.chrome.items())
+        self.scene.set_layout('single')
+        self.assertFalse(self.scene.chrome)
+        for renderer, chrome in decorations:
+            self.assertFalse(renderer.HasViewProp(chrome.border) or renderer.HasViewProp(chrome.label))
+
     def test_promoted_real_pane_uses_existing_cad_face_picking_pipeline(self):
         self.controls.viewport_actions['quad'].trigger()
         self.plotter.show(auto_close=False)

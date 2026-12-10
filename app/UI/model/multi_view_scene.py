@@ -6,6 +6,7 @@ import weakref
 import vtk
 
 from UI.model.viewport_actor_mirror import ViewportActorMirror
+from UI.model.viewport_chrome import ViewportChrome
 from UI.model.view_projection import project_camera
 from UI.model.viewport_layout import (validate_viewport_settings, viewport_at_pixel, viewport_camera_defaults,
                                       viewport_panes, viewport_pixel)
@@ -55,7 +56,7 @@ class MultiViewScene:
     """
 
     def __init__(self, plotter, *, before_activate=None, after_activate=None, after_mirror_sync=None,
-                 extra_geometry=None, after_camera_sync=None, excluded_geometry=()):
+                 extra_geometry=None, after_camera_sync=None, excluded_geometry=(), show_chrome=False):
         self.plotter = plotter
         self.window = plotter.ren_win
         self.primary = plotter.renderer
@@ -73,6 +74,8 @@ class MultiViewScene:
         self._sync_signature = None
         self.secondary = {}
         self._observer = None
+        self._show_chrome = show_chrome
+        self.chrome = {}
 
     def _active_pane(self):
         panes = viewport_panes(self.layout)
@@ -114,8 +117,28 @@ class MultiViewScene:
 
             self._observer = self.window.AddObserver(vtk.vtkCommand.StartEvent, before_render)
 
+    def _sync_chrome(self):
+        panes = {}
+        if self._show_chrome and self.layout == 'quad':
+            for index, pane in enumerate(viewport_panes(self.layout), 1):
+                active = pane.key == self.active
+                renderer = self.primary if active else self.secondary[pane.key].renderer
+                panes[renderer] = (index, active)
+        for renderer in tuple(self.chrome):
+            if renderer not in panes:
+                self.chrome.pop(renderer).close()
+        if panes:
+            dpi = self.window.GetDPI()
+            for renderer, (index, active) in panes.items():
+                chrome = self.chrome.get(renderer)
+                if chrome is None:
+                    chrome = self.chrome[renderer] = ViewportChrome(renderer)
+                chrome.update(index, active, dpi)
+
     def _remove_secondary(self, key):
         pane = self.secondary.pop(key)
+        if (chrome := self.chrome.pop(pane.renderer, None)) is not None:
+            chrome.close()
         pane.mirror.clear()
         self.window.RemoveRenderer(pane.renderer)
 
@@ -141,9 +164,11 @@ class MultiViewScene:
         if inactive:
             self._attach_render_sync()
             self.sync()
-        elif self._observer is not None:
-            self.window.RemoveObserver(self._observer)
-            self._observer = None
+        else:
+            if self._observer is not None:
+                self.window.RemoveObserver(self._observer)
+                self._observer = None
+            self._sync_chrome()
 
     def set_layout(self, layout):
         viewport_panes(layout)
@@ -243,6 +268,7 @@ class MultiViewScene:
 
     def sync(self):
         self.sync_overlay_viewport()
+        self._sync_chrome()
         if not self.secondary:
             return
         sources = getattr(self.plotter, 'actors', None)

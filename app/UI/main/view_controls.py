@@ -202,7 +202,8 @@ class ViewControls:
                                              after_mirror_sync=self._sync_mirror_surface,
                                              extra_geometry=owner.action_manager.shared_selection_geometry,
                                              after_camera_sync=self._sync_secondary_grid,
-                                             excluded_geometry=[part[0] for part in LayoutGridOverlay.PARTS])
+                                             excluded_geometry=[part[0] for part in LayoutGridOverlay.PARTS],
+                                             show_chrome=True)
         # Installed last so press/wheel reaches the existing gesture and CAD
         # input handlers only after the pane has its proper canonical renderer.
         self.viewport_focus = ViewportFocus(owner.plotter, self.viewport_scene, self._camera_commands_allowed)
@@ -297,8 +298,6 @@ class ViewControls:
         self.refresh_display()
         self.sync_projection()
         self.sync_viewport_menu()
-        if self.viewport_focus is not None:
-            self.viewport_focus.refresh()
 
     def _sync_mirror_surface(self, renderer, mirror):
         if (scene := self.viewport_scene) is None:
