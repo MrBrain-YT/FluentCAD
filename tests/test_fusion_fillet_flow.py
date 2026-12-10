@@ -120,6 +120,26 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, original.volume)
 
+    def test_radius_type_switches_fields_and_clear_button_empties_selection(self):
+        owner, manager = self.owner, self.owner.action_manager
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.radius_type.currentText(), 'Constant')
+        self.assertFalse(dialog.form.isRowVisible(dialog.controls['end_radius']))
+        self.assertFalse(dialog.edge_input.clear_button.isEnabled())
+        manager._edge_at_cursor = Mock(return_value=0)
+        manager._on_click()
+        dialog.radius_type.setCurrentIndex(1)
+        dialog.flush_preview()
+        self.assertTrue(dialog.controls['variable'].isChecked())
+        self.assertTrue(dialog.form.isRowVisible(dialog.controls['end_radius']))
+        self.assertEqual(dialog.form.labelForField(dialog.controls['value']).text(), 'Start Radius')
+        self.assertIsNotNone(dialog.result_shape)
+        dialog.edge_input.clear_button.click()
+        self.assertFalse(dialog.edge_input.clear_button.isEnabled())
+        self.assertFalse(dialog.edge_indices)
+        self.assertIsNone(dialog.result_shape)
+
     def test_preselection_toggle_clear_and_cancel_restore_source(self):
         owner, manager = self.owner, self.owner.action_manager
         original = manager.current_part

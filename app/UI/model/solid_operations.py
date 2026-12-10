@@ -8,7 +8,14 @@ import numpy as np
 def build_extrusion(face, normal, distance, operation='new_body', current_part=None,
                     offset=0.0, taper=0.0, symmetric=False, second_distance=None, extent="distance",
                     target=None, reverse=False, *, start=None, second_taper=None, thickness=None,
-                    wall='symmetric', affected=None, second_extent=None, second_target=None):
+                    wall='symmetric', affected=None, second_extent=None, second_target=None,
+                    distance_measurement='half'):
+    if distance_measurement not in ('half', 'whole'):
+        raise ValueError('Unknown symmetric extrusion measurement.')
+    if distance_measurement == 'whole':
+        if not symmetric or extent != 'distance':
+            raise ValueError('Whole Length needs a symmetric extrusion with a distance.')
+        distance *= .5
     profiles = tuple(face) if isinstance(face, (tuple, list)) else (face,)
     if not profiles:
         raise ValueError('Select at least one closed profile.')

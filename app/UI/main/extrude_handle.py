@@ -291,29 +291,36 @@ class ExtrudeHandle:
         self.sync()
         observe_arrow_camera(self)
 
+    def distance_scale(self):
+        get_scale = getattr(self.dialog, 'distance_scale', None)
+        return get_scale() if get_scale is not None else 1.
+
     def sync(self, render=True):
         if self.updating:
             return
-        enabled = self.dialog.extent.currentData() == 'distance' and bool(getattr(self.dialog, 'indices', (0,)))
-        two = self.dialog.direction.currentData() in ('two', 'symmetric')
-        self.widgets['primary'].SetEnabled(enabled)
-        self.widgets['opposite'].SetEnabled(enabled and two)
-        if not enabled:
-            if getattr(self, 'hit_filter', None) is not None: self.hit_filter.segments.clear()
-            for key in self.widgets: remove_outline_arrow(self.plotter, 'extrude_arrow_' + key)
-            for editor in getattr(self, 'value_editors', {}).values(): editor.hide()
-            return
+        direction_mode = self.dialog.direction.currentData()
+        origin = getattr(self.dialog, 'start', None)
+        profile_start = origin is None or origin.currentData() in ('profile', 'offset')
+        has_profile = bool(getattr(self.dialog, 'indices', (0,))) and profile_start
+        primary = self.dialog.extent.currentData() == 'distance'
+        opposite_extent = getattr(self.dialog, 'second_extent', None)
+        opposite = (primary if direction_mode == 'symmetric' else direction_mode == 'two'
+                    and (opposite_extent is None or opposite_extent.currentData() == 'distance'))
+        visible = {'primary': has_profile and primary, 'opposite': has_profile and opposite}
         editors = getattr(self, 'value_editors', {})
-        if 'opposite' in editors:
-            editors['opposite'].setVisible(two and self.dialog.direction.currentData() == 'two')
-        if not two and 'extrude_arrow_opposite' in getattr(self.plotter, '_fluent_arrow_meshes', {}):
-            remove_outline_arrow(self.plotter, 'extrude_arrow_opposite')
         if getattr(self, 'hit_filter', None) is not None:
             self.hit_filter.segments.clear()
-        offset = self.dialog.offset.value()
-        distance = self.dialog.distance.value()
-        for key in ('primary', 'opposite'):
-            if key == 'opposite' and not two: continue
+        get_offset = getattr(self.dialog, 'effective_start_offset', self.dialog.offset.value)
+        offset = get_offset()
+        distance = self.dialog.distance.value() * self.distance_scale()
+        for key, enabled in visible.items():
+            self.widgets[key].SetEnabled(enabled)
+            show_editor = enabled and (key == 'primary' or direction_mode == 'two')
+            if key in editors:
+                editors[key].setVisible(show_editor)
+            if not enabled:
+                remove_outline_arrow(self.plotter, 'extrude_arrow_' + key)
+                continue
             value = distance if key == 'primary' or self.dialog.direction.currentData() == 'symmetric' else self.dialog.second_distance.value()
             direction = self.normal if key == 'primary' else -self.normal
             visual_direction = direction if value >= 0 else -direction
@@ -326,7 +333,7 @@ class ExtrudeHandle:
                               point, visual_direction, length)
             if getattr(self, 'hit_filter', None) is not None:
                 self.hit_filter.segments[key] = (self.anchor + self.normal * offset, point)
-            if key in editors and (key == 'primary' or self.dialog.direction.currentData() == 'two'):
+            if key in editors and show_editor:
                 editors[key].set_point(point)
         if render:
             self.plotter.render()
@@ -345,7 +352,7 @@ class ExtrudeHandle:
         position = getattr(self, '_pointer_position', None)
         delta = projected_axis_delta(cursor, position if position is not None else cursor_position(self), a, b, length)
         field = self.dialog.second_distance if key == 'opposite' and self.dialog.direction.currentData() == 'two' else self.dialog.distance
-        apply_handle_drag(self, field, initial, delta)
+        apply_handle_drag(self, field, initial, delta / self.distance_scale())
 
     def end_drag(self, *args):
         self.drag_start = None

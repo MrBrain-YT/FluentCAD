@@ -143,6 +143,33 @@ def run(args, scratch):
         d.distance.setValue(8.)
         d.flush_preview()
         assert d.result_shape is not None
+        if capture_dir:
+            d.direction.setCurrentIndex(d.direction.findData('symmetric'))
+            d.measurement.setCurrentIndex(d.measurement.findData('whole'))
+            d.flush_preview()
+            process()
+            box = d.result_shape.bounding_box()
+            assert abs(box.size.Z - 8.) < .001 and abs(box.min.Z + 4.) < .001
+            assert d.form.isRowVisible(d.measurement)
+            assert d.profile_input.clear_button.isVisible() and d.profile_input.clear_button.isEnabled()
+            assert l.operation_panel.rect().contains(l.operation_panel.footer.geometry())
+            capture_menu('operation-extrude-symmetric', l.operation_panel)
+            d.direction.setCurrentIndex(d.direction.findData('two'))
+            d.second_distance.setValue(3.)
+            d.flush_preview()
+            process()
+            assert d.form.isRowVisible(d.primary_heading) and d.form.isRowVisible(d.second_heading)
+            box = d.result_shape.bounding_box()
+            assert abs(box.size.Z - 11.) < .001 and abs(box.min.Z + 3.) < .001
+            scrollbar = l.operation_scroll.verticalScrollBar()
+            if scrollbar.maximum():
+                scrollbar.setValue(scrollbar.maximum())
+                process()
+            capture_menu('operation-extrude-two-sides', l.operation_panel)
+            scrollbar.setValue(0)
+            d.direction.setCurrentIndex(d.direction.findData('one'))
+            d.flush_preview()
+            process()
         confirm = rmb()
         assert confirm is not None and confirm.radial_buttons[False, EAST].isEnabled()
         capture_menu('marking-confirm', confirm)
@@ -183,6 +210,17 @@ def run(args, scratch):
         process()
         ok=f.buttons.button(QtWidgets.QDialogButtonBox.Ok)
         assert ok.isEnabled()
+        if capture_dir:
+            assert f.edge_input.clear_button.isVisible() and f.radius_type.currentText() == 'Constant'
+            f.radius_type.setCurrentIndex(1)
+            f.flush_preview()
+            process()
+            assert f.form.isRowVisible(f.controls['end_radius'])
+            assert ok.isEnabled()
+            capture_menu('operation-fillet-variable', l.operation_panel)
+            f.radius_type.setCurrentIndex(0)
+            f.flush_preview()
+            assert ok.isEnabled()
         ok.click();process()
         finished=m.current_part.volume
         assert finished<prism
@@ -295,7 +333,7 @@ def main():
     parser.add_argument('--scale', type=float, default=1.)
     parser.add_argument('--interaction-only', action='store_true')
     parser.add_argument('--output', help='Optional directory for two sandbox audit documents')
-    parser.add_argument('--menu-captures', help='Optional directory for Qt snapshots of the marking menus')
+    parser.add_argument('--menu-captures', help='Optional directory for Qt snapshots of menus and operation panels')
     args = parser.parse_args()
     if not .75 <= args.scale <= 2. or args.width < 600 or args.height < 500:
         parser.error('Choose a window of at least 600×500 and a scale between 0.75 and 2.')

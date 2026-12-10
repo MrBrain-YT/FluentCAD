@@ -137,6 +137,84 @@ class FusionExtrudeFlowTest(unittest.TestCase):
             self.assertEqual(dialog.indices, (0, 1))
             self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
 
+    def test_symmetric_measurement_selects_distance_per_side_or_total_and_survives_reload(self):
+        from tempfile import TemporaryDirectory
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.snapshot import load_snapshot, save_snapshot
+
+        layout = self.layout()
+        manager = layout.action_manager
+        plane = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {'entities': [
+            {'type': 'circle', 'center': [0, 0], 'radius': 1},
+        ]}, plane.id)
+        manager.parametric_graph = FeatureGraph([plane, sketch], {'length': 6})
+        manager.profiles = [{'name': 'p', 'face': manager.parametric_graph.results[sketch.id].profiles[0],
+                             'sketch_id': sketch.id, 'profile_index': 0}]
+        manager.selected_profile_indices = [0]
+        manager._refresh_profile_selection()
+        with patch('UI.main.extrude_dialog.ExtrudeHandle'):
+            dialog = self.open(layout)
+            dialog.direction.setCurrentIndex(dialog.direction.findData('symmetric'))
+            dialog.distance.load_parameter('length', manager.parametric_graph.values_for())
+            dialog.flush_preview()
+            self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+            self.assertAlmostEqual(dialog.result_shape.bounding_box().size.Z, 12.)
+            self.assertTrue(dialog.form.isRowVisible(dialog.measurement))
+            dialog.measurement.setCurrentIndex(dialog.measurement.findData('whole'))
+            dialog.flush_preview()
+            self.assertAlmostEqual(dialog.result_shape.bounding_box().size.Z, 6.)
+            feature = manager.extrusion_feature(*dialog.extrusion_arguments(), **dialog.feature_options())
+            graph = FeatureGraph([plane, sketch, feature], {'length': 6})
+            self.assertEqual(feature.parameters['distance'], 'length')
+            self.assertEqual(feature.parameters['distance_measurement'], 'whole')
+            self.assertAlmostEqual(graph.latest_solid.bounding_box().size.Z, 6.)
+            with TemporaryDirectory() as directory:
+                path = Path(directory) / 'whole.fcad'
+                save_snapshot(path, graph.latest_solid, [], [], feature_graph=graph)
+                loaded_graph = load_snapshot(path, include_feature_graph=True)[-1]
+                self.assertEqual(loaded_graph.features[-1].parameters['distance_measurement'], 'whole')
+                self.assertAlmostEqual(loaded_graph.latest_solid.bounding_box().size.Z, 6.)
+
+    def test_side_groups_and_inline_profile_picker_return_to_profile_mode(self):
+        layout = self.layout()
+        manager = layout.action_manager
+        manager.profiles = [{'name': 'p', 'face': cad.Face.make_rect(2, 2)}]
+        manager.selected_profile_indices = [0]
+        manager._refresh_profile_selection()
+        with patch('UI.main.extrude_dialog.ExtrudeHandle'):
+            dialog = self.open(layout)
+            self.assertTrue(dialog.profile_input.clear_button.isEnabled())
+            self.assertFalse(dialog.form.isRowVisible(dialog.second_heading))
+            dialog.direction.setCurrentIndex(dialog.direction.findData('two'))
+            dialog.flush_preview()
+            self.assertTrue(dialog.form.isRowVisible(dialog.primary_heading))
+            self.assertTrue(dialog.form.isRowVisible(dialog.second_heading))
+            self.assertFalse(dialog.form.isRowVisible(dialog.measurement))
+            self.assertFalse(dialog.form.isRowVisible(dialog.offset))
+            dialog.start.setCurrentIndex(dialog.start.findData('offset'))
+            dialog.offset.setValue(2.)
+            dialog.flush_preview()
+            self.assertTrue(dialog.form.isRowVisible(dialog.offset))
+            self.assertTrue(dialog.feature_options()['start_offset_mode'])
+            self.assertEqual(dialog.extrusion_arguments()[3], 2.)
+            dialog.start.setCurrentIndex(dialog.start.findData('profile'))
+            dialog.flush_preview()
+            self.assertEqual(dialog.extrusion_arguments()[3], 0.)
+            self.assertFalse(dialog.form.isRowVisible(dialog.offset))
+            dialog.start.setCurrentIndex(dialog.start.findData('face'))
+            dialog.flush_preview()
+            dialog.pick_start.click()
+            self.assertEqual(dialog.pick_start.text(), 'Cancel selection')
+            self.assertFalse(dialog.profile_count.property('operationPicking'))
+            dialog.profile_count.click()
+            self.assertFalse(dialog.picking_geometry)
+            self.assertEqual(dialog.pick_start.text(), 'Select in scene')
+            self.assertTrue(dialog.profile_count.property('operationPicking'))
+            dialog.profile_input.clear_button.click()
+            self.assertFalse(dialog.profile_input.clear_button.isEnabled())
+            self.assertEqual(dialog.indices, ())
+
     def test_design_shortcuts_share_ribbon_commands_and_canvas_context(self):
         layout = self.layout()
         layout.plotter = QtWidgets.QWidget(layout.window)

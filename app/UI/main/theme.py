@@ -156,6 +156,20 @@ def apply_theme(window, dark, high_contrast=False):
         QFrame#startPanel, QFrame#sketchPalette {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 7px; }}
         QLabel#startPanelTitle {{ font-weight: 700; font-size: 19px; }}
         QFrame#timelineDropIndicator {{ background: {c['tool_border']}; }}
+        QLabel#operationSideHeading {{
+            color: {c['accent']}; background: {c['well']}; font-weight: 600; padding: 3px 6px;
+        }}
+        QPushButton#operationPicker, QToolButton#operationPickerClear, QToolButton#operationTypeChoice {{
+            color: {c['text']}; background: {c['field']}; border: 1px solid {c['border']};
+            border-radius: 3px; padding: 3px 6px; min-height: 18px;
+        }}
+        QToolButton#operationPickerClear {{ min-width: 14px; }}
+        QPushButton#operationPicker[operationPicking="true"], QToolButton#operationTypeChoice:checked {{
+            background: {c['tool_selection']}; border-color: {c['tool_border']}; color: {c['accent']};
+        }}
+        QPushButton#operationPicker:focus, QToolButton#operationPickerClear:focus,
+        QToolButton#operationTypeChoice:focus {{ border-color: {c['accent']}; }}
+        QToolButton#operationPickerClear:disabled {{ color: {c['muted']}; background: {c['panel']}; }}
         QFrame#operationFooter {{ border-top: 1px solid {c['border']}; background: {c['panel']}; }}
         #sketchPrecisionEditor QLineEdit[invalidSketchValue="true"] {{ border: 1px solid {c['error']}; }}
         QLabel#sketchSnapHint {{

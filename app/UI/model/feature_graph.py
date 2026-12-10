@@ -623,7 +623,8 @@ class FeatureGraph:
                             thickness=number(args['thickness']) if 'thickness' in args else None,
                             wall=args.get('wall', 'symmetric'),
                             affected=affected_bodies(args.get('affected'), base, base_id, body_names.get(base_id)),
-                            second_extent=args.get('second_extent'), second_target=second_target)
+                            second_extent=args.get('second_extent'), second_target=second_target,
+                            distance_measurement=args.get('distance_measurement', 'half'))
                     else:
                         sketch_axis = args.get('sketch_axis')
                         if 'axis_selection' in args:

@@ -1217,6 +1217,17 @@ class ExtrusionHandleTest(unittest.TestCase):
         handle.sync.assert_called_once()
         self.assertFalse(handle.updating)
 
+    def test_symmetric_whole_length_drag_updates_twice_the_endpoint_displacement(self):
+        handle = ExtrudeHandle.__new__(ExtrudeHandle)
+        field = SimpleNamespace(setValue=Mock())
+        handle.plotter = SimpleNamespace(iren=SimpleNamespace(get_event_position=lambda: (0, 150)))
+        handle.dialog = SimpleNamespace(distance=field, distance_scale=lambda: .5,
+                                        direction=SimpleNamespace(currentData=lambda: 'symmetric'))
+        handle.drag_start = ('primary', (0, 100), 6., ((0, 0), (0, 100), 2.))
+        handle.updating, handle.sync = False, Mock()
+        handle.drag()
+        field.setValue.assert_called_once_with(8.)
+
     def test_two_sided_extrude_controls_each_distance(self):
         handle = ExtrudeHandle.__new__(ExtrudeHandle)
         first, second = SimpleNamespace(setValue=Mock()), SimpleNamespace(setValue=Mock())
