@@ -159,7 +159,9 @@ class LayoutManager:
         self.escape_shortcut = escape
         self.shortcuts.append(escape)
         for key in ('Return', 'Enter'):
-            shortcut = self.register_shortcut(f'Confirm drawing ({key})', key, self.confirm_sketch_input)
+            shortcut = self.register_shortcut(f'Confirm drawing ({key})', key, self.confirm_sketch_input,
+                                              parent=self.plotter)
+            shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
             self.shortcuts.append(shortcut)
         for command, key in SKETCH_SHORTCUTS.items():
             action = self.sketch_actions[command]
@@ -4252,6 +4254,46 @@ class LayoutManager:
         self.tool_tabs_widgets["solid"] = tool_bar
         return tool_bar
     
+    def change_sketch_linetype(self, kind):
+        manager = self.action_manager
+        if not manager.sketch_editing:
+            return
+        tool = manager.active_tool
+        try:
+            if tool is not None and tool.type == 'line' and tool.is_drawing:
+                current = 'construction' if tool.is_construction else 'centerline' if tool.is_centerline else 'standard'
+                if kind != current:
+                    # Retain existing segments, starting the next linetype at
+                    # the exact same endpoint (normal coincidence rules apply).
+                    if len(tool.points) > 1:
+                        from UI.model.sketch_line_snap import line_point_name
+
+                        chain = manager.get_current_sketch_data()['sketch_func']
+                        index = next(index for index, current in enumerate(chain) if current is tool)
+                        endpoint = tool.points[-1].copy()
+                        reference = line_point_name(index, len(tool.points) - 1)
+                        # Do not publish the first half on its own: the shared
+                        # endpoint and both linetypes are committed together.
+                        tool.stop_drawing()
+                        manager.set_sketch_linetype(kind, apply_selection=False)
+                        manager.activate_line_mode()
+                        manager.active_tool.start_from(endpoint, reference)
+                        self.set_ribbon_action(getattr(self, 'active_ribbon_action', None), manager.active_tool)
+                    else:
+                        manager.set_sketch_linetype(kind, apply_selection=False)
+                        tool.is_construction = manager.construction_mode
+                        tool.is_centerline = manager.centerline_mode
+            else:
+                self.disable_active_tool()
+                manager.set_sketch_linetype(kind)
+        except ValueError as exc:
+            self.report_status(str(exc))
+        button = getattr(self, 'sketch_construction_toggle', None)
+        if button is not None:
+            with QtCore.QSignalBlocker(button):
+                button.setChecked(manager.construction_mode)
+        self.update_tool_state()
+
     def create_finish_sketch_button(self):
         finish = QtWidgets.QToolButton()
         finish.setObjectName('finishSketch')
@@ -4587,13 +4629,8 @@ class LayoutManager:
         construction = QtWidgets.QCheckBox("Construction")
         construction.setToolTip("New sketch geometry is a reference and will not create profiles")
         construction.setChecked(self.action_manager.construction_mode)
-        def toggle_construction(checked):
-            self.disable_active_tool()
-            try:
-                self.action_manager.set_sketch_linetype('construction' if checked else 'standard')
-            except ValueError as exc:
-                self.report_status(str(exc))
-        construction.toggled.connect(toggle_construction)
+        construction.toggled.connect(
+            lambda checked: self.change_sketch_linetype('construction' if checked else 'standard'))
         self.sketch_construction_toggle = construction
         top_layout.addWidget(construction)
         top_layout.addStretch() 

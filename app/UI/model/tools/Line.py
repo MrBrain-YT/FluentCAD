@@ -26,6 +26,15 @@ class Line(SkecthObj):
         self.track_sketch_click(on_plane=True)
         self.start_preview(self.draw_preview)
         
+    def start_from(self, endpoint, reference):
+        """Continue a chain without snapping its already committed endpoint again."""
+        self.points.append(np.array(endpoint, copy=True))
+        self.point_snaps[0] = LinePlacement(self.points[0], 'coincident', reference)
+        actor = self.plotter.add_points(endpoint, point_size=10.0)
+        if not self.sketch_instance.sketch_display['points']:
+            actor.SetVisibility(False)
+        self.render_obj["points"].append(actor)
+
     def stop_drawing(self, *args):
         self.is_drawing = False
         self.reference_preview.close(render=False)

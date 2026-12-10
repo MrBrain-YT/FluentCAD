@@ -120,6 +120,8 @@ def run(args, scratch):
         l.plotter.camera.parallel_scale=14.
         l.plotter.reset_camera_clipping_range()
         assert m.selecting_sketch_plane
+        if args.sketch_palette_audit:
+            capture_shell('sketch-select-plane')
         click((.35,.35,0.))
         assert m.sketch_editing
         if capture_dir:
@@ -127,6 +129,33 @@ def run(args, scratch):
             assert l.workspace_switcher.menu().actions()[-1].text() == 'Sketch'
             assert l.finish_sketch_button.isVisible()
             capture_shell('shell-sketch')
+        if args.sketch_palette_audit:
+            palette = l.sketch_palette
+            assert palette.isVisible() and l.viewport.rect().contains(palette.geometry())
+            assert palette.finish.isVisible() and l.finish_sketch_button.isVisible()
+            palette.title.click()
+            process()
+            assert not palette.scroll.isVisible() and l.finish_sketch_button.isVisible()
+            palette.title.click()
+            process()
+            capture_menu('sketch-palette', palette)
+            if args.height < 650:
+                assert palette.scroll.verticalScrollBar().maximum() > 0
+            assert palette.grid_spacing.isHidden() or not palette.grid_spacing.isVisible()
+            palette.grid_title.click()
+            process()
+            assert palette.grid_spacing.isVisible()
+            old_step = m.grid_step
+            field = palette.grid_spacing.lineEdit()
+            field.setFocus()
+            palette.grid_spacing.selectAll()
+            QtTest.QTest.keyClick(field, QtCore.Qt.Key_2)
+            assert m.grid_step == old_step
+            QtTest.QTest.keyClick(field, QtCore.Qt.Key_Return)
+            process()
+            assert m.sketch_editing and abs(m.grid_step - 2.) < 1.e-8, (m.sketch_editing, m.grid_step, field.text())
+            palette.grid_spacing.setValue(old_step)
+            palette.grid_title.click()
         l.plotter.camera.parallel_scale=14.
         l.plotter.reset_camera_clipping_range()
         sketch_menu = rmb()
@@ -162,6 +191,56 @@ def run(args, scratch):
         click((5.,4.,0.))
         assert next(f for f in m.history_edit_graph.features if f.id == m.history_edit_id).parameters.get('constraints')
         key(QtCore.Qt.Key_Escape)
+        if args.sketch_palette_audit:
+            sketch = next(f for f in m.history_edit_graph.features if f.id == m.history_edit_id)
+            assert m.history_dimension_labels
+            dimensions = palette.flags['dimensions']
+            palette.scroll.ensureWidgetVisible(dimensions)
+            QtTest.QTest.mouseClick(dimensions, QtCore.Qt.LeftButton)
+            assert not m.history_dimension_labels and m.sketch_editing
+            QtTest.QTest.mouseClick(dimensions, QtCore.Qt.LeftButton)
+            assert m.history_dimension_labels and m.history_edit_graph.features[-1].parameters == sketch.parameters
+            key(QtCore.Qt.Key_L)
+            active_line = m.active_tool
+            assert active_line is not None and active_line.type == 'line'
+            click((-4., 9., 0.))
+            click((-1., 9., 0.))
+            endpoint = active_line.points[-1].copy()
+            combo = palette.linetype
+            palette.scroll.ensureWidgetVisible(combo)
+            combo.setFocus()
+            if combo.currentData() != 'construction':
+                QtTest.QTest.keyClick(combo, QtCore.Qt.Key_Down)
+            assert combo.currentData() == 'construction' and m.sketch_editing
+            assert m.active_tool is not active_line and m.active_tool.is_construction
+            assert len(m.active_tool.points) == 1 and tuple(m.active_tool.points[0]) == tuple(endpoint)
+            click((2., 9., 0.))
+            key(QtCore.Qt.Key_Return)
+            assert m.active_tool is None and m.sketch_editing
+            feature = next(f for f in m.history_edit_graph.features if f.id == m.history_edit_id)
+            assert feature.parameters['entities'][-2]['construction'] is False
+            assert feature.parameters['entities'][-1]['construction'] is True
+            left, right = feature.parameters['entities'][-2:]
+            joint = {left['points'][-1], right['points'][0]}
+            assert any(constraint['kind'] == 'coincident' and set(constraint['entities']) == joint
+                       for constraint in feature.parameters['constraints'])
+            construction = palette.flags['construction']
+            palette.scroll.ensureWidgetVisible(construction)
+            QtTest.QTest.mouseClick(construction, QtCore.Qt.LeftButton)
+            visible_before = [(info[0], actor.GetVisibility()) for actor, info in m.history_segment_actors.items()
+                              if info[0] >= 0]
+            assert (len(feature.parameters['entities']) - 1, False) in visible_before
+            assert (len(feature.parameters['entities']) - 2, True) in visible_before
+            QtTest.QTest.mouseClick(construction, QtCore.Qt.LeftButton)
+            assert all(actor.GetVisibility() for actor in m.history_entity_actors)
+            assert feature.parameters == next(f for f in m.history_edit_graph.features if f.id == m.history_edit_id).parameters
+            capture_menu('sketch-palette-dimensioned', palette)
+            # Check both finish routes: the palette here and the ribbon after reopening.
+            QtTest.QTest.mouseClick(palette.finish, QtCore.Qt.LeftButton)
+            process()
+            assert not m.sketch_editing and not palette.isVisible()
+            capture_shell('sketch-return-solid')
+            info('Sketch Palette gestures, two connected linetypes, visibility and finish passed')
         key(QtCore.Qt.Key_E)
         d=l.active_operation_dialog
         info('extrude',type(d).__name__,m.sketch_editing,latest())
@@ -224,6 +303,32 @@ def run(args, scratch):
         prism=m.current_part.volume
         assert abs(prism - (18.*12.-3.141592653589793*9.)*8.) < 20.0
         info('extruded volume',prism,latest())
+        if args.sketch_palette_audit:
+            # Complete the focused 2D workflow before the general Solid audit.
+            file = output / 'Audit-Bracket.fcad'
+            sketch = next(feature for feature in m.parametric_graph.features if feature.kind == 'planar_sketch')
+            with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(file), 'FluentCAD')):
+                assert l.documents.save()
+            l.documents.close(l.documents.index)
+            assert l.documents.current.path is None
+            assert l.documents.open_file(path=file)
+            process()
+            assert abs(m.current_part.volume - prism) < 1.e-6
+            restored = next(feature for feature in m.parametric_graph.features if feature.id == sketch.id)
+            assert restored.parameters == sketch.parameters
+            l.edit_project_sketch(restored)
+            process()
+            assert m.history_dimension_labels and l.finish_sketch_button.isVisible()
+            key(QtCore.Qt.Key_D)
+            label, = m.history_dimension_labels.values()
+            QtCore.QTimer.singleShot(80, lambda: accept_dimension(7))
+            click(label[0])
+            key(QtCore.Qt.Key_Escape)
+            QtTest.QTest.mouseClick(l.finish_sketch_button, QtCore.Qt.LeftButton)
+            process()
+            assert not m.sketch_editing and m.current_part.volume < prism - 5.
+            info('PASS Sketch Palette audit, reopen, dimension rebuild and ribbon Finish Sketch')
+            return
         l.set_standard_view('top')
         key(QtCore.Qt.Key_F)
         f=l.active_operation_dialog
@@ -557,7 +662,12 @@ def run(args, scratch):
         QtCore.QTimer.singleShot(80,lambda:accept_dimension(7))
         click(labels[0][0])
         key(QtCore.Qt.Key_Escape)
-        l.finish_current_sketch(); process()
+        if args.sketch_palette_audit:
+            assert l.finish_sketch_button.isVisible()
+            QtTest.QTest.mouseClick(l.finish_sketch_button, QtCore.Qt.LeftButton)
+        else:
+            l.finish_current_sketch()
+        process()
         edited=m.current_part.volume
         assert edited<finished-5.
         info('earlier dimension rebuilt',edited,latest())
@@ -843,6 +953,7 @@ def main():
     parser.add_argument('--height', type=int, default=720)
     parser.add_argument('--scale', type=float, default=1.)
     parser.add_argument('--interaction-only', action='store_true')
+    parser.add_argument('--sketch-palette-audit', action='store_true', help='Exercise Sketch Palette and both Finish Sketch buttons')
     parser.add_argument('--dark', action='store_true', help='Use the dark appearance for interactive checks and captures')
     parser.add_argument('--output', help='Optional directory for two sandbox audit documents')
     parser.add_argument('--menu-captures', help='Optional directory for Qt snapshots of menus and operation panels')
@@ -853,6 +964,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='fluentcad-audit-') as name:
         scratch = Path(name)
         os.environ['XDG_DATA_HOME'] = str(scratch / 'data')
+        os.environ['XDG_CONFIG_HOME'] = str(scratch / 'settings')
         os.environ['QT_SCALE_FACTOR'] = str(args.scale)
         run(args, scratch)
 

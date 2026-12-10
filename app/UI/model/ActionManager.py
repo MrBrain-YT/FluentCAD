@@ -1,3 +1,4 @@
+from copy import deepcopy
 from typing import Union
 import secrets
 
@@ -102,7 +103,7 @@ class ActionManager():
         self.history_segment_actors = {}
         self.history_dimension_labels = {}
         self.history_constraint_labels = {}
-        self.sketch_display = dict(points=True, dimensions=True, constraints=True, projected=True, profiles=True)
+        self.sketch_display = dict(points=True, dimensions=True, constraints=True, construction=True, projected=True, profiles=True)
         self.sketch_modifier = None
         self.history_selection_items = []
         self.history_selected_segments = []
@@ -1885,27 +1886,38 @@ class ActionManager():
             return '#43889d'
         return '#c48243' if getattr(tool, 'is_centerline', False) else 'blue'
 
-    def set_sketch_linetype(self, kind):
-        self.construction_mode = kind == 'construction'
-        self.centerline_mode = kind == 'centerline'
-        selected = self._history_whole_entities()
+    def set_sketch_display(self, key, visible):
+        self.sketch_display[key] = visible
+        if self.history_edit_id is not None:
+            self.render_history_sketch()
+        elif self.sketch_editing:
+            self.redraw_sketch_geometry()
+
+    def set_sketch_linetype(self, kind, *, apply_selection=True):
+        if kind not in ('standard', 'construction', 'centerline'):
+            raise ValueError('Unknown sketch linetype.')
+        selected = self._history_whole_entities() if apply_selection else ()
         if not selected or self.history_edit_graph is None:
+            self.construction_mode = kind == 'construction'
+            self.centerline_mode = kind == 'centerline'
             return
         graph = self.history_edit_graph
         feature = next(item for item in graph.features if item.id == self.history_edit_id)
-        params = feature.parameters
+        params = deepcopy(feature.parameters)
         entities = params['entities']
         for index in selected:
             entity = entities[index]
             if kind == 'centerline' and entity['type'] != 'line':
                 continue
-            entity['construction'] = self.construction_mode
-            if self.centerline_mode:
+            entity['construction'] = kind == 'construction'
+            if kind == 'centerline':
                 entity['centerline'] = True
             else:
                 entity.pop('centerline', None)
         candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
         candidate.edit(feature.id, parameters=params)
+        self.construction_mode = kind == 'construction'
+        self.centerline_mode = kind == 'centerline'
         self.history_edit_graph = candidate
         self.render_history_sketch()
 
@@ -2037,6 +2049,8 @@ class ActionManager():
                 selected = entity_index in selected_entities or (entity_index, segment) in selected_segments
                 color = self._history_curve_color(tool, selected)
                 actor = self.draw_sketch_edge(edge, color, 3 if selected else 2)
+                if (tool.is_construction or getattr(tool, 'is_centerline', False)) and not self.sketch_display['construction']:
+                    actor.SetVisibility(False)
                 self.history_edit_actors.append(actor)
                 self.history_entity_actors[actor] = entity_index
                 self.history_segment_actors[actor] = (entity_index, segment, edge, editable)
@@ -2067,14 +2081,15 @@ class ActionManager():
                 off_plane = name in sketch.off_plane_edge_names
                 link_id = edge_links.get(name) if linked else None
                 edge_color = '#087f84' if off_plane else color
-                if name in sketch.mirror_construction_edges or name in sketch.pattern_construction_edges:
+                construction = name in sketch.mirror_construction_edges or name in sketch.pattern_construction_edges
+                if construction:
                     edge_color = '#43889d'
                 if link_id in issues:
                     edge_color = '#a35a00'
                 display_color = SELECTION_COLOR if ('link', link_id) in selected_targets else edge_color
                 actor = self.draw_sketch_edge(edge, display_color, 3, pickable=not off_plane or link_id is not None)
-                if linked:
-                    actor.SetVisibility(self.sketch_display['projected'])
+                actor.SetVisibility((not linked or self.sketch_display['projected'])
+                                    and (not construction or self.sketch_display['construction']))
                 self.history_edit_actors.append(actor)
                 if link_id is not None:
                     self.history_link_actors[actor] = link_id, edge_color
@@ -3078,6 +3093,10 @@ class ActionManager():
         for edge in all_parts:
             self.sketch_intersection_points.extend((np.array(tuple(edge.position_at(0))),
                                                     np.array(tuple(edge.position_at(1)))))
+        for tool in tools:
+            for actor in getattr(tool, 'render_obj', {}).get('points', []):
+                if hasattr(actor, 'SetVisibility'):
+                    actor.SetVisibility(self.sketch_display['points'])
         for edge, is_construction in [(e, False) for e in parts] + [(e, True) for e in construction_parts]:
             count = max(2, min(257, int(edge.length * 8) + 2))
             points = np.asarray([tuple(edge.position_at(t)) for t in np.linspace(0, 1, count)])
@@ -3091,9 +3110,11 @@ class ActionManager():
                 mesh.lines = np.asarray(cells, dtype=np.int64)
             else:
                 mesh = pv.lines_from_points(points)
-            self.sketch_edge_actors.append(self.plotter.add_mesh(
-                mesh, color="#43889d" if is_construction else "blue", line_width=2,
-                pickable=False, reset_camera=False, render=False))
+            actor = self.plotter.add_mesh(mesh, color="#43889d" if is_construction else "blue", line_width=2,
+                                          pickable=False, reset_camera=False, render=False)
+            if is_construction and not self.sketch_display['construction']:
+                actor.SetVisibility(False)
+            self.sketch_edge_actors.append(actor)
         if self.constraint_glyph_actor is not None:
             self.plotter.remove_actor(self.constraint_glyph_actor, render=False)
             self.constraint_glyph_actor = None
@@ -3102,8 +3123,11 @@ class ActionManager():
                    'parallel': 'Parallel', 'perpendicular': 'Perpendicular',
                    'tangent_line_circle': 'Tangent', 'tangent_line_arc': 'Tangent',
                    'fixed': 'Fixed', 'distance': 'D', 'horizontal_distance': 'DX', 'vertical_distance': 'DY'}
+        from UI.model.sketch_dimensions import DIMENSION_NAMES
         for constraint in (*sketch.get('constraints', []), *line_placement_constraints(sketch),
                            *line_placement_constraints(sketch, history=True)):
+            if not self.sketch_display['dimensions' if constraint.kind in DIMENSION_NAMES else 'constraints']:
+                continue
             first = (constraint.entities[2] if constraint.kind in TANGENCY_SNAPS and len(constraint.entities) == 3
                      else constraint.entities[0])
             first = first[0] if isinstance(first, tuple) else first

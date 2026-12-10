@@ -168,7 +168,16 @@ def apply_theme(window, dark, high_contrast=False):
         }}
         QFrame#markingDivider {{ color: {c['border']}; }}
         QFrame#selectionSummary {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 8px; }}
-        QFrame#startPanel, QFrame#sketchPalette {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 7px; }}
+        QFrame#startPanel {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 7px; }}
+        QFrame#sketchPalette {{ background: {c['panel']}; border: 1px solid {c['border']}; }}
+        QScrollArea#sketchPaletteScroll, QWidget#sketchPaletteOptions {{
+            background: {c['panel']}; border: 0;
+        }}
+        QFrame#sketchPaletteFooter {{ border-top: 1px solid {c['border']}; }}
+        QToolButton#sketchPaletteDisclosure {{
+            background: {c['well']}; border: 0; text-align: left; padding: 2px 3px;
+        }}
+        QToolButton#sketchPaletteDisclosure:hover {{ background: {c['hover']}; }}
         QLabel#startPanelTitle {{ font-weight: 700; font-size: 19px; }}
         QFrame#timelineDropIndicator {{ background: {c['tool_border']}; }}
         QLabel#operationSideHeading {{

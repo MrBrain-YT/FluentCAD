@@ -8,10 +8,11 @@ from unittest.mock import Mock
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtTest, QtWidgets
 from UI.main.ActionManager import ActionManagerUI
 from UI.main.content import LayoutManager
 from UI.main.ribbon_group import RibbonGroup
+from UI.main.sketch_palette import SketchPalette
 from UI.main.theme import apply_theme
 from UI.model.ActionManager import ActionManager
 
@@ -82,6 +83,31 @@ class WorkspaceRibbonTest(unittest.TestCase):
         manager.exit_sketch_mode.assert_called_once_with()
         self.assertFalse(owner.tool_tabs.isTabVisible(index))
         self.assertTrue(finish.isHidden())
+
+    def test_short_sketch_palette_scrolls_but_finish_stays_on_the_canvas(self):
+        owner = self.workspace()
+        owner.viewport = QtWidgets.QWidget(owner.window)
+        owner.viewport.setGeometry(0, 40, 560, 150)
+        owner.viewport.show()
+        owner.plotter = QtWidgets.QWidget(owner.viewport)
+        owner.navigation_cube = QtWidgets.QWidget(owner.viewport)
+        owner.navigation_cube.setGeometry(450, 0, 100, 65)
+        owner.navigation_cube.show()
+        owner.action_manager.sketch_editing = True
+        owner.finish_current_sketch = Mock()
+        palette = owner.sketch_palette = SketchPalette(owner)
+        palette.refresh()
+        self.app.processEvents()
+        self.assertTrue(owner.viewport.rect().contains(palette.geometry()))
+        self.assertGreater(palette.scroll.verticalScrollBar().maximum(), 0)
+        self.assertTrue(palette.finish.isVisible())
+        self.assertFalse(palette.scroll.isAncestorOf(palette.finish))
+        self.assertTrue(palette.grid_options.isHidden())
+        palette.title.click()
+        self.assertTrue(palette.scroll.isHidden())
+        palette.title.click()
+        QtTest.QTest.mouseClick(palette.finish, QtCore.Qt.LeftButton)
+        owner.finish_current_sketch.assert_called_once_with()
 
     def test_solid_panels_keep_menus_when_pins_are_compacted(self):
         owner = self.workspace(1600)

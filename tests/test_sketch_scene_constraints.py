@@ -38,6 +38,36 @@ class SketchSceneConstraintsTest(unittest.TestCase):
 
         return manager, hover
 
+    def test_palette_visibility_preserves_solves_and_independent_annotations(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'o': [0, 0], 'a': [-6, 3], 'b': [6, 3]},
+            'entities': [{'type': 'circle', 'center': 'o', 'radius': 2},
+                         {'type': 'line', 'points': ['a', 'b'], 'construction': True}],
+            'constraints': [{'kind': 'horizontal', 'entities': [['a', 'b']]},
+                            {'kind': 'diameter', 'entities': [['o', '@circle:0']],
+                             'value': 4, 'placement': [5, -4]}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        manager, _ = self.viewport(sketch, graph)
+        before = graph.to_data()
+        manager.set_sketch_display('construction', False)
+        self.assertEqual({index: bool(actor.GetVisibility()) for actor, index in manager.history_entity_actors.items()},
+                         {0: True, 1: False})
+        manager.set_sketch_display('constraints', False)
+        self.assertFalse(manager.history_constraint_labels)
+        self.assertIn(1, manager.history_dimension_labels)
+        manager.set_sketch_display('dimensions', False)
+        self.assertFalse(manager.history_dimension_labels)
+        manager.set_sketch_display('constraints', True)
+        self.assertIn(0, manager.history_constraint_labels)
+        self.assertFalse(manager.history_dimension_labels)
+        manager.set_sketch_display('construction', True)
+        self.assertTrue(all(actor.GetVisibility() for actor in manager.history_entity_actors))
+        self.assertIs(manager.history_edit_graph, graph)
+        self.assertEqual(graph.to_data(), before)
+        self.assertEqual(len(graph.results[sketch.id].profiles), 1)
+
     def test_tangency_preview_and_dimension_edit_rebuild_dependent_operations(self):
         plane = Feature.create('Plane', 'datum_plane', {})
         sketch = Feature.create('Sketch', 'planar_sketch', {
