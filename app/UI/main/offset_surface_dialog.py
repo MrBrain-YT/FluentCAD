@@ -156,16 +156,50 @@ class CylindricalOffsetDialog(_SurfaceScalarDialog):
 class CylindricalThickenDialog(CylindricalOffsetDialog):
     title = 'Thicken Cylindrical Surface'
     distance_label = 'Thickness'
-    description = ('Creates a separate tubular solid from the complete cylindrical side. '
-                   'One Side follows the face normal with a signed thickness. '
-                   'Symmetric offsets half the positive total thickness to each side.')
+    description = ('One Side follows the normal with a signed thickness. Symmetric uses half the positive '
+                   'total thickness on each side. Cut uses One Side on one selected solid and previews what remains.')
 
-    def __init__(self, candidate, unit, source_name, initial, parent, *, preview, translate=None, symmetric=False):
-        super().__init__(lambda thickness: candidate(thickness, self.direction.currentData()), unit,
-                         source_name, initial, parent, preview=preview, translate=translate)
+    def __init__(self, candidate, unit, source_name, initial, parent, *, preview, translate=None, symmetric=False,
+                 targets=(), cut=False, target=None):
+        self.build_thicken = candidate
+        super().__init__(self._build_thicken_candidate, unit, source_name, initial, parent,
+                         preview=preview, translate=translate)
         self.direction = QtWidgets.QComboBox()
         self.direction.addItem(self.translate('One Side (signed)'), False)
         self.direction.addItem(self.translate('Symmetric (total thickness)'), True)
-        self.layout().insertRow(1, self.translate('Direction'), self.direction)
         self.direction.setCurrentIndex(int(symmetric))
+        self.layout().insertRow(1, self.translate('Direction'), self.direction)
+        self.operation = QtWidgets.QComboBox()
+        self.operation.addItem(self.translate('New Body'), 'new_body')
+        if targets:
+            self.operation.addItem(self.translate('Cut'), 'cut')
+        self.operation.setCurrentIndex(int(cut and bool(targets)))
+        self.layout().insertRow(2, self.translate('Operation'), self.operation)
+        self.target = QtWidgets.QComboBox()
+        self.target.addItem(self.translate('Select one solid'), None)
+        for identity, label in targets:
+            self.target.addItem(label, identity)
+        self.target.setCurrentIndex(max(0, self.target.findData(target)))
+        if targets:
+            self.layout().insertRow(3, self.translate('Target Body'), self.target)
+        else:
+            self.target.hide()
         self.direction.currentIndexChanged.connect(lambda _index: self.invalidate_preview())
+        self.target.currentIndexChanged.connect(lambda _index: self.invalidate_preview())
+        self.operation.currentIndexChanged.connect(lambda _index: self._update_cut_mode())
+        self._update_cut_mode()
+
+    def _update_cut_mode(self):
+        cutting = self.operation.currentData() == 'cut'
+        if cutting:
+            self.direction.setCurrentIndex(0)
+        self.direction.setEnabled(not cutting)
+        self.target.setEnabled(cutting)
+        self.invalidate_preview()
+
+    def _build_thicken_candidate(self, thickness):
+        cut = self.operation.currentData() == 'cut'
+        target = self.target.currentData() if cut else None
+        if cut and target is None:
+            raise ValueError('Choose one solid target for Thicken Cut.')
+        return self.build_thicken(thickness, self.direction.currentData(), target)

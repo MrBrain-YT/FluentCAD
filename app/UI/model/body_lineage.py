@@ -30,7 +30,8 @@ def frozen_body_lineage(entries, bodies):
 
 
 def body_names_for_feature(feature, result, results, names, parameters):
-    from UI.model.cylindrical_surface_thicken import CYLINDRICAL_THICKEN_KINDS
+    from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KINDS,
+                                                   cylindrical_thicken_cut_target)
 
     if not hasattr(result, 'solids') or not result.solids():
         return ()
@@ -43,7 +44,8 @@ def body_names_for_feature(feature, result, results, names, parameters):
     input_names = names.get(parent_id, ())
     if feature.kind in ('thicken_surface', 'stitch_closed_solid', *CYLINDRICAL_THICKEN_KINDS):
         from UI.model.surface_body import thicken_cut_target
-        target = thicken_cut_target(feature.parameters) if feature.kind == 'thicken_surface' else None
+        target = (cylindrical_thicken_cut_target(feature.parameters) if feature.kind == CYLINDRICAL_THICKEN_CUT_KIND
+                  else thicken_cut_target(feature.parameters) if feature.kind == 'thicken_surface' else None)
         if target is not None:
             index = resolve_solid_body_reference(target, inputs, input_names)
             if (len(output) != len(inputs) or len(input_names) != len(inputs)

@@ -114,7 +114,7 @@ from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
-from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_KIND, CYLINDRICAL_THICKEN_KINDS,
+from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KIND, CYLINDRICAL_THICKEN_KINDS,
                                                SYMMETRIC_CYLINDRICAL_THICKEN_KIND, cylindrical_thicken_source)
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND,
@@ -3898,10 +3898,25 @@ class LayoutManager:
             self.report_status(translate(str(exc)))
             return False
 
-        def candidate(thickness, symmetric):
-            kind = SYMMETRIC_CYLINDRICAL_THICKEN_KIND if symmetric else CYLINDRICAL_THICKEN_KIND
-            parameters = {'base_id': (editing.parameters['base_id'] if editing else graph.latest_solid_id),
-                          'thickness': thickness}
+        base_id = editing.parameters['base_id'] if editing else graph.latest_solid_id
+        base = graph.results.get(base_id)
+        named_bodies = tuple(graph.body_names.get(base_id, ()))
+        bodies = list(base.solids()) if base is not None else []
+        labels = self.model_browser._resolved_body_labels(bodies, named_bodies) if bodies else {}
+        targets = []
+        for index, identity in enumerate(named_bodies[:len(bodies)]):
+            if identity is not None and named_bodies.count(identity) == 1:
+                default = f"{translate('Body')} {index + 1}"
+                custom = labels.get(index, {}).get('name')
+                targets.append((identity, f'{custom} ({default})' if custom else default))
+        editing_cut = editing is not None and editing.kind == CYLINDRICAL_THICKEN_CUT_KIND
+
+        def candidate(thickness, symmetric, target):
+            kind = (CYLINDRICAL_THICKEN_CUT_KIND if target is not None else
+                    SYMMETRIC_CYLINDRICAL_THICKEN_KIND if symmetric else CYLINDRICAL_THICKEN_KIND)
+            parameters = {'base_id': base_id, 'thickness': thickness}
+            if target is not None:
+                parameters['target_body'] = target
             if editing is not None:
                 step = Feature(editing.id, editing.name, kind, parameters,
                                source.id, editing.suppressed)
@@ -3910,22 +3925,59 @@ class LayoutManager:
                 step = Feature.create(translate('Thicken Cylindrical Surface'), kind,
                                       parameters, source.id)
                 result = graph.inserting(len(graph.features), [step])
-            tube = result.results[step.id].solids()[-1]
-            return result, tube
+            result_bodies = result.results[step.id].solids()
+            preview_index = named_bodies.index(target) if target is not None else -1
+            return result, (result_bodies[preview_index], target)
 
         preview_name = 'cylindrical-thicken-preview'
+        stock_view = None
 
-        def preview(tube):
+        def restore_stock_view():
+            nonlocal stock_view
+            if stock_view is not None:
+                mapper, original, subset = stock_view
+                if mapper.GetInput() is subset:
+                    mapper.SetInputData(original)
+                stock_view = None
+
+        def preview(visual):
+            nonlocal stock_view
             self.plotter.remove_actor(preview_name, render=False)
-            if tube is not None:
-                self.plotter.add_mesh(b123d_to_pro_mesh(tube), name=preview_name, color='#f4a62a', opacity=.7,
+            restore_stock_view()
+            if visual is not None:
+                body, target = visual
+                # Replace only the selected body's triangles temporarily so
+                # the uncut opaque stock cannot obscure the Boolean result.
+                # Preserve the exact current neighbor meshes and color arrays.
+                names = tuple(graph.body_names.get(graph.latest_solid_id, ()))
+                stock_actor = self.plotter.actors.get('main_part')
+                if target is not None and names.count(target) == 1 and stock_actor is not None:
+                    index = names.index(target)
+                    unique_faces = set(manager.solid_body_face_ids(index))
+                    for other in range(len(names)):
+                        if other != index:
+                            unique_faces.difference_update(manager.solid_body_face_ids(other))
+                    mapper = stock_actor.GetMapper()
+                    original = mapper.GetInput()
+                    if original is not None:
+                        mesh = pv.wrap(original)
+                        face_ids = np.asarray(mesh.cell_data.get('face_id', ()))
+                        if len(face_ids) == mesh.n_cells and unique_faces:
+                            cells = np.flatnonzero(~np.isin(face_ids, tuple(unique_faces)))
+                            subset = mesh.extract_cells(cells).extract_surface(algorithm='dataset_surface')
+                            mapper.SetInputData(subset)
+                            stock_view = mapper, original, subset
+                self.plotter.add_mesh(b123d_to_pro_mesh(body), name=preview_name, color='#f4a62a',
+                                      opacity=.7 if target is None else 1.,
                                       pickable=False, reset_camera=False, render=False)
             self.plotter.render()
 
         initial = editing.parameters['thickness'] if editing is not None else LENGTH_UNITS[manager.document_units]
         dialog = CylindricalThickenDialog(candidate, manager.document_units, source.name, initial, self.window,
                                           preview=preview, translate=translate,
-                                          symmetric=editing is not None and editing.kind == SYMMETRIC_CYLINDRICAL_THICKEN_KIND)
+                                          symmetric=editing is not None and editing.kind == SYMMETRIC_CYLINDRICAL_THICKEN_KIND,
+                                          targets=targets, cut=editing_cut,
+                                          target=editing.parameters['target_body'] if editing_cut else None)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
@@ -3934,11 +3986,14 @@ class LayoutManager:
                 return False
             if dialog.candidate.to_data() == graph.to_data():
                 return False
+            preview(None)
             manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+            cut = dialog.operation.currentData() == 'cut'
         finally:
             dialog.deleteLater()
             preview(None)
-        self.report_status(translate('Thicken created a separate tubular solid. The source surface was not changed.'))
+        self.report_status(translate('Thicken cut only the selected solid. The source surface was not changed.' if cut else
+                                     'Thicken created a separate tubular solid. The source surface was not changed.'))
         return True
 
     def show_mesh_properties(self, identity):
@@ -4033,8 +4088,9 @@ class LayoutManager:
 
     def edit_selection_filters(self):
         manager = self.action_manager
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         dialog = QtWidgets.QDialog(self.window)
-        dialog.setWindowTitle('Selection Filters')
+        dialog.setWindowTitle(translate('Selection Filters'))
         layout = QtWidgets.QVBoxLayout(dialog)
         controls = {}
         filters = [('face', 'Solid faces'), ('edge', 'Solid edges'), ('vertex', 'Solid vertices'),
@@ -4042,16 +4098,15 @@ class LayoutManager:
                    ('point', 'Sketch and construction points'), ('constraint', 'Sketch dimensions and constraints'),
                    ('plane', 'Planes'), ('body', 'Whole bodies')]
         for kind, label in filters:
-            control = QtWidgets.QCheckBox(label)
+            control = QtWidgets.QCheckBox(translate(label))
             control.setChecked(kind in manager.scene_filters)
             layout.addWidget(control)
             controls[kind] = control
-        through = QtWidgets.QCheckBox('Select through the model')
+        through = QtWidgets.QCheckBox(translate('Select through the model'))
         through.setChecked(manager.selection_through)
         layout.addWidget(through)
         priority = QtWidgets.QComboBox()
-        priority.setAccessibleName('Selection priority')
-        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        priority.setAccessibleName(translate('Selection priority'))
         for key, label in (('auto', 'Automatic'), ('component', 'Components'), ('body', 'Bodies'),
                            ('face', 'Faces'), ('edge', 'Edges'), ('vertex', 'Vertices')):
             priority.addItem(translate(label), key)
@@ -4059,21 +4114,25 @@ class LayoutManager:
         priority.setItemData(priority.findData('component'), component_help, QtCore.Qt.ToolTipRole)
         priority.setToolTip(component_help)
         priority.setCurrentIndex(priority.findData(manager.scene_priority))
+        layout.addWidget(QtWidgets.QLabel(translate('Selection priority')))
         layout.addWidget(priority)
         selection_shape = QtWidgets.QComboBox()
-        selection_shape.setAccessibleName('Selection region')
-        selection_shape.addItem('Rectangle', 'window')
-        selection_shape.addItem('Freeform lasso', 'lasso')
-        selection_shape.addItem('Paint', 'paint')
+        selection_shape.setAccessibleName(translate('Selection region'))
+        selection_shape.addItem(translate('Rectangle'), 'window')
+        selection_shape.addItem(translate('Freeform lasso'), 'lasso')
+        selection_shape.addItem(translate('Paint'), 'paint')
         selection_shape.setCurrentIndex(selection_shape.findData(manager.selection_shape))
+        layout.addWidget(QtWidgets.QLabel(translate('Selection region')))
         layout.addWidget(selection_shape)
-        defaults = QtWidgets.QPushButton('Select all')
+        defaults = QtWidgets.QPushButton(translate('Select all'))
         def all_filters():
             for control in controls.values():
                 control.setChecked(True)
         defaults.clicked.connect(all_filters)
         layout.addWidget(defaults)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.button(QtWidgets.QDialogButtonBox.Ok).setText(translate('OK'))
+        buttons.button(QtWidgets.QDialogButtonBox.Cancel).setText(translate('Cancel'))
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)

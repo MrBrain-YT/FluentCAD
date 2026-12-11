@@ -16,7 +16,19 @@ from UI.model.surface_body import SurfaceBody
 
 CYLINDRICAL_THICKEN_KIND = 'thicken_cylindrical_surface'
 SYMMETRIC_CYLINDRICAL_THICKEN_KIND = 'thicken_cylindrical_surface_symmetric'
-CYLINDRICAL_THICKEN_KINDS = (CYLINDRICAL_THICKEN_KIND, SYMMETRIC_CYLINDRICAL_THICKEN_KIND)
+CYLINDRICAL_THICKEN_CUT_KIND = 'thicken_cylindrical_surface_cut'
+CYLINDRICAL_THICKEN_KINDS = (
+    CYLINDRICAL_THICKEN_KIND, SYMMETRIC_CYLINDRICAL_THICKEN_KIND, CYLINDRICAL_THICKEN_CUT_KIND,
+)
+
+
+def cylindrical_thicken_cut_target(parameters):
+    target = parameters.get('target_body')
+    if (set(parameters) != {'base_id', 'thickness', 'target_body'}
+            or not isinstance(target, str) or not 1 <= len(target) <= 4096
+            or not target.strip() or not target.isprintable()):
+        raise ValueError('Cylindrical Thicken Cut requires exactly one identified solid target.')
+    return target
 
 
 def cylindrical_thicken_source(surface):

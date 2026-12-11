@@ -346,9 +346,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     SURFACE_ROLE = QtCore.Qt.UserRole + 7
     SKETCH_ANNOTATION_ROLE = QtCore.Qt.UserRole + 8
     COMPONENT_ROLE = QtCore.Qt.UserRole + 30
+    COMPONENT_NAME_ROLE = QtCore.Qt.UserRole + 31
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._translate = lambda text: text
         self.setObjectName('modelBrowser')
         self.setAccessibleName('Project model tree')
         self.setHeaderHidden(True)
@@ -425,6 +427,36 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.itemSelectionChanged.connect(self._select_in_scene)
         self.itemDoubleClicked.connect(self._run_command)
         self.customContextMenuRequested.connect(self._show_object_menu)
+
+    def set_language(self, translate):
+        self._translate = translate
+        self.setAccessibleName(translate('Project model tree'))
+        with QtCore.QSignalBlocker(self):
+            for name, group in self.groups.items():
+                group.setText(0, translate(name))
+                group.setToolTip(0, translate(name))
+            for row in self.component_rows():
+                self._translate_component_row(row)
+                if row.childCount():
+                    folder = row.child(0)
+                    folder.setText(0, translate('Bodies'))
+                    folder.setToolTip(0, translate('Bodies'))
+            for (kind, index), row in self.object_rows.items():
+                if kind == 'body' and index in self._component_hidden_bodies:
+                    self._sync_body_gate_hint(row, index)
+        self.filter_objects(self.query)
+
+    def _translate_component_row(self, row):
+        occurrence, _ = row.data(0, self.COMPONENT_ROLE)
+        name = row.data(0, self.COMPONENT_NAME_ROLE)
+        if getattr(self.manager, 'active_component_occurrence', None) == occurrence:
+            row.setText(0, self._translate('{name} · Active').format(name=name))
+            font = row.font(0)
+            font.setBold(True)
+            row.setFont(0, font)
+        else:
+            row.setText(0, name)
+        self._sync_component_eye(row)
 
     def visibility_editable(self):
         manager = self.manager
@@ -590,7 +622,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def _component_placement_menu(self, item):
         if item is self.document and self.manager is not None and component_projection(self.manager.parametric_graph)[0]:
             menu = QtWidgets.QMenu(self)
-            action = menu.addAction('Activate Root', lambda: self.command_requested.emit('activate_root'))
+            action = menu.addAction(self._translate('Activate Root'), lambda: self.command_requested.emit('activate_root'))
             action.setEnabled(self.visibility_editable() and getattr(self.manager, 'active_component_occurrence', None) is not None)
             return menu
         role = item.data(0, self.COMPONENT_ROLE) if item is not None else None
@@ -598,19 +630,19 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             return None
         menu = QtWidgets.QMenu(self)
         active = getattr(self.manager, 'active_component_occurrence', None)
-        activate = menu.addAction('Activate Component', lambda: self.command_requested.emit('activate_component:' + role[0]))
+        activate = menu.addAction(self._translate('Activate Component'), lambda: self.command_requested.emit('activate_component:' + role[0]))
         activate.setEnabled(self.visibility_editable() and active != role[0])
-        root = menu.addAction('Activate Root', lambda: self.command_requested.emit('activate_root'))
+        root = menu.addAction(self._translate('Activate Root'), lambda: self.command_requested.emit('activate_root'))
         root.setEnabled(self.visibility_editable() and active is not None)
         menu.addSeparator()
-        action = menu.addAction('Translate Component…',
+        action = menu.addAction(self._translate('Translate Component…'),
                                 lambda: self.command_requested.emit('translate_component:' + role[0]))
         action.setEnabled(self.visibility_editable() and item.childCount() > 0 and active is None)
-        duplicate = menu.addAction('Duplicate as New Component…',
+        duplicate = menu.addAction(self._translate('Duplicate as New Component…'),
                                    lambda: self.command_requested.emit('duplicate_component:' + role[0]))
         duplicate.setEnabled(action.isEnabled())
         menu.addSeparator()
-        properties = menu.addAction(tool_icon('inspect_body'), 'Component Properties')
+        properties = menu.addAction(tool_icon('inspect_body'), self._translate('Component Properties'))
         properties.setEnabled(self.visibility_editable())
         properties.triggered.connect(lambda: self.command_requested.emit('component_properties:' + role[0]))
         return menu
@@ -1142,15 +1174,16 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                          self._component_expansion())
             self.document.setExpanded(True)
         for label, group in self.groups.items():
-            any_visible = not words or all(word in label.casefold() for word in words)
+            section = label + ' ' + group.text(0)
+            any_visible = not words or all(word in section.casefold() for word in words)
             for index in range(group.childCount()):
                 item = group.child(index)
-                matches = not words or all(word in (label + ' ' + item.text(0)).casefold() for word in words)
+                matches = not words or all(word in (section + ' ' + item.text(0)).casefold() for word in words)
                 if label == 'Components':
-                    prefix = label + ' ' + item.text(0)
+                    prefix = section + ' ' + item.text(0)
                     if item.childCount():
                         folder = item.child(0)
-                        branch = prefix + ' ' + folder.text(0)
+                        branch = prefix + ' Bodies ' + folder.text(0)
                         folder_matches = not words or all(word in branch.casefold() for word in words)
                         any_body_matches = False
                         for child_index in range(folder.childCount()):
@@ -1386,17 +1419,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             identity = occurrence.identity
             row = self._add_item(components_group, definition.name, 'folder')
             row.setData(0, self.COMPONENT_ROLE, (identity, definition.identity))
+            row.setData(0, self.COMPONENT_NAME_ROLE, definition.name)
             self._register_object(row, ('component', identity))
-            self._sync_component_eye(row)
-            if getattr(manager, 'active_component_occurrence', None) == identity:
-                row.setText(0, definition.name + ' · Active')
-                font = row.font(0)
-                font.setBold(True)
-                row.setFont(0, font)
-                row.setToolTip(0, 'Active component for new solid primitives (root XYZ).')
+            self._translate_component_row(row)
             expanded, bodies_expanded = expansion.get(identity, (True, True))
             if members.get(identity):
-                folder = self._add_item(row, 'Bodies', 'folder')
+                folder = self._add_item(row, self._translate('Bodies'), 'folder')
                 folder.setFlags(folder.flags() & ~QtCore.Qt.ItemIsSelectable)
                 folder.setExpanded(bodies_expanded is not False)
                 body_folders[identity] = folder
@@ -1892,10 +1920,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def _sync_component_eye(self, item):
         identity = item.data(0, self.COMPONENT_ROLE)[0]
         item.setCheckState(0, QtCore.Qt.Unchecked if identity in self.hidden_components else QtCore.Qt.Checked)
-        item.setToolTip(0, 'Component visibility does not change the visibility settings of its bodies.')
+        active = getattr(self.manager, 'active_component_occurrence', None) == identity
+        item.setToolTip(0, self._translate('Active component for new solid primitives (root XYZ).' if active
+                                         else 'Component visibility does not change the visibility settings of its bodies.'))
 
     def _sync_body_gate_hint(self, item, index):
-        item.setToolTip(0, 'Hidden by its component. This eye controls the individual body setting.'
+        item.setToolTip(0, self._translate('Hidden by its component. This eye controls the individual body setting.')
                         if index in self._component_hidden_bodies else '')
 
     def _set_component_visibility(self, item, visible):

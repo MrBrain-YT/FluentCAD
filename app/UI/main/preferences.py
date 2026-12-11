@@ -92,6 +92,9 @@ class PreferencesDialog(QtWidgets.QDialog):
         self.owner = owner
         self.fields = {}
         self.key_fields = {}
+        self._field_labels = {}
+        self._field_tips = {}
+        self._tab_labels = {}
         self.setWindowTitle('FluentCAD Preferences')
         self.resize(690, 475)
         layout = QtWidgets.QVBoxLayout(self)
@@ -102,32 +105,37 @@ class PreferencesDialog(QtWidgets.QDialog):
             form = QtWidgets.QFormLayout(page)
             for key, title, default, options in definitions:
                 field = self.value_field(key, default, options)
+                label = self._field_labels[key] = QtWidgets.QLabel(title)
+                label.setBuddy(field)
                 field.setAccessibleName(title)
                 if key == 'adaptive_navigation_graphics':
-                    field.setToolTip('Temporarily pauses anti-aliasing only when dragging is slow; full quality returns on release.')
+                    self._field_tips[key] = ('Temporarily pauses anti-aliasing only when dragging is slow; '
+                                             'full quality returns on release.')
                 self.fields[key] = field
                 if key == 'recovery_interval':
                     periodic = self.fields['recovery_periodic']
                     field.setEnabled(periodic.isChecked())
                     periodic.toggled.connect(field.setEnabled)
-                    field.setToolTip('Applies to periodic recovery only. Manual and close/tab-switch recovery stay available.')
+                    self._field_tips[key] = 'Applies to periodic recovery only. Manual and close/tab-switch recovery stay available.'
                 if key == 'recovery_folder':
                     row = QtWidgets.QHBoxLayout()
                     row.addWidget(field)
                     browse = QtWidgets.QPushButton('Browse…')
                     browse.clicked.connect(self.browse)
                     row.addWidget(browse)
-                    form.addRow(title, row)
+                    form.addRow(label, row)
                 else:
-                    form.addRow(title, field)
+                    form.addRow(label, field)
             reset = QtWidgets.QPushButton('Reset this page')
             reset.clicked.connect(partial(self.reset_page, section))
             form.addRow(reset)
-            self.tabs.addTab(page, section.title())
+            tab = self.tabs.addTab(page, section.title())
+            self._tab_labels[tab] = section.title(), section.title() + ' tab'
         self.add_shortcuts()
         from UI.main.slicer_preferences import SlicerPreferencesPage
         self.slicer_page = SlicerPreferencesPage(owner)
         printing_index = self.tabs.addTab(self.slicer_page, self.slicer_page.text('3D Printing'))
+        self._tab_labels[printing_index] = '3D Printing', '3D Printing'
         if initial_page == '3D Printing':
             self.tabs.setCurrentIndex(printing_index)
             self.slicer_page.transfer_policy.setFocus()
@@ -135,12 +143,44 @@ class PreferencesDialog(QtWidgets.QDialog):
         self.message.setProperty('role', 'error')
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
-        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
-                                             | QtWidgets.QDialogButtonBox.Apply)
+        buttons = self._dialog_buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+                                                                    | QtWidgets.QDialogButtonBox.Apply)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         buttons.button(QtWidgets.QDialogButtonBox.Apply).clicked.connect(self.apply)
         layout.addWidget(buttons)
+        self.retranslate()
+        if changed := getattr(getattr(owner, 'shell_language', None), 'changed', None):
+            changed.connect(self.retranslate)
+
+    def retranslate(self):
+        translate = getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
+        self.setWindowTitle(translate('FluentCAD Preferences'))
+        for index, (original, key) in self._tab_labels.items():
+            label = translate(key)
+            self.tabs.setTabText(index, original if label == key else label)
+        for definitions in PREFERENCES.values():
+            for key, title, _, _ in definitions:
+                field = self.fields[key]
+                self._field_labels[key].setText(translate(title))
+                field.setAccessibleName(translate(title))
+                if key in self._field_tips:
+                    field.setToolTip(translate(self._field_tips[key]))
+                if isinstance(field, QtWidgets.QComboBox):
+                    with QtCore.QSignalBlocker(field):
+                        for index in range(field.count()):
+                            field.setItemText(index, translate(field.itemData(index)))
+        self.fields['recovery_folder'].setPlaceholderText(translate('Default application folder'))
+        self._shortcut_table.setHorizontalHeaderLabels([translate('Command'), translate('Shortcut')])
+        self._shortcut_search.setPlaceholderText(translate('Find a shortcut'))
+        for name, field in self.key_fields.items():
+            field.setAccessibleName(translate(name))
+        for row, name in enumerate(self.key_fields):
+            self._shortcut_table.item(row, 0).setText(translate(name))
+        self.filter_shortcuts(self._shortcut_table, self._shortcut_search.text())
+        for role, title in ((QtWidgets.QDialogButtonBox.Ok, 'OK'), (QtWidgets.QDialogButtonBox.Cancel, 'Cancel'),
+                            (QtWidgets.QDialogButtonBox.Apply, 'Apply')):
+            self._dialog_buttons.button(role).setText(translate(title))
 
     def value_field(self, key, default, options):
         value = self.owner.preferences[key]
@@ -155,10 +195,8 @@ class PreferencesDialog(QtWidgets.QDialog):
             field.setValue(value)
         elif options is not None:
             field = QtWidgets.QComboBox()
-            translate = (getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
-                         if key == 'modeling_orientation' else lambda text: text)
             for option in options:
-                field.addItem(translate(option), option)
+                field.addItem(option, option)
             field.setCurrentIndex(field.findData(value))
         else:
             field = QtWidgets.QLineEdit(value)
@@ -186,10 +224,10 @@ class PreferencesDialog(QtWidgets.QDialog):
     def add_shortcuts(self):
         page = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(page)
-        search = QtWidgets.QLineEdit()
+        search = self._shortcut_search = QtWidgets.QLineEdit()
         search.setPlaceholderText('Find a shortcut')
         layout.addWidget(search)
-        table = QtWidgets.QTableWidget(0, 2)
+        table = self._shortcut_table = QtWidgets.QTableWidget(0, 2)
         table.setHorizontalHeaderLabels(['Command', 'Shortcut'])
         table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
         table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
@@ -210,7 +248,8 @@ class PreferencesDialog(QtWidgets.QDialog):
             table.setCellWidget(row, 1, field)
         search.textChanged.connect(lambda text: self.filter_shortcuts(table, text))
         reset.clicked.connect(self.reset_shortcuts)
-        self.tabs.addTab(page, 'Shortcuts')
+        tab = self.tabs.addTab(page, 'Shortcuts')
+        self._tab_labels[tab] = 'Shortcuts', 'Shortcuts'
 
     def filter_shortcuts(self, table, text):
         for row in range(table.rowCount()):

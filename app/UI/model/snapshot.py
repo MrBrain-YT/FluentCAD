@@ -24,8 +24,12 @@ from UI.model.sketch_links import has_sketch_vertex_projection_manifest
 from UI.model.sketch_pattern import (has_rectangular_pattern_distribution_manifest,
                                      has_sketch_pattern_suppression_manifest)
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND
-from UI.model.cylindrical_surface_thicken import CYLINDRICAL_THICKEN_KIND, SYMMETRIC_CYLINDRICAL_THICKEN_KIND
-from UI.model.sketch_text_frame import has_sketch_text_frame_manifest
+from UI.model.cylindrical_surface_thicken import (
+    CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KIND, SYMMETRIC_CYLINDRICAL_THICKEN_KIND,
+)
+from UI.model.sketch_text_frame import (
+    has_sketch_text_frame_alignment_manifest, has_sketch_text_frame_manifest,
+)
 from UI.model.document_view import validate_document_view
 from UI.model.canvas_image import CanvasImage
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
@@ -77,6 +81,11 @@ def _uses_v21_data(manifest):
 def _uses_v26_data(manifest):
     return (has_component_manifest(manifest, (SYMMETRIC_CYLINDRICAL_THICKEN_KIND,))
             or has_sketch_text_frame_manifest(manifest))
+
+
+def _uses_v27_data(manifest):
+    return (has_component_manifest(manifest, (CYLINDRICAL_THICKEN_CUT_KIND,))
+            or has_sketch_text_frame_alignment_manifest(manifest))
 
 
 def _write_shape(shape):
@@ -259,6 +268,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 25
     if _uses_v26_data(manifest):
         manifest['version'] = 26
+    if _uses_v27_data(manifest):
+        manifest['version'] = 27
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -432,7 +443,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 27)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 28)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -488,8 +499,10 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid Ball Joint data version or Two-Point Patch data version in snapshot.')
             if version < 26 and (version == 25) != has_component_manifest(manifest, (RIGID_GROUP_KIND, CYLINDRICAL_THICKEN_KIND)):
                 raise ValueError('Invalid Rigid Group data version or cylindrical Thicken data version in snapshot.')
-            if (version == 26) != _uses_v26_data(manifest):
+            if version < 27 and (version == 26) != _uses_v26_data(manifest):
                 raise ValueError('Invalid Text Frame or symmetric cylindrical Thicken data version in snapshot.')
+            if (version == 27) != _uses_v27_data(manifest):
+                raise ValueError('Invalid Text Frame alignment or cylindrical Thicken Cut data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

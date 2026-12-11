@@ -277,6 +277,51 @@ _RU = {
     'World axis': 'Мировая ось', 'Bounds size': 'Габарит по оси',
     'At least': 'Не меньше', 'At most': 'Не больше', 'Between': 'В диапазоне',
     'Size': 'Размер', 'Upper limit': 'Верхняя граница', 'Objects that match': 'Найденные объекты',
+    'Selection priority': 'Приоритет выделения', 'Selection region': 'Область выделения',
+    'Solid faces': 'Грани тел', 'Solid edges': 'Рёбра тел', 'Solid vertices': 'Вершины тел',
+    'Sketch profiles': 'Профили эскизов', 'Curves and axes': 'Кривые и оси', 'Sketch text': 'Текст эскизов',
+    'Sketch and construction points': 'Точки эскизов и вспомогательные точки',
+    'Sketch dimensions and constraints': 'Размеры и ограничения эскизов',
+    'Planes': 'Плоскости', 'Whole bodies': 'Целые тела', 'Select all': 'Выбрать всё',
+    'Freeform lasso': 'Лассо', 'Paint': 'Кисть выделения', 'Automatic': 'Автоматически',
+    'Document Settings': 'Настройки документа', 'Named Views': 'Именованные виды', 'Origin': 'Начало координат',
+    'Sketches': 'Эскизы', 'Construction planes': 'Вспомогательные плоскости',
+    'Joint Origins': 'Начала соединений', 'Selection Sets': 'Наборы выделения',
+    'Project model tree': 'Дерево модели проекта',
+    '{name} · Active': '{name} · Активен',
+    'Active component for new solid primitives (root XYZ).':
+        'Новые примитивы добавляются в активный компонент в координатах проекта.',
+    'Component visibility does not change the visibility settings of its bodies.':
+        'Видимость компонента не меняет настройки видимости отдельных тел.',
+    'Hidden by its component. This eye controls the individual body setting.':
+        'Тело скрыто компонентом. Значок глаза управляет видимостью самого тела.',
+    'Translate Component…': 'Переместить компонент…',
+    'Duplicate as New Component…': 'Дублировать как новый компонент…',
+    'Appearance tab': 'Оформление', 'Navigation tab': 'Навигация', 'Graphics tab': 'Графика',
+    'Modeling tab': 'Моделирование', 'Files tab': 'Файлы',
+    'Interface language': 'Язык интерфейса', 'English': 'Английский', 'Russian': 'Русский',
+    'Text scale (%)': 'Масштаб текста (%)', 'Toolbar icon size': 'Размер значков ленты',
+    'Compact toolbar': 'Компактная лента', 'Show toolbar command names': 'Показывать названия команд на ленте',
+    'Show tooltips': 'Показывать всплывающие подсказки', 'Show drawing hints': 'Показывать подсказки при построении',
+    'Navigation cube size': 'Размер куба навигации', 'Resize navigation cube with the canvas': 'Масштабировать куб вместе с холстом',
+    'Middle button orbits': 'Вращать средней кнопкой мыши', 'Reverse wheel direction': 'Инвертировать колёсико мыши',
+    'Zoom speed (%)': 'Скорость масштабирования (%)',
+    'Keep the vertical axis upright when orbiting': 'Сохранять вертикальную ось при вращении',
+    'Animate view transitions': 'Анимировать смену вида', 'Touchpad pan and pinch gestures': 'Жесты прокрутки и масштабирования на тачпаде',
+    'Graphics preset': 'Профиль графики', 'Smooth edges (FXAA)': 'Сглаживание краёв (FXAA)',
+    'Default visual style': 'Стиль отображения по умолчанию', 'Selection highlights': 'Подсветка выделения',
+    'New project length units': 'Единицы длины в новых проектах',
+    'Length precision (decimal places)': 'Точность длины (знаков после запятой)',
+    'Angle precision (decimal places)': 'Точность углов (знаков после запятой)',
+    'Automatically look at the active sketch plane': 'Автоматически поворачивать вид к плоскости эскиза',
+    'Sketch grid step (mm)': 'Шаг сетки эскиза (мм)', 'Snap to points and intersections': 'Привязка к точкам и пересечениям',
+    'Select through model': 'Выбирать сквозь модель',
+    'Show available recovery files on the start screen': 'Показывать копии для восстановления на стартовом экране',
+    'Recovery folder': 'Папка для копий восстановления', 'Keep latest recovery files (0 keeps all)':
+        'Хранить последние копии восстановления (0 — хранить все)',
+    'Shortcuts': 'Горячие клавиши', 'Command': 'Команда', 'Shortcut': 'Сочетание клавиш',
+    'Find a shortcut': 'Найти сочетание клавиш', 'Reset shortcuts': 'Сбросить сочетания клавиш',
+    'Reset this page': 'Сбросить настройки страницы', 'Default application folder': 'Папка приложения по умолчанию',
     'Selection Filters': 'Фильтры выделения', 'Restore visibility': 'Восстановить видимость',
     'Show all bodies and sketches': 'Показать тела и эскизы', 'Hide selected objects': 'Скрыть выбранное',
     'Isolate selected bodies': 'Изолировать выбранные тела', 'New body': 'Новое тело',
@@ -621,8 +666,10 @@ _RU = {
     'Patch created an exact planar surface. The sketch was not changed.':
         'Создана точная плоская поверхность. Эскиз не изменён.',
     'Thicken Cylindrical Surface': 'Придать толщину цилиндрической поверхности',
-    'Creates a separate tubular solid from the complete cylindrical side. One Side follows the face normal with a signed thickness. Symmetric offsets half the positive total thickness to each side.':
-        'Из полной боковой поверхности создаётся отдельная труба. В одностороннем режиме знак задаёт направление относительно нормали. В симметричном режиме по обе стороны откладывается половина положительной полной толщины.',
+    'One Side follows the normal with a signed thickness. Symmetric uses half the positive total thickness on each side. Cut uses One Side on one selected solid and previews what remains.':
+        'В одностороннем режиме знак задаёт направление по нормали. В симметричном режиме с каждой стороны откладывается половина положительной толщины. Вырезание действует односторонне на одно выбранное тело; предпросмотр показывает, что останется.',
+    'Cylindrical Thicken Cut requires exactly one identified solid target.':
+        'Для вырезания цилиндрической стенкой выберите одно конкретное твёрдое тело.',
     'Symmetric Cylindrical Thicken needs a positive total thickness greater than 0.000001 mm.':
         'Для симметричного режима введите полную толщину больше 0,000001 мм.',
     'The total thickness would collapse the inner cylindrical radius.':
@@ -1058,6 +1105,8 @@ _RU = {
 
 
 class ShellLanguage(QtCore.QObject):
+    changed = QtCore.Signal()
+
     def __init__(self, owner):
         super().__init__(owner.window)
         self.owner = owner
@@ -1066,12 +1115,17 @@ class ShellLanguage(QtCore.QObject):
         QtWidgets.QApplication.instance().installEventFilter(self)
 
     def configure(self, locale, tooltips):
+        language_changed = self.locale != locale
         self.locale = locale
         self.tooltips = tooltips
         self.translate_tree(self.owner.window)
         tabs = self.owner.tool_tabs
         for key, title in (('solid', 'Solid'), ('sketch', 'Sketch')):
             tabs.setTabText(tabs.indexOf(self.owner.tool_tabs_widgets[key]), self.text(title).upper())
+        if language_changed:
+            if refresh_browser := getattr(getattr(self.owner, 'model_browser', None), 'set_language', None):
+                refresh_browser(self.text)
+            self.changed.emit()
 
     def text(self, original):
         return _RU.get(original, original) if self.locale == 'Russian' else original

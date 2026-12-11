@@ -993,7 +993,13 @@ def cut_thickened_surface(tool, base, names, target):
     # box, overlap, or different solid with a similar position.
     index = resolve_solid_body_reference(target, originals, names)
     stock = originals[index]
-    cut = stock.cut(tool)
+    # OCC's default Boolean can attach new pcurves/flags to input topology,
+    # even when a candidate is rejected. Work on independent exact copies.
+    working = [BRepBuilderAPI_Copy(item.wrapped, True, False) for item in (stock, tool)]
+    if any(not builder.IsDone() for builder in working):
+        raise ValueError('Could not copy the exact solid inputs for Thicken Cut.')
+    stock_copy, tool_copy = (cad.Solid(TopoDS.Solid_s(builder.Shape())) for builder in working)
+    cut = stock_copy.cut(tool_copy)
     results = (tuple(solid for shape in cut for solid in shape.solids()) if isinstance(cut, list)
                else tuple(cut.solids()) if cut is not None else ())
     if not results:

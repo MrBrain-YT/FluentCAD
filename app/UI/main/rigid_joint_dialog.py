@@ -5,13 +5,13 @@ from PySide6 import QtCore, QtWidgets
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.joint_origin import live_joint_frame
-from UI.model.rigid_joint import (AS_BUILT_JOINT_KIND, CYLINDRICAL_JOINT_KIND, JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM, PIN_SLOT_JOINT_KIND,
+from UI.model.rigid_joint import (AS_BUILT_JOINT_KIND, CYLINDRICAL_JOINT_KIND, CYLINDRICAL_LIMITS, JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM, PIN_SLOT_JOINT_KIND,
                                   BALL_DRIVE_XYZ, BALL_JOINT_KIND, PLANAR_DRIVE_XY, PLANAR_JOINT_KIND,
                                   REVOLUTE_DRIVE_ANGLE, REVOLUTE_JOINT_KIND, REVOLUTE_LIMITS, RIGID_JOINT_KIND,
                                   SLIDER_DRIVE_DISTANCE, SLIDER_JOINT_KIND, SLIDER_LIMITS,
                                   drive_ball_joint, drive_cylindrical_joint, drive_pin_slot_joint, drive_planar_joint, drive_revolute_joint, drive_slider_joint, edit_rigid_joint_target,
                                   prepare_ball_joint, prepare_cylindrical_joint, prepare_pin_slot_joint, prepare_planar_joint, prepare_revolute_joint,
-                                  prepare_as_built_joint, prepare_rigid_joint, prepare_slider_joint, require_movable_slot, validate_revolute_limits, validate_slider_limits)
+                                  prepare_as_built_joint, prepare_rigid_joint, prepare_slider_joint, require_movable_slot, validate_cylindrical_limits, validate_revolute_limits, validate_slider_limits)
 
 
 _PREVIEW_ACTOR = 'rigid_joint_adjustment_preview'
@@ -63,7 +63,7 @@ class RigidJointDialog(QtWidgets.QDialog):
         elif cylindrical:
             description = ('Choose two native circular-edge centers on the same line with matching +Z and Body-Attached X. '
                            'Travel and rotation are on that stationary +Z only. '
-                           'Two zero values preserve the modeled axial gap and orientation.')
+                           'Two zero values preserve the modeled axial gap and orientation. Travel and twist have separate limits and Rest poses.')
         elif slider:
             description = ('Choose two circular or planar center origins on the same line with matching +Z axes '
                            'and Body-Attached X. Travel is relative to the modeled pose, along stationary +Z only. '
@@ -139,7 +139,7 @@ class RigidJointDialog(QtWidgets.QDialog):
             form.addRow(f'Drive travel along stationary {axis}' if planar else f'Stationary {axis} offset', control)
         self._initial_offset = tuple(control.value() for control in self.offsets)
         self._saved_angle = original.get(REVOLUTE_DRIVE_ANGLE if revolute or cylindrical or pin_slot or planar else JOINT_TARGET_ANGLE, 0.)
-        self._requested_rest = None
+        self._requested_rest = {}
         self.angle = self.travel = None
         if slider or cylindrical or pin_slot:
             self._saved_travel = original.get(SLIDER_DRIVE_DISTANCE, 0.)
@@ -180,37 +180,19 @@ class RigidJointDialog(QtWidgets.QDialog):
             form.addRow(angle_label, self.angle)
         self.limit_fields = {}
         self.rest_button = None
-        self._saved_limits = original.get(SLIDER_LIMITS if slider else REVOLUTE_LIMITS, {})
-        self._limit_factor = self.factor if slider else 1.
-        self._initial_limit_values = {}
-        if revolute or slider:
-            bound = MAX_JOINT_GAP_MM / self.factor if slider else 360.
-            suffix = ' ' + units if slider else '°'
-            resting = self._saved_travel if slider else self._saved_angle
-            default_span = 25.4 if slider else 180.
-            for identifier, label in (('minimum', 'Minimum'), ('maximum', 'Maximum'), ('rest', 'Rest')):
-                enabled = QtWidgets.QCheckBox(label)
-                enabled.setChecked(identifier in self._saved_limits)
-                spin = QtWidgets.QDoubleSpinBox()
-                spin.setDecimals(9)
-                spin.setRange(-bound, bound)
-                spin.setSuffix(suffix)
-                spin.setKeyboardTracking(False)
-                default = resting if identifier == 'rest' else (-default_span if identifier == 'minimum' else default_span)
-                saved = self._saved_limits.get(identifier, default)
-                spin.setValue(saved / self._limit_factor)
-                spin.setEnabled(enabled.isChecked())
-                row = QtWidgets.QWidget()
-                arrangement = QtWidgets.QHBoxLayout(row)
-                arrangement.setContentsMargins(0, 0, 0, 0)
-                arrangement.addWidget(enabled)
-                arrangement.addWidget(spin, 1)
-                form.addRow(row)
-                self.limit_fields[identifier] = enabled, spin, spin.value()
-                self._initial_limit_values[identifier] = saved
-            self.rest_button = QtWidgets.QPushButton('Go to Rest')
-            self.rest_button.setEnabled(False)
-            form.addRow(self.rest_button)
+        self._motion_controls = {}
+        if cylindrical:
+            limits = original.get(CYLINDRICAL_LIMITS, {})
+            options = QtWidgets.QTabWidget()
+            for coordinate, label in (('travel', 'Axial Travel Limits'), ('twist', 'Twist Limits')):
+                tab = QtWidgets.QWidget()
+                self._add_motion_controls(QtWidgets.QFormLayout(tab), coordinate, limits.get(coordinate, {}), units)
+                options.addTab(tab, label)
+            form.addRow(options)
+        elif revolute or slider:
+            coordinate = 'travel' if slider else 'twist'
+            limits = original.get(SLIDER_LIMITS if slider else REVOLUTE_LIMITS, {})
+            self.limit_fields, _, self.rest_button = self._add_motion_controls(form, coordinate, limits, units)
 
         layout.addLayout(form)
         self.message = QtWidgets.QLabel('')
@@ -237,14 +219,46 @@ class RigidJointDialog(QtWidgets.QDialog):
         for control in (*self.offsets, *self.ball_angles, self.travel, self.angle):
             if control is not None:
                 control.valueChanged.connect(self._setting_changed)
-        for checked, spin, _ in self.limit_fields.values():
-            checked.toggled.connect(spin.setEnabled)
-            checked.toggled.connect(self._limit_toggled)
-            spin.valueChanged.connect(self._setting_changed)
-        if self.rest_button is not None:
-            self.rest_button.clicked.connect(self._go_rest)
-
         self.refresh()
+
+    def _add_motion_controls(self, form, coordinate, limits, units):
+        linear = coordinate == 'travel'
+        factor = self.factor if linear else 1.
+        bound = MAX_JOINT_GAP_MM / factor if linear else 360.
+        suffix = ' ' + units if linear else '°'
+        resting = self._saved_travel if linear else self._saved_angle
+        default_span = 25.4 if linear else 180.
+        fields, initial = {}, {}
+        for identifier, label in (('minimum', 'Minimum'), ('maximum', 'Maximum'), ('rest', 'Rest')):
+            enabled = QtWidgets.QCheckBox(label)
+            enabled.setChecked(identifier in limits)
+            spin = QtWidgets.QDoubleSpinBox()
+            spin.setDecimals(9)
+            spin.setRange(-bound, bound)
+            spin.setSuffix(suffix)
+            spin.setKeyboardTracking(False)
+            default = resting if identifier == 'rest' else (-default_span if identifier == 'minimum' else default_span)
+            saved = limits.get(identifier, default)
+            spin.setValue(saved / factor)
+            spin.setEnabled(enabled.isChecked())
+            row = QtWidgets.QWidget()
+            arrangement = QtWidgets.QHBoxLayout(row)
+            arrangement.setContentsMargins(0, 0, 0, 0)
+            arrangement.addWidget(enabled)
+            arrangement.addWidget(spin, 1)
+            form.addRow(row)
+            fields[identifier] = enabled, spin, spin.value()
+            initial[identifier] = saved
+            enabled.toggled.connect(spin.setEnabled)
+            enabled.toggled.connect(self._limit_toggled)
+            spin.valueChanged.connect(self._setting_changed)
+        name = ('Go to Travel Rest' if coordinate == 'travel' else 'Go to Twist Rest') if self.cylindrical else 'Go to Rest'
+        button = QtWidgets.QPushButton(name)
+        button.setEnabled(False)
+        button.clicked.connect(lambda _checked=False: self._go_rest(coordinate))
+        form.addRow(button)
+        self._motion_controls[coordinate] = fields, initial, button
+        return fields, initial, button
 
     @QtCore.Slot(int)
     def _selection_changed(self, _index):
@@ -252,36 +266,41 @@ class RigidJointDialog(QtWidgets.QDialog):
 
     @QtCore.Slot(float)
     def _setting_changed(self, _value):
-        if self.sender() is (self.travel if self.slider else self.angle):
-            self._requested_rest = None
+        if self.sender() is self.travel:
+            self._requested_rest.pop('travel', None)
+        elif self.sender() is self.angle:
+            self._requested_rest.pop('twist', None)
         self.refresh()
 
     @QtCore.Slot(bool)
     def _limit_toggled(self, _checked):
         self.refresh()
 
-    def motion_values(self):
-        return {key: self._initial_limit_values[key] if spin.value() == initial
-                else self._slider_spin_length(spin) if self.slider else spin.value()
-                for key, (checked, spin, initial) in self.limit_fields.items() if checked.isChecked()}
+    def motion_values(self, coordinate):
+        fields, initial, _ = self._motion_controls[coordinate]
+        return {key: initial[key] if spin.value() == initial_display
+                else self._slider_spin_length(spin) if coordinate == 'travel' else spin.value()
+                for key, (checked, spin, initial_display) in fields.items() if checked.isChecked()}
 
-    @QtCore.Slot()
-    def _go_rest(self):
+    def _go_rest(self, coordinate):
         try:
-            rest = self._validated_limits().get('rest')
+            limits = self._validated_limits()
         except ValueError:
             return
+        rest = (limits.get(coordinate, {}) if self.cylindrical else limits).get('rest')
         if rest is not None:
-            drive = self.travel if self.slider else self.angle
+            drive = self.travel if coordinate == 'travel' else self.angle
             with QtCore.QSignalBlocker(drive):
-                drive.setValue(rest / self._limit_factor)
-            self._requested_rest = rest
+                drive.setValue(rest / self.factor if coordinate == 'travel' else rest)
+            self._requested_rest[coordinate] = rest
             self.refresh()
 
     def _validated_limits(self):
+        if self.cylindrical:
+            return validate_cylindrical_limits({key: self.motion_values(key) for key in self._motion_controls})
         if self.slider:
-            return validate_slider_limits(self.motion_values())
-        return validate_revolute_limits(self.motion_values()) if self.revolute else None
+            return validate_slider_limits(self.motion_values('travel'))
+        return validate_revolute_limits(self.motion_values('twist')) if self.revolute else None
 
     def ball_values(self):
         return tuple(saved if control.value() == initial else control.value()
@@ -295,8 +314,8 @@ class RigidJointDialog(QtWidgets.QDialog):
         offset = tuple(saved if spin.value() == initial else max(-limit, min(limit, spin.value() * self.factor))
                        for saved, initial, spin in zip(self._saved_offset, self._initial_offset, self.offsets, strict=True))
         angle = 0.
-        if self.revolute and self._requested_rest is not None:
-            angle = self._requested_rest
+        if 'twist' in self._requested_rest:
+            angle = self._requested_rest['twist']
         elif self.revolute or self.cylindrical or self.pin_slot or self.planar or self.mode.currentData() == 'full':
             angle = self._saved_angle if self.angle.value() == self._initial_angle else self.angle.value()
         return offset, angle
@@ -312,12 +331,12 @@ class RigidJointDialog(QtWidgets.QDialog):
         return value * self.factor
 
     def travel_value(self):
-        if self.slider and self._requested_rest is not None:
-            return self._requested_rest
+        if 'travel' in self._requested_rest:
+            return self._requested_rest['travel']
         current = self.travel.value()
         if current == self._initial_travel:
             return self._saved_travel
-        if self.slider:
+        if self.slider or self.cylindrical:
             return self._slider_spin_length(self.travel)
         return max(-MAX_JOINT_GAP_MM, min(MAX_JOINT_GAP_MM, current * self.factor))
 
@@ -326,8 +345,8 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.candidate = self.preview_feature = None
         self.confirm.setEnabled(False)
         self.preview.setEnabled(False)
-        if self.rest_button is not None:
-            self.rest_button.setEnabled(False)
+        for _, _, button in self._motion_controls.values():
+            button.setEnabled(False)
         mode = ('as_built' if self.as_built else 'ball' if self.ball else 'planar' if self.planar else 'pin_slot' if self.pin_slot
                 else 'cylindrical' if self.cylindrical
                 else 'slider' if self.slider
@@ -341,8 +360,9 @@ class RigidJointDialog(QtWidgets.QDialog):
         try:
             offset, angle = self.target_values()
             limits = self._validated_limits()
-            if self.rest_button is not None:
-                self.rest_button.setEnabled('rest' in limits)
+            for coordinate, (_, _, button) in self._motion_controls.items():
+                settings = limits.get(coordinate, {}) if self.cylindrical else limits
+                button.setEnabled('rest' in settings)
             if self.editing:
                 if self.ball:
                     graph = drive_ball_joint(self.graph, self.editing.id, self.ball_values())
@@ -351,7 +371,7 @@ class RigidJointDialog(QtWidgets.QDialog):
                 elif self.pin_slot:
                     graph = drive_pin_slot_joint(self.graph, self.editing.id, self.travel_value(), angle)
                 elif self.cylindrical:
-                    graph = drive_cylindrical_joint(self.graph, self.editing.id, self.travel_value(), angle)
+                    graph = drive_cylindrical_joint(self.graph, self.editing.id, self.travel_value(), angle, limits=limits)
                 elif self.slider:
                     graph = drive_slider_joint(self.graph, self.editing.id, self.travel_value(), limits=limits)
                 elif self.revolute:
@@ -375,7 +395,7 @@ class RigidJointDialog(QtWidgets.QDialog):
                     feature = Feature.create('Pin-Slot Joint', PIN_SLOT_JOINT_KIND, args, source)
                 elif self.cylindrical:
                     source, args = prepare_cylindrical_joint(self.graph, moving, stationary,
-                                                             distance=self.travel_value(), angle=angle)
+                                                             distance=self.travel_value(), angle=angle, limits=limits)
                     feature = Feature.create('Cylindrical Joint', CYLINDRICAL_JOINT_KIND, args, source)
                 elif self.slider:
                     source, args = prepare_slider_joint(self.graph, moving, stationary, distance=self.travel_value(), limits=limits)

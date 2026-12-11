@@ -8,7 +8,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
-from UI.model.sketch_text_frame import text_frame_size
+from UI.model.sketch_text_frame import FRAME_ALIGNMENT_OPTIONS, text_frame_alignment, text_frame_size
 
 
 class SketchTextDialog(QtWidgets.QDialog):
@@ -24,6 +24,8 @@ class SketchTextDialog(QtWidgets.QDialog):
         self.parameters = feature.parameters
         saved = self.parameters['entities'][index] if index is not None else {}
         self.was_framed = 'frame' in saved
+        self.saved_alignment = saved.get('frame_alignment')
+        self.original_alignment = text_frame_alignment(saved.get('frame_alignment', {}))
         self.setWindowTitle('Edit Sketch Text' if index is not None else 'Text on Path' if path
                             else 'Text Frame' if frame else 'Sketch Text')
         stored_center = saved.get('center')
@@ -88,13 +90,24 @@ class SketchTextDialog(QtWidgets.QDialog):
             width, height = saved.get('frame', (40., 12.))
             self.frame_width = number('Frame width', width, (.001, 1e6), True)
             self.frame_height = number('Frame height', height, (.001, 1e6), True)
-            self.frame_note = QtWidgets.QLabel('One line, centered. The font and height are kept; text that does not fit is rejected.')
+            self.frame_alignment = {}
+            for (axis, options), current in zip(FRAME_ALIGNMENT_OPTIONS.items(), self.original_alignment):
+                select = QtWidgets.QComboBox()
+                caption = f'{axis.title()} alignment'
+                select.setAccessibleName(caption)
+                for option in options:
+                    select.addItem(option.title(), option)
+                select.setCurrentIndex(select.findData(current))
+                select.currentIndexChanged.connect(lambda: self.timer.start())
+                self.frame_alignment[axis] = select
+                layout.addRow(caption, select)
+            self.frame_note = QtWidgets.QLabel('One line. The font and height are kept; text that does not fit is rejected.')
             self.frame_note.setWordWrap(True)
             layout.addRow(self.frame_note)
 
             def frame_changed():
                 enabled = self.frame_toggle.isChecked()
-                for field in (self.frame_width, self.frame_height):
+                for field in (self.frame_width, self.frame_height, *self.frame_alignment.values()):
                     field.setEnabled(enabled)
                 self.frame_note.setVisible(enabled)
                 for field, axis in ((self.x, 'X'), (self.y, 'Y')):
@@ -169,6 +182,11 @@ class SketchTextDialog(QtWidgets.QDialog):
             args.setdefault('points', {})[self.center] = [self._authored(self.x), self._authored(self.y)]
             if self.frame_toggle.isChecked():
                 entity['frame'] = [self._authored(self.frame_width), self._authored(self.frame_height)]
+                options = {axis: field.currentData() for axis, field in self.frame_alignment.items()}
+                if self.saved_alignment is not None and text_frame_alignment(options) == self.original_alignment:
+                    entity['frame_alignment'] = deepcopy(self.saved_alignment)
+                elif alignment := {axis: value for axis, value in options.items() if value != 'center'}:
+                    entity['frame_alignment'] = alignment
         else:
             args.setdefault('points', {}).setdefault(self.center, [0, 0])
             entity.update(curve=self.path[0], segment=self.path[1], path_position=self.position.value() / 100)

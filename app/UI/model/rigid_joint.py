@@ -25,6 +25,7 @@ PLANAR_DRIVE_XY = 'drive_in_plane'
 BALL_DRIVE_XYZ = 'drive_ball_angles'
 REVOLUTE_LIMITS = 'motion_limits'
 SLIDER_LIMITS = 'motion_limits'
+CYLINDRICAL_LIMITS = 'motion_limits'
 _KEEP_MOTION_LIMITS = object()
 JOINT_TARGET_KEYS = frozenset((JOINT_TARGET_OFFSET, JOINT_TARGET_ANGLE))
 MAX_JOINT_GAP_MM = 1.e6
@@ -214,30 +215,30 @@ def validate_revolute_angle(value):
     return 180. if angle == -180. else angle
 
 
-def validate_revolute_limits(data):
+def validate_revolute_limits(data, *, joint_name='revolute'):
     """Validate optional independent inclusive endpoints and explicit Rest."""
     if data is None:
         return {}
     if not isinstance(data, dict) or set(data) - {'minimum', 'maximum', 'rest'}:
-        raise ValueError('Invalid revolute motion settings.')
-    values = {key: _raw_revolute_angle(value, key + ' angle') for key, value in data.items()}
+        raise ValueError(f'Invalid {joint_name} motion settings.')
+    values = {key: _raw_revolute_angle(value, key + ' angle', joint_name=joint_name) for key, value in data.items()}
     lower, upper = values.get('minimum', -360.), values.get('maximum', 360.)
     if lower > upper:
-        raise ValueError('Revolute minimum must not exceed the maximum.')
+        raise ValueError(f'{joint_name.capitalize()} minimum must not exceed the maximum.')
     if 'rest' in values and not lower <= values['rest'] <= upper:
-        raise ValueError('The revolute rest angle is outside the permitted interval.')
+        raise ValueError(f'The {joint_name} rest angle is outside the permitted interval.')
     return values
 
 
-def _limited_revolute_angle(value, limits):
-    angle = _raw_revolute_angle(value, 'drive angle')
+def _limited_revolute_angle(value, limits, *, joint_name='revolute', wrap_unlimited=True):
+    angle = _raw_revolute_angle(value, 'drive angle', joint_name=joint_name)
     if 'minimum' in limits and angle < limits['minimum']:
-        raise ValueError(f'The revolute drive angle is below the minimum ({limits["minimum"]:.9g}°).')
+        raise ValueError(f'The {joint_name} drive angle is below the minimum ({limits["minimum"]:.9g}°).')
     if 'maximum' in limits and angle > limits['maximum']:
-        raise ValueError(f'The revolute drive angle is above the maximum ({limits["maximum"]:.9g}°).')
+        raise ValueError(f'The {joint_name} drive angle is above the maximum ({limits["maximum"]:.9g}°).')
     # Within a configured interval +225° is not the same drive state as
     # -135°, even though both have the same static physical orientation.
-    return angle if limits else validate_revolute_angle(angle)
+    return angle if limits or not wrap_unlimited else validate_revolute_angle(angle)
 
 
 def revolute_arguments(args):
@@ -257,28 +258,28 @@ def validate_slider_distance(value, *, joint_name='Slider'):
     return float(value)
 
 
-def validate_slider_limits(data):
+def validate_slider_limits(data, *, joint_name='Slider'):
     """Optional signed world-length bounds on the stationary local +Z drive."""
     if data is None:
         return {}
     if not isinstance(data, dict) or set(data) - {'minimum', 'maximum', 'rest'}:
-        raise ValueError('Invalid Slider motion settings.')
-    values = {key: validate_slider_distance(value, joint_name=f'Slider {key}') for key, value in data.items()}
+        raise ValueError(f'Invalid {joint_name} motion settings.')
+    values = {key: validate_slider_distance(value, joint_name=f'{joint_name} {key}') for key, value in data.items()}
     lower = values.get('minimum', -MAX_JOINT_GAP_MM)
     upper = values.get('maximum', MAX_JOINT_GAP_MM)
     if lower > upper:
-        raise ValueError('Slider minimum must not exceed the maximum.')
+        raise ValueError(f'{joint_name} minimum must not exceed the maximum.')
     if 'rest' in values and not lower <= values['rest'] <= upper:
-        raise ValueError('The Slider rest distance is outside the permitted interval.')
+        raise ValueError(f'The {joint_name} rest distance is outside the permitted interval.')
     return values
 
 
-def _limited_slider_distance(value, limits):
-    distance = validate_slider_distance(value)
+def _limited_slider_distance(value, limits, *, joint_name='Slider'):
+    distance = validate_slider_distance(value, joint_name=joint_name)
     if 'minimum' in limits and distance < limits['minimum']:
-        raise ValueError('The Slider drive distance is below the minimum.')
+        raise ValueError(f'The {joint_name} drive distance is below the minimum.')
     if 'maximum' in limits and distance > limits['maximum']:
-        raise ValueError('The Slider drive distance is above the maximum.')
+        raise ValueError(f'The {joint_name} drive distance is above the maximum.')
     return distance
 
 
@@ -301,12 +302,45 @@ def as_built_arguments(args):
     return (*_assembly_endpoints(args), 'as_built')
 
 
+def validate_cylindrical_limits(data):
+    """Canonical optional, independent linear and unwrapped angular intervals."""
+    if data is None:
+        return {}
+    if not isinstance(data, dict) or set(data) - {'travel', 'twist'}:
+        raise ValueError('Invalid Cylindrical motion settings; use travel and twist only.')
+    limits = {}
+    if travel := validate_slider_limits(data.get('travel'), joint_name='Cylindrical axial'):
+        limits['travel'] = travel
+    if twist := validate_revolute_limits(data.get('twist'), joint_name='Cylindrical twist'):
+        limits['twist'] = twist
+    return limits
+
+
+def _limited_cylindrical_motion(distance, angle, limits):
+    return (_limited_slider_distance(distance, limits.get('travel', {}), joint_name='Cylindrical'),
+            _limited_revolute_angle(angle, limits.get('twist', {}), joint_name='Cylindrical twist',
+                                    wrap_unlimited=False))
+
+
+def _write_cylindrical_motion(args, distance, angle, limits):
+    settings = validate_cylindrical_limits(limits)
+    distance, angle = _limited_cylindrical_motion(distance, angle, settings)
+    args[SLIDER_DRIVE_DISTANCE], args[REVOLUTE_DRIVE_ANGLE] = distance, angle
+    if settings:
+        args[CYLINDRICAL_LIMITS] = settings
+    else:
+        args.pop(CYLINDRICAL_LIMITS, None)
+
+
 def cylindrical_arguments(args):
-    if (not isinstance(args, dict) or set(args) !=
+    if (not isinstance(args, dict) or set(args) - {CYLINDRICAL_LIMITS} !=
             {'moving', 'stationary', 'component', 'occurrence', 'members', SLIDER_DRIVE_DISTANCE, REVOLUTE_DRIVE_ANGLE}):
         raise ValueError('A cylindrical joint only supports axial travel and rotation about that same axis.')
-    validate_slider_distance(args[SLIDER_DRIVE_DISTANCE], joint_name='Cylindrical')
-    _raw_revolute_angle(args[REVOLUTE_DRIVE_ANGLE], 'drive angle', joint_name='cylindrical')
+    raw = args.get(CYLINDRICAL_LIMITS)
+    limits = validate_cylindrical_limits(raw)
+    if CYLINDRICAL_LIMITS in args and (not limits or raw != limits):
+        raise ValueError('Omit empty Cylindrical motion settings and empty coordinate intervals.')
+    _limited_cylindrical_motion(args[SLIDER_DRIVE_DISTANCE], args[REVOLUTE_DRIVE_ANGLE], limits)
     return (*_assembly_endpoints(args), 'cylindrical')
 
 
@@ -602,12 +636,12 @@ def prepare_slider_joint(graph, moving, stationary, *, distance=0., limits=None)
     return base, {**args, SLIDER_DRIVE_DISTANCE: distance}
 
 
-def prepare_cylindrical_joint(graph, moving, stationary, *, distance=0., angle=0.):
-    distance = validate_slider_distance(distance, joint_name='Cylindrical')
-    angle = _raw_revolute_angle(angle, 'drive angle', joint_name='cylindrical')
+def prepare_cylindrical_joint(graph, moving, stationary, *, distance=0., angle=0., limits=None):
+    motion = {}
+    _write_cylindrical_motion(motion, distance, angle, limits)
     require_movable_slot(graph.features, CYLINDRICAL_JOINT_KIND)
     base, args = _prepare_pair(graph, moving, stationary, 'cylindrical')
-    return base, {**args, SLIDER_DRIVE_DISTANCE: distance, REVOLUTE_DRIVE_ANGLE: angle}
+    return base, {**args, **motion}
 
 
 def prepare_pin_slot_joint(graph, moving, stationary, *, distance=0., angle=0.):
@@ -703,12 +737,12 @@ def drive_slider_joint(graph, identity, distance, *, limits=_KEEP_MOTION_LIMITS)
     return _replace_joint_pose(graph, feature, args)
 
 
-def drive_cylindrical_joint(graph, identity, distance, angle):
+def drive_cylindrical_joint(graph, identity, distance, angle, *, limits=_KEEP_MOTION_LIMITS):
     feature = next((item for item in graph.features if item.id == identity and item.kind == CYLINDRICAL_JOINT_KIND), None)
     if feature is None or feature.suppressed:
         raise ValueError('Select one active cylindrical joint in the Timeline.')
-    args = {**feature.parameters, SLIDER_DRIVE_DISTANCE: validate_slider_distance(distance, joint_name='Cylindrical'),
-            REVOLUTE_DRIVE_ANGLE: _raw_revolute_angle(angle, 'drive angle', joint_name='cylindrical')}
+    args = dict(feature.parameters)
+    _write_cylindrical_motion(args, distance, angle, args.get(CYLINDRICAL_LIMITS) if limits is _KEEP_MOTION_LIMITS else limits)
     return _replace_joint_pose(graph, feature, args)
 
 
