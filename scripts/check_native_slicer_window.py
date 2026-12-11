@@ -104,27 +104,63 @@ user = ctypes.WinDLL('user32')
 show = user.ShowWindow
 show.argtypes, show.restype = (wintypes.HWND, ctypes.c_int), wintypes.BOOL
 show(int(window.winId()), 0)
-splash = QtWidgets.QWidget(None, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint
-                          | QtCore.Qt.WindowStaysOnTopHint)
-splash.setAttribute(QtCore.Qt.WA_DeleteOnClose)
-splash.resize(320, 220)
+# Reproduce the actual Orca 2.5.3 Win32 signature: no TOPMOST,
+# WS_EX_TOOLWINDOW, empty title and an invisible wx taskbar owner.
+wndproc_t = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
+                               wintypes.WPARAM, wintypes.LPARAM)
+default_proc = user.DefWindowProcW
+default_proc.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+default_proc.restype = ctypes.c_ssize_t
+
+@wndproc_t
+def wndproc(hwnd, msg, wparam, lparam):
+    return default_proc(hwnd, msg, wparam, lparam)
+
+class WindowClass(ctypes.Structure):
+    _fields_ = [('style', wintypes.UINT), ('proc', wndproc_t),
+                ('class_extra', ctypes.c_int), ('window_extra', ctypes.c_int),
+                ('instance', wintypes.HANDLE), ('icon', wintypes.HANDLE),
+                ('cursor', wintypes.HANDLE), ('background', wintypes.HANDLE),
+                ('menu_name', wintypes.LPCWSTR), ('class_name', wintypes.LPCWSTR)]
+
+module = ctypes.WinDLL('kernel32').GetModuleHandleW
+module.argtypes, module.restype = (wintypes.LPCWSTR,), wintypes.HANDLE
+instance = module(None)
+register = user.RegisterClassW
+register.argtypes, register.restype = (ctypes.POINTER(WindowClass),), wintypes.WORD
+create = user.CreateWindowExW
+create.argtypes = (wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                   ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                   wintypes.HWND, wintypes.HANDLE, wintypes.HANDLE, ctypes.c_void_p)
+create.restype = wintypes.HWND
+destroy = user.DestroyWindow
+destroy.argtypes, destroy.restype = (wintypes.HWND,), wintypes.BOOL
+for name in ('wxTLWHiddenParent', 'wxWindowNR'):
+    native_class = WindowClass(0, wndproc, 0, 0, instance, None, None, 6, None, name)
+    assert register(ctypes.byref(native_class))
+splash_owner = create(0, 'wxTLWHiddenParent', '', 0x80000000,
+                      0, 0, 1, 1, None, None, instance, None)
+splash_hwnd = create(0x00000080, 'wxWindowNR', '', 0x80000000,
+                     160, 160, 480, 480, splash_owner, None, instance, None)
+assert splash_owner and splash_hwnd
 auxiliary = QtWidgets.QWidget()
 auxiliary.setWindowTitle("Detached printer/material settings")
 auxiliary.resize(720, 520)
 tag = user.SetPropW
 tag.argtypes, tag.restype = (wintypes.HWND, wintypes.LPCWSTR, wintypes.HANDLE), wintypes.BOOL
 splash_started = splash_finished = False
-frame_ready.write_text(f'{int(window.winId())} {int(splash.winId())} {int(auxiliary.winId())}', encoding='ascii')
+frame_ready.write_text(f'{int(window.winId())} {int(splash_hwnd)} {int(auxiliary.winId())}', encoding='ascii')
 
 def respond():
     global splash_started, splash_finished
     if not splash_started and show_splash.exists():
         splash_started = True
-        splash.show()
+        show(splash_hwnd, 5)
         splash_shown.touch()
     if splash_started and not splash_finished and finish_splash.exists():
         splash_finished = True
-        splash.close()
+        assert destroy(splash_hwnd)
+        assert destroy(splash_owner)
         for name in ('Instance_Hash_Minor', 'Instance_Hash_Major'):
             assert tag(int(window.winId()), name, 1)
     if acknowledge.exists() and hasattr(window, 'save_prompt'):
@@ -154,12 +190,7 @@ sys.exit(app.exec())
         hidden_hwnd, splash_hwnd, auxiliary_hwnd = map(int, frame_ready.read_text(encoding='ascii').split())
         assert host.backend.belongs_to(hidden_hwnd, child.pid)
         assert not host.backend.visible(hidden_hwnd), 'Startup fixture was visible before docking'
-        # Mark the test Qt tool as the vendor wx splash. The production wx
-        # style classifier is checked separately using its native style bits.
-        vendor_kind = host.backend.startup_kind
-        host.backend.startup_kind = lambda handle, pid, **options: (
-            'splash' if handle == splash_hwnd and host.backend.belongs_to(handle, pid)
-            else vendor_kind(handle, pid, **options))
+        assert host.backend.startup_kind(splash_hwnd, child.pid, vendor='orca') == 'splash'
         assert host.watch(child.pid, vendor='orca', process_alive=lambda: child.poll() is None,
                           shield_startup=True), 'Windows host not available'
         show_splash.touch()
@@ -284,7 +315,7 @@ sys.exit(app.exec())
         assert child.returncode == 0, 'Fixture did not exit cleanly'
         assert wait_until(lambda: not parent.isVisible()), 'FluentCAD did not finish closing'
         assert not registry.live_pids(), 'Graceful close did not clear the owned process'
-        print('PASS: suppressed a later splash, waited for it to finish, embedded, pinned, detected native drops, detached and gracefully closed the owned fixture.')
+        print('PASS: suppressed the non-topmost Orca-style splash, waited for it to finish, embedded, pinned, detected native drops, detached and gracefully closed the owned fixture.')
     finally:
         shutdown.dispose()
         host.release()

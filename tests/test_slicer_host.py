@@ -285,6 +285,31 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.assertIsNone(api.startup_kind(4, 123))
         self.assertIsNone(api.startup_kind(2, 456))
 
+    def test_orca_253_non_topmost_frame_is_an_untitled_tool_of_the_hidden_wx_owner(self):
+        api = Win32WindowApi.__new__(Win32WindowApi)
+        api.ctypes = ctypes
+        api.belongs_to = lambda handle, pid: pid == 123 and handle in (1, 2, 3, 4)
+        api.parent = lambda _: 4
+        api.window_link = lambda _, kind: 4 if kind == 4 else None
+        api.style = lambda _, index: api._POPUP if index == -16 else 0x80  # no TOPMOST
+        api.visible = lambda handle: handle != 4
+
+        def name(handle, value, capacity):
+            value.value = 'wxTLWHiddenParent' if handle == 4 else 'wxWindowNR'
+            return len(value.value)
+
+        def title(handle, value, capacity):
+            value.value = 'Printer settings' if handle == 2 else ''
+            return len(value.value)
+
+        api.window_class = name
+        api.window_text = title
+        self.assertEqual(api.startup_kind(1, 123, vendor='orca'), 'splash')
+        self.assertIsNone(api.startup_kind(2, 123, vendor='orca'))
+        self.assertIsNone(api.startup_kind(1, 999, vendor='orca'))
+        api.window_link = lambda *_: 3  # ordinary owner rather than wx's hidden shell
+        self.assertIsNone(api.startup_kind(1, 123, vendor='orca'))
+
     def test_vendor_selection_waits_for_the_real_main_frame_instead_of_larger_auxiliary(self):
         class Rect(ctypes.Structure):
             _fields_ = [(name, ctypes.c_long) for name in ('left', 'top', 'right', 'bottom')]

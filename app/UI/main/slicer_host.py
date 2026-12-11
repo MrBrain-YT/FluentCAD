@@ -219,9 +219,25 @@ class Win32WindowApi:
         if not self.parent(hwnd) and not exstyle & 0x80 and (
                 self._vendor_main_frame(hwnd, vendor) if vendor else self._main_frame_style(style)):
             return 'main'
-        if name.value.startswith('wxWindow') and style & self._CAPTION != self._CAPTION and exstyle & 0x88 == 0x88:
-            return 'splash'  # WS_EX_TOOLWINDOW | WS_EX_TOPMOST
-        return None
+        if (not name.value.startswith('wxWindow') or style & self._CAPTION == self._CAPTION
+                or style & (self._SYSTEM_MENU | self._SYSTEM_BUTTONS) or not exstyle & 0x80):
+            return None
+        if exstyle & 0x08:  # Older wx splash windows are also topmost.
+            return 'splash'
+        # OrcaSlicer 2.5.3 sets wxSTAY_ON_TOP only on macOS. On Windows,
+        # wxSplashScreen is an untitled tool frame with a wxTLWHiddenParent
+        # owner. Recognize that signature without hiding named settings tools.
+        if vendor not in ('orca', 'bambu', 'anycubic'):
+            return None
+        owner = self.window_link(hwnd, 4)  # GW_OWNER
+        if not owner or not self.belongs_to(owner, pid) or self.visible(owner):
+            return None
+        owner_name = self.ctypes.create_unicode_buffer(256)
+        if not self.window_class(owner, owner_name, len(owner_name)) or owner_name.value != 'wxTLWHiddenParent':
+            return None
+        title = self.ctypes.create_unicode_buffer(512)
+        self.window_text(hwnd, title, len(title))
+        return 'splash' if not title.value.strip() else None
 
     def process_windows(self, pid):
         matches = []
