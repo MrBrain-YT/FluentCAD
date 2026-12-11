@@ -307,6 +307,12 @@ class FeatureGraph:
     def latest_solid(self):
         return self.results.get(self.latest_solid_id)
 
+    def surface_body_steps(self):
+        """Project surface-body results without copying every feature's CAD parameters."""
+        from UI.model.surface_body import SURFACE_KIND, SurfaceBody
+        return tuple((index, item.id, item.name, result) for index, item in enumerate(self._features, 1)
+                     if item.kind == SURFACE_KIND and isinstance(result := self.results.get(item.id), SurfaceBody))
+
     @staticmethod
     def _build(features, parameters, previous=None, *, timings=None):
         values = resolve_parameters(parameters)
@@ -380,6 +386,10 @@ class FeatureGraph:
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
+                elif feature.kind == 'offset_surface':
+                    from UI.model.surface_body import rebuild_surface_body
+                    result = rebuild_surface_body(source, feature.input_id, args,
+                                                  body_names.get(feature.input_id, ()), number)
                 elif feature.kind == 'delete_body':
                     bodies = list(source.solids()) if hasattr(source, 'solids') else []
                     if set(args) == {'body_id'} and isinstance(args['body_id'], str):
@@ -818,6 +828,25 @@ class FeatureGraph:
                         plane = mirror_plane(selection, full_source, feature.input_id,
                                              body_names.get(feature.input_id), results)
                     result = mirror_model(source, plane, number(args.get('offset', 0)), bool(args.get('copy', True)))
+                elif feature.kind == 'path_pattern':
+                    from UI.model.path_pattern import build_path_pattern, open_path
+                    if source is None:
+                        raise ValueError('Pattern on Path requires solid bodies.')
+                    path = args.get('path')
+                    if (not isinstance(path, list) or not path or any(not isinstance(key, list) or len(key) != 2
+                                                                     or not isinstance(key[0], str) for key in path)):
+                        raise ValueError('A sketch path is required.')
+                    path_ids = {key[0] for key in path}
+                    if feature.id in path_ids or path_ids - seen:
+                        raise ValueError('The sketch path is missing or occurs later in history.')
+                    if path_ids & blocked.keys():
+                        blocked[feature.id] = 'The sketch path is suppressed or blocked.'
+                        continue
+                    wire = open_path(path, results, args.get('reverse', False))
+                    indices = resolve_body_targets(args.get('body_targets'), list(source.solids()),
+                                                   body_names.get(feature.input_id, ()))
+                    result = build_path_pattern(source, indices, wire, count(args['count']),
+                                                args.get('path_distribution', 'full_path'), number(args.get('distance', 0)))
                 elif feature.kind == 'rectangular_pattern':
                     if source is None: raise ValueError('Pattern requires an input feature.')
                     from UI.model.pattern_axis import pattern_direction

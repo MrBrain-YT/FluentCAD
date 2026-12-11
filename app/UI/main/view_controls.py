@@ -839,6 +839,8 @@ class ViewControls:
             result['mass_analyses'] = saved
         if (surface := getattr(self.owner, 'surface_analysis', None)) is not None and (saved := surface.snapshot()):
             result['surface_analyses'] = saved
+        if (bodies := getattr(self.owner, 'surface_body_scene', None)) is not None and bodies.hidden:
+            result['hidden_surface_bodies'] = sorted(bodies.hidden)
         if palette := self.owner.model_browser.appearance_palette_snapshot():
             result['appearance_palette'] = palette
         if (increment := self.owner.action_manager.move_increments) != DEFAULT_MOVE_INCREMENTS:

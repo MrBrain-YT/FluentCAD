@@ -154,6 +154,14 @@ _RU = {
         'Для сохранения оригинала в центре задайте нечётное количество.',
     'Direction X': 'Направление X', 'Direction Y': 'Направление Y',
     'The two active pattern directions cannot be parallel.': 'Два активных направления массива не могут быть параллельны.',
+    'Pattern on Path': 'Массив по траектории', 'Choose a sketch path': 'Выберите траекторию эскиза',
+    'Sketch path': 'Траектория эскиза', 'Path length': 'Длина траектории', 'Reverse path': 'Обратное направление',
+    'Full path': 'Вся траектория', 'Total count': 'Всего экземпляров', 'Distribution': 'Распределение',
+    'Choose one or more bodies to pattern.': 'Выберите одно или несколько тел для массива.',
+    'Choose a named sketch containing one continuous open path.':
+        'Выберите именованный эскиз с одной непрерывной разомкнутой траекторией.',
+    'Copies keep the original orientation and follow offsets from the start of the sketch path.':
+        'Копии сохраняют ориентацию оригинала и перемещаются относительно начала траектории.',
     'Straight edge': 'Прямое ребро', 'Reference edge': 'Опорное ребро',
     'Click straight edge…': 'Щёлкните прямое ребро…', 'Edge selected · Change': 'Ребро выбрано · Изменить',
     'Select straight edge': 'Выбрать прямое ребро', 'Click a straight pattern edge.': 'Щёлкните прямое ребро оси массива.',
@@ -332,6 +340,18 @@ _RU = {
     'Mesh files (*.stl *.obj *.3mf)': 'Сеточные файлы (*.stl *.obj *.3mf)', 'Mesh source units': 'Единицы исходной сетки',
     'From 3MF file': 'Из файла 3MF',
     'Mesh Properties': 'Свойства сетки', 'Mesh Properties…': 'Свойства сетки…',
+    'Surface Bodies': 'Поверхностные тела', 'Offset Surface': 'Смещение поверхности',
+    'Offset Surface…': 'Сместить поверхность…', 'Edit Offset Surface…': 'Изменить смещение поверхности…',
+    'Positive offsets follow the face normal. Use zero to extract the same trimmed surface.':
+        'Положительное смещение идёт вдоль нормали грани. Ноль создаёт копию поверхности без сдвига.',
+    'Offset Surface requires a parametric source face.': 'Выберите грань параметрического тела.',
+    'Choose a planar face of a parametric solid.': 'Выберите плоскую грань параметрического тела.',
+    'The selected face does not have a unique body identity.':
+        'Не удалось однозначно определить тело выбранной грани.',
+    'The offset source is missing.': 'Не найдена исходная грань для смещения.',
+    'The model changed while editing the surface.': 'Модель изменилась во время редактирования поверхности.',
+    'Exact planar surface updated. The solid was not changed.':
+        'Плоская поверхность обновлена. Твёрдое тело не изменено.',
     'Repair Mesh as Copy': 'Очистить копию сетки', 'Repair Mesh as Copy…': 'Очистить копию сетки…',
     'Create Cleaned Copy': 'Создать очищенную копию', 'Cleaned copy': 'Очищенная копия',
     'Exact duplicate vertices welded': 'Объединено совпадающих вершин',

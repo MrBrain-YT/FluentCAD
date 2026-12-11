@@ -44,6 +44,16 @@ def body_names_for_feature(feature, result, results, names, parameters):
         if len(output) <= len(inputs) or not all(a.is_same(b) for a, b in zip(output, inputs)):
             raise ValueError('Imported project did not preserve the existing bodies.')
         return (*input_names, *(f'body:{feature.id}:{index + 1}' for index in range(len(output) - len(inputs))))
+    if feature.kind == 'path_pattern':
+        indices = resolve_body_targets(feature.parameters['body_targets'], inputs, input_names)
+        if len(output) < len(inputs) or not all(a.is_same(b) for a, b in zip(output, inputs)):
+            raise ValueError('The path pattern did not preserve the source body order.')
+        copies, remainder = divmod(len(output) - len(inputs), len(indices))
+        if not copies or remainder:
+            raise ValueError('The path pattern produced an unexpected instance count.')
+        originals = tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
+        return (*originals, *(f'{originals[index]}/path-pattern:{feature.id}:{slot}' if originals[index] else None
+                              for slot in range(1, copies + 1) for index in indices))
     if feature.kind == 'move' and 'body_targets' in feature.parameters:
         # The subset transform retains original ordering and appends any
         # copies in input order. No positional guess is needed at overlaps.

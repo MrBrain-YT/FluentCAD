@@ -55,7 +55,9 @@ from UI.main.interference_dialog import InterferenceDialog
 from UI.main.mass_controller import MassController
 from UI.main.mass_dialog import MassDialog
 from UI.main.surface_controller import SurfaceController
+from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
+from UI.main.offset_surface_dialog import OffsetSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
 from UI.main.press_pull_picker import PressPullPicker
 from UI.main.appearance_dialog import AppearanceDialog
@@ -73,6 +75,7 @@ from UI.main.sketch_text_dialog import SketchTextDialog
 from UI.main.spatial_sketch_dialog import SpatialSketchDialog
 from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_selections, reference_slots
 from UI.main.feature_pattern_dialog import FeaturePatternDialog
+from UI.main.path_pattern_dialog import PathPatternDialog
 from UI.main.sketch_guide import SKETCH_SHORTCUTS, SPLINE_TOOLS, drawing_hint, finishable_drawing
 from UI.main.sketch_line_gesture import SketchLineGesture
 from UI.main.sketch_precision_editor import SketchPrecisionEditor, SketchSnapHint
@@ -94,6 +97,7 @@ from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direc
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
+from UI.model.surface_body import SURFACE_KIND, SurfaceBody, planar_face_reference
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
@@ -136,6 +140,8 @@ class LayoutManager:
         self.add_3d_viewport()
         self.mesh_scene = MeshScene(self.plotter)
         self.model_browser.mesh_visibility_requested.connect(self.set_mesh_visibility)
+        self.surface_body_scene = SurfaceBodyScene(self.plotter)
+        self.model_browser.surface_body_visibility_requested.connect(self.set_surface_body_visibility)
         self.action_manager.sketch_annotations_callback = self.model_browser.set_sketch_annotations
         self.action_manager.sketch_pointer_callback = self.sketch_precision.cursor_changed
         self.action_manager.sketch_snap_hint_callback = self.sketch_snap_hint.show_snap
@@ -855,6 +861,7 @@ class LayoutManager:
         graph = self.action_manager.parametric_graph
         if hasattr(self, 'model_browser'):
             self.model_browser.refresh(self.action_manager)
+        self.sync_surface_bodies()
         if (canvases := getattr(self, 'canvas_images', None)) is not None:
             canvases.refresh()
         if hasattr(self, 'view_controls'):
@@ -978,7 +985,7 @@ class LayoutManager:
                     button.setChecked(False)
                 manager.status_callback('Finish the current operation before previewing history.')
                 return
-            self.timeline_preview = TimelinePreview(manager)
+            self.timeline_preview = TimelinePreview(manager, surfaces=getattr(self, 'surface_body_scene', None))
         else:
             preview = self.timeline_preview
             if preview is None:
@@ -1058,6 +1065,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == SURFACE_KIND:
+            return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
         if feature.kind == 'loft':
             return lambda: self.edit_loft(feature.id)
         if SplitFaceDialog.can_edit(graph, feature):
@@ -1685,6 +1694,8 @@ class LayoutManager:
     @staticmethod
     def timeline_feature_shape(feature, graph):
         shape = graph.results.get(feature.id)
+        if isinstance(shape, SurfaceBody):
+            return shape.face
         if hasattr(shape, 'bounding_box'):
             return shape
         if hasattr(shape, 'profiles'):
@@ -1721,6 +1732,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == SURFACE_KIND:
+            return self.open_offset_surface(edit_id=feature.id)
         if DraftDialog.can_edit(manager.parametric_graph, feature):
             self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature), 'Edit Draft')
         elif ShellDialog.can_edit(manager.parametric_graph, feature):
@@ -2154,6 +2167,10 @@ class LayoutManager:
         if (meshes := getattr(self, 'mesh_scene', None)) is not None:
             meshes.install(())
             self.model_browser.set_mesh_rows(())
+        if (surfaces := getattr(self, 'surface_body_scene', None)) is not None:
+            surfaces.sync(None)
+            surfaces.hidden = set((state.get('view') or {}).get('hidden_surface_bodies', ()))
+            self.model_browser.set_surface_body_rows(())
         self.model_browser.reset_visibility()
         self.model_browser.set_body_appearances([])
         self.model_browser.set_appearance_palette([])
@@ -2187,6 +2204,7 @@ class LayoutManager:
         manager.legacy_migration_redo = state.get('legacy_migration')
         manager.document_units = state.get('units', getattr(self, 'default_document_units', 'mm'))
         manager.timeline_callback()
+        self.sync_surface_bodies()
         if (visibility := state.get('visibility')) is not None:
             self.model_browser.restore_visibility(manager, visibility)
         if meshes is not None:
@@ -2258,6 +2276,79 @@ class LayoutManager:
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
         # Model Browser renders after applying all child visibility changes.
+        return True
+
+    def sync_surface_bodies(self):
+        if (scene := getattr(self, 'surface_body_scene', None)) is None:
+            return
+        changed = scene.sync(self.action_manager.parametric_graph)
+        self.model_browser.set_surface_body_rows(scene.rows)
+        if changed:
+            self.action_manager.refresh_camera_clipping()
+            self.plotter.render()
+
+    def set_surface_body_visibility(self, identity, visible):
+        if not self.surface_body_scene.set_visible(identity, visible):
+            return False
+        self.action_manager.refresh_camera_clipping()
+        if (documents := getattr(self, 'documents', None)) is not None:
+            documents.refresh()
+        return True
+
+    def open_offset_surface(self, *, surface_id=None, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        if graph is None:
+            self.report_status(translate('Offset Surface requires a parametric source face.'))
+            return False
+        features = graph.features
+        editing = None
+        try:
+            if edit_id is not None:
+                editing = next((item for item in features if item.id == edit_id and item.kind == SURFACE_KIND), None)
+                if editing is None or editing.id not in graph.results:
+                    return False
+                source_id, settings = editing.input_id, editing.parameters.copy()
+            elif surface_id is not None:
+                if not isinstance(graph.results.get(surface_id), SurfaceBody):
+                    return False
+                source_id, settings = surface_id, {}
+            else:
+                if graph.latest_solid is not manager.current_part:
+                    raise ValueError('Choose a planar face of a parametric solid.')
+                source_id, reference = planar_face_reference(graph, manager.selected_face_id)
+                settings = {'face': reference}
+            source = next(item for item in features if item.id == source_id)
+        except (ValueError, StopIteration) as exc:
+            self.report_status(translate(str(exc) or 'The offset source is missing.'))
+            return False
+
+        def candidate(distance):
+            params = {**settings, 'distance': distance}
+            if editing is not None:
+                updated = Feature(editing.id, editing.name, SURFACE_KIND, params, source_id, editing.suppressed)
+                return graph.replacing(updated)
+            feature = Feature.create(translate('Offset Surface'), SURFACE_KIND, params, source_id)
+            return graph.inserting(len(features), [feature])
+
+        initial = settings.get('distance', 0.)
+        dialog = OffsetSurfaceDialog(candidate, manager.document_units, source.name, initial,
+                                     self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+        self.report_status(translate('Exact planar surface updated. The solid was not changed.'))
         return True
 
     def show_mesh_properties(self, identity):
@@ -2700,7 +2791,7 @@ class LayoutManager:
                             raise ValueError('The model changed while repairing sketch references.')
                         manager.finish_history_sketch(dialog.candidate)
                         self.leave_sketch_workspace()
-                    elif isinstance(dialog, (SolidDetailDialog, ReferenceRepairDialog, FeaturePatternDialog, ShellDialog, DraftDialog)) and dialog.graph is not None:
+                    elif isinstance(dialog, (SolidDetailDialog, ReferenceRepairDialog, FeaturePatternDialog, PathPatternDialog, ShellDialog, DraftDialog)) and dialog.graph is not None:
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError(f'The model changed. Open {title} again to refresh the selection.')
                         manager.install_parametric_graph(dialog.candidate, allow_empty=isinstance(dialog, ReferenceRepairDialog))
@@ -3370,6 +3461,10 @@ class LayoutManager:
             self.operation_panel.visibility_changed.connect(self.sketch_palette.reposition)
 
     def run_browser_command(self, command):
+        if command.startswith('surface_body_offset:'):
+            return self.open_offset_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit:'):
+            return self.open_offset_surface(edit_id=command.split(':', 1)[1])
         if command == 'new_component':
             return self.new_component()
         if command.startswith('mesh_properties:'):
@@ -3786,6 +3881,17 @@ class LayoutManager:
             self.show_scene_operation(SpatialSketchDialog(manager, self.window, feature=feature), '3D Sketch')
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
+
+    def open_path_pattern(self):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
+            return
+        if (manager.parametric_graph is None or manager.parametric_graph.latest_solid_id is None
+                or manager.current_part is None):
+            self.report_status('Create a parametric solid and a named open sketch path first.')
+            return
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        self.show_scene_operation(PathPatternDialog(manager, self.window, translate=translate), 'Pattern on Path')
 
     def open_feature_pattern(self, *, feature=None, from_faces=False):
         manager = self.action_manager
@@ -4607,6 +4713,7 @@ class LayoutManager:
             ("revolve", "Revolve", revolve),
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
+            ("offset_surface", "Offset Surface", self.open_offset_surface),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("box", "Box", lambda: create_primitive("box")),
             ("cylinder", "Cylinder", lambda: create_primitive("cylinder")),
@@ -4745,6 +4852,7 @@ class LayoutManager:
             ("mirror", "Mirror bodies", lambda: transform_model("mirror")),
             ("rectangular_pattern", "Rectangular pattern", lambda: transform_model("rectangular")),
             ("circular_pattern", "Circular pattern", lambda: transform_model("circular")),
+            ("path_pattern", "Pattern on Path", self.open_path_pattern),
             ("feature_pattern", "Pattern Features", self.open_feature_pattern),
             ("face_pattern", "Pattern Selected Faces", lambda: self.open_feature_pattern(from_faces=True)),
             ("fillet_all", "Fillet all edges", lambda: solid_feature("fillet")),

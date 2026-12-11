@@ -1368,6 +1368,74 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertEqual(centers(manager.current_part), expected([-12., -6., 0., 6., 12.]))
 
+    def test_path_pattern_ribbon_explicit_subset_curved_preview_rebuild_and_undo(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.parametric_graph
+        plane = Feature.create('Rail plane', 'datum_plane', {})
+        path = Feature.create('Named curved rail', 'planar_sketch', {
+            'points': {'a': [10, 0], 'b': [0, 10], 'm': [math.sqrt(50), math.sqrt(50)]},
+            'entities': [{'type': 'arc', 'points': ['a', 'b', 'm']}],
+        }, plane.id)
+        graph = FeatureGraph([*original.features, plane, path])
+        manager.install_parametric_graph(graph, reset_history=True)
+        part = manager.current_part
+        source = graph.latest_solid_id
+        names = graph.body_names[source]
+        index = min(range(2), key=lambda i: part.solids()[i].center().X)
+        owner.command_actions['path_pattern'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.windowTitle(), 'Pattern on Path')
+        self.assertEqual(dialog.path_picker.count(), 2)
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        dialog.path_picker.setCurrentIndex(1)
+        dialog.flush_preview()
+        self.assertFalse(ok.isEnabled())  # Body selection was deliberately empty.
+        self.assertIsNotNone(dialog.path_actor)
+        dialog.body_picker.item(index).setCheckState(QtCore.Qt.Checked)
+        dialog.distribution.setCurrentIndex(dialog.distribution.findData('spacing'))
+        dialog.distance.setValue(10.)
+        dialog.flush_preview()
+        self.assertFalse(ok.isEnabled())
+        self.assertIn('past the end', dialog.message.text())
+        dialog.distance.setValue(7.8)
+        dialog.flush_preview()
+        self.assertTrue(ok.isEnabled())
+        dialog.distribution.setCurrentIndex(dialog.distribution.findData('full_path'))
+        dialog.flush_preview()
+        self.assertTrue(ok.isEnabled())
+        self.assertIs(manager.current_part, part)
+
+        def centers(shape):
+            return sorted(tuple(round(value, 5) for value in body.center()) for body in shape.solids())
+
+        expected = [(-10., 10., 0.), (-2.92893, 7.07107, 0.), (0., 0., 0.), (20., 0., 0.)]
+        self.assertEqual(centers(dialog.result_shape), expected)
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertIsNone(dialog.path_actor)
+        self.assertEqual(feature.parameters['body_targets'], [names[index]])
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertEqual(feature.parameters['path'][0][0], path.id)
+        reference = FeatureGraph.from_data(result.to_data())
+        self.assertEqual(centers(reference.results[feature.id]), expected)
+        ids = reference.body_names[feature.id]
+        self.assertEqual(set(ids), {*names, f'{names[index]}/path-pattern:{feature.id}:1',
+                                    f'{names[index]}/path-pattern:{feature.id}:2'})
+        amended = replace(path, parameters={**path.parameters, 'points': {
+            'a': [16, 0], 'b': [0, 16], 'm': [math.sqrt(128), math.sqrt(128)]}})
+        updated = reference.replacing(amended)
+        self.assertEqual(updated.body_names[feature.id], ids)
+        self.assertEqual(centers(updated.results[feature.id])[0], (-16., 16., 0.))
+        self.assertIn(feature.id, reference.replacing(replace(path, suppressed=True)).blocked)
+        self.assertEqual([item.id for item in reference.deletion_order(path.id)], [path.id, feature.id])
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 2)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(centers(manager.current_part), expected)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

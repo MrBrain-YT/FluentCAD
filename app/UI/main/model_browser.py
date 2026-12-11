@@ -302,8 +302,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     command_requested = QtCore.Signal(str)
     object_command_requested = QtCore.Signal(str, object)
     mesh_visibility_requested = QtCore.Signal(str, bool)
+    surface_body_visibility_requested = QtCore.Signal(str, bool)
     GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'folder'), ('Origin', 'folder'),
-              ('Bodies', 'folder'), ('Components', 'folder'), ('Mesh Bodies', 'folder'), ('Sketches', 'folder'), ('Construction planes', 'folder'),
+              ('Bodies', 'folder'), ('Components', 'folder'), ('Surface Bodies', 'folder'),
+              ('Mesh Bodies', 'folder'), ('Sketches', 'folder'), ('Construction planes', 'folder'),
               ('Analysis', 'folder'), ('Selection Sets', 'folder'))
     OBJECT_ROLE = QtCore.Qt.UserRole + 2
     body_visibility_changed = QtCore.Signal()
@@ -348,6 +350,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._add_command('Named Views', name, name.lower(), 'view_menu')
         self.groups['Selection Sets'].setHidden(True)
         self.groups['Mesh Bodies'].setHidden(True)
+        self.groups['Surface Bodies'].setHidden(True)
+        self._surface_body_rows = ()
         self.groups['Components'].setHidden(True)
         self._section_rows = {}
         self._mass_rows = {}
@@ -397,6 +401,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _object_menu(self, item):
         mesh = item.data(0, QtCore.Qt.UserRole) if item is not None else None
+        if isinstance(mesh, (tuple, list)) and len(mesh) == 2 and mesh[0] == 'surface_body':
+            menu = QtWidgets.QMenu(self)
+            for label, verb in (('Edit Offset Surface…', 'edit'), ('Offset Surface…', 'offset')):
+                action = menu.addAction(label)
+                action.setEnabled(self.visibility_editable())
+                action.triggered.connect(lambda _checked=False, key=verb: self.command_requested.emit(
+                    f'surface_body_{key}:{mesh[1]}'))
+            return menu
         if isinstance(mesh, (tuple, list)) and len(mesh) == 2 and mesh[0] == 'mesh':
             menu = QtWidgets.QMenu(self)
             properties = menu.addAction(tool_icon('inspect_body'), 'Mesh Properties…')
@@ -810,6 +822,26 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.filter_objects(self.query)
         self.tree_changed.emit()
 
+    def set_surface_body_rows(self, rows):
+        if rows == self._surface_body_rows:
+            return
+        self._surface_body_rows = rows
+        group = self.groups['Surface Bodies']
+        with QtCore.QSignalBlocker(self):
+            empty = not group.childCount()
+            group.takeChildren()
+            for identity, name, visible in rows:
+                row = self._add_item(group, name, 'plane')
+                row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
+                row.setData(0, QtCore.Qt.UserRole, ('surface_body', identity))
+                row.setData(0, QtCore.Qt.UserRole + 1, f'surface_body_edit:{identity}')
+                row.setCheckState(0, QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked)
+            self._sync_group_visibility(group)
+            group.setHidden(not rows)
+            if empty and rows:
+                group.setExpanded(True)
+        self.filter_objects(self.query)
+
     @staticmethod
     def _sketch_annotation_row(kind):
         from UI.model.sketch_dimensions import DIMENSION_NAMES
@@ -992,7 +1024,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         item.setExpanded(True)
                 item.setHidden(not matches)
                 any_visible |= matches
-            empty_geometry = label in ('Bodies', 'Components', 'Mesh Bodies', 'Sketches', 'Construction planes', 'Analysis',
+            empty_geometry = label in ('Bodies', 'Components', 'Surface Bodies', 'Mesh Bodies', 'Sketches', 'Construction planes', 'Analysis',
                                        'Selection Sets') and not group.childCount()
             group.setHidden(not any_visible or empty_geometry)
             if words and any_visible:
@@ -1462,12 +1494,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         visible = item.checkState(0) == QtCore.Qt.Checked
         target_state = QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked
         bodies_changed = False
-        mesh_changes = []
+        separate_changes = []
 
         def apply(row):
             role = row.data(0, QtCore.Qt.UserRole)
-            if role and role[0] == 'mesh':
-                mesh_changes.append(role[1])
+            if role and role[0] in ('mesh', 'surface_body'):
+                separate_changes.append(tuple(role))
                 return False
             return self._set_geometry_visibility(row, visible, apply_body=False)
 
@@ -1486,8 +1518,15 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 self._apply_body_visibility()
         if bodies_changed:
             self.body_visibility_changed.emit()
-        for identity in mesh_changes:
-            self.mesh_visibility_requested.emit(identity, visible)
+        for kind, identity in separate_changes:
+            if kind == 'mesh':
+                self.mesh_visibility_requested.emit(identity, visible)
+            else:
+                self.surface_body_visibility_requested.emit(identity, visible)
+        if any(kind == 'surface_body' for kind, _ in separate_changes):
+            self._surface_body_rows = tuple(
+                (key, name, visible if ('surface_body', key) in separate_changes else shown)
+                for key, name, shown in self._surface_body_rows)
         self.manager.plotter.render()
         self.sync_scene_selection()
 

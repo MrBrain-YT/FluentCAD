@@ -15,6 +15,7 @@ from UI.model.surface_operations import DEFAULT_HOLE_TIP_ANGLE, HOLE_DRILL_POINT
 
 _CHOICES = {
     'operation': ('new_body', 'join', 'cut', 'intersect'),
+    'path_distribution': ('full_path', 'extent', 'spacing'),
     'plane': ('XY', 'XZ', 'YZ'), 'axis': ('X', 'Y', 'Z'),
     'hole_kind': ('simple', 'counterbore', 'countersink'),
     'drill_point': tuple(value for _, value in HOLE_DRILL_POINTS),

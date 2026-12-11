@@ -16,7 +16,7 @@ DIMENSION_NAMES = {
     'distance': 'Distance', 'point_line_distance': 'Point to line distance',
     'parallel_line_distance': 'Parallel line distance', 'horizontal_distance': 'Horizontal distance',
     'vertical_distance': 'Vertical distance', 'angle': 'Angle', 'line_angle': 'Angle',
-    'radius': 'Radius', 'diameter': 'Diameter',
+    'radius': 'Radius', 'diameter': 'Diameter', 'radial_gap': 'Radial gap',
     'arc_radius': 'Radius', 'arc_diameter': 'Diameter',
     'arc_sweep': 'Arc sweep', 'slot_width': 'Slot width', 'slot_length': 'Slot length',
 }
@@ -35,6 +35,17 @@ def dimension_from_selection(mode, selected, state):
         return None
     geometry, refs = selected[0]
     if mode == 'auto':
+        if len(selected) == 2 and all(kind == 'circle' for kind, _ in selected):
+            circles = [list(refs) for _, refs in selected]
+            circles.sort(key=lambda refs: state.radii[refs[1]])
+            inner, outer = circles
+            a, b = (state.points[refs[0]] for refs in circles)
+            r, radius = (state.radii[refs[1]] for refs in circles)
+            if np.linalg.norm(a - b) > 1e-7 or radius - r <= 1e-7:
+                return None
+            # This dimension defines radial clearance, not concentricity.
+            # The latter remains an independent relation if the centers differ later.
+            return {'kind': 'radial_gap', 'entities': [inner, outer], 'value': float(radius - r)}
         if len(selected) == 2 and {kind for kind, _ in selected} == {'point', 'line'}:
             base = next(refs for kind, refs in selected if kind == 'line')
             subject = next(refs[0] for kind, refs in selected if kind == 'point')
@@ -110,6 +121,8 @@ def _radial_geometry(kind, refs, state):
 
 def measure_dimension(dimension, state):
     kind, refs = dimension['kind'], dimension['entities']
+    if kind == 'radial_gap':
+        return abs(float(state.radii[refs[1][1]] - state.radii[refs[0][1]]))
     if kind in LINEAR:
         start, end = (state.points[name] for name in refs)
         delta = end - start
@@ -267,6 +280,24 @@ def dimension_annotation(constraint, state, variables, unit='mm'):
                           q + max(0., along - length) * direction),
                  (extension_end if kind in PERPENDICULAR_DIMENSIONS else b, q)]
         prefix, suffix = '', ''
+    elif kind == 'radial_gap':
+        (a, r), (b, radius) = (_radial_geometry('radius', circle, state) for circle in refs)
+        center = (a + b) / 2
+        if anchor is None:
+            anchor = center + (r + radius) / 2 * np.array([.8, .6])
+        radial = anchor - center
+        length = np.linalg.norm(radial)
+        direction = radial / length if length > 1e-9 else np.array([1., 0.])
+        p, q = a + r * direction, b + radius * direction
+        # Tips remain on their own circles even if the centers are moved
+        # separately. Relocating the label does not affect the radial clearance.
+        axis = q - p
+        span = np.linalg.norm(axis)
+        along = np.dot(anchor - p, axis) / span if span > 1e-9 else 0.
+        ray = axis / span if span > 1e-9 else direction
+        paths = [(p, p), (p + min(0., along) * ray, p, q,
+                          q + max(0., along - span) * ray), (q, q), (p + along * ray, anchor)]
+        prefix, suffix = '', ''
     elif kind in SCALE:
         center, radius = _radial_geometry(kind, refs[0], state)
         if anchor is None:
@@ -352,7 +383,7 @@ def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, d
     else:
         text = text.strip()
         value = evaluate_expression(text, graph.values_for(feature_id))
-        if (kind in SCALE or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind == 'distance') and value <= 1e-7:
+        if (kind in SCALE or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind in ('distance', 'radial_gap')) and value <= 1e-7:
             raise ValueError('Enter a positive dimension.')
         if kind == 'angle' and not -180 <= value <= 180:
             raise ValueError('Enter an angle between −180° and 180°.')

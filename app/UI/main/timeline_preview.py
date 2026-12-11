@@ -3,24 +3,29 @@ from UI.model.ModelConverter import b123d_to_pro_mesh
 
 
 class TimelinePreview:
-    def __init__(self, manager, *, graph=None):
+    def __init__(self, manager, *, graph=None, surfaces=None):
         manager.clear_scene_hover(render=False)
         self.plotter = manager.plotter
         self.graph = manager.parametric_graph if graph is None else graph
         self.features = self.graph.features
         self.actor = None
         self.solid_id = None
+        self.surfaces = surfaces
         self.hidden = []
         actors = self.plotter.actors
         for actor in (actors.get('main_part'), manager.highlight_actor, *manager.edge_selection_actors,
                       *manager.selected_vertices.values(), *manager.project_selection.outlines.values(),
                       *manager.sketch_spatial_actors, *manager.history_edit_actors, *manager.sketch_edge_actors,
-                      *(actors.get(profile['name']) for profile in manager.profiles)):
+                      *(actors.get(profile['name']) for profile in manager.profiles),
+                      *(actor for name, actor in actors.items()
+                        if surfaces is None and isinstance(name, str) and name.startswith('document-surface-'))):
             if actor is not None and actor.GetVisibility():
                 self.hidden.append(actor)
                 actor.SetVisibility(False)
 
     def show(self, row):
+        if self.surfaces is not None:
+            self.surfaces.sync(self.graph, end=row)
         self.show_solid(self.graph.solid_id_at(row))
 
     def show_solid(self, solid_id, *, pickable=False, mesh_filter=None):
@@ -58,5 +63,7 @@ class TimelinePreview:
         for actor in self.hidden:
             actor.SetVisibility(True)
         self.hidden.clear()
+        if self.surfaces is not None:
+            self.surfaces.sync(self.graph)
         self.plotter.reset_camera_clipping_range()
         self.plotter.render()

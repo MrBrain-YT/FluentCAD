@@ -13,7 +13,7 @@ from UI.model.expressions import evaluate_expression
 AXIAL_DIMENSIONS = {'horizontal_distance': 0, 'vertical_distance': 1}
 PERPENDICULAR_DIMENSIONS = {'point_line_distance', 'parallel_line_distance'}
 DRIVING_DIMENSIONS = {*AXIAL_DIMENSIONS, *PERPENDICULAR_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
-                      'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length'}
+                      'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length', 'radial_gap'}
 
 
 def is_joint_constraint(kind):
@@ -90,6 +90,24 @@ def perpendicular_dimension_geometry(kind, entities, point):
     normal = np.array([-tangent[1], tangent[0]])
     end = point(subject) if kind == 'point_line_distance' else (point(subject[0]) + point(subject[1])) / 2
     return a, tangent, normal, end
+
+
+def _radial_gap_seed(start, indices, constraints, target):
+    """Prefer changing the outer radius; keep both centers and fixed sizes."""
+    candidate = start.copy()
+    protected = {constraint.entities[0][1] for constraint in constraints if constraint.kind in ('radius', 'diameter')}
+    protected.update(name for constraint in constraints if constraint.kind == 'fixed_curve'
+                     for name in constraint.entities[0] if name in indices)
+    for c in constraints:
+        if c.kind != 'radial_gap':
+            continue
+        inner, outer = (circle[1] for circle in c.entities)
+        gap = target(c)
+        if outer not in protected:
+            candidate[indices[outer]] = candidate[indices[inner]] + gap
+        elif inner not in protected and candidate[indices[outer]] - gap > 1e-9:
+            candidate[indices[inner]] = candidate[indices[outer]] - gap
+    return candidate
 
 
 def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor=None, held_points=()):
@@ -672,6 +690,12 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
             elif kind in AXIAL_DIMENSIONS:
                 axis = AXIAL_DIMENSIONS[kind]
                 result.append(p(e[1])[axis] - p(e[0])[axis] - target(c))
+            elif kind == 'radial_gap':
+                inner, outer = (circle(ref)[1] for ref in e)
+                gap = target(c)
+                if gap <= 1e-7:
+                    raise ValueError('Enter a positive radial gap.')
+                result.append(outer - inner - gap)
             elif kind in ('radius', 'diameter'):
                 radius_name = e[0][1]
                 if radius_name not in rmap: raise ValueError(f'Unknown radius: {radius_name}')
@@ -837,6 +861,12 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
         else:
             initial_error = np.abs(initial_residual)
             if np.all(proposed_error <= initial_error + tolerance) and np.any(proposed_error < initial_error - tolerance):
+                start = proposed
+    if np.max(np.abs(initial_residual)) > tolerance and any(c.kind == 'radial_gap' for c in active):
+        proposed = _radial_gap_seed(start, rmap, active, target)
+        if np.all(proposed[2 * len(point_names):] >= 1e-9):
+            regular_error, radial_error = np.abs(residual(start)), np.abs(residual(proposed))
+            if np.all(radial_error <= regular_error + tolerance) and np.any(radial_error < regular_error - tolerance):
                 start = proposed
     lower = np.full(len(x0), -np.inf)
     lower[2 * len(point_names):] = 1e-9
