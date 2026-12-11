@@ -101,6 +101,8 @@ class ViewportActorMirror:
             # The program itself is shared, but VTK evaluates camera matrices
             # against the renderer currently drawing this actor.
             prop.SetShaderProperty(shader)
+        if prop.GetTexture() != source.GetTexture():
+            prop.SetTexture(source.GetTexture())
         prop.SetVisibility(source.GetVisibility())
         prop.SetPickable(source.GetPickable())
         prop.SetUseBounds(source.GetUseBounds())

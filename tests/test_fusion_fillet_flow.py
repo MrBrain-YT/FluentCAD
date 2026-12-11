@@ -1210,6 +1210,92 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertEqual(sorted(round(body.center().X, 6) for body in changed.results[feature.id].solids()), [0., 2., 20., 22.])
         self.assertIn(feature.id, reference.replacing(replace(datum, suppressed=True)).blocked)
 
+    def test_rectangular_pattern_real_edge_and_datum_keep_independent_steps(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        graph = manager.parametric_graph
+        axis_refs = [{'kind': 'coordinates', 'point': point} for point in ([6, 0, 0], [9, 0, 4])]
+        datum = Feature.create('Second direction', 'datum_axis', {'method': 'two_points', 'references': axis_refs})
+        manager.install_parametric_graph(FeatureGraph([*graph.features, datum]), reset_history=True)
+        original = manager.current_part
+        faces = original.faces()
+        manager.selected_face_id = next(i for i, face in enumerate(faces) if face.center().X < -4.)
+        edge_idx = next(i for i, edge in enumerate(original.edges())
+                        if math.isclose(edge.center().X, 18.5) and math.isclose(edge.center().Z, 1.5))
+        edge = original.edges()[edge_idx]
+        owner.command_actions['rectangular_pattern'].trigger()
+        dialog = owner.active_operation_dialog
+        c = dialog.controls
+        self.assertEqual(dialog.scope.currentData(), 'selected')
+        self.assertEqual([c['axis' + key].currentData() for key in 'XY'], ['X', 'Y'])
+
+        def centers(shape):
+            return sorted(tuple(round(value, 6) for value in body.center()) for body in shape.solids())
+
+        c['dx'].setValue(4)
+        dialog.flush_preview()
+        self.assertEqual(centers(dialog.result_shape), [(0., 0., 0.), (4., 0., 0.), (20., 0., 0.)])
+        c['axisX'].setCurrentIndex(c['axisX'].findData('edge'))
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertTrue(dialog.picking_geometry)
+        self.assertFalse(ok.isEnabled())
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (10, 0, 100), (10, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 15
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        renderer = plotter.renderer
+
+        def project(point):
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            return renderer.GetDisplayPoint()[:2]
+
+        hit, inward = project(tuple(edge.center())), project((20, 0, 1.5))
+        cursor = [round(x + 2. * (y - x) / math.dist(hit, inward)) for x, y in zip(hit, inward)]
+        plotter.iren.interactor.SetEventPosition(*cursor)
+        self.assertEqual(manager._edge_at_cursor(straight_only=True), edge_idx)
+        manager._on_click()
+        self.assertTrue(ok.isEnabled())
+        direction, _ = dialog.rectangular_directions()
+        step = round(4. * direction[1], 6)
+        self.assertEqual(abs(step), 4.)
+        c['ny'].setValue(2)
+        dialog.flush_preview()
+        self.assertFalse(ok.isEnabled())
+        self.assertIn('parallel', dialog.message.text())
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        self.assertTrue(manager.plotter.actors['main_part'].GetVisibility())
+        c['axisY'].setCurrentIndex(next(i for i in range(c['axisY'].count()) if isinstance(c['axisY'].itemData(i), dict)))
+        c['dy'].setValue(5)
+        dialog.flush_preview()
+        self.assertTrue(ok.isEnabled())
+        expected = sorted([(0., 0., 0.), (0., step, 0.), (3., 0., 4.), (3., step, 4.), (20., 0., 0.)])
+        self.assertEqual(centers(dialog.result_shape), expected)
+        self.assertIs(manager.current_part, original)
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.parameters['direction_x']['reference']['kind'], 'edge')
+        self.assertEqual(feature.parameters['direction_y'], {'kind': 'datum_axis', 'feature_id': datum.id})
+        self.assertEqual(len(manager.graph_undo), 1)
+        reopened = FeatureGraph.from_data(result.to_data())
+        self.assertEqual(centers(reopened.results[feature.id]), expected)
+        self.assertEqual(sum(f'/pattern:{feature.id}:' in name for name in reopened.body_names[feature.id]), 3)
+        updated = reopened.replacing(replace(datum, parameters={**datum.parameters, 'references': [
+            {'kind': 'coordinates', 'point': [6, 0, 0]}, {'kind': 'coordinates', 'point': [6, 0, 7]},
+        ]}))
+        self.assertEqual(centers(updated.results[feature.id]),
+                         sorted([(0., 0., 0.), (0., step, 0.), (0., 0., 5.), (0., step, 5.), (20., 0., 0.)]))
+        self.assertIn(feature.id, reopened.replacing(replace(datum, suppressed=True)).blocked)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 2)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(centers(manager.current_part), expected)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

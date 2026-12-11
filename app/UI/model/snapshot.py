@@ -17,6 +17,7 @@ from UI.model.timeline import validate_timeline
 from UI.model.feature_graph import FeatureGraph
 from UI.model.document_units import validate_units
 from UI.model.document_view import validate_document_view
+from UI.model.canvas_image import CanvasImage
 from UI.model.document_mesh import (MAX_MESHES, MAX_MESH_BYTES, MeshBody, TriangleGeometry, mesh_document,
                                     mesh_entry, mesh_manifest)
 
@@ -53,10 +54,10 @@ def _read_shape(data):
 
 
 def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature_graph=None, graph_history=None,
-                  visibility=None, *, units='mm', sketch_draft=None, view=None, meshes=()):
+                  visibility=None, *, units='mm', sketch_draft=None, view=None, meshes=(), canvas_image=None):
     meshes = mesh_document(meshes)
     if current is None:
-        if not meshes and feature_graph is None and sketch_draft is None and not any(
+        if not meshes and canvas_image is None and feature_graph is None and sketch_draft is None and not any(
                 shape is not None for shape in (*undo, *redo)):
             raise ValueError('Create a solid before saving a model snapshot.')
     elif not current.solids():
@@ -74,6 +75,14 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         # as geometry-free (or drop the mesh part of a mixed document).
         manifest['version'] = 2
         manifest['meshes'] = [mesh.metadata() for mesh in meshes]
+    if canvas_image is not None:
+        if not isinstance(canvas_image, CanvasImage):
+            raise ValueError('Invalid embedded canvas image.')
+        canvas_image.validate_png()
+        # Older readers don't understand canvases and must not resave mixed
+        # documents after silently dropping the source image.
+        manifest['version'] = 3
+        manifest['canvas_image'] = canvas_image.serialize()
     if visibility is not None:
         manifest['visibility'] = validate_visibility(visibility)
     if view is not None:
@@ -264,10 +273,13 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3)):
                 raise ValueError('Unsupported model snapshot format or version.')
-            if (manifest['version'] == 2) != ('meshes' in manifest):
+            version = manifest['version']
+            if version in (1, 2) and (version == 2) != ('meshes' in manifest):
                 raise ValueError('Invalid mesh data version in snapshot.')
+            if (version == 3) != ('canvas_image' in manifest) or (version == 3 and not isinstance(manifest['canvas_image'], dict)):
+                raise ValueError('Invalid canvas data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}
@@ -307,7 +319,7 @@ def load_slicer_snapshot(path, *, include_appearance):
 
 def load_snapshot(path, include_planes=False, include_timeline=False, include_feature_graph=False,
                   include_graph_history=False, include_visibility=False, *, include_units=False,
-                  include_sketch_draft=False, include_view=False, include_meshes=False):
+                  include_sketch_draft=False, include_view=False, include_meshes=False, include_canvas_image=False):
     with _snapshot_archive(path) as (manifest, read, archive):
         plane_data = validate_planes(manifest.get('planes', []))
         current = _snapshot_current(manifest, read, archive)
@@ -327,10 +339,11 @@ def load_snapshot(path, include_planes=False, include_timeline=False, include_fe
         draft = manifest.get('sketch_draft')
         if draft is not None and (include_sketch_draft or not has_current and graph is None):
             draft = validate_sketch_draft(draft, previous=graph)
+        canvas = CanvasImage.load(manifest.get('canvas_image')) if include_canvas_image or not has_current else None
         if not has_current:
             if graph is not None and (graph.latest_solid is not None or any(histories)):
                 raise ValueError('Inconsistent parametric document without a solid.')
-            if (graph is None and draft is None and not manifest.get('meshes')
+            if (graph is None and draft is None and canvas is None and not manifest.get('meshes')
                     and not any(shape is not None for history in histories for shape in history)):
                 raise ValueError('A snapshot without a solid must contain model history.')
         result = (current, histories[0], histories[1])
@@ -354,4 +367,6 @@ def load_snapshot(path, include_planes=False, include_timeline=False, include_fe
             result += (mesh_document(MeshBody(item['id'], item['name'],
                                              TriangleGeometry.unpack(read(mesh_entry(item['id']))), item['visible'])
                                      for item in manifest.get('meshes', [])),)
+        if include_canvas_image:
+            result += (canvas,)
         return result

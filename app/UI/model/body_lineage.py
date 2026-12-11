@@ -100,8 +100,11 @@ def body_names_for_feature(feature, result, results, names, parameters):
                 pattern_inputs = [pattern_inputs[selected_body]]
             if feature.kind == 'rectangular_pattern':
                 nx, ny = int(number(args['count_x'])), int(number(args['count_y']))
-                transforms = [(f'{x},{y}', cad.Pos(x * number(args['spacing_x']), y * number(args['spacing_y'])))
-                              for x in range(nx) for y in range(ny)]
+                from UI.model.pattern_axis import pattern_direction
+                from UI.model.transforms import rectangular_slots
+                directions = [pattern_direction(args.get('direction_' + axis.lower(), axis), parent, parent_id,
+                                                input_names, results) for axis in 'XY']
+                transforms = rectangular_slots(nx, ny, number(args['spacing_x']), number(args['spacing_y']), *directions)
                 predicted = [(slot, body.moved(transform), name) for slot, transform in transforms
                              for body, name in pattern_inputs]
             else:

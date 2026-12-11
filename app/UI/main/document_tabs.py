@@ -314,7 +314,8 @@ class Documents:
         self.tabs.setTabToolTip(self.index, document.path or document.title)
         available = not (manager.sketch_editing or manager.selecting_sketch_plane or manager.interaction_locked)
         empty = (manager.current_part is None and manager.parametric_graph is None
-                 and not (getattr(owner, 'mesh_scene', None) is not None and owner.document_meshes()))
+                 and not (getattr(owner, 'mesh_scene', None) is not None and owner.document_meshes())
+                 and getattr(getattr(owner, 'canvas_images', None), 'image', None) is None)
         preferences = getattr(owner, 'preferences', {})
         automatic = (empty and preferences.get('home_auto_show', False)
                      and not getattr(self, 'home_dismissed', False))
@@ -452,7 +453,9 @@ class Documents:
             return False
         manager = self.owner.action_manager
         if (reuse_blank and len(self.documents) == 1 and not self.current.path and manager.current_part is None
-                and manager.parametric_graph is None and not manager.sketch_editing):
+                and manager.parametric_graph is None and not manager.sketch_editing
+                and not (getattr(self.owner, 'mesh_scene', None) is not None and self.owner.document_meshes())
+                and getattr(getattr(self.owner, 'canvas_images', None), 'image', None) is None):
             self.switching = True
             try:
                 self.documents[0] = document
@@ -553,7 +556,7 @@ class Documents:
         try:
             data = load_snapshot(path, include_planes=True, include_timeline=True, include_feature_graph=True,
                                  include_graph_history=True, include_visibility=True, include_units=True,
-                                 include_sketch_draft=True, include_view=True, include_meshes=True)
+                                 include_sketch_draft=True, include_view=True, include_meshes=True, include_canvas_image=True)
             state = owner.document_state_from_snapshot(data)
             restored = recover or state['draft'] is not None
             document = Document(None if restored else path, Path(path).stem, state, dirty=restored)
@@ -575,8 +578,9 @@ class Documents:
             owner.report_status('Finish the sketch or operation before saving.')
             return False
         if (manager.current_part is None and manager.parametric_graph is None
-                and not (getattr(owner, 'mesh_scene', None) is not None and owner.document_meshes())):
-            owner.report_status('Create a sketch, solid body, or mesh before saving.')
+                and not (getattr(owner, 'mesh_scene', None) is not None and owner.document_meshes())
+                and getattr(getattr(owner, 'canvas_images', None), 'image', None) is None):
+            owner.report_status('Create a sketch, canvas, solid body, or mesh before saving.')
             return False
         path = self.current.path
         if not path or save_as:

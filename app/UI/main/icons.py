@@ -335,6 +335,11 @@ def _modify(g, key):
         g.oval(9, 21, 3, color=RED)
         g.line((11, 13), (23, 23), color=RED)
         g.line((11, 19), (23, 9), color=RED)
+    elif key == 'break':
+        g.line((4, 24), (15, 17))
+        g.line((18, 14), (28, 7))
+        g.line((14, 12), (19, 20), color=TEAL)
+        g.dot(16, 16, TEAL)
     elif key == 'extend':
         g.line((5, 24), (16, 15))
         g.line((16, 15), (25, 8), color=TEAL, dashed=True)
@@ -696,7 +701,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
-MODIFY = set('trim extend offset offset_copy move align scale mirror rectangular_pattern circular_pattern'.split())
+MODIFY = set('trim extend break offset offset_copy move align scale mirror rectangular_pattern circular_pattern'.split())
 LINK = set('project project_face project_silhouette project_curve include include_curve '
            'intersect intersect_face intersect_edge relink break_link'.split())
 

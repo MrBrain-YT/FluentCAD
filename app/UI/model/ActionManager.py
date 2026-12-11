@@ -1789,6 +1789,12 @@ class ActionManager():
         self.sketch_modifier = SketchDimensionSession(self, mode, edit_value, inline=inline)
         self.sketch_modifier.preselect(self._selected_sketch_points(), self._selected_sketch_segment_actors())
 
+    def start_sketch_break(self):
+        from UI.model.sketch_break_session import SketchBreakSession
+        self._prepare_named_sketch()
+        self.sketch_modifier = SketchBreakSession(self)
+        self.status_callback('Break: hover over a straight segment or arc and click where to split.')
+
     def start_sketch_modifier(self, command, distance):
         from UI.model.sketch_modify_session import SketchModifySession
         self._prepare_named_sketch()

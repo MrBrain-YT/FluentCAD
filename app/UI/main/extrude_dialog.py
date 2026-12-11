@@ -1347,10 +1347,31 @@ class TransformDialog(ExtrudeDialog):
             number('offset', 'Plane offset')
             copy_option(True)
         elif kind == 'rectangular':
-            integer('nx', 'Count X', 2)
-            number('dx', 'Spacing X', 20.)
-            integer('ny', 'Count Y', 1)
-            number('dy', 'Spacing Y', 20.)
+            self.target_face_index = manager.selected_face_id
+            self.rectangular_form = form
+            self.rectangular_edge_pick = None
+            self.rectangular_edge_indices = {'X': None, 'Y': None}
+            self.rectangular_edge_buttons = {}
+            for direction, default_count in (('X', 2), ('Y', 1)):
+                mode = self.controls['axis' + direction] = QtWidgets.QComboBox()
+                for name in ('X', 'Y', 'Z'):
+                    mode.addItem(name, name)
+                mode.setCurrentIndex(mode.findData(direction))
+                mode.addItem(self.translate('Straight edge'), 'edge')
+                graph = manager.parametric_graph
+                if graph is not None:
+                    for index, feature in enumerate(graph.features, start=1):
+                        if isinstance(graph.results.get(feature.id), cad.Axis):
+                            mode.addItem(f'{index}. {feature.name}', {'kind': 'datum_axis', 'feature_id': feature.id})
+                button = self.rectangular_edge_buttons[direction] = QtWidgets.QPushButton()
+                button.clicked.connect(lambda checked=False, key=direction: self.toggle_rectangular_edge(key))
+                allow_clear(button, lambda key=direction: self.clear_rectangular_edge(key))
+                form.addRow(self.translate('Direction ' + direction), mode)
+                form.addRow(self.translate('Reference edge'), button)
+                integer('n' + direction.lower(), 'Count ' + direction, default_count)
+                number('d' + direction.lower(), 'Spacing ' + direction, 20.)
+                mode.currentIndexChanged.connect(lambda index, key=direction: self.change_rectangular_axis(key))
+            self.sync_rectangular_axis_rows()
         else:
             integer('count', 'Count', 4)
             number('angle', 'Total angle (°)', 360., -360., 360.)
@@ -1515,7 +1536,9 @@ class TransformDialog(ExtrudeDialog):
         self.update_preview()
 
     def cancel_geometry_pick(self):
-        if self.kind in ('mirror', 'circular') and self.picking_geometry:
+        if self.kind in ('mirror', 'circular', 'rectangular') and self.picking_geometry:
+            if self.kind == 'rectangular':
+                self.rectangular_edge_pick = None
             self.picking_geometry = False
             self.update_preview()
             return True
@@ -1644,12 +1667,25 @@ class TransformDialog(ExtrudeDialog):
     def pick_instruction(self):
         if self.kind == 'mirror':
             return self.translate('Click a planar mirror face.')
-        if self.kind == 'circular':
+        if self.kind in ('circular', 'rectangular'):
             return self.translate('Click a straight pattern edge.')
         return self.translate('Click bodies to add or remove them; click Done selecting when finished.'
                               if self._move_collecting else 'Click one body, or use Select bodies for multiple.')
 
     def scene_click(self):
+        if self.kind == 'rectangular':
+            key = self.rectangular_edge_pick
+            if key is None:
+                return
+            index = self.manager._edge_at_cursor(straight_only=True)
+            if index is None:
+                self.message.setText(self.translate('Click a straight pattern edge.'))
+                return
+            self.rectangular_edge_indices[key] = index
+            self.rectangular_edge_pick = None
+            self.picking_geometry = False
+            self.update_preview()
+            return
         if self.kind == 'circular':
             if not self.picking_geometry or self.controls['axis'].currentData() != 'edge':
                 return
@@ -1697,6 +1733,64 @@ class TransformDialog(ExtrudeDialog):
         self.selected_body = min(self._move_selected, default=None)
         self.target_face_index = face if self._move_selected == {body} else -1
         self.update_preview()
+
+    def sync_rectangular_axis_rows(self):
+        for key, button in self.rectangular_edge_buttons.items():
+            enabled = self.controls['axis' + key].currentData() == 'edge'
+            self.rectangular_form.setRowVisible(button, enabled)
+            text = ('Click straight edge…' if self.rectangular_edge_pick == key else
+                    'Edge selected · Change' if self.rectangular_edge_indices[key] is not None else 'Select straight edge')
+            button.setText(self.translate(text))
+
+    def change_rectangular_axis(self, key):
+        if self.controls['axis' + key].currentData() == 'edge' and self.rectangular_edge_indices[key] is None:
+            self.rectangular_edge_pick = key
+        elif self.rectangular_edge_pick == key:
+            self.rectangular_edge_pick = None
+        self.picking_geometry = self.rectangular_edge_pick is not None
+        self.update_preview()
+
+    def toggle_rectangular_edge(self, key):
+        self.rectangular_edge_pick = None if self.rectangular_edge_pick == key else key
+        self.picking_geometry = self.rectangular_edge_pick is not None
+        self.update_preview()
+
+    def clear_rectangular_edge(self, key):
+        self.rectangular_edge_indices[key] = None
+        self.rectangular_edge_pick = key
+        self.picking_geometry = True
+        self.update_preview()
+
+    def rectangular_direction_parameters(self, shape, source_id=None, names=None):
+        from UI.model.geometry_references import make_reference
+
+        directions = {}
+        for key, index in self.rectangular_edge_indices.items():
+            choice = self.controls['axis' + key].currentData()
+            if choice == 'edge':
+                if index is None:
+                    raise ValueError('Select a straight edge or construction axis.')
+                choice = {'kind': 'edge', 'index': index} if source_id is None else {
+                    'kind': 'edge', 'reference': make_reference(source_id, shape, 'edge', index, names, body_frame=True)}
+            if choice != key:
+                directions['direction_' + key.lower()] = choice
+        return directions
+
+    def rectangular_directions(self):
+        from UI.model.pattern_axis import pattern_direction
+
+        shape = self.manager.current_part
+        params = self.rectangular_direction_parameters(shape)
+        graph = self.manager.parametric_graph
+        return tuple(pattern_direction(params.get('direction_' + key.lower(), key), shape,
+                                       results=graph.results if graph else None) for key in 'XY')
+
+    def rectangular_direction_handle_frame(self, direction):
+        vector = self.rectangular_directions()['XY'.index(direction)]
+        target = self.manager.current_part
+        if self.scope.currentData() == 'selected':
+            target = target.solids()[self.selected_body]
+        return tuple(target.bounding_box().center()), vector
 
     def sync_circular_axis_rows(self):
         axis = self.controls['axis'].currentData()
@@ -1790,7 +1884,9 @@ class TransformDialog(ExtrudeDialog):
     def operation_handle_available(self):
         return not self.picking_geometry and not (
             self.kind == 'mirror' and self.controls['plane'].currentData() == 'face' and self.mirror_face_index is None
-            or self.kind == 'circular' and self.controls['axis'].currentData() == 'edge' and self.circular_edge_index is None)
+            or self.kind == 'circular' and self.controls['axis'].currentData() == 'edge' and self.circular_edge_index is None
+            or self.kind == 'rectangular' and any(self.controls['axis' + key].currentData() == 'edge' and index is None
+                                                 for key, index in self.rectangular_edge_indices.items()))
 
     def mirror_geometry(self):
         from UI.model.mirror_plane import mirror_plane
@@ -1828,7 +1924,8 @@ class TransformDialog(ExtrudeDialog):
             if self.kind == 'mirror':
                 return functions.mirror_model(target, self.mirror_geometry(), value('offset'), c['copy'].isChecked())
             if self.kind == 'rectangular':
-                return functions.rectangular_pattern(target, value('nx'), value('ny'), value('dx'), value('dy'))
+                return functions.rectangular_pattern(target, value('nx'), value('ny'), value('dx'), value('dy'),
+                                                       *self.rectangular_directions())
             axis, center = self.circular_geometry()
             return functions.circular_pattern(target, value('count'), value('angle'), axis, center)
         if self.scope.currentData() == 'selected':
@@ -1916,7 +2013,13 @@ class TransformDialog(ExtrudeDialog):
                 self.sync_mirror_face_row()
             elif self.kind == 'circular':
                 self.sync_circular_axis_rows()
+            elif self.kind == 'rectangular':
+                self.sync_rectangular_axis_rows()
             self._update_common_preview()
+            if self.kind == 'rectangular' and self.result_shape is None:
+                self.manager.plotter.remove_actor('extrude_preview', render=False)
+                if (body := self.preview_body()) is not None:
+                    body.SetVisibility(self._body_original_visibility)
             self._finish_preview()
             return
         self.sync_move_target_row()

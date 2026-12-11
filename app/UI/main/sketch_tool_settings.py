@@ -8,7 +8,7 @@ from UI.model.sketch_offset import OFFSET_JOINS
 
 
 TOOL_TITLES = {
-    'trim': 'Trim', 'extend': 'Extend', 'offset': 'Offset', 'offset_copy': 'Offset Copy',
+    'trim': 'Trim', 'break': 'Break', 'extend': 'Extend', 'offset': 'Offset', 'offset_copy': 'Offset Copy',
     'fillet': 'Fillet', 'chamfer': 'Chamfer', 'mirror': 'Mirror', 'move': 'Move / Copy',
     'scale': 'Scale', 'rectangular': 'Rectangular Pattern', 'circular': 'Circular Pattern',
 }
@@ -117,6 +117,8 @@ class SketchToolSettings:
         panel = SketchModifierPanel(TOOL_TITLES[command], apply_text, self.owner.stop_sketch_modifier)
         if command in ('trim', 'extend'):
             start = partial(manager.start_sketch_modifier, command, None)
+        elif command == 'break':
+            start = manager.start_sketch_break
         elif command in ('offset', 'offset_copy'):
             distance = panel.number('Distance', 1, -LIMIT, decimals=4)
             distance.setKeyboardTracking(False)

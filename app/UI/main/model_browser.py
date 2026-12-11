@@ -392,6 +392,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             or manager.pending_sketch or manager.profile_selection_callback is not None))
 
     def _object_menu(self, item):
+        mesh = item.data(0, QtCore.Qt.UserRole) if item is not None else None
+        if isinstance(mesh, (tuple, list)) and len(mesh) == 2 and mesh[0] == 'mesh':
+            menu = QtWidgets.QMenu(self)
+            properties = menu.addAction(tool_icon('inspect_body'), 'Mesh Properties…')
+            properties.setEnabled(self.visibility_editable())
+            properties.triggered.connect(lambda: self.command_requested.emit(f'mesh_properties:{mesh[1]}'))
+            return menu
         key = item.data(0, self.OBJECT_ROLE) if item is not None else None
         if key is None or self.manager is None:
             return None
@@ -784,6 +791,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 row = self._add_item(group, mesh.name, 'box')
                 row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
                 row.setData(0, QtCore.Qt.UserRole, ('mesh', mesh.identity))
+                row.setData(0, QtCore.Qt.UserRole + 1, f'mesh_properties:{mesh.identity}')
                 row.setToolTip(0, f'{mesh.geometry.triangle_count:,} triangles')
                 row.setCheckState(0, QtCore.Qt.Checked if mesh.visible else QtCore.Qt.Unchecked)
             self._sync_group_visibility(group)

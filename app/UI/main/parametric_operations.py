@@ -36,7 +36,10 @@ def commit_parametric_operation(manager, dialog):
             'plane': c['plane'].currentText()}
         params = {**plane, 'offset': value('offset'), 'copy': c['copy'].isChecked()}
     elif kind == 'rectangular':
-        kind, params = 'rectangular_pattern', {'count_x': value('nx'), 'count_y': value('ny'), 'spacing_x': value('dx'), 'spacing_y': value('dy')}
+        directions = dialog.rectangular_direction_parameters(shape, source.id, body_names) if hasattr(
+            dialog, 'rectangular_direction_parameters') else {}
+        kind, params = 'rectangular_pattern', {'count_x': value('nx'), 'count_y': value('ny'),
+                                               'spacing_x': value('dx'), 'spacing_y': value('dy'), **directions}
     elif kind == 'circular':
         axis = dialog.circular_axis_parameters(shape, source.id, body_names) if hasattr(dialog, 'circular_axis_parameters') else {
             'axis': c['axis'].currentText(), 'center': point('p')}

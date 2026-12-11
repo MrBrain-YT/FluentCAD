@@ -674,6 +674,9 @@ class OperationHandle:
         elif self.axis == 'mirror' and callable(frame := getattr(dialog, 'mirror_offset_handle_frame', None)) and (
                 resolved := frame()) is not None:
             center, direction = map(lambda value: np.asarray(value, dtype=float), resolved)
+        elif getattr(dialog, 'kind', None) == 'rectangular' and callable(
+                frame := getattr(dialog, 'rectangular_direction_handle_frame', None)):
+            center, direction = map(lambda value: np.asarray(value, dtype=float), frame(self.axis))
         elif self.axis == 'pattern' and callable(frame := getattr(dialog, 'circular_axis_handle_frame', None)) and (
                 resolved := frame()) is not None:
             center, direction = map(lambda value: np.asarray(value, dtype=float), resolved)

@@ -47,6 +47,7 @@ from UI.main.preferences import PreferencesDialog, preference_values
 from UI.main.shell_language import ShellLanguage
 from UI.main.selection_sets import SelectionSets
 from UI.main.select_named import select_named_command
+from UI.main.select_boundary import select_boundary_command
 from UI.main.workspace_controls import ViewportNavigation, chrome_button
 from UI.main.document_recovery import DocumentRecovery
 from UI.main.interference_dialog import InterferenceDialog
@@ -60,9 +61,11 @@ from UI.main.appearance_dialog import AppearanceDialog
 from UI.main.measure_dialog import MeasureDialog
 from UI.main.measure_overlay import MeasureOverlay
 from UI.main.mesh_import_dialog import MeshImportDialog
+from UI.main.mesh_properties_dialog import MeshPropertiesDialog
 from UI.main.mesh_scene import MeshScene
 from UI.main.physical_material_dialog import PhysicalMaterialDialog
 from UI.main.section_controller import SectionController
+from UI.main.canvas_image import CanvasController
 from UI.main.section_dialog import SectionDialog
 from UI.main.sketch_text_dialog import SketchTextDialog
 from UI.main.spatial_sketch_dialog import SpatialSketchDialog
@@ -137,6 +140,7 @@ class LayoutManager:
         self.selection_sets = SelectionSets(self)
         self.view_controls = ViewControls(self)
         self.section_analysis = SectionController(self)
+        self.canvas_images = CanvasController(self)
         self.mass_analysis = MassController(self)
         self.surface_analysis = SurfaceController(self)
         self.action_manager.section_obscures_pick = self.section_analysis.visual.obscures_pick
@@ -459,7 +463,7 @@ class LayoutManager:
         self.default_document_units = settings['units']
         manager = self.action_manager
         if (manager.current_part is None and manager.parametric_graph is None and not manager.sketch_editing
-                and not self.document_meshes()):
+                and not self.document_meshes() and getattr(getattr(self, 'canvas_images', None), 'image', None) is None):
             manager.document_units = self.default_document_units
         manager.set_grid_visible(settings['grid'])
         self.view_controls.apply_sketch_increment(self.view_controls.sketch_snap_mm)
@@ -839,6 +843,8 @@ class LayoutManager:
         graph = self.action_manager.parametric_graph
         if hasattr(self, 'model_browser'):
             self.model_browser.refresh(self.action_manager)
+        if (canvases := getattr(self, 'canvas_images', None)) is not None:
+            canvases.refresh()
         if hasattr(self, 'view_controls'):
             self.view_controls.refresh_display()
         if hasattr(self, 'documents'):
@@ -2064,7 +2070,8 @@ class LayoutManager:
             draft = (manager.history_edit_graph, manager.history_edit_id, tuple(manager.active_center),
                      tuple(manager.active_normal), tuple(manager.u_axis), json.dumps(definition, sort_keys=True))
         meshes = self.document_meshes()
-        if draft is None and manager.current_part is None and manager.parametric_graph is None and not meshes:
+        image = getattr(getattr(self, 'canvas_images', None), 'image', None)
+        if draft is None and manager.current_part is None and manager.parametric_graph is None and not meshes and image is None:
             return None
         view = self.view_controls.snapshot() if hasattr(self, 'view_controls') else {}
         view.pop('camera', None)
@@ -2077,7 +2084,7 @@ class LayoutManager:
                 manager.document_units, draft,
                 json.dumps(manager.construction_planes, sort_keys=True),
                 json.dumps(self.model_browser.export_visibility(), sort_keys=True),
-                json.dumps(view, sort_keys=True), meshes)
+                json.dumps(view, sort_keys=True), meshes, image)
 
     @staticmethod
     def document_state_from_snapshot(data):
@@ -2086,7 +2093,7 @@ class LayoutManager:
             raise ValueError('This parametric file contains incompatible legacy history.')
         return dict(current=current, undo=undo, redo=redo, planes=planes, timeline=timeline, graph=graph,
                     history=history, visibility=visibility, units=units, draft=draft, view=view,
-                    meshes=embedded[0] if embedded else ())
+                    meshes=embedded[0] if embedded else (), canvas_image=embedded[1] if len(embedded) > 1 else None)
 
     def capture_document_state(self):
         manager = self.action_manager
@@ -2101,12 +2108,14 @@ class LayoutManager:
                     visibility=self.model_browser.export_visibility(), units=manager.document_units, draft=draft,
                     view=self.view_controls.snapshot(), recovery=(self.recovery.path, self.recovery.last),
                     legacy_sketches=manager.sketchs_data.copy(), legacy_migration=manager.legacy_migration_redo,
-                    meshes=self.document_meshes())
+                    meshes=self.document_meshes(), canvas_image=getattr(getattr(self, 'canvas_images', None), 'image', None))
 
     def restore_document_state(self, state, path):
         operation = getattr(self, 'active_operation_dialog', None)
         if isinstance(operation, (MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog)):
             operation.reject()
+        if (canvases := getattr(self, 'canvas_images', None)) is not None:
+            canvases.restore(None, render=False)
         if (sections := getattr(self, 'section_analysis', None)) is not None:
             sections.restore(None)
         if (mass := getattr(self, 'mass_analysis', None)) is not None:
@@ -2168,6 +2177,8 @@ class LayoutManager:
             meshes.install(state.get('meshes', ()))
             self.model_browser.set_mesh_rows(meshes.meshes)
         self.view_controls.restore(state.get('view') or {})
+        if canvases is not None:
+            canvases.restore(state.get('canvas_image'))
         if meshes is not None and meshes.meshes:
             manager.refresh_camera_clipping()
             self.plotter.render()
@@ -2185,7 +2196,7 @@ class LayoutManager:
                       {'undo': manager.graph_undo, 'redo': manager.graph_redo}, self.model_browser.export_visibility(),
                       units=manager.document_units, sketch_draft=manager.recoverable_sketch(),
                       view=self.view_controls.snapshot() if hasattr(self, 'view_controls') else None,
-                      meshes=self.document_meshes())
+                      meshes=self.document_meshes(), canvas_image=getattr(getattr(self, 'canvas_images', None), 'image', None))
 
     def document_meshes(self):
         scene = getattr(self, 'mesh_scene', None)
@@ -2231,6 +2242,22 @@ class LayoutManager:
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
         # Model Browser renders after applying all child visibility changes.
+        return True
+
+    def show_mesh_properties(self, identity):
+        if not self._direct_model_allowed() or (scene := getattr(self, 'mesh_scene', None)) is None:
+            return False
+        inspected = scene.inspect(identity)
+        if inspected is None:
+            return False
+        mesh, report = inspected
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = MeshPropertiesDialog(mesh, report, self.action_manager.document_units, self.window,
+                                      translate=translate)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
         return True
 
     def choose_document_units(self):
@@ -2555,7 +2582,7 @@ class LayoutManager:
         manager.interaction_locked = True
         scene_pick = type(dialog) is ExtrudeDialog or isinstance(dialog, (RevolveDialog, SweepDialog, LoftDialog,
                                                                            CombineDialog, SplitBodyDialog, SplitFaceDialog))
-        scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind in ('move', 'mirror', 'circular')
+        scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind in ('move', 'mirror', 'circular', 'rectangular')
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
@@ -3276,6 +3303,8 @@ class LayoutManager:
             self.operation_panel.visibility_changed.connect(self.sketch_palette.reposition)
 
     def run_browser_command(self, command):
+        if command.startswith('mesh_properties:'):
+            return self.show_mesh_properties(command.split(':', 1)[1])
         if command in ('new_draft', 'new_zebra', 'new_curvature', 'new_comb'):
             return self.surface_analysis.open(command.removeprefix('new_'))
         if command.startswith('surface_') and ':' in command:
@@ -4775,6 +4804,9 @@ class LayoutManager:
             ("insert_mesh", "Insert Mesh", self.open_mesh_import),
             ("export_dxf", "Export Sketch DXF", self.export_dxf),
             ("import_dxf", "Import Sketch DXF", self.import_dxf),
+            ("insert_canvas", "Insert Canvas…", lambda: self.canvas_images.insert()),
+            ("canvas_settings", "Canvas Settings…", lambda: self.canvas_images.settings()),
+            ("fit_canvas", "Fit Canvas", lambda: self.canvas_images.fit()),
             ("insert_svg", "Insert SVG as Sketch…", self.insert_svg),
         ])
         self.global_actions.extend(self.file_menu.actions())
@@ -4842,6 +4874,7 @@ class LayoutManager:
             ("clear_selection", "Clear selection", lambda: self.action_manager.clear_scene_selection()),
             ("invert_selection", "Invert Selection", self.invert_view_selection),
             ("selection_filters", "Selection Filters", self.edit_selection_filters),
+            ("select_by_boundary", "Select by Boundary…", lambda: select_boundary_command(self)),
             ("select_by_name", "Select by Name…", lambda: select_named_command(self, 'name')),
             ("select_by_size", "Select by Size…", lambda: select_named_command(self, 'size')),
             ("save_selection_set", "Save Selection Set…", lambda: self.selection_sets.save_selected()),
@@ -5142,6 +5175,7 @@ class LayoutManager:
         self.ribbon_group(top_layout, 'modify', 'Modify', [
             ('trim', 'Trim', lambda: self.sketch_tools.start('trim')),
             ('extend', 'Extend', lambda: self.sketch_tools.start('extend')),
+            ('break', 'Break', lambda: self.sketch_tools.start('break')),
             ('offset', 'Offset', lambda: self.sketch_tools.start('offset')),
             ('offset_copy', 'Offset copy', lambda: self.sketch_tools.start('offset_copy')),
             ('fillet_all', 'Fillet', lambda: self.sketch_tools.start('fillet')),

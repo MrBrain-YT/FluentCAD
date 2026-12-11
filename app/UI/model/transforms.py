@@ -102,18 +102,36 @@ def mirror_model(shape, base, offset=0, copy=True):
     return _copies([shape, transformed]) if copy else transformed
 
 
-def rectangular_pattern(shape, count_x, count_y, distance_x, distance_y):
+def rectangular_slots(count_x, count_y, distance_x, distance_y,
+                      direction_x=(1., 0., 0.), direction_y=(0., 1., 0.)):
+    """Ordered independent directions, preserving signed per-instance spacing."""
+    if type(count_x) is not int or type(count_y) is not int or min(count_x, count_y) < 1:
+        raise ValueError('Pattern counts must be positive whole numbers.')
+    if not np.isfinite([distance_x, distance_y]).all():
+        raise ValueError('Pattern distances must be finite.')
+    if (count_x > 1 and abs(distance_x) < 1e-9) or (count_y > 1 and abs(distance_y) < 1e-9):
+        raise ValueError('Pattern spacing must be non-zero for repeated directions.')
+    first = _vector(direction_x, 'First pattern direction')
+    second = _vector(direction_y, 'Second pattern direction')
+    norm_first, norm_second = np.linalg.norm(first), np.linalg.norm(second)
+    if min(norm_first, norm_second) <= 1e-12:
+        raise ValueError('Pattern directions must be non-zero.')
+    first, second = first / norm_first, second / norm_second
+    if count_x > 1 and count_y > 1 and np.linalg.norm(np.cross(first, second)) <= 1e-8:
+        raise ValueError('The two active pattern directions cannot be parallel.')
+    return [(f'{x},{y}', cad.Pos(*(x * distance_x * first + y * distance_y * second)))
+            for x in range(count_x) for y in range(count_y)]
+
+
+def rectangular_pattern(shape, count_x, count_y, distance_x, distance_y,
+                        direction_x=(1., 0., 0.), direction_y=(0., 1., 0.)):
     _require_solid(shape)
     if type(count_x) is not int or type(count_y) is not int or min(count_x, count_y) < 1:
         raise ValueError('Pattern counts must be positive whole numbers.')
     if count_x * count_y * len(shape.solids()) > MAX_PATTERN_BODIES:
         raise ValueError(f'Pattern is limited to {MAX_PATTERN_BODIES} bodies.')
-    if not np.isfinite([distance_x, distance_y]).all():
-        raise ValueError('Pattern distances must be finite.')
-    if (count_x > 1 and abs(distance_x) < 1e-9) or (count_y > 1 and abs(distance_y) < 1e-9):
-        raise ValueError('Pattern spacing must be non-zero for repeated directions.')
-    return _copies([shape.moved(cad.Pos(x * distance_x, y * distance_y, 0))
-                    for x in range(count_x) for y in range(count_y)])
+    slots = rectangular_slots(count_x, count_y, distance_x, distance_y, direction_x, direction_y)
+    return _copies([shape.moved(placement) for _, placement in slots])
 
 
 def circular_pattern(shape, count, angle, axis='Z', center=(0, 0, 0)):

@@ -178,7 +178,7 @@ def feature_dependencies(feature):
         dependencies.update((args.get('seed_id'), args.get('before_id')))
     if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
         dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
-    for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral', 'mirror_plane'):
+    for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral', 'mirror_plane', 'direction_x', 'direction_y'):
         if isinstance(selection := args.get(field), dict) and isinstance(selection.get('feature_id'), str):
             dependencies.add(selection['feature_id'])
     return {entry for entry in dependencies if isinstance(entry, str)}
@@ -809,8 +809,19 @@ class FeatureGraph:
                     result = mirror_model(source, plane, number(args.get('offset', 0)), bool(args.get('copy', True)))
                 elif feature.kind == 'rectangular_pattern':
                     if source is None: raise ValueError('Pattern requires an input feature.')
+                    from UI.model.pattern_axis import pattern_direction
+                    selections = [args.get('direction_x', 'X'), args.get('direction_y', 'Y')]
+                    axis_ids = [selection.get('feature_id') for selection in selections
+                                if isinstance(selection, dict) and selection.get('kind') == 'datum_axis']
+                    if any(not isinstance(axis_id, str) or axis_id == feature.id or axis_id not in seen for axis_id in axis_ids):
+                        raise ValueError('A construction axis is missing or occurs later in history.')
+                    if any(axis_id in blocked for axis_id in axis_ids):
+                        blocked[feature.id] = 'A rectangular pattern axis is suppressed or blocked.'
+                        continue
+                    directions = [pattern_direction(selection, full_source, feature.input_id,
+                                                    body_names.get(feature.input_id), results) for selection in selections]
                     result = rectangular_pattern(source, count(args['count_x']), count(args['count_y']),
-                                                 number(args['spacing_x']), number(args['spacing_y']))
+                                                 number(args['spacing_x']), number(args['spacing_y']), *directions)
                 elif feature.kind == 'circular_pattern':
                     if source is None: raise ValueError('Pattern requires an input feature.')
                     selection = args.get('axis_selection')
