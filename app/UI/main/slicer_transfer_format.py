@@ -110,10 +110,10 @@ class TransferDropPanel(QtWidgets.QFrame):
         super().__init__(parent, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint
                          | QtCore.Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
+        self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
         self.setObjectName('transferDropPanel')
         self.setAccessibleName(text('Transfer format'))
         self.setStyleSheet('''
-            QFrame#transferDropPanel { background: #101b2c; border: 1px solid #4a607d; }
             QLabel#transferDropHeading { background: transparent; color: #f0f6ff; font-weight: bold; }
             QLabel#transferDropHint { background: transparent; color: #bdcfe4; }
             QPushButton#transferDropSettings { background: transparent; border: none; color: #a7c8f4; }
@@ -147,6 +147,14 @@ class TransferDropPanel(QtWidgets.QFrame):
             self.targets[mode] = button
             cards.addWidget(button, 1)
             button.files_dropped.connect(lambda paths, mode=mode: self.paths_dropped.emit(paths, mode))
+
+    def paintEvent(self, _event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        painter.setPen(QtGui.QColor('#4a607d'))
+        painter.setBrush(QtGui.QColor('#101b2c'))
+        painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(.7, .7, -.7, -.7), 16, 16)
+        painter.end()
 
     def show_over(self, viewport):
         width = min(viewport.width(), 640, max(320, round(viewport.width() * .46)))

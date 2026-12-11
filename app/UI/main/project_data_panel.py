@@ -30,7 +30,13 @@ class ProjectFileList(QtWidgets.QListWidget):
 
     def _warm_preview(self, current, _previous):
         if current is not None and (path := current.data(QtCore.Qt.UserRole)):
-            self._set_preview(path, self.thumbnails.request(path))
+            self._set_preview(path, self.thumbnails.request(path, priority=True))
+
+    def queue_preview(self, item):
+        if path := item.data(QtCore.Qt.UserRole):
+            image = self.thumbnails.request(path)
+            if not image.isNull():
+                item.setIcon(QtGui.QIcon(QtGui.QPixmap.fromImage(image)))
 
     def _set_preview(self, path, image):
         if self.drag_card is not None:
@@ -47,7 +53,7 @@ class ProjectFileList(QtWidgets.QListWidget):
         if self.drag_card is None:
             self.drag_card = ProjectDragCard(self.window())
             self.destroyed.connect(self.drag_card.deleteLater)
-        self.drag_card.begin(paths, self.thumbnails.request(paths[0]), tool_icon('document'),
+        self.drag_card.begin(paths, self.thumbnails.request(paths[0], priority=True), tool_icon('document'),
                              QtGui.QCursor.pos(), poll_cursor=poll_cursor)
 
     def _stop_card(self):
@@ -287,6 +293,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
             item.setData(QtCore.Qt.UserRole, path)
             item.setToolTip(path)
             self.projects.addItem(item)
+            self.projects.queue_preview(item)
             if path == previous:
                 self.projects.setCurrentItem(item)
         have_results = bool(self.projects.count())

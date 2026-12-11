@@ -200,11 +200,18 @@ sys.exit(app.exec())
         assert (native_picker.bottom - native_picker.top) < host_client.bottom
         ghost = ProjectDragCard(parent)
         ghost.begin(('Fixture.fcad',), QtGui.QImage(), QtGui.QIcon(),
-                    translated - QtCore.QPoint(61, 58))
+                    translated - QtCore.QPoint(0, 35))
         app.processEvents()
         native_ghost = win.RECT()
         assert host.backend.rect(int(ghost.winId()), ctypes.byref(native_ghost))
         assert native_ghost.left < x < native_ghost.right and native_ghost.top < y < native_ghost.bottom
+        # GW_HWNDPREV walks toward the front of the desktop Z order.
+        hwnd, ghost_hwnd = int(picker.winId()), int(ghost.winId())
+        for _ in range(256):
+            hwnd = host.backend.window_link(hwnd, 3)
+            if not hwnd or hwnd == ghost_hwnd:
+                break
+        assert hwnd == ghost_hwnd, 'The animated project card is behind the format picker'
         through_ghost = screen_hit(win.POINT(x, y))
         assert through_ghost and host.backend.ancestor(through_ghost, 2) == int(picker.winId()), (
             'The animated project card intercepts the format drop target'

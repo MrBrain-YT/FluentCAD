@@ -68,6 +68,24 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.owner.documents.remember(str(path))
         return path
 
+    def test_every_recent_project_gets_its_own_thumbnail_without_selection(self):
+        paths = {str(self.snapshot(folder, x)) for folder, x in (
+            ('first', 2), ('second', 4), ('third', 7), ('last', 9))}
+        self.owner.data_panel_toggle.click()
+        listing = self.owner.data_panel.projects
+        ready = QtTest.QSignalSpy(listing.thumbnails.ready)
+        for _ in range(80):
+            if not listing.thumbnails.running and not listing.thumbnails.pending:
+                break
+            QtTest.QTest.qWait(30)
+        seen = {ready.at(i)[0] for i in range(ready.count()) if not ready.at(i)[1].isNull()}
+        cached = {key[0] for key, image in listing.thumbnails.cache.items() if not image.isNull()}
+        self.assertEqual(seen | cached, paths)
+        self.assertEqual(listing.count(), 4)
+        icons = [listing.item(row).icon().cacheKey() for row in range(listing.count())]
+        self.assertEqual(len(set(icons)), 4)
+        self.assertEqual(listing.currentRow(), 0)
+
     def test_application_button_and_close_reflow_the_workspace(self):
         owner = self.owner
         panel = owner.data_panel

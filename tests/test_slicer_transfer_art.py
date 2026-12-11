@@ -38,6 +38,9 @@ class SlicerTransferArtTests(unittest.TestCase):
         panel.show_over(viewport)
         self.app.processEvents()
         self.assertEqual(panel.heading.text(), 'Transfer model')
+        painted = panel.grab().toImage()
+        self.assertEqual(painted.pixelColor(0, 0).alpha(), 0)
+        self.assertEqual(painted.pixelColor(painted.width() // 2, 4).alpha(), 255)
         for mode, card in panel.targets.items():
             pos = card.mapToGlobal(card.rect().center())
             self.assertEqual(panel.target_at(pos), mode)

@@ -63,13 +63,13 @@ class ProjectThumbnails(QtCore.QObject):
     def __init__(self, parent):
         super().__init__(parent)
         self.cache = OrderedDict()
-        self.wanted = None
+        self.pending = OrderedDict()
         self.running = None
         self.job = BackgroundTask(self)
         self.job.completed.connect(self._finish)
         self.job.failed.connect(lambda _: self._finish(QtGui.QImage()))
 
-    def request(self, path):
+    def request(self, path, *, priority=False):
         try:
             stat = Path(path).stat()
             key = (str(path), stat.st_mtime_ns, stat.st_size)
@@ -78,24 +78,29 @@ class ProjectThumbnails(QtCore.QObject):
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
-        self.wanted = key
+        if key != self.running:
+            # One request per path. A newly saved version replaces any queued
+            # old version while the selected project can jump the line.
+            self.pending[key[0]] = key
+            if priority:
+                self.pending.move_to_end(key[0], last=False)
         self._start_next()
         return QtGui.QImage()
 
     def _start_next(self):
-        if self.running is None and self.wanted is not None:
-            key, self.wanted = self.wanted, None
-            if key not in self.cache:
-                self.running = key
-                self.job.start(lambda _: render_project_thumb(key[0]))
+        if self.running is None and self.pending:
+            _, self.running = self.pending.popitem(last=False)
+            path = self.running[0]
+            self.job.start(lambda _: render_project_thumb(path))
 
     def _finish(self, image):
         key, self.running = self.running, None
         if key is not None:
             self.cache[key] = image
-            while len(self.cache) > 24:
+            while len(self.cache) > 160:
                 self.cache.popitem(last=False)
-            self.ready.emit(key[0], image)
+            if key[0] not in self.pending:
+                self.ready.emit(key[0], image)
         self._start_next()
 
 
@@ -104,7 +109,8 @@ class ProjectDragCard(QtWidgets.QWidget):
 
     def __init__(self, parent):
         super().__init__(parent, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint
-                         | QtCore.Qt.WindowDoesNotAcceptFocus | QtCore.Qt.WindowTransparentForInput)
+                         | QtCore.Qt.WindowDoesNotAcceptFocus | QtCore.Qt.WindowTransparentForInput
+                         | QtCore.Qt.WindowStaysOnTopHint)
         self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
         self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
         self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
@@ -117,7 +123,7 @@ class ProjectDragCard(QtWidgets.QWidget):
         self.preview = QtGui.QImage()
         self.pointer = QtCore.QPoint()
         self.position = QtCore.QPointF()
-        self.velocity = QtCore.QPointF()
+        self.tilt_impulse = 0.
         self.angle = 0.
         self.poll_cursor = False
         self.extra = 0
@@ -130,14 +136,15 @@ class ProjectDragCard(QtWidgets.QWidget):
         self.poll_cursor = poll_cursor
         self.pointer = point
         self.angle = 0.
-        self.velocity = QtCore.QPointF()
+        self.tilt_impulse = 0.
         font = self.font()
         font.setBold(True)
         width = max(QtGui.QFontMetrics(font).horizontalAdvance(self.title()), self.fontMetrics().horizontalAdvance(self.file))
-        self.resize(min(520, max(310, width + 132)), 130)
+        self.resize(min(310, max(204, width + 100)), 94)
         self.position = self.destination()
         self.move(self.position.toPoint())
         self.show()
+        self.raise_()
         self.timer.start()
 
     def title(self):
@@ -145,7 +152,13 @@ class ProjectDragCard(QtWidgets.QWidget):
         return f'{name}  +{self.extra}' if self.extra else name
 
     def set_pointer(self, point):
+        if point == self.pointer:
+            return
+        delta_x = point.x() - self.pointer.x()
+        self.tilt_impulse = max(-4., min(4., self.tilt_impulse + delta_x * .14))
         self.pointer = point
+        self.position = self.destination()
+        self.move(self.position.toPoint())
 
     def set_preview(self, path, image):
         if self.isVisible() and self.file == str(path):
@@ -158,45 +171,36 @@ class ProjectDragCard(QtWidgets.QWidget):
         self.file = ''
 
     def destination(self):
-        point = self.pointer
-        screen = QtGui.QGuiApplication.screenAt(point)
-        x, y = point.x() + 16, point.y() + 19
-        if screen is not None:
-            bounds = screen.availableGeometry()
-            if x + self.width() > bounds.right():
-                x = max(bounds.left(), point.x() - self.width() - 13)
-            if y + self.height() > bounds.bottom():
-                y = max(bounds.top(), point.y() - self.height() - 13)
-        return QtCore.QPointF(x, y)
+        # The pointer coincides with the midpoint of the visible upper edge.
+        # Only the artwork tilts around that attachment point; it never lags.
+        return QtCore.QPointF(self.pointer.x() - self.width() / 2, self.pointer.y() - 10)
 
     def advance(self):
         if self.poll_cursor:
-            self.pointer = QtGui.QCursor.pos()
-        delta = self.destination() - self.position
-        self.velocity = self.velocity * .67 + delta * .16
-        self.position += self.velocity
-        self.move(self.position.toPoint())
-        next_angle = self.angle * .74 + max(-6., min(6., self.velocity.x() * .24)) * .26
-        if abs(next_angle - self.angle) > .05 or abs(next_angle) > .05:
-            self.angle = next_angle
+            self.set_pointer(QtGui.QCursor.pos())
+        next_angle = self.angle * .65 + self.tilt_impulse * .35
+        self.tilt_impulse *= .82
+        if abs(next_angle - self.angle) > .005 or (self.angle and abs(next_angle) < .02):
+            self.angle = 0. if abs(next_angle) < .02 else next_angle
             self.update()
 
     def paintEvent(self, _event):
         painter = QtGui.QPainter(self)
         painter.setRenderHints(QtGui.QPainter.Antialiasing | QtGui.QPainter.SmoothPixmapTransform)
-        area = QtCore.QRectF(self.rect()).adjusted(13, 16, -13, -16)
-        painter.translate(area.center())
+        area = QtCore.QRectF(self.rect()).adjusted(9, 10, -9, -10)
+        anchor = QtCore.QPointF(area.center().x(), area.top())
+        painter.translate(anchor)
         painter.rotate(self.angle)
-        painter.translate(-area.center())
+        painter.translate(-anchor)
         painter.setPen(QtGui.QPen(QtGui.QColor('#59789f')))
         painter.setBrush(QtGui.QColor('#152437'))
         painter.drawRoundedRect(area, 10, 10)
-        thumb = QtCore.QRectF(area.left() + 10, area.top() + 10, 76, 76)
+        thumb = QtCore.QRectF(area.left() + 8, area.top() + 8, 58, 58)
         painter.setPen(QtCore.Qt.NoPen)
         painter.setBrush(QtGui.QColor('#263950'))
         painter.drawRoundedRect(thumb, 8, 8)
         if self.preview.isNull():
-            self.icon.paint(painter, thumb.toRect().adjusted(17, 17, -17, -17))
+            self.icon.paint(painter, thumb.toRect().adjusted(13, 13, -13, -13))
         else:
             painter.drawImage(thumb.adjusted(3, 3, -3, -3), self.preview)
         x = thumb.right() + 11
@@ -206,10 +210,10 @@ class ProjectDragCard(QtWidgets.QWidget):
         painter.setFont(font)
         painter.setPen(QtGui.QColor('#edf5ff'))
         title = painter.fontMetrics().elidedText(self.title(), QtCore.Qt.ElideMiddle, width)
-        painter.drawText(QtCore.QRectF(x, area.top() + 23, width, 23), QtCore.Qt.AlignVCenter, title)
+        painter.drawText(QtCore.QRectF(x, area.top() + 8, width, 22), QtCore.Qt.AlignVCenter, title)
         painter.setFont(self.font())
         painter.setPen(QtGui.QColor('#b2c5dc'))
         path_layout = QtGui.QTextOption()
         path_layout.setWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
-        painter.drawText(QtCore.QRectF(x, area.top() + 49, width, 35), self.file, path_layout)
+        painter.drawText(QtCore.QRectF(x, area.top() + 31, width, 34), self.file, path_layout)
         painter.end()
