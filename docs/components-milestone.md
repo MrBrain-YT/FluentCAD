@@ -1,0 +1,38 @@
+# FluentCAD Components: milestone 1
+
+Scope: initial real ownership workflow for Fusion reference 0731, 0732, 0734, 0735. Not an Assembly workspace, Joint, external reference, shared-instance rendering, component activation, or multi-document design type.
+
+## Model and invariants
+
+- A **definition** owns local design entities. Its opaque immutable ID is not its display name, a feature ID, an OCC address or a Browser row. The implicit root definition owns all as-yet-unassigned bodies.
+- An **occurrence** names an instance of a definition under a parent. It has a separate opaque ID, parent route, and rigid local pose. Milestone 1 creates one identity-positioned root occurrence per new definition; do not offer a second occurrence (there is no independent placement/picking renderer yet). Each occurrence initializes a separate root-aligned coordinate frame without changing world geometry.
+- A **body attachment** maps the exact stable B-rep lineage ID to the definition, not to the occurrence or face index. Move to Component reassigns ownership only and preserves OCC shape, transforms, colors, materials, individual visibility, and topology references. A component may be empty.
+- A missing or ambiguous B-rep lineage is never matched by a name, cached row, volume, bounds or nearest surface. Reject assignment at command entry; during replay, mark the ownership event blocked on missing input rather than corrupting the entire design. If an already assigned identity disappears at a later topology event, leave its attachment dormant, don't redirect it to split children. A new or copied body defaults to root until reassigned. Stable combine target retains ownership, consumed tool does not.
+- Component membership and defining/placement identity are document data, not appearance or a fake geometry actor. The first version still uses the existing canonical root aggregate B-rep for all operations; there is no active-component modeling context.
+
+## First implementation
+
+Use validated non-geometric FeatureGraph events, so component ownership participates in the same chronological Undo/Redo as body edits and is not an independently drifting view state. `component_create` introduces one definition and occurrence; `component_assign` anchors its body IDs to the actual producing feature and references the destination creation event (or null for root). Neither kind returns a solid. Graph projection at a Timeline boundary reads active events in order; body membership uses the last active assignment for the currently present immutable identity. Rollback and suppression must not rebucket bodies in the live graph. Avoid re-tessellation when changing only events over the same cached exact shape. Before broad release, block flatten/Direct Model conversion involving components until it can retain/rebase their checked references.
+
+UI: Solid → Create → New Component enters a validated name. Browser adds an empty component row with real definition/occurrence IDs. Right-click one or several selected Body rows → Move to Component… shows only live destinations + Root. On acceptance, body rows move beneath their occurrence without geometry motion or duplicate rendering. Hide/show on a component simply applies the existing body-visibility intents to its members; individual eyes still work. No automatic transfer of sketches, construction planes, or physical mesh imports in this first milestone.
+
+## Persistence and compatibility
+
+Existing v1/v2/v3 archives use the implicit root and keep their current encoding. Archives containing component events in live, Undo/Redo, or sketch-draft graphs require a new v4 marker so a reader unaware of component data cannot open a mesh or exact B-rep, resave it, and silently strip ownership. This is independent of optional meshes and canvas. v4 saves, loads and preserves both ecosystems and existing return-tuple order. A valid recognized v4 compound can still be exported by a current reader through its unchanged exact STEP/B-rep path. Older releases must explicitly reject v4 and require upgrading, even if the only component event is in Undo/Redo.
+
+Later: encapsulate a definition's native local outputs, scope parametric editing, and introduce independent occurrence transforms. A scene/pick/reference key then needs the occurrence route plus definition-body topology; never duplicate a body lineage token to imply two occurrences. External documents, versioned references and full assembling are separate milestones; Joints require a transform solver and constraint graph.
+
+## Validation matrix
+
+| Case | Must hold |
+|---|---|
+| Blank project → create an empty component | distinct persistent IDs; no B-rep fragment; exactly one Undo |
+| Several bodies selected in Browser | atomic transfer; graph result identity and SHA of B-rep unchanged; no additional mesh work; affected rows transition from root / previous owner |
+| Hide one or all component bodies, appearance and labels | same body IDs, body picks and context actions after reparenting; color/material unchanged and no duplicate geometry |
+| Rigid subset Move, named parameter recomputation | the same lineage resolves the same owner; identity reuse, if unavailable, remains dormant |
+| Copy/Pattern/Split/Combine/Remove | fresh or ambiguous output stays root; no body taken over by a geometrically similar sibling; deleted references preserved safely for Undo |
+| Suppression/Timeline reorder | non-geometric blocked status where causal order no longer valid; no mutation of live state on rejected reorder |
+| Undo/Redo around unrelated solid edits | chronological ownership restores together with canonical geometry; save/reopen retains both histories |
+| Reorder body topology and file reopen | assignments match checked lineage, not body row index or OCC child order |
+| v4 body + mesh + canvas; v4 only in redo | all resources roundtrip; 1–3 readers reject, existing 1–3 files are unchanged |
+| Native Windows + Qt 150% and EGL | Browser selection, right-click menus and tree search retain root and nested body context |

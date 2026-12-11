@@ -21,6 +21,7 @@ from UI.model.move_points import reference_translation
 from UI.model.align_faces import referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.timeline_timing import record_feature_timing
+from UI.model.component_graph import assign_result, validate_component_registry
 from UI.model.geometry_references import resolve_reference
 from UI.model.body_visibility import describe_body, resolve_body_targets, resolve_body_reference, resolve_solid_body_reference
 from UI.model.operation_geometry import affected_bodies, extrusion_target, revolution_axis, revolution_limit, thin_sketch_chains
@@ -176,6 +177,8 @@ def feature_dependencies(feature):
         dependencies.add(args['centers'].get('sketch_id'))
     if feature.kind == 'feature_pattern':
         dependencies.update((args.get('seed_id'), args.get('before_id')))
+    if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
+        dependencies.add(destination)
     if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
         dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
     for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral', 'mirror_plane', 'direction_x', 'direction_y'):
@@ -311,6 +314,7 @@ class FeatureGraph:
         body_names, link_issues, measurements = {}, {}, {}
         start = 0
         all_ids = {feature.id for feature in features}
+        component_registry = validate_component_registry(features)
         if previous is not None and parameters == previous._parameters:
             new_ids = all_ids - {feature.id for feature in previous._features}
             for new, old in zip(features, previous._features):
@@ -369,7 +373,14 @@ class FeatureGraph:
                     if body_index is None:
                         raise ValueError('The referenced body is ambiguous or missing.')
                     source = list(source.solids())[body_index]
-                if feature.kind == 'delete_body':
+                if feature.kind == 'component_create':
+                    result = component_registry[feature.id]
+                elif feature.kind == 'component_assign':
+                    result, issue = assign_result(feature, body_names, results, seen)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
+                elif feature.kind == 'delete_body':
                     bodies = list(source.solids()) if hasattr(source, 'solids') else []
                     if set(args) == {'body_id'} and isinstance(args['body_id'], str):
                         matches = [index for index, name in enumerate(body_names.get(feature.input_id, ()))

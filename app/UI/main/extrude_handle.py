@@ -730,8 +730,9 @@ class OperationHandle:
         return center, axis, length, first, np.cross(axis, first)
 
     def linear_value_factor(self):
-        if getattr(self.dialog, 'kind', None) == 'rectangular':
-            return self.dialog.rectangular_handle_distance_factor(self.axis)
+        dialog = getattr(self, 'dialog', None)
+        if getattr(dialog, 'kind', None) == 'rectangular':
+            return dialog.rectangular_handle_distance_factor(self.axis)
         return 1.
 
     def sync(self, render=True):

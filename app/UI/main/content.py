@@ -1372,6 +1372,10 @@ class LayoutManager:
                     or getattr(panel, 'active_dialog', None) is not None)
 
     def convert_timeline_prefix(self, graph, boundary_id):
+        from UI.model.component_graph import COMPONENT_KINDS
+        if any(feature.kind in COMPONENT_KINDS for feature in graph.features):
+            self.report_status('Direct model conversion is unavailable while this history contains components.')
+            return False
         manager = self.action_manager
         if manager.parametric_graph is not graph or not self._direct_model_allowed():
             return False
@@ -3366,6 +3370,8 @@ class LayoutManager:
             self.operation_panel.visibility_changed.connect(self.sketch_palette.reposition)
 
     def run_browser_command(self, command):
+        if command == 'new_component':
+            return self.new_component()
         if command.startswith('mesh_properties:'):
             return self.show_mesh_properties(command.split(':', 1)[1])
         if command.startswith('mesh_repair_copy:'):
@@ -3578,6 +3584,14 @@ class LayoutManager:
         if original is not None and original[0] is self.action_manager.current_part:
             self.model_browser.set_object_visibility(original[1])
 
+    def new_component(self):
+        from UI.main.component_commands import open_new_component
+        return open_new_component(self)
+
+    def transfer_component_bodies(self, key=None):
+        from UI.main.component_commands import move_bodies_to_component
+        return move_bodies_to_component(self, key)
+
     def run_browser_object_command(self, command, key):
         manager = self.action_manager
         browser = self.model_browser
@@ -3587,6 +3601,9 @@ class LayoutManager:
         item = browser.object_rows.get(key)
         if (item is None or manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
                 or manager.selecting_sketch_plane or manager.profile_selection_callback is not None):
+            return
+        if command == 'move_to_component' and key[0] == 'body':
+            self.transfer_component_bodies(key)
             return
         if command == 'save_sketch_dxf' and key[0] == 'sketch':
             self.save_sketch_dxf(key[1])
@@ -4585,6 +4602,7 @@ class LayoutManager:
 
         self.ribbon_group(top_layout, 'create', "Create", [
             ("sketch", "Create sketch", self.open_sketch_command),
+            ("new_component", "New Component…", self.new_component),
             ("extrude", "Extrude", extrude),
             ("revolve", "Revolve", revolve),
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),
@@ -4715,6 +4733,7 @@ class LayoutManager:
             ("shell", "Shell", lambda: solid_feature("shell")),
             ("combine", "Combine", combine),
             ("move", "Move / Copy bodies", lambda: transform_model("move")),
+            ("move_to_component", "Move to Component…", self.transfer_component_bodies),
             ("align", "Align", lambda: transform_model("align")),
             ("draft", "Draft", lambda: solid_detail('draft')),
             ("offset_face", "Offset Face", lambda: solid_detail('press_pull')),

@@ -3991,8 +3991,11 @@ class ActionManager():
         if previous is not None and not reset_history and solid is self.current_part:
             data = graph.to_data()
             decorations = ('parameter_annotations', 'body_materials')
-            if (any(previous.get(key) != data.get(key) for key in decorations)
-                    and previous['parameters'] == data['parameters'] and previous['features'] == data['features']):
+            from UI.model.component_graph import same_model_after_component_edit
+            decorated_only = (any(previous.get(key) != data.get(key) for key in decorations)
+                              and previous['parameters'] == data['parameters']
+                              and previous['features'] == data['features'])
+            if decorated_only or same_model_after_component_edit(previous, data):
                 # These fields do not affect OCC results or the appearance of
                 # the body; keep the scene live during their Undo/Redo too.
                 self.parametric_graph = graph

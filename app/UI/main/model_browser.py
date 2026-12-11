@@ -1,4 +1,5 @@
 """Project tree and visibility controls."""
+from collections import Counter
 from copy import deepcopy
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -11,6 +12,7 @@ from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, edit_body_appearance
                                      resolve_body_styles, validate_body_appearances)
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
+from UI.model.component_graph import component_projection
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 
 
@@ -301,7 +303,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     object_command_requested = QtCore.Signal(str, object)
     mesh_visibility_requested = QtCore.Signal(str, bool)
     GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'folder'), ('Origin', 'folder'),
-              ('Bodies', 'folder'), ('Mesh Bodies', 'folder'), ('Sketches', 'folder'), ('Construction planes', 'folder'),
+              ('Bodies', 'folder'), ('Components', 'folder'), ('Mesh Bodies', 'folder'), ('Sketches', 'folder'), ('Construction planes', 'folder'),
               ('Analysis', 'folder'), ('Selection Sets', 'folder'))
     OBJECT_ROLE = QtCore.Qt.UserRole + 2
     body_visibility_changed = QtCore.Signal()
@@ -311,6 +313,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     MASS_ROLE = QtCore.Qt.UserRole + 6
     SURFACE_ROLE = QtCore.Qt.UserRole + 7
     SKETCH_ANNOTATION_ROLE = QtCore.Qt.UserRole + 8
+    COMPONENT_ROLE = QtCore.Qt.UserRole + 30
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -345,6 +348,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._add_command('Named Views', name, name.lower(), 'view_menu')
         self.groups['Selection Sets'].setHidden(True)
         self.groups['Mesh Bodies'].setHidden(True)
+        self.groups['Components'].setHidden(True)
         self._section_rows = {}
         self._mass_rows = {}
         self._surface_rows = {}
@@ -425,6 +429,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         command('Rename…', 'rename')
         if kind == 'body':
             command('Appearance…', 'appearance', 'appearance')
+            if component_projection(graph)[0]:
+                command('Move to Component…', 'move_to_component', 'folder')
             command('Physical Material…', 'physical_material', 'physical_material', graph is not None)
             command('Body Properties', 'body_properties', 'inspect_body')
         if item.data(0, QtCore.Qt.CheckStateRole) is not None:
@@ -975,9 +981,18 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             for index in range(group.childCount()):
                 item = group.child(index)
                 matches = not words or all(word in (label + ' ' + item.text(0)).casefold() for word in words)
+                if label == 'Components':
+                    prefix = label + ' ' + item.text(0)
+                    for child_index in range(item.childCount()):
+                        child = item.child(child_index)
+                        child_match = not words or all(word in (prefix + ' ' + child.text(0)).casefold() for word in words)
+                        child.setHidden(not child_match)
+                        matches |= child_match
+                    if matches and words:
+                        item.setExpanded(True)
                 item.setHidden(not matches)
                 any_visible |= matches
-            empty_geometry = label in ('Bodies', 'Mesh Bodies', 'Sketches', 'Construction planes', 'Analysis',
+            empty_geometry = label in ('Bodies', 'Components', 'Mesh Bodies', 'Sketches', 'Construction planes', 'Analysis',
                                        'Selection Sets') and not group.childCount()
             group.setHidden(not any_visible or empty_geometry)
             if words and any_visible:
@@ -1166,6 +1181,24 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         groups = self.groups
         self.object_rows.clear()
         self._forget_annotation_tree()
+        components_group = groups['Components']
+        expanded = {components_group.child(index).data(0, self.COMPONENT_ROLE)[0]
+                    for index in range(components_group.childCount()) if components_group.child(index).isExpanded()}
+        previous_components = {components_group.child(index).data(0, self.COMPONENT_ROLE)[0]
+                               for index in range(components_group.childCount())}
+        graph = manager.parametric_graph
+        creations, owners = component_projection(graph)
+        components_group.takeChildren()
+        if not previous_components and creations:
+            components_group.setExpanded(True)
+        component_rows = {}
+        for creation in creations.values():
+            definition, occurrence = creation.definition, creation.occurrence
+            row = self._add_item(components_group, definition.name, 'folder')
+            row.setData(0, self.COMPONENT_ROLE, (occurrence.identity, definition.identity))
+            row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
+            row.setExpanded(occurrence.identity in expanded or occurrence.identity not in previous_components)
+            component_rows[definition.identity] = row
         for name in ('Origin', 'Bodies', 'Sketches', 'Construction planes'):
             item = groups[name]
             previously_empty = not item.childCount()
@@ -1192,9 +1225,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 else:
                     self._update_body_coloring()
             bodies = list(manager.current_part.solids())
-            labels = self._resolved_body_labels(bodies, self._current_body_ids()) if self.body_labels else {}
+            ids = self._current_body_ids() if self.body_labels or owners else ()
+            labels = self._resolved_body_labels(bodies, ids) if self.body_labels else {}
+            id_counts = Counter(ids)
             for index, _ in enumerate(bodies):
-                item = self._add_item(groups['Bodies'], labels.get(index, {}).get('name', f'Body {index + 1}'), 'box')
+                identity = ids[index] if index < len(ids) else None
+                owned = identity in owners and id_counts[identity] == 1
+                parent = component_rows.get(owners[identity], groups['Bodies']) if owned else groups['Bodies']
+                item = self._add_item(parent, labels.get(index, {}).get('name', f'Body {index + 1}'), 'box')
                 self._register_object(item, ('body', index))
                 self._set_appearance_row(item, self._rendered_body_colors.get(index), self._rendered_body_opacities.get(index))
                 item.setData(0, QtCore.Qt.UserRole, ('body', index))
@@ -1237,8 +1275,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             item = self._add_item(groups['Construction planes'], plane.get('label', f'Offset plane {index}'), 'plane')
             self._register_object(item, ('construction', plane['name']))
             self._actor_checkbox(item, plane.get('name'))
-        for name in ('Bodies', 'Sketches', 'Construction planes'):
+        for name in ('Bodies', 'Components', 'Sketches', 'Construction planes'):
             groups[name].setHidden(not groups[name].childCount())
+        for row in component_rows.values():
+            self._sync_group_visibility(row)
         self._populate_sketch_annotations()
         for group in groups.values():
             self._sync_group_visibility(group)
@@ -1432,7 +1472,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             return self._set_geometry_visibility(row, visible, apply_body=False)
 
         with QtCore.QSignalBlocker(self):
-            if item.parent() is self.document:
+            if item.parent() is self.document or item.data(0, self.COMPONENT_ROLE) is not None:
                 for child in self._visibility_children(item):
                     if child.checkState(0) != target_state:
                         child.setCheckState(0, target_state)

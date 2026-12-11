@@ -312,6 +312,20 @@ _RU = {
     'Click to copy: {value}': 'Щёлкните, чтобы скопировать: {value}',
     'Secondary Units': 'Дополнительные единицы', 'XYZ Delta': 'Смещение XYZ',
     'Faces, Edges, Vertices, Profiles': 'Грани, рёбра, вершины, профили', 'Profile': 'Профиль',
+    'Components': 'Компоненты', 'New Component': 'Создать компонент',
+    'New Component…': 'Создать компонент…', 'Component name': 'Имя компонента',
+    'Move to Component': 'Перенести в компонент', 'Move to Component…': 'Перенести в компонент…',
+    'Root (unassigned bodies)': 'Корень (тела без компонента)',
+    'Finish the active operation before creating a component.':
+        'Завершите текущую операцию перед созданием компонента.',
+    'Convert this solid to a parametric model before creating components.':
+        'Перед созданием компонентов преобразуйте тело в параметрическую модель.',
+    'Finish the active operation before transferring body ownership.':
+        'Завершите текущую операцию перед переносом тел.',
+    'Select a parametric solid body first.': 'Сначала выберите параметрическое тело.',
+    'Create a component first.': 'Сначала создайте компонент.',
+    'Select bodies with unique parametric identities. Ambiguous bodies cannot be transferred.':
+        'Выберите тела с однозначным происхождением в истории. Неоднозначные тела нельзя перенести.',
     'Physical Material': 'Физический материал', 'Physical Material…': 'Физический материал…',
     'Body Properties': 'Свойства тела', 'Material name': 'Название материала',
     'Insert Mesh': 'Вставить сетку', 'Mesh Bodies': 'Сеточные тела',

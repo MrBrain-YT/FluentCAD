@@ -6,6 +6,7 @@ import build123d as cad
 import numpy as np
 
 from UI.model.body_visibility import describe_body, resolve_body_reference
+from UI.model.component_graph import COMPONENT_KINDS
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.legacy_conversion import encode_body
 
@@ -38,6 +39,8 @@ def analyze_direct_model_cut(graph, boundary_id):
     which must still work when the user unsuppresses them in the future.
     """
     features = graph.features
+    if any(feature.kind in COMPONENT_KINDS for feature in features):
+        raise ValueError('Direct model conversion is unavailable while this history contains components.')
     boundary_index = next((index for index, feature in enumerate(features) if feature.id == boundary_id), None)
     if boundary_index is None:
         raise ValueError('The selected timeline feature no longer exists.')

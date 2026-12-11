@@ -18,6 +18,7 @@ from UI.model.feature_graph import FeatureGraph
 from UI.model.document_units import validate_units
 from UI.model.document_view import validate_document_view
 from UI.model.canvas_image import CanvasImage
+from UI.model.component_graph import has_component_manifest
 from UI.model.document_mesh import (MAX_MESHES, MAX_MESH_BYTES, MeshBody, TriangleGeometry, mesh_document,
                                     mesh_entry, mesh_manifest)
 
@@ -100,6 +101,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
     if sketch_draft is not None:
         graph, sketch_id, is_new = validate_sketch_draft(sketch_draft, previous=feature_graph)
         manifest['sketch_draft'] = {'graph': graph.to_data(), 'sketch_id': sketch_id, 'is_new': is_new}
+    if has_component_manifest(manifest):
+        manifest['version'] = 4
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -273,13 +276,17 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3, 4)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
                 raise ValueError('Invalid mesh data version in snapshot.')
-            if (version == 3) != ('canvas_image' in manifest) or (version == 3 and not isinstance(manifest['canvas_image'], dict)):
+            has_canvas = 'canvas_image' in manifest
+            if ((version == 3 and not has_canvas) or (version in (1, 2) and has_canvas)
+                    or (has_canvas and not isinstance(manifest['canvas_image'], dict))):
                 raise ValueError('Invalid canvas data version in snapshot.')
+            if (version == 4) != has_component_manifest(manifest):
+                raise ValueError('Invalid component data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}
