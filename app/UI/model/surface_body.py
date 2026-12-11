@@ -5,10 +5,11 @@ import math
 
 import build123d as cad
 from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace
 from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
-from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL
-from OCP.TopoDS import TopoDS
+from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_FACE, TopAbs_SHELL
+from OCP.TopoDS import TopoDS, TopoDS_Iterator
 
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.body_visibility import resolve_solid_body_reference
@@ -16,14 +17,15 @@ from UI.model.body_visibility import resolve_solid_body_reference
 
 SURFACE_KIND = 'offset_surface'
 UNTRIM_KIND = 'untrim_surface'
+TRIM_SURFACE_KIND = 'trim_planar_surface'
 PATCH_KIND = 'patch_surface'
 BOUNDARY_PATCH_KIND = 'patch_boundary_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
 REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, PATCH_KIND, BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND,
-                          REVOLVE_SURFACE_KIND, SWEEP_SURFACE_KIND, LOFT_SURFACE_KIND))
+SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, TRIM_SURFACE_KIND, PATCH_KIND, BOUNDARY_PATCH_KIND,
+                          EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND, SWEEP_SURFACE_KIND, LOFT_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
 
@@ -47,23 +49,29 @@ def planar_offset(face, distance):
     return SurfaceBody(face.moved(cad.Pos(*tuple(delta))))
 
 
-def patch_planar_profile(sketch, selection):
-    """Copy the one saved region with this stable boundary identity."""
-    key = selection.get('profile_key')
-    if set(selection) != {'profile_key'} or not isinstance(key, str) or not key:
-        raise ValueError('Patch Surface needs an unambiguous saved closed profile.')
+def resolve_closed_planar_profile(sketch, key):
+    """Retrieve the one saved closed region with this stable boundary identity."""
+    if not isinstance(key, str) or not key:
+        raise ValueError('Choose an unambiguous saved closed profile.')
     profiles = getattr(sketch, 'profiles', ())
     keys = getattr(sketch, 'profile_keys', ())
     matches = [index for index, candidate in enumerate(keys) if candidate == key]
     if len(matches) != 1 or matches[0] >= len(profiles):
         # A removed or split boundary is not permission to patch the profile
         # at the old numeric row or to guess from approximate geometry.
-        raise ValueError('The Patch source profile is missing or ambiguous after rebuild.')
+        raise ValueError('The source profile is missing or ambiguous after rebuild.')
     face = profiles[matches[0]]
     if (not isinstance(face, cad.Face) or face.geom_type != cad.GeomType.PLANE or not face.is_valid
             or not math.isfinite(face.area) or face.area <= 0. or not face.outer_wire().is_closed
             or any(not wire.is_closed for wire in face.inner_wires())):
-        raise ValueError('Patch Surface needs a valid closed planar profile.')
+        raise ValueError('Choose a valid closed planar profile.')
+    return face
+
+
+def patch_planar_profile(sketch, selection):
+    if set(selection) != {'profile_key'}:
+        raise ValueError('Patch Surface needs an unambiguous saved closed profile.')
+    face = resolve_closed_planar_profile(sketch, selection['profile_key'])
     # Copy topology and exact curves, not tessellation, so both surfaces
     # have independent handles and the source's inner trims are untouched.
     copied = BRepBuilderAPI_Copy(face.wrapped, True, False)
@@ -411,6 +419,62 @@ def rebuild_boundary_patch(solid, source_id, selection, names):
     edges = list(solid.edges())
     body = solid.solids()[list(names).index(refs[0]['body_id'])]
     return patch_boundary_edges([edges[index] for index in indices], body_location=body.location)
+
+
+def trim_surface_profile(selection):
+    profiles = selection.get('profiles')
+    if (set(selection) != {'profiles', 'operation'} or selection['operation'] not in ('remove', 'keep')
+            or not isinstance(profiles, list) or len(profiles) != 1 or not isinstance(profiles[0], dict)
+            or set(profiles[0]) != {'sketch_id', 'profile_key'}
+            or any(not isinstance(item, str) or not item for item in profiles[0].values())):
+        raise ValueError('Choose one saved planar trim profile and either Keep or Remove.')
+    return profiles[0]['sketch_id'], profiles[0]['profile_key']
+
+
+def trim_planar_surface(surface, sketch, selection):
+    """Retain one exact coplanar regularized intersection/difference as a copy."""
+    _source, key = trim_surface_profile(selection)
+    profile = resolve_closed_planar_profile(sketch, key)
+    if not isinstance(surface, SurfaceBody) or surface.face.geom_type != cad.GeomType.PLANE:
+        raise ValueError('Planar Trim requires one planar surface body.')
+    source = surface.face
+    if not source.is_valid or not math.isfinite(source.area) or source.area <= 1.e-9:
+        raise ValueError('Planar Trim requires a valid planar surface body.')
+    normal = source.normal_at()
+    if (normal.cross(profile.normal_at()).length > 1.e-10
+            or abs((profile.center() - source.center()).dot(normal)) > 1.e-7):
+        raise ValueError('The selected sketch profile and surface must be coplanar.')
+    copied = [BRepBuilderAPI_Copy(face.wrapped, True, False) for face in (source, profile)]
+    if not all(builder.IsDone() for builder in copied):
+        raise ValueError('Could not copy the two inputs without changing their trims.')
+    keep = selection['operation'] == 'keep'
+    operation = (BRepAlgoAPI_Common if keep else BRepAlgoAPI_Cut)(*(builder.Shape() for builder in copied))
+    if not operation.IsDone():
+        raise ValueError('The exact planar trim failed.')
+    result = operation.Shape()
+    # A singleton compound is normal OCC wrapping. Never drop additional
+    # faces, leftover edges or vertices to make an ambiguous result fit.
+    while not result.IsNull() and result.ShapeType() == TopAbs_COMPOUND:
+        children = TopoDS_Iterator(result)
+        if not children.More():
+            raise ValueError('The trim would leave no surface.')
+        first = children.Value()
+        children.Next()
+        if children.More():
+            raise ValueError('The trim would produce multiple results. Choose a region that leaves one face.')
+        result = first
+    if result.IsNull() or result.ShapeType() != TopAbs_FACE:
+        raise ValueError('The trim would not leave one surface face.')
+    face = cad.Face(TopoDS.Face_s(result))
+    area = face.area
+    if (face.geom_type != cad.GeomType.PLANE or not face.is_valid or not face.outer_wire().is_closed
+            or any(not wire.is_closed for wire in face.inner_wires()) or not math.isfinite(area) or area <= 1.e-9):
+        raise ValueError('The trim would not leave one valid closed planar face.')
+    if source.area - area <= max(1.e-9, source.area * 1.e-10):
+        raise ValueError('The selected region does not trim the surface.')
+    if face.normal_at().dot(normal) < 0.:
+        face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
+    return SurfaceBody(face, TRIM_SURFACE_KIND)
 
 
 def planar_internal_trims(surface):

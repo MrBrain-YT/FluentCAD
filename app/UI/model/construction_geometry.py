@@ -6,7 +6,7 @@ import numpy as np
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 
 from UI.model.geometry_references import make_reference, resolve_reference
-from UI.model.operation_geometry import extrusion_target, revolution_axis
+from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry, revolution_axis
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
@@ -49,10 +49,35 @@ def plane_from_selection(ref, results, names):
     raise ValueError('Select a planar face or construction plane.')
 
 
+ANALYTIC_AXIS_FACES = frozenset((cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.TORUS))
+
+
+def analytic_surface_axis(face):
+    """Return the native OCC axis of a cylinder, cone or torus, never a fitted axis."""
+    if not isinstance(face, cad.Face) or face.geom_type not in ANALYTIC_AXIS_FACES:
+        raise ValueError('Choose a native cylindrical, conical or toroidal face.')
+    surface = BRepAdaptor_Surface(face.wrapped, True)
+    analytic = {cad.GeomType.CYLINDER: surface.Cylinder,
+                cad.GeomType.CONE: surface.Cone,
+                cad.GeomType.TORUS: surface.Torus}[face.geom_type]()
+    axis = analytic.Axis()
+    origin = axis.Location().Coord()
+    direction = axis.Direction().Coord()
+    if not all(math.isfinite(value) for value in (*origin, *direction)):
+        raise ValueError('The analytic surface axis is unavailable.')
+    return cad.Axis(origin, direction)
+
+
 def axis_from_selection(ref, results, names):
     source_id = ref.get('reference', {}).get('feature_id')
     if ref['kind'] == 'datum_axis' and isinstance(results.get(ref.get('feature_id')), cad.Axis):
         return results[ref['feature_id']]
+    if ref['kind'] == 'face':
+        _, face = resolve_operation_geometry(ref, results.get(source_id), source_id, names.get(source_id))
+        axis = analytic_surface_axis(face)
+        if ref.get('forward') is not None and axis.direction.dot(cad.Vector(ref['forward'])) < 0:
+            return cad.Axis(axis.position, -axis.direction)
+        return axis
     origin, direction = revolution_axis(ref, None, results.get(source_id), source_id, names.get(source_id), results)
     return cad.Axis(origin, direction)
 
@@ -336,6 +361,8 @@ def build_construction(kind, args, results, names, number):
             raise ValueError('Select two reference planes or planar model faces.')
         return axis_through_planes(*(plane_from_selection(ref, results, names) for ref in refs))
     if method == 'axis_from_geometry':
+        if kind != 'datum_axis' or not isinstance(refs, (list, tuple)) or len(refs) != 1 or not isinstance(refs[0], dict):
+            raise ValueError('Select one straight edge or one cylindrical, conical or toroidal face.')
         return axis_from_selection(refs[0], results, names)
     if method in ('two_points', 'three_points'):
         start, second, *others = (point_from_selection(ref, results, names) for ref in refs)
@@ -414,7 +441,8 @@ def build_construction(kind, args, results, names, number):
     raise ValueError('Unsupported construction method.')
 
 
-def selected_construction_references(manager, *, body_local_planes=False, body_local_vertices=False):
+def selected_construction_references(manager, *, body_local_planes=False, body_local_vertices=False,
+                                     body_local_axes=False):
     graph = manager.parametric_graph
     source_id = graph.latest_solid_id
     vertices = list(manager.current_part.vertices()) if manager.current_part is not None else []
@@ -427,14 +455,19 @@ def selected_construction_references(manager, *, body_local_planes=False, body_l
                                          body_frame=body_local_vertices))
     planes, axes = [], []
     for i in sorted(manager.selected_edge_indices):
-        axes.append(manager.operation_geometry_selection('edge', i))
+        if body_local_axes:
+            ref = make_reference(source_id, manager.current_part, 'edge', i, graph.body_names.get(source_id),
+                                 body_frame=True)
+            axes.append({'kind': 'edge', 'reference': ref})
+        else:
+            axes.append(manager.operation_geometry_selection('edge', i))
     _, sketch_curves = manager.selected_sketch_operation_inputs()
     for sketch_id, name in sketch_curves:
         edges = [edge for key, edge in projectable_sketch_curves(graph.results.get(sketch_id)) if key == name]
         if len(edges) == 1 and edges[0].geom_type == cad.GeomType.LINE:
             axes.append({'kind': 'sketch_curve', 'feature_id': sketch_id, 'curve': name})
     face_indices = set(manager.selected_face_ids)
-    if body_local_planes and manager.selected_face_id >= 0:
+    if (body_local_planes or body_local_axes) and manager.selected_face_id >= 0:
         face_indices.add(manager.selected_face_id)
     for i in sorted(face_indices):
         face = list(manager.current_part.faces())[i]
@@ -445,6 +478,10 @@ def selected_construction_references(manager, *, body_local_planes=False, body_l
                 planes.append({'kind': 'face', 'reference': reference})
             else:
                 planes.append(manager.operation_geometry_selection('face', i))
+        elif body_local_axes and face.geom_type in ANALYTIC_AXIS_FACES:
+            ref = make_reference(source_id, manager.current_part, 'face', i, graph.body_names.get(source_id),
+                                 body_frame=True)
+            axes.append({'kind': 'face', 'reference': ref})
         elif face.geom_type == cad.GeomType.CYLINDER:
             axes.append(manager.operation_geometry_selection('face', i))
     for (kind, identity), name in manager.project_plane_names().items():

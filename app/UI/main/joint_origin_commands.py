@@ -5,10 +5,11 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
-from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_CIRCLE_CENTER, JOINT_EDGE_INTERSECTION,
+from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_CIRCLE_CENTER, JOINT_DIRECTION, JOINT_EDGE_INTERSECTION,
                                    JOINT_FACE_CENTER, JOINT_ORIGIN, JOINT_PLANE_METHOD, MAX_JOINT_OFFSET_MM,
                                    live_joint_frame, prepare_joint_between_faces, prepare_joint_circle_center,
-                                   prepare_joint_edge_intersection, prepare_joint_face_center, prepare_joint_offset, prepare_joint_origin)
+                                   prepare_joint_edge_intersection, prepare_joint_face_center, prepare_joint_offset,
+                                   prepare_joint_origin, prepare_joint_reorientation)
 
 
 def create_joint_origin(owner):
@@ -137,6 +138,79 @@ def create_joint_face_center(owner):
     except (ValueError, RuntimeError) as exc:
         QtWidgets.QMessageBox.warning(owner.window, label, str(exc))
         return False
+
+
+class JointOriginDirectionDialog(QtWidgets.QDialog):
+    """Use the standard scene-operation lock and native edge picker."""
+    def __init__(self, manager, feature, parent=None):
+        super().__init__(parent)
+        self.manager, self.feature = manager, feature
+        self.graph = manager.parametric_graph
+        self.candidate = self.result_shape = None
+        self.setWindowTitle('Reorient Joint Origin X')
+        layout = QtWidgets.QVBoxLayout(self)
+        instructions = QtWidgets.QLabel('Click a straight model edge in the scene. Its projection sets local X '
+                                       'before Angle and Flip Normal. Position and the anchor Z are unchanged.')
+        instructions.setWordWrap(True)
+        layout.addWidget(instructions)
+        self.message = QtWidgets.QLabel('Choose an edge that existed when this Joint Origin was created.')
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.confirm = self.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.confirm.setEnabled(False)
+        reset = self.buttons.addButton('Use Anchor X', QtWidgets.QDialogButtonBox.ResetRole)
+        reset.setEnabled(JOINT_DIRECTION in feature.parameters)
+        reset.clicked.connect(lambda: self.choose(None))
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+
+    def choose(self, index):
+        self.candidate = self.result_shape = None
+        self.confirm.setEnabled(False)
+        if self.manager.parametric_graph is not self.graph or self.manager.current_part is not self.graph.latest_solid:
+            self.message.setText('The model changed. Close this command and try again.')
+            return
+        try:
+            candidate = prepare_joint_reorientation(self.graph, self.feature.id, index)
+        except (ValueError, RuntimeError) as exc:
+            self.message.setText(str(exc))
+            return
+        if candidate is self.graph:
+            self.message.setText('That direction is already in use.')
+            return
+        frame = live_joint_frame(candidate, self.feature.id)
+        components = ', '.join(f'{axis:.4g}' for axis in frame.x_dir)
+        self.message.setText(f'Resulting X direction: ({components}). Choose OK to apply.')
+        self.candidate, self.result_shape = candidate, candidate.latest_solid
+        self.confirm.setEnabled(True)
+
+    def scene_click(self):
+        face, _ = self.manager._get_face_under_mouse()
+        index = self.manager._edge_on_face(face) if face >= 0 else None
+        if index is None:
+            self.message.setText('Click near a straight edge, not inside a face.')
+            self.candidate = self.result_shape = None
+            self.confirm.setEnabled(False)
+        else:
+            self.choose(index)
+
+
+def reorient_joint_origin(owner, feature_id):
+    from UI.model.joint_origin import JOINT_ORIGIN_KINDS
+
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if not owner._direct_model_allowed() or graph is None or graph.latest_solid is not manager.current_part:
+        return False
+    feature = next((entry for entry in graph.features if entry.id == feature_id
+                    and entry.kind in JOINT_ORIGIN_KINDS and not entry.suppressed), None)
+    if feature is None:
+        return False
+    dialog = JointOriginDirectionDialog(manager, feature, owner.window)
+    owner.show_scene_operation(dialog, dialog.windowTitle())
+    return True
 
 
 class JointOriginOffsetDialog(QtWidgets.QDialog):

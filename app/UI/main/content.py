@@ -57,6 +57,7 @@ from UI.main.mass_dialog import MassDialog
 from UI.main.surface_controller import SurfaceController
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
+from UI.main.trim_surface_dialog import TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import LoftSurfaceDialog, SweepSurfaceDialog
 from UI.main.offset_surface_dialog import ExtrudeSurfaceDialog, OffsetSurfaceDialog, RevolveSurfaceDialog
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
@@ -102,10 +103,11 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND, PATCH_KIND,
-                                   REVOLVE_SURFACE_KIND, SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, UNTRIM_KIND,
-                                   SurfaceBody, boundary_patch_references, planar_face_reference,
-                                   planar_internal_trims, resolve_surface_segment, surface_loft_orientation,
-                                   surface_loft_section, surface_revolution_segment, surface_sweep_path)
+                                   REVOLVE_SURFACE_KIND, SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND,
+                                   TRIM_SURFACE_KIND, UNTRIM_KIND, SurfaceBody, boundary_patch_references,
+                                   planar_face_reference, planar_internal_trims, resolve_surface_segment,
+                                   surface_loft_orientation, surface_loft_section, surface_revolution_segment,
+                                   surface_sweep_path, trim_surface_profile)
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
@@ -1086,6 +1088,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == TRIM_SURFACE_KIND:
+            return None if from_preview else lambda: self.open_trim_surface(edit_id=feature.id)
         if feature.kind == BOUNDARY_PATCH_KIND:
             return None if from_preview else lambda: self.open_boundary_patch(edit_id=feature.id)
         if feature.kind == LOFT_SURFACE_KIND:
@@ -1766,6 +1770,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == TRIM_SURFACE_KIND:
+            return self.open_trim_surface(edit_id=feature.id)
         if feature.kind == BOUNDARY_PATCH_KIND:
             return self.open_boundary_patch(edit_id=feature.id)
         if feature.kind == LOFT_SURFACE_KIND:
@@ -2561,33 +2567,38 @@ class LayoutManager:
                                      'Exact swept surface updated. Both source sketches were kept.'))
         return True
 
-    def open_patch_surface(self):
-        if not self._direct_model_allowed():
-            return False
+    def _selected_saved_planar_profile(self, graph):
         manager = self.action_manager
-        graph = manager.parametric_graph
-        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        choose_profile = 'Select exactly one visible profile from a saved planar sketch.'
         selected = manager.extrusion_profile_indices()
         if graph is None or len(selected) != 1 or not 0 <= selected[0] < len(manager.profiles):
-            self.report_status(translate(choose_profile))
-            return False
+            raise ValueError('Select exactly one visible profile from a saved planar sketch.')
         profile = manager.profiles[selected[0]]
         source_id = profile.get('sketch_id')
         source = next((item for item in graph.features if item.id == source_id and item.kind == 'planar_sketch'), None)
         actor = manager.plotter.actors.get(profile.get('name'))
         if (source is None or profile.get('temporary') or actor is None
                 or not actor.GetVisibility() or not actor.GetPickable()):
-            self.report_status(translate(choose_profile))
-            return False
+            raise ValueError('Select exactly one visible profile from a saved planar sketch.')
         sketch = graph.results.get(source_id)
         keys, faces = getattr(sketch, 'profile_keys', ()), getattr(sketch, 'profiles', ())
         index = profile.get('profile_index')
         if (type(index) is not int or not 0 <= index < min(len(faces), len(keys))
                 or not keys[index] or not faces[index].is_same(profile['face'])):
-            self.report_status(translate('The Patch source profile is missing or ambiguous after rebuild.'))
+            raise ValueError('The source profile is missing or ambiguous after rebuild.')
+        return source_id, keys[index]
+
+    def open_patch_surface(self):
+        if not self._direct_model_allowed():
             return False
-        feature = Feature.create(translate('Patch Surface'), PATCH_KIND, {'profile_key': keys[index]}, source_id)
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        try:
+            source_id, key = self._selected_saved_planar_profile(graph)
+        except ValueError as exc:
+            self.report_status(translate(str(exc)))
+            return False
+        feature = Feature.create(translate('Patch Surface'), PATCH_KIND, {'profile_key': key}, source_id)
         try:
             candidate = graph.inserting(len(graph.features), [feature])
             manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
@@ -2688,6 +2699,72 @@ class LayoutManager:
         finally:
             dialog.deleteLater()
         self.report_status(translate('Exact planar surface updated. The solid was not changed.'))
+        return True
+
+    def open_trim_surface(self, *, surface_id=None, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        features = graph.features
+        positions = {item.id: index for index, item in enumerate(features)}
+        editing = None
+        mode = 'remove'
+        if edit_id is None:
+            try:
+                profiles = [self._selected_saved_planar_profile(graph)]
+            except ValueError as exc:
+                self.report_status(translate(str(exc)))
+                return False
+        else:
+            editing = next((item for item in features if item.id == edit_id and item.kind == TRIM_SURFACE_KIND), None)
+            if editing is None or edit_id not in graph.results:
+                return False
+            surface_id = editing.input_id
+            mode = editing.parameters['operation']
+            profiles = [trim_surface_profile(editing.parameters)]
+            try:
+                selected = self._selected_saved_planar_profile(graph)
+            except ValueError:
+                selected = None
+            if selected and selected != profiles[0] and positions[selected[0]] < positions[edit_id]:
+                profiles.append(selected)
+        if not isinstance(graph.results.get(surface_id), SurfaceBody):
+            self.report_status(translate('Choose one planar surface body from the Browser.'))
+            return False
+
+        def candidate(profile, operation):
+            sketch_id, key = profile
+            params = {'profiles': [{'sketch_id': sketch_id, 'profile_key': key}], 'operation': operation}
+            if editing is not None:
+                changed = Feature(editing.id, editing.name, TRIM_SURFACE_KIND, params, surface_id, editing.suppressed)
+                return graph.replacing(changed)
+            step = Feature.create(translate('Trim Planar Surface as Copy'), TRIM_SURFACE_KIND, params, surface_id)
+            return graph.inserting(len(features), [step])
+
+        labels = []
+        for i, (identity, key) in enumerate(profiles):
+            label = features[positions[identity]].name
+            if editing is not None:
+                label += f" ({translate('Current region' if i == 0 else 'Replacement region')})"
+            labels.append((label, [identity, key]))
+        dialog = TrimSurfaceDialog(candidate, features[positions[surface_id]].name, labels, mode,
+                                   self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+        self.report_status(translate('Planar trim copy updated. The original surface and sketch were kept.'))
         return True
 
     def untrim_surface_body(self, surface_id):
@@ -3100,7 +3177,8 @@ class LayoutManager:
             if method == 'axis_two_planes' and (
                     manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane):
                 return
-            points, planes, axes = selected_construction_references(manager, body_local_planes=method == 'axis_two_planes')
+            points, planes, axes = selected_construction_references(manager, body_local_planes=method == 'axis_two_planes',
+                                                                    body_local_axes=method == 'axis_from_geometry')
             settings = {
                 'three_points': ('Plane Through Three Points', 'datum_plane', points, 3,
                                  'Select three sketch points or vertices in the scene.'),
@@ -3109,7 +3187,8 @@ class LayoutManager:
                 'two_points': ('Axis Through Two Points', 'datum_axis', points, 2, 'Select two sketch points or vertices in the scene.'),
                 'axis_two_planes': ('Axis Through Two Planes', 'datum_axis', planes, 2,
                                     'Select two reference planes or planar model faces.'),
-                'axis_from_geometry': ('Construction Axis', 'datum_axis', axes, 1, 'Select a straight or cylindrical source.'),
+                'axis_from_geometry': ('Construction Axis', 'datum_axis', axes, 1,
+                                       'Select one straight edge or one cylindrical, conical or toroidal face.'),
                 'point': ('Construction Point', 'datum_point', points, 1, 'Select a sketch point or vertex in the scene.'),
             }
             title, kind, refs, count, prompt = settings[method]
@@ -3458,6 +3537,8 @@ class LayoutManager:
 
     def show_scene_operation(self, dialog, title):
         """Keep the scene interactive while preventing conflicting model edits."""
+        from UI.main.joint_origin_commands import JointOriginDirectionDialog
+
         if isinstance(dialog, ExtrudeDialog):
             dialog.set_document_units(self.action_manager.document_units)
         manager = self.action_manager
@@ -3478,7 +3559,8 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog))
-        scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog))
+        scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
+                                                        JointOriginDirectionDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -3514,6 +3596,10 @@ class LayoutManager:
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while editing the operation.')
                         manager.install_parametric_graph(dialog.graph.replacing(dialog.edited), allow_empty=True)
+                    elif isinstance(dialog, JointOriginDirectionDialog):
+                        if manager.parametric_graph is not dialog.graph:
+                            raise ValueError('The model changed while reorienting the Joint Origin.')
+                        manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
                     elif isinstance(dialog, PlaneAlongPathDialog):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while editing the construction plane.')
@@ -4217,6 +4303,10 @@ class LayoutManager:
             return self.untrim_surface_body(command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_trim:'):
+            return self.open_trim_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_trim:'):
+            return self.open_trim_surface(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_boundary:'):
             return self.open_boundary_patch(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_loft:'):
@@ -4463,6 +4553,10 @@ class LayoutManager:
             return
         if command == 'move_to_component' and key[0] == 'body':
             self.transfer_component_bodies(key)
+            return
+        if command == 'joint_origin_direction' and key[0] == 'datum':
+            from UI.main.joint_origin_commands import reorient_joint_origin
+            reorient_joint_origin(self, key[1])
             return
         if command == 'joint_origin_offsets' and key[0] == 'datum':
             from UI.main.joint_origin_commands import edit_joint_origin_offsets
@@ -4944,7 +5038,11 @@ class LayoutManager:
         manager = self.action_manager
         selection = manager.history_selection
         if selection is not None and selection[0] == 'offset':
-            menu.addAction('Edit two-sided offset distance…', lambda: self.edit_paired_sketch_offset(selection[1]))
+            offset_id = selection[1]
+            params = next(item.parameters for item in manager.history_edit_graph.features if item.id == manager.history_edit_id)
+            if any(item['id'] == offset_id and item.get('both_sides') for item in params.get('offsets', ())):
+                menu.addAction('Edit two-sided offset distance…', lambda: self.edit_paired_sketch_offset(offset_id))
+            menu.addAction('Break offset link', lambda: manager.unlink_sketch_offset(offset_id))
             return
         if any(kind == 'constraint' for kind, _ in manager.history_selection_items):
             menu.addAction('Delete selected constraints', lambda: manager.delete_history_constraints())

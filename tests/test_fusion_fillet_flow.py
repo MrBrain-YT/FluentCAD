@@ -2221,6 +2221,59 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertIn(feature.id, manager.parametric_graph.results)
 
+    def test_construction_axis_from_real_cone_and_torus_face_picks(self):
+        from dataclasses import replace
+        from build123d import GeomType
+
+        owner, manager = self.owner, self.owner.action_manager
+        cone = Feature.create('Cone', 'primitive', {'type': 'cone', 'dimensions': [5., 2., 8.]})
+        torus = Feature.create('Torus', 'primitive', {'type': 'torus', 'dimensions': [6., 2.],
+                                                     'position': [0., 20., 0.]}, cone.id)
+        manager.install_parametric_graph(FeatureGraph([cone, torus]), reset_history=True)
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (80, 10, 0), (0, 10, 0), (0, 0, 1)
+        camera.parallel_projection = True
+        camera.parallel_scale = 15
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        interactor = scene.iren.interactor
+        created = []
+        manager.scene_priority = 'face'
+        for position, geom_type in (((4., 0., 0.), GeomType.CONE), ((8., 20., 0.), GeomType.TORUS)):
+            renderer.SetWorldPoint(*position, 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            interactor.SetEventPosition(round(x), round(y))
+            index, _ = manager._get_face_under_mouse()
+            self.assertGreaterEqual(index, 0)
+            self.assertEqual(manager.current_part.faces()[index].geom_type, geom_type)
+            manager._on_click()
+            self.assertEqual(manager.selected_face_id, index)
+            owner.command_actions['axis_geometry'].trigger()
+            feature = manager.parametric_graph.features[-1]
+            self.assertEqual(feature.name, 'Construction Axis')
+            self.assertEqual(feature.kind, 'datum_axis')
+            self.assertTrue(feature.parameters['references'][0]['reference']['body_frame'])
+            self.assertIn(feature.id, manager.visible_datum_planes)
+            axis = manager.parametric_graph.results[feature.id]
+            self.assertAlmostEqual(abs(axis.direction.Z), 1.)
+            self.assertAlmostEqual(axis.position.X, 0.)
+            self.assertAlmostEqual(axis.position.Y, position[1])
+            created.append(feature)
+        graph = manager.parametric_graph
+        self.assertEqual(len(manager.graph_undo), 2)
+        self.assertNotEqual(*(feature.parameters['references'][0]['reference']['body_id'] for feature in created))
+        reopened = FeatureGraph.from_data(graph.to_data())
+        shifted = reopened.replacing(replace(torus, parameters={**torus.parameters, 'position': [-4., 25., 3.]}))
+        self.assertAlmostEqual(shifted.results[created[0].id].position.Y, 0.)
+        self.assertEqual(tuple(shifted.results[created[1].id].position), (-4., 25., 3.))
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(created[1].id, manager.parametric_graph.results)
+        self.assertTrue(manager.redo_solid())
+        self.assertIn(created[1].id, manager.parametric_graph.results)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

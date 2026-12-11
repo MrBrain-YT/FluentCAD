@@ -14,10 +14,10 @@ from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, edit_body_appearance
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import component_projection
-from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, live_joint_frame
+from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND, REVOLVE_SURFACE_KIND,
-                                   SURFACE_KIND, SWEEP_SURFACE_KIND)
+                                   SURFACE_KIND, SWEEP_SURFACE_KIND, TRIM_SURFACE_KIND)
 
 
 _SURFACE_EDIT_COMMANDS = {
@@ -27,6 +27,7 @@ _SURFACE_EDIT_COMMANDS = {
     SWEEP_SURFACE_KIND: ('Edit Sweep Surface…', 'edit_sweep'),
     LOFT_SURFACE_KIND: ('Edit Loft Surface…', 'edit_loft'),
     BOUNDARY_PATCH_KIND: ('Replace Patch Boundary from Selected Edges', 'edit_boundary'),
+    TRIM_SURFACE_KIND: ('Edit Planar Trim…', 'edit_trim'),
 }
 
 
@@ -418,7 +419,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         mesh = item.data(0, QtCore.Qt.UserRole) if item is not None else None
         if isinstance(mesh, (tuple, list)) and len(mesh) == 2 and mesh[0] == 'surface_body':
             menu = QtWidgets.QMenu(self)
-            entries = [('Offset Surface…', 'offset'), ('Untrim All Internal Holes…', 'untrim'),
+            entries = [('Trim Planar Surface as Copy…', 'trim'), ('Offset Surface…', 'offset'),
+                       ('Untrim All Internal Holes…', 'untrim'),
                        ('Thicken…', 'thicken')]
             graph = self.manager.parametric_graph if self.manager is not None else None
             face = getattr(graph.results.get(mesh[1]), 'face', None) if graph is not None else None
@@ -462,10 +464,15 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if feature is not None and feature.kind in DXF_SKETCH_KINDS and feature.id in graph.results:
                 command('Save As DXF…', 'save_sketch_dxf', 'export_dxf')
         command('Rename…', 'rename')
-        if kind == 'datum' and graph is not None and isinstance(graph.results.get(key[1]), JointOrigin):
-            available = live_joint_frame(graph, key[1]) is not None
-            command('Edit Joint Origin Frame…', 'joint_origin_offsets', available=available)
-            command('Create Construction Plane…', 'joint_origin_plane', 'plane', available)
+        if kind == 'datum' and graph is not None:
+            origin_feature = next((entry for entry in graph.features if entry.id == key[1]
+                                   and entry.kind in JOINT_ORIGIN_KINDS), None)
+            if origin_feature is not None:
+                available = live_joint_frame(graph, key[1]) is not None
+                command('Edit Joint Origin Frame…', 'joint_origin_offsets', available=available)
+                command('Reorient X from Edge…', 'joint_origin_direction', available=(
+                    available or not origin_feature.suppressed and JOINT_DIRECTION in origin_feature.parameters))
+                command('Create Construction Plane…', 'joint_origin_plane', 'plane', available)
         if kind == 'body':
             command('Appearance…', 'appearance', 'appearance')
             if component_projection(graph)[0]:
@@ -1338,8 +1345,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     if live is not None:
                         item.setData(0, QtCore.Qt.UserRole, ('datum', feature.id))
                         item.setCheckState(0, QtCore.Qt.Checked if feature.id in manager.visible_datum_planes else QtCore.Qt.Unchecked)
-                        item.setToolTip(0, 'Between two opposing planar faces' if graph.results[feature.id].opposite is not None
-                                        else 'Root XYZ orientation')
+                        data = graph.results[feature.id]
+                        mode = {'joint_origin_between_faces': 'Between two opposing planar faces',
+                                'joint_origin_edge_intersection': 'Intersection of two straight edges',
+                                'joint_origin_circle_center': 'Circular edge center',
+                                'joint_origin_face_center': 'Planar face centroid'}.get(feature.kind, 'Root XYZ orientation')
+                        if data.direction is not None:
+                            mode += '; X is based on a projected straight edge'
+                        item.setToolTip(0, mode)
                     else:
                         item.setToolTip(0, 'Joint origin is suppressed or no longer attached to its original body and occurrence.')
                 elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):

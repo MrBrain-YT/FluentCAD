@@ -430,6 +430,15 @@ class FeatureGraph:
                     if args != {'remove': 'all_internal'}:
                         raise ValueError('Untrim supports All Internal Holes on one planar surface only.')
                     result = planar_untrim_internal_holes(source)
+                elif feature.kind == 'trim_planar_surface':
+                    from UI.model.surface_body import trim_planar_surface, trim_surface_profile
+                    sketch_id, _ = trim_surface_profile(args)
+                    if not any(item.id == sketch_id and item.kind == 'planar_sketch' for item in features[:index]):
+                        raise ValueError('Planar Trim needs a saved planar sketch earlier in the Timeline.')
+                    if sketch_id not in results:
+                        blocked[feature.id] = 'The trim sketch is suppressed or blocked.'
+                        continue
+                    result = trim_planar_surface(source, results[sketch_id], args)
                 elif feature.kind == 'patch_surface':
                     from UI.model.surface_body import patch_planar_profile
                     if not any(item.id == feature.input_id and item.kind == 'planar_sketch'

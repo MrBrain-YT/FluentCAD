@@ -191,6 +191,61 @@ def build_offset_sides(plane, edges, sources, distance, expected_closed=None, *,
     return tuple(sides)
 
 
+def offset_curve_id(name):
+    if isinstance(name, str):
+        parts = name.split(':')
+        if (len(parts) in (4, 5) and parts[0] == 'offset'
+                and parts[-2].isdigit() and parts[-1].isdigit()
+                and (len(parts) == 4 or parts[2] in ('plus', 'minus'))):
+            return parts[1]
+    return None
+
+
+def detach_sketch_offset(graph, sketch_id, offset_id):
+    """Freeze exact planar offset curves without changing their public identities."""
+    from UI.model.feature_graph import FeatureGraph
+    from UI.model.sketch_links import LinkedSketchGeometry, freeze_sketch_geometry
+
+    params = next(item.parameters for item in graph.features if item.id == sketch_id)
+    previous = graph.results[sketch_id]
+    if not any(item['id'] == offset_id for item in params.get('offsets', ())):
+        raise ValueError('Select an associative sketch offset.')
+    edges = tuple((name, edge) for name, edge in previous.offset_edges if offset_curve_id(name) == offset_id)
+    if not edges or len(edges) > 64 or any(edge.geom_type not in (cad.GeomType.LINE, cad.GeomType.CIRCLE)
+                                          for _, edge in edges):
+        raise ValueError('Break offset link supports up to 64 exact straight or circular curves.')
+    name = f'offset:{offset_id}'
+    snapshot = freeze_sketch_geometry(LinkedSketchGeometry(edges, ()), previous.plane)
+    params['offsets'] = [item for item in params['offsets'] if item['id'] != offset_id]
+    params.setdefault('detached_links', []).append({'id': name, 'geometry': snapshot})
+    candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
+    candidate.edit(sketch_id, parameters=params)
+    after = candidate.results[sketch_id]
+    detached = {key: edge for key, edge in after.detached_edges if offset_curve_id(key) == offset_id}
+    if set(detached) != {key for key, _ in edges}:
+        raise ValueError('The independent curves could not keep their original references.')
+    for key, edge in edges:
+        restored = detached[key]
+        if (restored.geom_type != edge.geom_type or edge.is_closed != restored.is_closed
+                or abs(restored.length - edge.length) > TOLERANCE
+                or any((restored.position_at(t) - edge.position_at(t)).length > TOLERANCE
+                       for t in (0., .25, .5, .75, 1.))):
+            raise ValueError('The independent curves could not preserve exact offset geometry.')
+    if after.profile_keys != previous.profile_keys:
+        raise ValueError('Break offset link would change a sketch profile reference.')
+    for old, current in zip(previous.profiles, after.profiles):
+        overlap = old.intersect(current)
+        faces = overlap if isinstance(overlap, list) else overlap.faces() if overlap else ()
+        epsilon = max(1e-8, old.area * 1e-8)
+        if abs(old.area - current.area) > epsilon or abs(sum(face.area for face in faces) - old.area) > epsilon:
+            raise ValueError('Break offset link could not preserve the original sketch profiles.')
+    if (candidate.blocked.keys() - graph.blocked.keys()
+            or any(issues.keys() - graph.link_issues.get(key, {}).keys()
+                   for key, issues in candidate.link_issues.items())):
+        raise ValueError('Break offset link would break a dependent sketch or model feature.')
+    return candidate
+
+
 def paired_offset_id(name):
     if isinstance(name, str):
         parts = name.split(':')

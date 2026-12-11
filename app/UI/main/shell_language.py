@@ -207,6 +207,10 @@ _RU = {
         'Выберите плоскую грань или опорную плоскость и вершину модели или опорную точку с помощью Ctrl.',
     'The axis passes through the selected point along the plane normal, even off the face.':
         'Ось проходит через выбранную точку по нормали к плоскости, даже если точка не лежит на грани.',
+    'Select one straight edge or one cylindrical, conical or toroidal face.':
+        'Выберите одно прямое ребро либо цилиндрическую, коническую или тороидальную грань.',
+    'Choose a native cylindrical, conical or toroidal face.':
+        'Выберите цилиндрическую, коническую или тороидальную грань модели.',
     'Axis Through Two Planes': 'Ось через две плоскости',
     'Select two reference planes or planar model faces.': 'Выберите две опорные плоскости или плоские грани модели.',
     'Coincident planes do not define a unique axis.': 'Совпадающие плоскости не задают единственную ось.',
@@ -488,12 +492,29 @@ _RU = {
         'Точная поверхность обновлена. Эскиз не изменён.',
     'Select exactly one visible profile from a saved planar sketch.':
         'Выберите один видимый профиль сохранённого плоского эскиза.',
-    'The Patch source profile is missing or ambiguous after rebuild.':
+    'The source profile is missing or ambiguous after rebuild.':
         'Исходный профиль не найден или неоднозначен после перестроения.',
     'Patch created an exact planar surface. The sketch was not changed.':
         'Создана точная плоская поверхность. Эскиз не изменён.',
     'Thicken…': 'Придать толщину…', 'Thicken Surface': 'Придать толщину поверхности',
     'Untrim All Internal Holes…': 'Убрать все внутренние отверстия…',
+    'Trim Planar Surface as Copy': 'Обрезать плоскую поверхность в копию',
+    'Trim Planar Surface as Copy…': 'Обрезать плоскую поверхность в копию…',
+    'Edit Planar Trim…': 'Изменить плоскую обрезку…',
+    'Trim profile': 'Профиль обрезки',
+    'Remove selected region': 'Удалить выбранную область',
+    'Keep only the overlap': 'Оставить только пересечение',
+    'Current region': 'Текущая область', 'Replacement region': 'Новая область',
+    'Creates one separate planar face. Hide the original surface in the Browser to see the result without it.':
+        'Создаётся отдельная плоская поверхность. Чтобы увидеть результат без исходника, скройте его в браузере.',
+    'Planar trim copy updated. The original surface and sketch were kept.':
+        'Копия поверхности обновлена. Исходные поверхность и эскиз сохранены.',
+    'The selected sketch profile and surface must be coplanar.':
+        'Профиль должен лежать в одной плоскости с поверхностью.',
+    'The trim would leave no surface.': 'Обрезка не оставляет поверхности.',
+    'The selected region does not trim the surface.': 'Выбранная область не обрезает поверхность.',
+    'The trim would produce multiple results. Choose a region that leaves one face.':
+        'Обрезка создаёт несколько частей. Выберите область, после обрезки которой останется одна грань.',
     'Untrim All Internal Holes': 'Убрать все внутренние отверстия',
     'Untrim/Internal Holes': 'Убрать внутренние отверстия',
     'Create a separate exact surface without its {count} internal trim loop(s)? '

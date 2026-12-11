@@ -861,17 +861,28 @@ class ActionManager():
         if target[0] == 'reference':
             linked = self.history_link_actors.get(target[1])
             if linked is None:
-                from UI.model.sketch_offset import paired_offset_id
-                actor = self.history_segment_actors.get(target[1])
-                offset = paired_offset_id(actor[1]) if actor is not None and actor[0] == -1 else None
+                offset = self._associative_offset_at_actor(target[1])
                 if offset is None:
                     return None
                 target = ('offset', offset)
             else:
                 target = ('link', linked[0])
-        if target not in self.history_selection_items:
+        if target not in self.history_selection_items or target[0] == 'offset':
             self.set_history_selection([target])
         return target
+
+    def _associative_offset_at_actor(self, actor):
+        from UI.model.sketch_offset import offset_curve_id
+        segment = self.history_segment_actors.get(actor)
+        if segment is None or segment[0] != -1:
+            return None
+        name = segment[1]
+        identifier = offset_curve_id(name)
+        if identifier is not None:
+            sketch = self.history_edit_graph.results[self.history_edit_id]
+            if any(key == name for key, _ in sketch.offset_edges):
+                return identifier
+        return None
 
     def preview_scene_face(self, index):
         self.clear_scene_hover(render=False)
@@ -2093,8 +2104,13 @@ class ActionManager():
             self._style_history_annotation(index, selected=('constraint', index) in selected)
         sketch = self.history_edit_graph.results[self.history_edit_id]
         tools = sketch.tools
+        from UI.model.sketch_offset import offset_curve_id
+        offset_names = {name for name, _ in sketch.offset_edges}
         for actor, (index, segment, _, _) in self.history_segment_actors.items():
             if index < 0:
+                if segment in offset_names:
+                    color = SELECTION_COLOR if ('offset', offset_curve_id(segment)) in selected else '#087f84'
+                    actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
                 continue
             active = (index, segment) in active_segments or actor in related
             key = index, segment
@@ -2478,6 +2494,8 @@ class ActionManager():
             actor = self.plotter.add_mesh(pv.PolyData(np.asarray(sketch.inline_spatial_points)), color='#168683',
                                           point_size=8, pickable=False, reset_camera=False, render=False)
             self.history_edit_actors.append(actor)
+        from UI.model.sketch_offset import offset_curve_id
+        offset_names = {name for name, _ in sketch.offset_edges}
         issues = graph.link_issues.get(self.history_edit_id, {})
         for name, edge in sketch.corner_edges:
             actor = self.draw_sketch_edge(edge, '#087f84', 3)
@@ -2497,7 +2515,8 @@ class ActionManager():
                     edge_color = '#43889d'
                 if link_id in issues:
                     edge_color = '#dca730'
-                display_color = SELECTION_COLOR if ('link', link_id) in selected_targets else edge_color
+                selected_offset = name in offset_names and ('offset', offset_curve_id(name)) in selected_targets
+                display_color = SELECTION_COLOR if selected_offset or ('link', link_id) in selected_targets else edge_color
                 actor = self.draw_sketch_edge(edge, display_color, 3, pickable=not off_plane or link_id is not None)
                 actor.SetVisibility((not linked or self.sketch_display['projected'])
                                     and (not construction or self.sketch_display['construction']))
@@ -2622,11 +2641,14 @@ class ActionManager():
     def _begin_history_drag(self, extend=False, toggle=True):
         target = self._pick_history_selection(named_only=extend, include_references=True, by_segment=True,
                                               filtered=True, constraints=True)
-        if target and target[0] == 'reference' and target[1] in self.history_link_actors:
-            target = 'link', self.history_link_actors[target[1]][0]
+        if target and target[0] == 'reference':
+            if target[1] in self.history_link_actors:
+                target = 'link', self.history_link_actors[target[1]][0]
+            elif (offset := self._associative_offset_at_actor(target[1])) is not None:
+                target = 'offset', offset
         self.history_drag_name = target[1] if not extend and target and target[0] in ('point', 'radius') else None
         self.history_drag_start = self.plotter.iren.get_event_position() if self.history_drag_name is not None else None
-        hits = [target] if target and target[0] in ('segment', 'point', 'link', 'constraint') else []
+        hits = [target] if target and target[0] in ('segment', 'point', 'link', 'constraint', 'offset') else []
         self._apply_history_selection_hits(hits, extend, toggle=extend and toggle)
 
     def _history_handle_at_cursor(self, named_only=False, excluded=(), cursor=None):
@@ -4192,11 +4214,34 @@ class ActionManager():
         self.status_callback('Reference dimension.' if driven else 'Driving dimension.')
         return True
 
+    def unlink_sketch_offset(self, offset_id):
+        if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
+                or self.active_tool is not None or self.interaction_locked):
+            return False
+        from UI.model.sketch_offset import detach_sketch_offset
+        try:
+            candidate = detach_sketch_offset(self.history_edit_graph, self.history_edit_id, offset_id)
+        except (ValueError, RuntimeError) as exc:
+            self.status_callback(str(exc))
+            return False
+        self.record_sketch_constraint_change(candidate)
+        self.history_edit_graph = candidate
+        self.history_selection = None
+        self.render_history_sketch()
+        self.status_callback('Offset link broken. The exact curves remain in the sketch.')
+        return True
+
     def delete_history_constraints(self, indices=None):
         if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
                 or self.active_tool is not None or self.interaction_locked):
             return False
         if indices is None:
+            offsets = [identifier for kind, identifier in self.history_selection_items if kind == 'offset']
+            if offsets:
+                if len(self.history_selection_items) != 1:
+                    self.status_callback('Select one offset on its own before breaking its link.')
+                    return False
+                return self.unlink_sketch_offset(offsets[0])
             indices = [index for kind, index in self.history_selection_items if kind == 'constraint']
             if not indices and self.hover_target is not None and self.hover_target[0] == 'constraint':
                 indices = [self.hover_target[1]]
