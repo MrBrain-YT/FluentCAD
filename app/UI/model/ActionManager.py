@@ -278,7 +278,7 @@ class ActionManager():
             return True
         if not self.sketch_editing and (self.selected_face_ids or self.selected_edge_indices or self.selected_vertices
                                         or self.selected_profile_indices or self.selected_scene_actors
-                                        or self.project_selection.outlines):
+                                        or self.project_selection.outlines or self.project_selection.components):
             self.clear_scene_selection()
             return True
         return False
@@ -808,8 +808,14 @@ class ActionManager():
         return profiles, [actor for actor in other if actor is not None]
 
     def _pick_scene_target(self, whole_body=False, *, hover=False):
-        profiles, other = self._scene_actors()
         body = self.plotter.actors.get('main_part')
+        if self.scene_priority == 'component':
+            if body is None or not body.GetVisibility() or not body.GetPickable():
+                return None
+            face_id = self._face_for_hover(body) if hover else self._get_face_under_mouse(body)[0]
+            identity = self.project_selection.component_at_face(face_id)
+            return ('component', identity) if identity is not None else None
+        profiles, other = self._scene_actors()
         if profiles or other:
             picker = self._pick_actor([*profiles, *other, body], tolerance=.006)
             if picker is not None:
@@ -847,6 +853,8 @@ class ActionManager():
         kind, value = target
         if kind == 'body':
             return self._solid_face_indices(value) <= self.selected_face_ids
+        if kind == 'component':
+            return value in self.project_selection.components
         selected = {'profile': self.selected_profile_indices, 'actor': self.selected_scene_actors,
                     'vertex': self.selected_vertices, 'edge': self.selected_edge_indices,
                     'face': self.selected_face_ids}
@@ -993,7 +1001,12 @@ class ActionManager():
             self.plotter.render()
 
     def _draw_scene_hover(self, kind, value, *, force=False):
-        if kind in ('face', 'body'):
+        if kind == 'component':
+            if force or value not in self.project_selection.components:
+                mesh = self.project_selection.component_mesh(value)
+                if mesh is not None:
+                    return self._highlight_geometry(mesh, HOVER_COLOR, opacity=.55)
+        elif kind in ('face', 'body'):
             if force or value not in self.selected_face_ids:
                 ids = self._solid_face_indices(value) if kind == 'body' else {value}
                 return self._highlight_geometry(self._face_mesh(ids), HOVER_COLOR, opacity=.75)
@@ -1066,6 +1079,11 @@ class ActionManager():
             self._toggle_vertex(value)
         elif kind == 'edge':
             self._toggle_selected_edge(value)
+        elif kind == 'component':
+            if value in self.project_selection.component_index()[2]:
+                self.project_selection.components.symmetric_difference_update({value})
+                self.project_selection.refresh_component_highlights()
+                self.plotter.render()
         else:
             face_ids = self._solid_face_indices(value) if whole_body or kind == 'body' else {value}
             if face_ids <= self.selected_face_ids:
@@ -1137,6 +1155,8 @@ class ActionManager():
             if self._prepare_sketch_selection():
                 self._select_history_rectangle(window, extend or subtract, subtract=subtract, toggle=toggle)
             return
+        if self.scene_priority == 'component':
+            return self._select_component_region(window, start, end, extend, subtract, toggle)
         if not extend and not subtract:
             self.clear_scene_selection(render=False)
         else:
@@ -1203,6 +1223,35 @@ class ActionManager():
                                 self._toggle_vertex(point, render=False)
             self._highlight_selected_faces(self.selected_face_id, render=False)
             self.redraw_selected_edges(render=False)
+        self.plotter.render()
+        self.project_selection.changed()
+
+    def _select_component_region(self, window, start, end, extend, subtract, toggle):
+        self.clear_scene_hover(render=False)
+        if not extend and not subtract:
+            self.clear_scene_selection(render=False)
+        body = self.plotter.actors.get('main_part')
+        hits = set()
+        if body is not None and body.GetVisibility() and body.GetPickable():
+            mesh = body.mapper.dataset
+            if 'face_id' in mesh.cell_data:
+                faces = np.asarray(mesh.cell_data['face_id'], dtype=np.intp)
+                groups, ids = self.project_selection.component_cell_groups(faces)
+                if groups is not None:
+                    hits = window.matching_groups(mesh, groups) - {-1}
+                    if not self.selection_through:
+                        from UI.model.visible_selection import visible_cells
+                        pixels = visible_cells(self.plotter.renderer, start, end, body).get(body, ())
+                        hits &= {int(groups[i]) for i in pixels if 0 <= i < len(groups)}
+                    hits = {ids[i] for i in hits}
+        selected = self.project_selection.components
+        if subtract:
+            selected.difference_update(hits)
+        elif toggle:
+            selected.symmetric_difference_update(hits)
+        else:
+            selected.update(hits)
+        self.project_selection.refresh_component_highlights()
         self.plotter.render()
         self.project_selection.changed()
 
@@ -1273,6 +1322,8 @@ class ActionManager():
             if self.history_edit_id is not None:
                 self._apply_history_selection_hits(picked, extend or toggle, toggle=toggle)
             return
+        if self.scene_priority == 'component':
+            picked = {key: None for key in picked if key[0] == 'component'}
         if not (extend or toggle):
             self.clear_scene_selection(render=False)
         else:
@@ -1297,12 +1348,19 @@ class ActionManager():
                     self.selected_edge_indices.add(value)
             elif kind == 'body':
                 face_hits.update(self._solid_face_indices(value))
+            elif kind == 'component':
+                if value in self.project_selection.component_index()[2]:
+                    if toggle:
+                        self.project_selection.components.symmetric_difference_update({value})
+                    else:
+                        self.project_selection.components.add(value)
             else:
                 face_hits.add(value)
         if toggle:
             self.selected_face_ids.symmetric_difference_update(face_hits)
         else:
             self.selected_face_ids.update(face_hits)
+        self.project_selection.refresh_component_highlights()
         self._refresh_profile_selection()
         self._highlight_selected_faces(self.selected_face_id, render=False)
         self.redraw_selected_edges(render=False)
@@ -1391,6 +1449,7 @@ class ActionManager():
     def retain_visible_body_selection(self, actor):
         """Body visibility changes the rendered cells, not the canonical topology."""
         self.clear_scene_hover(render=False)
+        self.project_selection.refresh_component_highlights()
         if not (self.selected_face_ids or self.selected_edge_indices or self.selected_vertices):
             return
         if not actor.GetVisibility():
@@ -4071,6 +4130,10 @@ class ActionManager():
                 # These fields do not affect OCC results or the appearance of
                 # the body; keep the scene live during their Undo/Redo too.
                 self.parametric_graph = graph
+                if self.project_selection.components:
+                    self.clear_scene_hover(render=False)
+                    self.project_selection.refresh_component_highlights()
+                    self.plotter.render()
                 from UI.model.joint_origin import JointOrigin
                 for feature_id in tuple(self.visible_datum_planes):
                     if isinstance(graph.results.get(feature_id), JointOrigin):

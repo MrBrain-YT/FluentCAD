@@ -174,6 +174,8 @@ _RU = {
     'Click straight edge…': 'Щёлкните прямое ребро…', 'Edge selected · Change': 'Ребро выбрано · Изменить',
     'Select straight edge': 'Выбрать прямое ребро', 'Click a straight pattern edge.': 'Щёлкните прямое ребро оси массива.',
     'Select a straight edge or construction axis.': 'Выберите прямое ребро или вспомогательную ось.',
+    'Components picks assigned bodies only. Switch to Bodies to select unassigned solids.':
+        'В режиме компонентов выбираются только тела в компонентах. Для остальных тел выберите режим «Тела».',
     'Point Along Path': 'Точка вдоль траектории', 'Edit Point Along Path': 'Изменить точку вдоль траектории',
     'Plane Along Path': 'Плоскость вдоль траектории', 'Edit Plane Along Path': 'Изменить плоскость вдоль траектории',
     'Distance type': 'Тип расстояния', 'Relative position': 'Относительная позиция',
@@ -501,6 +503,25 @@ _RU = {
     'Untrim All Internal Holes…': 'Убрать все внутренние отверстия…',
     'Trim Planar Surface as Copy': 'Обрезать плоскую поверхность в копию',
     'Extend Rectangular Surface': 'Удлинить прямоугольную поверхность',
+    'Stitch Planar Surfaces as Copy': 'Соединить плоские поверхности в копию',
+    'Stitch Planar Surfaces as Copy…': 'Соединить плоские поверхности в копию…',
+    'Edit Planar Stitch…': 'Изменить соединение поверхностей…',
+    'First surface': 'Первая поверхность', 'Second surface': 'Вторая поверхность',
+    'Select the second planar surface': 'Выберите вторую плоскую поверхность',
+    'Select the second planar surface.': 'Выберите вторую плоскую поверхность.',
+    'Both faces must be coplanar and share one complete straight outer edge. '
+    'The result is one planar face, not a shell or solid. Both originals are kept.':
+        'Грани должны лежать в одной плоскости и иметь одно общее прямое наружное ребро целиком. '
+        'Получится отдельная плоская грань, а не оболочка или твёрдое тело. Исходники сохраняются.',
+    'Choose the first planar surface in the Browser.': 'Выберите первую плоскую поверхность в браузере.',
+    'Planar Stitch needs two distinct planar surface bodies.': 'Выберите две разные плоские поверхности.',
+    'Planar Stitch requires both surfaces on the same plane.': 'Обе поверхности должны лежать в одной плоскости.',
+    'The two surfaces must share exactly one complete straight outer edge.':
+        'У поверхностей должно быть ровно одно общее прямое наружное ребро целиком.',
+    'Planar Stitch cannot merge surfaces with overlapping interiors.':
+        'Нельзя соединить поверхности, если их внутренние области перекрываются.',
+    'Exact stitched planar copy updated. Both originals were kept.':
+        'Точная копия соединённых поверхностей обновлена. Оба исходника сохранены.',
     'Extend Rectangular Surface…': 'Удлинить прямоугольную поверхность…',
     'Edit Surface Extension…': 'Изменить удлинение поверхности…',
     'Select an outer edge': 'Выберите наружное ребро',

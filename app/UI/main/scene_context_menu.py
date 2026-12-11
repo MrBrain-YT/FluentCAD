@@ -11,6 +11,11 @@ from UI.model.transforms import body_index_for_face
 
 def scene_alternatives(manager, x, y, *, hit=None):
     """Collect overlapping targets without replacing the current selection."""
+    if manager.scene_priority == 'component':
+        selection = manager.project_selection
+        labels = selection.component_index()[2]
+        components = dict.fromkeys(selection.component_at_face(index) for index in manager.obscured_faces(x, y))
+        return [(labels[identity], ('component', identity)) for identity in components if identity in labels]
     if hit is None and manager._pick_scene_target() is None:
         return []
     profiles, _ = manager._scene_actors()

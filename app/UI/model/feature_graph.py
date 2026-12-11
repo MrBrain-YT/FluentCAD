@@ -181,6 +181,8 @@ def feature_dependencies(feature):
         dependencies.add(args['centers'].get('sketch_id'))
     if feature.kind == 'feature_pattern':
         dependencies.update((args.get('seed_id'), args.get('before_id')))
+    if feature.kind == 'stitch_planar_surfaces' and isinstance(second := args.get('second_surface_id'), str):
+        dependencies.add(second)
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
     if feature.kind == PLACEMENT_KIND:
@@ -444,6 +446,15 @@ class FeatureGraph:
                 elif feature.kind == 'extend_planar_surface':
                     from UI.model.surface_body import planar_extend_surface
                     result = planar_extend_surface(source, feature.input_id, args, number)
+                elif feature.kind == 'stitch_planar_surfaces':
+                    from UI.model.surface_body import planar_stitch_second_id, stitch_planar_surfaces
+                    second_id = planar_stitch_second_id(args)
+                    if second_id in (feature.id, feature.input_id) or second_id not in seen:
+                        raise ValueError('Planar Stitch needs a distinct second surface earlier in the Timeline.')
+                    if second_id not in results:
+                        blocked[feature.id] = 'The second Stitch surface is suppressed or blocked.'
+                        continue
+                    result = stitch_planar_surfaces(source, results[second_id])
                 elif feature.kind == 'trim_planar_surface':
                     from UI.model.surface_body import trim_planar_surface, trim_surface_profile
                     sketch_id, _ = trim_surface_profile(args)

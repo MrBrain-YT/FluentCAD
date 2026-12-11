@@ -1,0 +1,200 @@
+"""Native VTK component selection remains distinct from solid face/body picks."""
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+
+import pyvista as pv
+from PySide6 import QtCore, QtWidgets
+
+from UI.main.content import LayoutManager
+from UI.main.model_browser import ModelBrowser
+from UI.main.scene_context_menu import scene_alternatives
+from UI.model.ActionManager import ActionManager
+from UI.model.component_graph import new_component_parameters
+from UI.model.feature_graph import Feature, FeatureGraph
+
+
+class ComponentPriorityTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        self.scene = pv.Plotter(off_screen=True)
+        self.addCleanup(self.scene.close)
+        self.manager = ActionManager(self.scene)
+        self.browser = ModelBrowser()
+        self.addCleanup(self.browser.close)
+
+        features = []
+        self.positions = (-18., -6., 6., 18.)
+        for x in self.positions:
+            features.append(Feature.create('Stock', 'primitive', {
+                'type': 'box', 'dimensions': [4, 5, 4], 'position': [x, 0, 0],
+            }, features[-1].id if features else None))
+        base = FeatureGraph(features)
+        source = base.latest_solid_id
+        self.names = base.body_names[source]
+        self.first = Feature.create('Assembly A', 'component_create', new_component_parameters('Assembly A'))
+        self.second = Feature.create('Assembly B', 'component_create', new_component_parameters('Assembly B'))
+        self.a = self.first.parameters['occurrence_id']
+        self.b = self.second.parameters['occurrence_id']
+        transfers = [Feature.create('Assign A', 'component_assign', {'body_ids': list(self.names[:2]),
+                                                                    'destination': self.first.id}, source),
+                     Feature.create('Assign B', 'component_assign', {'body_ids': [self.names[2]],
+                                                                    'destination': self.second.id}, source)]
+        self.graph = base.inserting(len(features), [self.first, self.second, *transfers])
+        self.manager.install_parametric_graph(self.graph, reset_history=True)
+        self.browser.refresh(self.manager)
+        self.manager.timeline_callback = lambda: self.browser.refresh(self.manager)
+        self.manager.scene_priority = 'component'
+        camera = self.scene.camera
+        camera.position, camera.focal_point, camera.up = (0, 0, 70), (0, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 14
+        self.scene.reset_camera_clipping_range()
+        self.scene.show(auto_close=False)
+        self.interactor = self.scene.iren.interactor
+
+    def project(self, x, y=0, z=2):
+        self.scene.renderer.SetWorldPoint(x, y, z, 1.)
+        self.scene.renderer.WorldToDisplay()
+        px, py = self.scene.renderer.GetDisplayPoint()[:2]
+        return round(px), round(py)
+
+    def click(self, body, *, ctrl=False, shift=False):
+        self.interactor.SetEventPosition(*self.project(self.positions[body]))
+        self.interactor.SetControlKey(ctrl)
+        self.interactor.SetShiftKey(shift)
+        try:
+            self.manager._on_click()
+        finally:
+            self.interactor.SetControlKey(0)
+            self.interactor.SetShiftKey(0)
+
+    def faces_of(self, actor):
+        return set(pv.wrap(actor.GetMapper().GetInput()).cell_data['face_id'].tolist())
+
+    def keys(self):
+        return self.manager.project_selection.keys()
+
+    def test_visible_component_click_hover_modifiers_browser_and_unowned_behavior(self):
+        mgr = self.manager
+        expected_a = mgr.solid_body_face_ids(0) | mgr.solid_body_face_ids(1)
+        self.interactor.SetEventPosition(*self.project(self.positions[0]))
+        self.assertEqual(mgr._pick_scene_target(), ('component', self.a))
+        mgr._on_hover()
+        self.assertEqual(mgr.hover_target, ('component', self.a))
+        self.assertEqual(self.faces_of(mgr.hover_actor), expected_a)
+        self.click(0)
+        self.assertEqual(self.keys(), {('component', self.a)})
+        self.assertFalse(mgr.selected_face_ids)
+        self.assertFalse(mgr.selected_edge_indices)
+        self.assertEqual(self.faces_of(mgr.project_selection.component_actors[self.a]), expected_a)
+        self.assertEqual(self.browser.selected_object_keys(), [('component', self.a)])
+        self.assertIs(self.browser.selectedItems()[0], self.browser.groups['Components'].child(0))
+        self.click(1, shift=True)
+        self.assertEqual(self.keys(), {('component', self.a)})
+        self.click(2, shift=True)
+        self.assertEqual(self.keys(), {('component', self.a), ('component', self.b)})
+        self.click(1, ctrl=True)
+        self.assertEqual(self.keys(), {('component', self.b)})
+        self.click(3, ctrl=True)
+        self.assertEqual(self.keys(), {('component', self.b)})
+        self.assertIsNone(mgr._pick_scene_target())
+        self.assertTrue(mgr.cancel_pending_selection())
+        self.assertFalse(self.keys())
+        self.click(2)
+        self.click(3)
+        self.assertFalse(self.keys())
+        self.assertFalse(mgr.selected_face_ids)
+        mgr.scene_priority = 'body'
+        self.click(3)
+        self.assertEqual(self.keys(), {('body', 3)})
+
+    def test_browser_pick_visibility_and_changed_ownership_remain_exact(self):
+        self.browser.object_rows[('component', self.a)].setSelected(True)
+        self.assertEqual(self.keys(), {('component', self.a)})
+        self.browser.set_object_visibility({('body', 0): False})
+        actors = self.manager.project_selection.component_actors
+        self.assertEqual(self.faces_of(actors[self.a]), self.manager.solid_body_face_ids(1))
+        self.interactor.SetEventPosition(*self.project(self.positions[0]))
+        self.assertIsNone(self.manager._pick_scene_target())
+        self.browser.set_object_visibility({('component', self.a): False})
+        self.assertNotIn(self.a, actors)
+        self.assertEqual(self.keys(), {('component', self.a)})
+        self.browser.set_object_visibility({('component', self.a): True})
+        self.assertEqual(self.faces_of(actors[self.a]),
+                         self.manager.solid_body_face_ids(0) | self.manager.solid_body_face_ids(1))
+        transfer = Feature.create('Move body to Assembly B', 'component_assign', {
+            'body_ids': [self.names[0]], 'destination': self.second.id,
+        }, self.graph.latest_solid_id)
+        updated = self.graph.inserting(len(self.graph.features), [transfer])
+        self.manager.install_parametric_graph(updated)
+        self.assertEqual(self.keys(), {('component', self.a)})
+        self.assertEqual(self.faces_of(actors[self.a]), self.manager.solid_body_face_ids(1))
+        self.click(0)
+        self.assertEqual(self.keys(), {('component', self.b)})
+        self.assertEqual(self.faces_of(actors[self.b]),
+                         self.manager.solid_body_face_ids(0) | self.manager.solid_body_face_ids(2))
+
+    def test_area_paint_and_select_other_never_emit_topology_in_component_mode(self):
+        mgr = self.manager
+        mgr.selection_through = True
+        p1, p2 = self.project(-21, -3), self.project(-15, 3)
+        mgr.select_scene_rectangle(p1, p2, crossing=True)
+        self.assertEqual(self.keys(), {('component', self.a)})
+        self.assertFalse(mgr.selected_face_ids)
+        # A window around only one member is insufficient unless crossing is on.
+        mgr.select_scene_rectangle(p1, p2, crossing=False)
+        self.assertFalse(self.keys())
+        p = self.project(self.positions[2])
+        root = self.project(self.positions[3])
+        picked = mgr.pick_scene_paint_targets((p, root))
+        self.assertEqual(tuple(picked), (('component', self.b),))
+        mgr.preview_scene_paint_targets(picked)
+        self.assertEqual(len(mgr.paint_preview_actors), 1)
+        mgr.clear_scene_paint_preview()
+        mgr.select_scene_paint_targets(picked)
+        self.assertEqual(self.keys(), {('component', self.b)})
+        self.assertFalse(mgr.selected_face_ids)
+        self.interactor.SetEventPosition(*p)
+        self.assertEqual(scene_alternatives(mgr, *p), [('Assembly B', ('component', self.b))])
+
+    def test_ambiguous_body_lineage_does_not_guess_an_occurrence(self):
+        source = self.graph.latest_solid_id
+        names = self.graph.body_names[source]
+        self.graph.body_names[source] = (names[0], names[0], names[2], names[3])
+        self.interactor.SetEventPosition(*self.project(self.positions[0]))
+        self.assertIsNone(self.manager._pick_scene_target())
+        self.interactor.SetEventPosition(*self.project(self.positions[1]))
+        self.assertIsNone(self.manager._pick_scene_target())
+        self.interactor.SetEventPosition(*self.project(self.positions[2]))
+        self.assertEqual(self.manager._pick_scene_target(), ('component', self.b))
+
+    def test_filters_dialog_can_select_and_save_component_priority(self):
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.action_manager = self.manager
+        owner.settings = Mock()
+        owner.preferences = {}
+        owner.panel_inputs = Mock()
+
+        def choose(dialog):
+            priority = next(box for box in dialog.findChildren(QtWidgets.QComboBox)
+                            if box.accessibleName() == 'Selection priority')
+            self.assertIn('unassigned', priority.itemData(priority.findData('component'), QtCore.Qt.ToolTipRole))
+            priority.setCurrentIndex(priority.findData('component'))
+            return QtWidgets.QDialog.Accepted
+
+        self.manager.scene_priority = 'auto'
+        owner.panel_inputs.exec_dialog.side_effect = choose
+        owner.edit_selection_filters()
+        self.assertEqual(self.manager.scene_priority, 'component')
+        owner.settings.setValue.assert_any_call('selection/priority', 'component')

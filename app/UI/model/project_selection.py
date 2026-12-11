@@ -1,8 +1,11 @@
 """Translate viewport selection into project objects and highlight tree selections."""
+from collections import Counter, defaultdict
+
 import numpy as np
 import pyvista as pv
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.component_graph import component_projection
 from UI.model.profiles import sketch_edges
 from UI.model.object_visibility import OBJECT_CATEGORIES
 from UI.model.sketch_projection_curves import projectable_sketch_curves
@@ -14,15 +17,97 @@ class ProjectSelection:
         self.color = color
         self.changed = lambda: None
         self.outlines = {}
+        self.components = set()
+        self.component_actors = {}
+        self._component_cache = None
 
     def clear(self):
         for actor in self.outlines.values():
             self.manager.highlight_renderer.RemoveActor(actor)
         self.outlines.clear()
+        self.components.clear()
+        self.refresh_component_highlights()
+
+    def component_index(self):
+        manager = self.manager
+        graph, part = manager.parametric_graph, manager.current_part
+        cached = self._component_cache
+        if cached is not None and cached[0] is graph and cached[1] is part:
+            return cached[2:]
+        by_body, members, labels = {}, defaultdict(set), {}
+        if graph is not None and part is not None and graph.latest_solid is part:
+            names = graph.body_names.get(graph.latest_solid_id, ())
+            if len(names) == len(part.solids()):
+                records, owners = component_projection(graph)
+                by_definition = defaultdict(list)
+                for record in records.values():
+                    by_definition[record.definition.identity].append(record)
+                labels = {entries[0].occurrence.identity: entries[0].definition.name
+                          for entries in by_definition.values() if len(entries) == 1}
+                counts = Counter(names)
+                for index, name in enumerate(names):
+                    if name is None or counts[name] != 1:
+                        continue
+                    candidates = by_definition.get(owners.get(name), ())
+                    if len(candidates) == 1:
+                        identity = candidates[0].occurrence.identity
+                        by_body[index] = identity
+                        members[identity].add(index)
+        self._component_cache = (graph, part, by_body, dict(members), labels)
+        return self._component_cache[2:]
+
+    def component_at_face(self, face):
+        topology = self.manager._cached_solid_topology()
+        if topology is None or not 0 <= face < len(topology[1]):
+            return None
+        return self.component_index()[0].get(int(topology[1][face]))
+
+    def component_cell_groups(self, faces):
+        topology = self.manager._cached_solid_topology()
+        by_body, _, labels = self.component_index()
+        ids = tuple(labels)
+        group = {identity: i for i, identity in enumerate(ids)}
+        if topology is None or not by_body:
+            return None, ids
+        lookup = np.full(len(topology[2]) + 1, -1, dtype=np.intp)
+        for index, identity in by_body.items():
+            lookup[index + 1] = group[identity]
+        return lookup[topology[1][faces] + 1], ids
+
+    def component_mesh(self, identity):
+        manager = self.manager
+        members = self.component_index()[1].get(identity)
+        actor = manager.plotter.actors.get('main_part')
+        if not members or actor is None or not actor.GetVisibility():
+            return None
+        topology = manager._cached_solid_topology()
+        shown = manager._face_cache.present_faces(actor.mapper.dataset)
+        # A shared face may still be drawn through another, visible body.
+        # Only highlight member bodies with positively identified visible cells.
+        visible_members = {int(topology[1][face]) for face in shown} & members
+        if not visible_members:
+            return None
+        faces = set().union(*(topology[2][index] for index in visible_members)) & shown
+        mesh = manager._face_mesh(faces, actor)
+        return mesh if mesh.n_cells else None
+
+    def refresh_component_highlights(self):
+        for actor in self.component_actors.values():
+            self.manager.highlight_renderer.RemoveActor(actor)
+        self.component_actors.clear()
+        if not self.components:
+            return
+        self.components.intersection_update(self.component_index()[2])
+        for identity in self.components:
+            mesh = self.component_mesh(identity)
+            if mesh is not None:
+                self.component_actors[identity] = self.manager._highlight_geometry(mesh, self.color, opacity=.55)
 
     def keys(self):
         manager = self.manager
         keys = set(self.outlines)
+        if self.components:
+            keys.update(('component', identity) for identity in self.components if identity in self.component_index()[2])
         if manager.sketch_editing and manager.history_edit_id and manager.history_selection_items:
             keys.add(('sketch', manager.history_edit_id))
         actors = manager.plotter.actors
@@ -63,6 +148,9 @@ class ProjectSelection:
                 continue
             if kind == 'body':
                 self._select_body(identity)
+            elif kind == 'component':
+                if identity in self.component_index()[2]:
+                    self.components.add(identity)
             elif kind in ('sketch', 'legacy_sketch'):
                 self._select_sketch(key)
             else:
@@ -73,6 +161,7 @@ class ProjectSelection:
                     mesh = manager.project_plane_mesh(key)
                     if mesh is not None:
                         self._outline(key, mesh.extract_feature_edges())
+        self.refresh_component_highlights()
         manager._highlight_selected_faces(render=False)
         if self.outlines:
             manager.refresh_camera_clipping()

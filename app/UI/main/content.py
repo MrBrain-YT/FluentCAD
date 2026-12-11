@@ -57,6 +57,7 @@ from UI.main.mass_dialog import MassDialog
 from UI.main.surface_controller import SurfaceController
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
+from UI.main.stitch_surface_dialog import StitchSurfaceDialog
 from UI.main.trim_surface_dialog import TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import LoftSurfaceDialog, SweepSurfaceDialog
 from UI.main.offset_surface_dialog import ExtendSurfaceDialog, ExtrudeSurfaceDialog, OffsetSurfaceDialog, RevolveSurfaceDialog
@@ -103,9 +104,10 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
-                                   PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND,
-                                   TRIM_SURFACE_KIND, UNTRIM_KIND, SurfaceBody, boundary_patch_references,
+                                   PATCH_KIND, PLANAR_STITCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SWEEP_SURFACE_KIND,
+                                   THICKEN_KIND, TRIM_SURFACE_KIND, UNTRIM_KIND, SurfaceBody, boundary_patch_references,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
+                                   planar_stitch_second_id,
                                    resolve_planar_extend_edge, resolve_surface_segment,
                                    surface_loft_orientation, surface_loft_section, surface_revolution_segment,
                                    surface_sweep_path, trim_surface_profile)
@@ -140,7 +142,7 @@ class LayoutManager:
             if not self.settings.contains('selection/constraint_filter'):
                 self.action_manager.scene_filters.add('constraint')
         priority = self.settings.value('selection/priority', 'auto', type=str)
-        if priority in ('auto', 'body', 'face', 'edge', 'vertex'):
+        if priority in ('auto', 'component', 'body', 'face', 'edge', 'vertex'):
             self.action_manager.scene_priority = priority
         shape = self.settings.value('selection/shape', 'window', type=str)
         if shape in ('window', 'lasso', 'paint'):
@@ -359,9 +361,55 @@ class LayoutManager:
 
     def register_constraint_delete_shortcut(self):
         shortcut = self.register_shortcut('Delete selected sketch constraints', 'Delete',
-                                          self.action_manager.delete_history_constraints, parent=self.plotter)
+                                          self.delete_selected_sketch_item, parent=self.plotter)
         shortcut.setContext(QtCore.Qt.WidgetShortcut)
         self.shortcuts.append(shortcut)
+
+    def delete_selected_sketch_item(self):
+        manager = self.action_manager
+        selection = manager.history_selection_items
+        if len(selection) == 1 and selection[0][0] == 'entity' and manager.history_edit_graph is not None:
+            from UI.model.sketch_delete_curve import native_delete_supported
+            feature = next(item for item in manager.history_edit_graph.features if item.id == manager.history_edit_id)
+            index = selection[0][1]
+            if native_delete_supported(feature.parameters['entities'][index]):
+                return self.delete_history_sketch_curve(index)
+        return manager.delete_history_constraints()
+
+    def delete_history_sketch_curve(self, entity_index):
+        from UI.model.sketch_delete_curve import plan_curve_deletion
+        from UI.model.sketch_dimensions import DIMENSION_NAMES
+        manager = self.action_manager
+        if (not manager.sketch_editing or manager.history_edit_id is None or manager.sketch_modifier is not None
+                or manager.active_tool is not None or manager.interaction_locked):
+            return False
+        original, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        try:
+            plan = plan_curve_deletion(original, sketch_id, entity_index)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        count = len(plan.removed)
+        prompt = f'Delete the selected {plan.kind}?'
+        if count:
+            labels = [DIMENSION_NAMES.get(item['kind'], item['kind'].replace('_', ' ').title())
+                      for item in plan.removed]
+            summary = ', '.join(labels[:6]) + ('…' if count > 6 else '')
+            prompt += f'\n\nThis also removes {count} dependent dimensions or constraints: {summary}.'
+        prompt += '\n\nOther sketch geometry will stay in place.'
+        buttons = QtWidgets.QMessageBox
+        if buttons.question(self.window, 'Delete sketch curve', prompt, buttons.Yes | buttons.Cancel,
+                            buttons.Cancel) != buttons.Yes:
+            return False
+        if manager.history_edit_graph is not original or manager.history_edit_id != sketch_id:
+            self.report_status('The sketch changed. Select the curve and try again.')
+            return False
+        manager.record_sketch_constraint_change(plan.graph)
+        manager.history_edit_graph = plan.graph
+        manager.history_selection = None
+        manager.render_history_sketch()
+        self.report_status('Sketch curve deleted.')
+        return True
 
     def register_sketch_clipboard_shortcuts(self):
         self._sketch_clipboard_snapshot = None
@@ -1089,6 +1137,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == PLANAR_STITCH_KIND:
+            return None if from_preview else lambda: self.open_planar_stitch(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extend_surface(edit_id=feature.id)
         if feature.kind == TRIM_SURFACE_KIND:
@@ -1773,6 +1823,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == PLANAR_STITCH_KIND:
+            return self.open_planar_stitch(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
             return self.open_extend_surface(edit_id=feature.id)
         if feature.kind == TRIM_SURFACE_KIND:
@@ -2708,6 +2760,62 @@ class LayoutManager:
         self.report_status(translate('Exact planar surface updated. The solid was not changed.'))
         return True
 
+    def open_planar_stitch(self, *, surface_id=None, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        from build123d import GeomType
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        features = graph.features
+        editing = None
+        selected = None
+        limit = len(features)
+        if edit_id is not None:
+            editing = next((item for item in features if item.id == edit_id and item.kind == PLANAR_STITCH_KIND), None)
+            if editing is None or edit_id not in graph.results:
+                return False
+            surface_id = editing.input_id
+            selected = planar_stitch_second_id(editing.parameters)
+            limit = next(i for i, item in enumerate(features) if item.id == edit_id)
+        planar = {identity: (f'{name} · {translate("Timeline")} {index}', index)
+                  for index, identity, name, result in graph.surface_body_steps() if result.face.geom_type == GeomType.PLANE}
+        if surface_id not in planar:
+            self.report_status(translate('Choose the first planar surface in the Browser.'))
+            return False
+        available = [(name, identity) for identity, (name, index) in planar.items()
+                     if identity != surface_id and index <= limit]
+        if not available:
+            self.report_status(translate('Planar Stitch needs two distinct planar surface bodies.'))
+            return False
+
+        def candidate(second_id):
+            params = {'second_surface_id': second_id}
+            if editing is not None:
+                changed = Feature(editing.id, editing.name, PLANAR_STITCH_KIND, params, surface_id, editing.suppressed)
+                return graph.replacing(changed)
+            step = Feature.create(translate('Stitch Planar Surfaces as Copy'), PLANAR_STITCH_KIND, params, surface_id)
+            return graph.inserting(limit, [step])
+
+        dialog = StitchSurfaceDialog(candidate, planar[surface_id][0], available, selected,
+                                     self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+        self.report_status(translate('Exact stitched planar copy updated. Both originals were kept.'))
+        return True
+
     def open_extend_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
@@ -3062,8 +3170,13 @@ class LayoutManager:
         layout.addWidget(through)
         priority = QtWidgets.QComboBox()
         priority.setAccessibleName('Selection priority')
-        for key, label in (('auto', 'Automatic'), ('body', 'Bodies'), ('face', 'Faces'), ('edge', 'Edges'), ('vertex', 'Vertices')):
-            priority.addItem(label, key)
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        for key, label in (('auto', 'Automatic'), ('component', 'Components'), ('body', 'Bodies'),
+                           ('face', 'Faces'), ('edge', 'Edges'), ('vertex', 'Vertices')):
+            priority.addItem(translate(label), key)
+        component_help = translate('Components picks assigned bodies only. Switch to Bodies to select unassigned solids.')
+        priority.setItemData(priority.findData('component'), component_help, QtCore.Qt.ToolTipRole)
+        priority.setToolTip(component_help)
         priority.setCurrentIndex(priority.findData(manager.scene_priority))
         layout.addWidget(priority)
         selection_shape = QtWidgets.QComboBox()
@@ -4395,6 +4508,10 @@ class LayoutManager:
             return self.untrim_surface_body(command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_stitch:'):
+            return self.open_planar_stitch(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_stitch:'):
+            return self.open_planar_stitch(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_extend:'):
             return self.open_extend_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_extend:'):
@@ -5319,9 +5436,13 @@ class LayoutManager:
                 SceneSketchCommands(manager, self.window, self.panel_inputs).create_constraint()
                 return
             elif action == 'delete' and selection[0] == 'entity':
-                graph = FeatureGraph.from_data(manager.history_edit_graph.to_data())
+                from UI.model.sketch_delete_curve import native_delete_supported
+                graph = FeatureGraph.from_data(manager.history_edit_graph.to_data(), previous=manager.history_edit_graph)
                 feature = next(item for item in graph.features if item.id == manager.history_edit_id)
                 params, index = feature.parameters, selection[1]
+                if native_delete_supported(params['entities'][index]):
+                    return self.delete_history_sketch_curve(index)
+                # Keep the existing edit rules for kinds outside this bounded command.
                 if params.get('constraints'):
                     raise ValueError('Remove sketch constraints before deleting an element.')
                 if any(e.get('type') in ('spline_slot', 'composite_path_slot') for e in params['entities']):

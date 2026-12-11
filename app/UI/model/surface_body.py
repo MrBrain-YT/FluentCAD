@@ -5,10 +5,11 @@ import math
 
 import build123d as cad
 from OCP.BRepAdaptor import BRepAdaptor_Surface
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace
 from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
 from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_FACE, TopAbs_SHELL
+from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Iterator
 
 from UI.model.geometry_references import make_reference, resolve_reference
@@ -19,13 +20,15 @@ SURFACE_KIND = 'offset_surface'
 UNTRIM_KIND = 'untrim_surface'
 TRIM_SURFACE_KIND = 'trim_planar_surface'
 EXTEND_SURFACE_KIND = 'extend_planar_surface'
+PLANAR_STITCH_KIND = 'stitch_planar_surfaces'
 PATCH_KIND = 'patch_surface'
 BOUNDARY_PATCH_KIND = 'patch_boundary_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
 REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, PATCH_KIND,
+SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND,
+                          PLANAR_STITCH_KIND, PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
                           SWEEP_SURFACE_KIND, LOFT_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
@@ -556,6 +559,79 @@ def planar_extend_surface(surface, source_id, selection, number):
     if face.normal_at().dot(original.normal_at()) < 0.:
         face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
     return SurfaceBody(face, EXTEND_SURFACE_KIND)
+
+
+def planar_stitch_second_id(parameters):
+    identity = parameters.get('second_surface_id')
+    if set(parameters) != {'second_surface_id'} or not isinstance(identity, str) or not identity:
+        raise ValueError('Planar Stitch needs two distinct planar surface bodies.')
+    return identity
+
+
+def stitch_planar_surfaces(first, second):
+    """Merge two adjacent coplanar faces, with no fitted seams or gap-filling."""
+    if not all(isinstance(surface, SurfaceBody) for surface in (first, second)):
+        raise ValueError('Planar Stitch needs two distinct planar surface bodies.')
+    a, b = first.face, second.face
+    if not all(face.geom_type == cad.GeomType.PLANE and face.is_valid and face.outer_wire().is_closed
+               and math.isfinite(face.area) and face.area > 1.e-9
+               and all(wire.is_closed for wire in face.inner_wires()) for face in (a, b)):
+        raise ValueError('Planar Stitch requires two valid planar faces with closed boundaries.')
+    normal = a.normal_at()
+    # Numerical equality only. No user tolerance, fuzzy kernel operation,
+    # projected seam or healing across even an otherwise sewable gap.
+    position_epsilon = 1.e-8
+    if (normal.cross(b.normal_at()).length > 1.e-10
+            or abs((b.center() - a.center()).dot(normal)) > position_epsilon):
+        raise ValueError('Planar Stitch requires both surfaces on the same plane.')
+    edges = [list(face.outer_wire().edges()) for face in (a, b)]
+    if any(len(items) > 256 for items in edges):
+        raise ValueError('Planar Stitch currently supports at most 256 outer edges per surface.')
+    endpoints = [[(edge.position_at(0), edge.position_at(1)) for edge in items
+                  if edge.geom_type == cad.GeomType.LINE and edge.length > position_epsilon]
+                 for items in edges]
+    shared = [(p, q) for p, q in endpoints[0] for u, v in endpoints[1]
+              if ((p - u).length <= position_epsilon and (q - v).length <= position_epsilon)
+              or ((p - v).length <= position_epsilon and (q - u).length <= position_epsilon)]
+    if len(shared) != 1:
+        raise ValueError('The two surfaces must share exactly one complete straight outer edge.')
+    copied = [BRepBuilderAPI_Copy(face.wrapped, True, False) for face in (a, b)]
+    if not all(builder.IsDone() for builder in copied):
+        raise ValueError('Could not copy the source surfaces without changing their boundaries.')
+    support_normal = cad.Vector(BRepAdaptor_Surface(a.wrapped).Plane().Axis().Direction().Coord())
+    shapes = [builder.Shape() if face.normal_at().dot(support_normal) > 0. else builder.Shape().Reversed()
+              for face, builder in zip((a, b), copied)]
+    overlap = BRepAlgoAPI_Common(*shapes)
+    if not overlap.IsDone() or TopExp_Explorer(overlap.Shape(), TopAbs_FACE).More():
+        raise ValueError('Planar Stitch cannot merge surfaces with overlapping interiors.')
+    joined = BRepAlgoAPI_Fuse(*shapes)
+    if not joined.IsDone():
+        raise ValueError('The two exact surfaces could not be joined.')
+    joined.SimplifyResult(True, True)
+    result = joined.Shape()
+    while not result.IsNull() and result.ShapeType() == TopAbs_COMPOUND:
+        children = TopoDS_Iterator(result)
+        if not children.More():
+            raise ValueError('Planar Stitch produced no face.')
+        child = children.Value()
+        children.Next()
+        if children.More():
+            raise ValueError('Planar Stitch did not produce one exact face.')
+        result = child
+    if result.IsNull() or result.ShapeType() != TopAbs_FACE:
+        raise ValueError('Planar Stitch did not produce one exact face.')
+    face = cad.Face(TopoDS.Face_s(result))
+    holes = face.inner_wires()
+    if (face.geom_type != cad.GeomType.PLANE or not face.is_valid or not face.outer_wire().is_closed
+            or len(holes) != len(a.inner_wires()) + len(b.inner_wires()) or any(not wire.is_closed for wire in holes)
+            or not math.isclose(face.area, a.area + b.area, rel_tol=1.e-9, abs_tol=1.e-9)):
+        raise ValueError('Planar Stitch did not preserve the exact combined area and trim loops.')
+    p, q = shared[0]
+    if face.outer_wire().distance_to(cad.Vertex(*((p + q) * .5))) <= position_epsilon:
+        raise ValueError('The original seam remains on the outer boundary.')
+    if face.normal_at().dot(normal) < 0.:
+        face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
+    return SurfaceBody(face, PLANAR_STITCH_KIND)
 
 
 def planar_internal_trims(surface):

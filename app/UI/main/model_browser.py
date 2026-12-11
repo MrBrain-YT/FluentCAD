@@ -16,8 +16,8 @@ from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import component_projection
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND, REVOLVE_SURFACE_KIND,
-                                   SURFACE_KIND, SWEEP_SURFACE_KIND, TRIM_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+                                   PLANAR_STITCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SWEEP_SURFACE_KIND, TRIM_SURFACE_KIND,
                                    rectangular_surface_edges)
 
 
@@ -30,6 +30,7 @@ _SURFACE_EDIT_COMMANDS = {
     BOUNDARY_PATCH_KIND: ('Replace Patch Boundary from Selected Edges', 'edit_boundary'),
     TRIM_SURFACE_KIND: ('Edit Planar Trim…', 'edit_trim'),
     EXTEND_SURFACE_KIND: ('Edit Surface Extension…', 'edit_extend'),
+    PLANAR_STITCH_KIND: ('Edit Planar Stitch…', 'edit_stitch'),
 }
 
 
@@ -421,7 +422,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         mesh = item.data(0, QtCore.Qt.UserRole) if item is not None else None
         if isinstance(mesh, (tuple, list)) and len(mesh) == 2 and mesh[0] == 'surface_body':
             menu = QtWidgets.QMenu(self)
-            entries = [('Trim Planar Surface as Copy…', 'trim'), ('Offset Surface…', 'offset'),
+            entries = [('Stitch Planar Surfaces as Copy…', 'stitch'), ('Trim Planar Surface as Copy…', 'trim'),
+                       ('Offset Surface…', 'offset'),
                        ('Untrim All Internal Holes…', 'untrim'),
                        ('Thicken…', 'thicken')]
             graph = self.manager.parametric_graph if self.manager is not None else None
@@ -694,7 +696,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 if item is None or item.data(0, QtCore.Qt.CheckStateRole) is None or item.checkState(0) == state:
                     continue
                 item.setCheckState(0, state)
-                if self._set_geometry_visibility(item, visible, apply_body=False):
+                if key[0] == 'component':
+                    for child in self._visibility_children(item):
+                        if child.checkState(0) != state:
+                            child.setCheckState(0, state)
+                            bodies_changed |= self._set_geometry_visibility(child, visible, apply_body=False)
+                    self._sync_group_visibility(item)
+                elif self._set_geometry_visibility(item, visible, apply_body=False):
                     bodies_changed = True
                 parent = item.parent()
                 groups[id(parent)] = parent
@@ -1291,7 +1299,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             definition, occurrence = creation.definition, creation.occurrence
             row = self._add_item(components_group, definition.name, 'folder')
             row.setData(0, self.COMPONENT_ROLE, (occurrence.identity, definition.identity))
-            row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
+            self._register_object(row, ('component', occurrence.identity))
             row.setExpanded(occurrence.identity in expanded or occurrence.identity not in previous_components)
             component_rows[definition.identity] = row
         for name in ('Origin', 'Bodies', 'Sketches', 'Construction planes', 'Joint Origins'):
