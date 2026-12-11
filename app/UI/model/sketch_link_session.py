@@ -1,10 +1,11 @@
 """Scene selection and preview for associative sketch geometry."""
 import numpy as np
+from vtkmodules.vtkRenderingCore import vtkPointPicker
 
 from UI.model.edge_selection import face_edge_indices
 from UI.model.feature_graph import FeatureGraph
 from UI.model.ModelConverter import b123d_to_pro_mesh
-from UI.model.sketch_links import freeze_sketch_geometry, make_sketch_link
+from UI.model.sketch_links import PROJECT_ENTITY_KINDS, freeze_sketch_geometry, make_sketch_link
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
@@ -16,11 +17,11 @@ class SketchLinkSession:
         self.source_id = source_id
         self.replace_id = replace_id
         self.keep_projection_link = True
-        self.independent_projection_available = (command == 'project' and kind in ('edge', 'sketch_curve')
+        self.independent_projection_available = (command == 'project' and kind in PROJECT_ENTITY_KINDS
                                                  and replace_id is None)
         self.preselected = tuple(dict.fromkeys(preselected))
         self.shape = manager.history_edit_graph.results[source_id]
-        self.source_actor = self.source_outline = None
+        self.source_actor = self.source_outline = self.vertex_pins = None
         self.source_curves = {}
         if self.kind == 'sketch_curve':
             self.source_curves = {manager.draw_sketch_edge(edge, '#4f707c', 3): index
@@ -28,9 +29,14 @@ class SketchLinkSession:
         else:
             self.source_mesh = b123d_to_pro_mesh(self.shape)
             self.source_actor = manager.plotter.add_mesh(
-                self.source_mesh, name='sketch_link_source', color='#7d8fa2', opacity=.3,
+                self.source_mesh, name=f'sketch_link_source:{id(self)}', color='#7d8fa2', opacity=.3,
                 pickable=True, reset_camera=False, render=False,
             )
+            if self.kind == 'vertex':
+                self.vertex_positions = np.array([tuple(vertex.center()) for vertex in self.shape.vertices()])
+                self.vertex_pins = manager.plotter.add_points(
+                    self.vertex_positions, color='#446c89', point_size=9, render_points_as_spheres=True,
+                    pickable=True, reset_camera=False, render=False)
             outlines = self.source_mesh.extract_feature_edges(non_manifold_edges=False, manifold_edges=False)
             if outlines.n_cells:
                 self.source_outline = manager.plotter.add_mesh(outlines, color='#586c7f', line_width=1,
@@ -47,7 +53,7 @@ class SketchLinkSession:
 
     def set_projection_link(self, enabled):
         if not self.independent_projection_available or type(enabled) is not bool:
-            raise ValueError('Projection Link can be disabled only when projecting new sketch curves or solid edges.')
+            raise ValueError('Projection Link can be disabled only when projecting new sketch curves, solid edges or vertices.')
         if self.keep_projection_link == enabled:
             return
         self.keep_projection_link = enabled
@@ -76,6 +82,8 @@ class SketchLinkSession:
 
     def close(self):
         self.clear_preview(render=False)
+        if self.vertex_pins is not None:
+            self.manager.plotter.remove_actor(self.vertex_pins, render=False)
         if self.source_outline is not None:
             self.manager.plotter.remove_actor(self.source_outline, render=False)
         if self.source_actor is not None:
@@ -85,7 +93,37 @@ class SketchLinkSession:
                 self.manager.plotter.remove_actor(actor, render=False)
             self.manager.plotter.render()
 
+    def _pin_at_cursor(self):
+        plotter = self.manager.plotter
+        renderer = plotter.renderer
+        x, y = plotter.iren.get_event_position()
+        ratio = getattr(plotter, 'devicePixelRatioF', lambda: 1.)()
+        radius = 10. * max(float(ratio), 1.)
+        width, height = plotter.ren_win.GetSize()
+        picker = vtkPointPicker()
+        picker.PickFromListOn()
+        picker.AddPickList(self.vertex_pins)
+        picker.SetTolerance(radius / max(float(np.hypot(width, height)), 1.))
+        if not picker.Pick(x, y, 0., renderer):
+            return None
+        index = picker.GetPointId()
+        if not 0 <= index < len(self.vertex_positions):
+            return None
+        location = self.vertex_positions[index]
+        renderer.SetWorldPoint(*location, 1.)
+        renderer.WorldToDisplay()
+        px, py, _ = renderer.GetDisplayPoint()
+        if np.hypot(px - x, py - y) > radius:
+            return None
+        # Coincident points on distinct topology are not a unique pick;
+        # don't let the render order silently choose a different solid.
+        if np.count_nonzero(np.linalg.norm(self.vertex_positions - location, axis=1) <= 1.e-8) != 1:
+            return None
+        return index
+
     def _selection_at_cursor(self):
+        if self.kind == 'vertex':
+            return self._pin_at_cursor()
         if self.kind == 'sketch_curve':
             picker = self.manager._pick_actor(self.source_curves, tolerance=.008)
             return self.source_curves.get(picker.GetActor()) if picker is not None else None
@@ -166,13 +204,15 @@ class SketchLinkSession:
                 return False
             links[index] = link
         try:
-            candidate = FeatureGraph.from_data(graph.to_data())
+            candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
             candidate.edit(feature_id, parameters=params)
         except ValueError as exc:
             manager.status_callback(str(exc))
             return False
         self.clear_preview(render=False)
         self.preselected = ()
+        if self.independent_projection_available:
+            manager.record_sketch_constraint_change(candidate)
         manager.history_edit_graph = candidate
         manager.history_selection = None
         manager.render_history_sketch()

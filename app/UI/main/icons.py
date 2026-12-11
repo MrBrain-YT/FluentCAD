@@ -530,6 +530,8 @@ def _link(g, key):
             g.oval(16, 10, 8, 5, fill=LIGHT)
         elif key == 'project_face':
             g.polygon((8, 9), (17, 4), (23, 8), (14, 13), fill=LIGHT)
+        elif key == 'project_vertex':
+            g.dot(19, 7, VIOLET)
         elif key == 'project_curve':
             g.curve((4, 13), (9, 0), (19, 16), (26, 5))
         else:
@@ -778,7 +780,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
 MODIFY = set('trim extend break blend offset offset_copy move align scale mirror rectangular_pattern circular_pattern path_pattern'.split())
-LINK = set('project project_face project_silhouette project_curve include include_curve '
+LINK = set('project project_face project_silhouette project_curve project_vertex include include_curve '
            'intersect intersect_face intersect_edge relink break_link'.split())
 
 

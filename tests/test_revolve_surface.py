@@ -218,7 +218,7 @@ class RevolveSurfaceRenderedTest(unittest.TestCase):
 
         row = browser.groups['Surface Bodies'].child(0)
         context = browser._object_menu(row)
-        self.assertEqual([action.text() for action in context.actions()], ['Edit Revolve Surface…'])
+        self.assertEqual([action.text() for action in context.actions()], ['Edit Revolve Surface…', 'Offset Cylindrical Surface…'])
         try:
             with patch.object(RevolveSurfaceDialog, 'exec', return_value=QtWidgets.QDialog.Rejected):
                 context.actions()[0].trigger()

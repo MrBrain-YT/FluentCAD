@@ -5,7 +5,8 @@ from math import cos, isfinite, radians, remainder, sin
 
 import build123d as cad
 
-from UI.model.component_graph import (ASSEMBLY_JOINT_KINDS, MOTION_JOINT_KINDS, REVOLUTE_JOINT_KIND,
+from UI.model.as_built_pose import AS_BUILT_RELATIVE_POSE, capture_relative_pose, replay_relative_pose, validate_relative_pose
+from UI.model.component_graph import (AS_BUILT_JOINT_KIND, ASSEMBLY_JOINT_KINDS, MOTION_JOINT_KINDS, REVOLUTE_JOINT_KIND,
                                       RIGID_JOINT_KIND, SLIDER_JOINT_KIND, component_projection)
 from UI.model.component_placement import _component, _members, _preceding_solid
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, resolve_origin_frame
@@ -240,7 +241,17 @@ def slider_arguments(args):
     return (*_assembly_endpoints(args), 'slider')
 
 
+def as_built_arguments(args):
+    if (not isinstance(args, dict) or set(args)
+            != {'moving', 'stationary', 'component', 'occurrence', 'members', AS_BUILT_RELATIVE_POSE}):
+        raise ValueError('An As-Built Rigid Joint only supports a captured relative pose.')
+    validate_relative_pose(args[AS_BUILT_RELATIVE_POSE])
+    return (*_assembly_endpoints(args), 'as_built')
+
+
 def _assembly_joint_arguments(feature):
+    if feature.kind == AS_BUILT_JOINT_KIND:
+        return as_built_arguments(feature.parameters)
     if feature.kind == REVOLUTE_JOINT_KIND:
         return revolute_arguments(feature.parameters)
     if feature.kind == SLIDER_JOINT_KIND:
@@ -252,10 +263,11 @@ def _validate_frames(mode, moving, stationary, first_pose, second_pose):
     if mode == 'aligned':
         if not _aligned(first_pose, second_pose):
             raise ValueError('The frames must point in the same XYZ directions. Aligned mode does not rotate bodies.')
-    elif mode == 'full':
+    elif mode in ('full', 'as_built'):
         if any(item.body_x is None or item.center_normal is None or item.direction is not None
                for item in (moving, stationary)):
-            raise ValueError('Full orientation needs two circle or planar face center origins with Body-Attached X enabled.')
+            label = 'As-Built Rigid' if mode == 'as_built' else 'Full orientation'
+            raise ValueError(f'{label} needs two circle or planar face center origins with Body-Attached X enabled.')
     elif mode == 'revolute':
         if any(item.body_x is None or item.center_normal is None or item.direction is not None
                or item.reference.get('kind') != 'edge' or item.local_offset != _ZERO_OFFSET
@@ -275,6 +287,20 @@ def _validate_frames(mode, moving, stationary, first_pose, second_pose):
             raise ValueError('Slider centers must already lie on the same line with matching +Z axes; no lateral snap.')
     else:
         raise ValueError('Invalid rigid joint mode.')
+
+
+def prepare_as_built_joint(graph, moving, stationary):
+    base, args = _prepare_pair(graph, moving, stationary, 'as_built')
+    _, _, first_frame, second_frame = _origins(moving, stationary, graph.features, graph.results,
+                                               graph.body_names, graph.latest_solid_id)
+    capture = capture_relative_pose(first_frame, second_frame)
+    if not _same_as_built_pose(first_frame, replay_relative_pose(second_frame, capture)):
+        raise ValueError('The authored assembly cannot be captured without repositioning.')
+    return base, {**args, AS_BUILT_RELATIVE_POSE: capture}
+
+
+def _same_as_built_pose(first, second):
+    return _aligned(first, second) and (first.origin - second.origin).length <= 1.e-8
 
 
 def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned', offset=_ZERO_OFFSET, angle=0.):
@@ -423,6 +449,18 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
             # No axis-alignment snap, rotation, or lateral solution is applied.
             desired = cad.Plane(first_pose.origin + displacement, x_dir=first_pose.x_dir, z_dir=first_pose.z_dir)
             updated = original if distance == 0. else move_copy_bodies(original, indices, tuple(displacement))
+        elif mode == 'as_built':
+            desired = replay_relative_pose(second_pose, feature.parameters[AS_BUILT_RELATIVE_POSE])
+            displacement = desired.origin - first_pose.origin
+            if not all(isfinite(value) and abs(value) <= MAX_JOINT_GAP_MM for value in displacement):
+                raise ValueError('The As-Built follow transform is outside the supported range.')
+            if _same_as_built_pose(first_pose, desired):
+                updated = original
+            else:
+                placement = desired.location * first_pose.location.inverse()
+                if not all(isfinite(value) for value in placement.position):
+                    raise ValueError('The reconstructed As-Built rigid placement is not finite.')
+                updated = place_bodies(original, indices, placement)
         else:
             offset, angle = validate_joint_target(mode, feature.parameters.get(JOINT_TARGET_OFFSET, _ZERO_OFFSET),
                                                   feature.parameters.get(JOINT_TARGET_ANGLE, 0.))

@@ -7,6 +7,7 @@ from UI.model.display_styles import DISPLAY_MODES
 from UI.model.canvas_environment import validate_canvas_environment
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
 from UI.model.object_visibility import validate_hidden_categories
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, validate_modeling_orientation
 from UI.model.incremental_move import DEFAULT_MOVE_INCREMENTS, validate_move_increments
 from UI.model.section_analysis import SectionBook
 from UI.model.mass_analysis import MassBook
@@ -40,9 +41,13 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'home_fit', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses', 'hidden_surface_bodies'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'home_fit', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses', 'hidden_surface_bodies', 'modeling_orientation'}:
         raise ValueError('Invalid document view settings.')
     result = {}
+    if 'modeling_orientation' in value:
+        orientation = validate_modeling_orientation(value['modeling_orientation'])
+        if orientation != DEFAULT_MODELING_ORIENTATION:
+            result['modeling_orientation'] = orientation
     for key in ('camera', 'home'):
         if key in value and value[key] is not None:
             result[key] = validate_camera(value[key])

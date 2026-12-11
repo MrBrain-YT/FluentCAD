@@ -5,6 +5,8 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 import vtk
 
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, world_up
+
 
 class MouseNavigation(QtCore.QObject):
     mode_changed = QtCore.Signal(object)
@@ -344,9 +346,9 @@ class MouseNavigation(QtCore.QObject):
         axis = view_up
         pitch = -delta.y() * .35
         if self.constrain_orbit:
-            axis = np.array([0., 0., 1.])
-            # Avoid crossing a pole and flipping the roll while keeping Z up.
-            inclination = np.degrees(np.arcsin(np.clip(direction[2], -1, 1)))
+            axis = np.asarray(world_up(getattr(self.manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION)))
+            # Avoid crossing a pole and flipping the roll on the document up axis.
+            inclination = np.degrees(np.arcsin(np.clip(np.dot(direction, axis), -1, 1)))
             pitch = float(np.clip(pitch, -89.5 - inclination, 89.5 - inclination))
         yaw = vtk.vtkTransform()
         yaw.RotateWXYZ(-delta.x() * .35, *axis)

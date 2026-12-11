@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import math
 
 from UI.model.document_view import validate_camera
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, to_world
 from UI.model.view_projection import project_camera
 
 
@@ -60,7 +61,8 @@ def viewport_at_pixel(layout, pixel, framebuffer_size):
     return next((pane for pane in panes if pane.contains(point)), None)
 
 
-def viewport_camera_defaults(layout, model_camera, *, aspect=1., horizontal_angle=False):
+def viewport_camera_defaults(layout, model_camera, *, aspect=1., horizontal_angle=False,
+                             modeling_orientation=DEFAULT_MODELING_ORIENTATION):
     """Copy the model pose and seed fixed views at the same focal plane scale."""
     model = validate_camera(model_camera)
     result = {}
@@ -69,7 +71,7 @@ def viewport_camera_defaults(layout, model_camera, *, aspect=1., horizontal_angl
             result[pane.key] = validate_camera(model)
             continue
         pose = project_camera(model, True, aspect=aspect, horizontal_angle=horizontal_angle)
-        direction, up = pane.default_axes
+        direction, up = (to_world(vector, modeling_orientation) for vector in pane.default_axes)
         center = pose['focal']
         distance = math.dist(pose['position'], center)
         pose.update(position=[value + axis * distance for value, axis in zip(center, direction)], up=list(up))

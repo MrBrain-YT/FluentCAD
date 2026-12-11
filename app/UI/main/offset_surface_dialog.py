@@ -101,3 +101,52 @@ class ExtendSurfaceDialog(_SurfaceScalarDialog):
         if selection is None:
             raise ValueError('Select an outer edge.')
         return self.build_extend(selection, distance)
+
+
+class CylindricalOffsetDialog(_SurfaceScalarDialog):
+    title = 'Offset Cylindrical Surface'
+    description = ('A positive distance follows the selected face normal, even on an inward-facing side. '
+                   'The exact angular and axial trims are retained; zero extracts an independent copy.')
+
+    def __init__(self, candidate, unit, source_name, initial, parent, *, preview, translate=None):
+        super().__init__(candidate, unit, source_name, initial, parent, translate=translate)
+        self.preview = preview
+        self.last_distance = None
+        self.preview_button = self.buttons.addButton(self.translate('Preview'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.preview_button.clicked.connect(self.update_preview)
+        self.distance.textChanged.connect(lambda _text: self.invalidate_preview())
+
+    def invalidate_preview(self):
+        if self.candidate is not None:
+            self.preview(None)
+        self.last_distance, self.candidate = None, None
+        self.message.clear()
+
+    def update_preview(self):
+        raw = self.distance.text().strip()
+        try:
+            float(raw.replace(',', '.'))
+            raw = raw.replace(',', '.')
+        except ValueError:
+            pass
+        distance = length_expression(raw, self.unit)
+        if self.last_distance == distance and self.candidate is not None:
+            return
+        try:
+            self.candidate, visual = self.build_candidate(distance)
+        except (ValueError, RuntimeError) as exc:
+            self.candidate = None
+            self.preview(None)
+            message = str(exc)
+            _feature, separator, reason = message.partition(': ')
+            localized = self.translate(reason) if separator else reason
+            self.message.setText(localized if separator and localized != reason else self.translate(message))
+            return
+        self.last_distance = distance
+        self.message.clear()
+        self.preview(visual)
+
+    def accept(self):
+        self.update_preview()
+        if self.candidate is not None:
+            QtWidgets.QDialog.accept(self)

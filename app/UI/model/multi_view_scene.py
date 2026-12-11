@@ -8,6 +8,7 @@ import vtk
 from UI.model.viewport_actor_mirror import ViewportActorMirror, capture_scene_props
 from UI.model.viewport_chrome import ViewportChrome
 from UI.model.view_projection import project_camera
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION
 from UI.model.viewport_layout import (validate_viewport_settings, viewport_at_pixel, viewport_camera_defaults,
                                       viewport_panes, viewport_pixel)
 
@@ -56,7 +57,8 @@ class MultiViewScene:
     """
 
     def __init__(self, plotter, *, before_activate=None, after_activate=None, after_mirror_sync=None,
-                 extra_geometry=None, after_camera_sync=None, excluded_geometry=(), show_chrome=False):
+                 extra_geometry=None, after_camera_sync=None, excluded_geometry=(), show_chrome=False,
+                 modeling_orientation=DEFAULT_MODELING_ORIENTATION):
         self.plotter = plotter
         self.window = plotter.ren_win
         self.primary = plotter.renderer
@@ -75,6 +77,7 @@ class MultiViewScene:
         self.secondary = {}
         self._observer = None
         self._show_chrome = show_chrome
+        self.modeling_orientation = modeling_orientation
         self.chrome = {}
 
     def _active_pane(self):
@@ -97,7 +100,8 @@ class MultiViewScene:
         width, height = self.window.GetSize()
         source = read_pane_camera(self.primary_camera)
         poses = viewport_camera_defaults('quad', source, aspect=max(width, 1) / max(height, 1),
-                                       horizontal_angle=bool(self.primary_camera.GetUseHorizontalViewAngle()))
+                                       horizontal_angle=bool(self.primary_camera.GetUseHorizontalViewAngle()),
+                                       modeling_orientation=self.modeling_orientation)
         return {key: self._new_camera(pose) for key, pose in poses.items()}
 
     def _new_camera(self, pose):
@@ -326,6 +330,7 @@ class MultiViewScene:
                             for key, value in settings['poses'].items()}
             if restore_camera:
                 transfer_pane_camera(self.primary_camera, self.cameras[self.active])
+                self.primary.camera_set = True
         else:
             self.layout = 'single'
             self.active = 'model'

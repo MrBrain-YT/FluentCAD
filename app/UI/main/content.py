@@ -17,6 +17,8 @@ from UI.main.operation_panel import OperationPanel
 from UI.main.sketch_tool_settings import SketchToolSettings
 from UI.main.ribbon_group import RibbonGroup, highlight_ribbon_control
 from UI.main.ribbon_group import CONSTRAINT_RIBBON_HELP
+from UI.model.modeling_orientation import (DEFAULT_MODELING_ORIENTATION, standard_axes,
+                                            validate_modeling_orientation, view_isometric)
 from UI.main.navigation_cube import NavigationCube
 from UI.main.camera_transition import CameraTransition
 from UI.main.timeline_preview import TimelinePreview
@@ -65,7 +67,8 @@ from UI.main.unstitch_surface_dialog import UnstitchSurfaceDialog
 from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDialog
 from UI.main.trim_surface_dialog import TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import ArcSweepSurfaceDialog, LoftSurfaceDialog, SweepSurfaceDialog
-from UI.main.offset_surface_dialog import ExtendSurfaceDialog, ExtrudeSurfaceDialog, OffsetSurfaceDialog, RevolveSurfaceDialog
+from UI.main.offset_surface_dialog import (CylindricalOffsetDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
+                                    OffsetSurfaceDialog, RevolveSurfaceDialog)
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
 from UI.main.press_pull_picker import PressPullPicker
@@ -109,7 +112,8 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND,
                                    SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND,
                                    UNSTITCH_SURFACE_KIND, UNTRIM_KIND, SewnSurfaceBody, SurfaceBody,
@@ -811,18 +815,22 @@ class LayoutManager:
         if self.action_manager.sketch_editing:
             self.action_manager.status_callback("Finish the sketch before changing the viewing direction.")
             return
-        views = {
-            "top": ((0, 0, 1), (0, 1, 0)), "bottom": ((0, 0, -1), (0, 1, 0)),
-            "front": ((0, -1, 0), (0, 0, 1)), "back": ((0, 1, 0), (0, 0, 1)),
-            "right": ((1, 0, 0), (0, 0, 1)), "left": ((-1, 0, 0), (0, 0, 1)),
-        }
-        if name == "isometric":
-            self.plotter.view_isometric()
-        elif name in views:
-            vector, up = views[name]
-            self.plotter.view_vector(vector, viewup=up)
+        orientation = getattr(self.action_manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION)
+        if name == 'isometric':
+            view_isometric(self.plotter, orientation)
         else:
-            raise ValueError("Unknown standard view.")
+            vector, up = standard_axes(name, orientation)
+            self.plotter.view_vector(vector, viewup=up)
+
+    def set_document_orientation(self, orientation):
+        # Conventions affect only how cameras are interpreted or initialized.
+        orientation = validate_modeling_orientation(orientation)
+        self.action_manager.modeling_orientation = orientation
+        if (cube := getattr(self, 'navigation_cube', None)) is not None:
+            cube.set_modeling_orientation(orientation)
+        controls = getattr(self, 'view_controls', None)
+        if (scene := getattr(controls, 'viewport_scene', None)) is not None:
+            scene.modeling_orientation = orientation
 
     def _look_at_allowed(self):
         manager = self.action_manager
@@ -1177,6 +1185,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extrude_surface(edit_id=feature.id)
+        if feature.kind == CYLINDER_OFFSET_KIND:
+            return None if from_preview else lambda: self.open_cylindrical_offset(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
         if feature.kind == THICKEN_KIND:
@@ -1669,7 +1679,8 @@ class LayoutManager:
         reselect_action = (menu.addAction(reselect_text[feature.kind])
                            if feature.kind in reselect_text and not {'profile_faces', 'curves'}.intersection(feature.parameters) else None)
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
-        edit_action = menu.addAction('Edit parameters (JSON)')
+        edit_action = (menu.addAction('Edit parameters (JSON)')
+                       if feature.kind != 'rigid_joint_as_built' else None)
         rename_action = menu.addAction('Rename')
         selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
                     if not item.isHidden()}
@@ -1913,7 +1924,7 @@ class LayoutManager:
         return (feature.id in self.action_manager.parametric_graph.results
                 and feature.kind not in ('extrude', 'revolve', 'sweep', 'loft', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
-                                         'frozen_body', 'delete_body', 'remove_construction_plane',
+                                         'frozen_body', 'delete_body', 'remove_construction_plane', 'rigid_joint_as_built',
                                          UNSTITCH_SURFACE_KIND, UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
@@ -1955,6 +1966,8 @@ class LayoutManager:
             return self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
             return self.open_extrude_surface(edit_id=feature.id)
+        if feature.kind == CYLINDER_OFFSET_KIND:
+            return self.open_cylindrical_offset(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
             return self.open_offset_surface(edit_id=feature.id)
         if feature.kind == 'datum_plane' and feature.parameters.get('method') == 'plane_along_path':
@@ -2383,7 +2396,12 @@ class LayoutManager:
             surface.restore(None)
         manager = self.action_manager
         manager.active_component_occurrence = None
+        fresh = state is None and path is None
         state = state or {}
+        view = state.get('view') or {}
+        mode = (getattr(self, 'preferences', {}).get('modeling_orientation', DEFAULT_MODELING_ORIENTATION)
+                if fresh else view.get('modeling_orientation', DEFAULT_MODELING_ORIENTATION))
+        self.set_document_orientation(mode)
         self._insert_sketch_return = None
         self.history_preview_action.setChecked(False)
         self.set_navigation_mode(None)
@@ -2445,7 +2463,11 @@ class LayoutManager:
         if meshes is not None:
             meshes.install(state.get('meshes', ()))
             self.model_browser.set_mesh_rows(meshes.meshes)
-        self.view_controls.restore(state.get('view') or {})
+        self.view_controls.restore(view)
+        if fresh:
+            self.plotter.enable_parallel_projection()
+            view_isometric(self.plotter, mode)
+            self.view_controls.sync_projection()
         if canvases is not None:
             canvases.restore(state.get('canvas_image'))
         if meshes is not None and meshes.meshes:
@@ -2844,6 +2866,75 @@ class LayoutManager:
             self.report_status(translate(str(exc)))
             return False
         self.report_status(translate('Exact planar Patch updated. The source solid was not changed.'))
+        return True
+
+    def open_cylindrical_offset(self, *, surface_id=None, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        if graph is None:
+            self.report_status(translate('Select one cylindrical side of the solid.'))
+            return False
+        editing, settings = None, {}
+        try:
+            if edit_id is not None:
+                editing = next((item for item in graph.features if item.id == edit_id and item.kind == CYLINDER_OFFSET_KIND), None)
+                if editing is None or editing.id not in graph.results:
+                    return False
+                source_id, settings = editing.input_id, editing.parameters.copy()
+            elif surface_id is not None:
+                source = graph.results.get(surface_id)
+                if not isinstance(source, SurfaceBody):
+                    return False
+                cylindrical_rectangle(source.face)
+                source_id = surface_id
+            else:
+                if graph.latest_solid is not manager.current_part:
+                    raise ValueError('Select one cylindrical side of the solid.')
+                source_id, reference = cylindrical_solid_reference(graph, manager.selected_face_id)
+                settings = {'face': reference}
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+            return False
+
+        def candidate(distance):
+            parameters = {**settings, 'distance': distance}
+            if editing is not None:
+                step = Feature(editing.id, editing.name, CYLINDER_OFFSET_KIND, parameters, source_id, editing.suppressed)
+                graph_candidate = graph.replacing(step)
+            else:
+                step = Feature.create(translate('Offset Cylindrical Surface'), CYLINDER_OFFSET_KIND, parameters, source_id)
+                graph_candidate = graph.inserting(len(graph.features), [step])
+            return graph_candidate, graph_candidate.results[step.id].face
+
+        preview_name = 'cylindrical-offset-preview'
+        def preview(face):
+            self.plotter.remove_actor(preview_name, render=False)
+            if face is not None:
+                self.plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_name, color='#f4a62a', opacity=.7,
+                                      pickable=False, reset_camera=False, render=False)
+            self.plotter.render()
+
+        dialog = CylindricalOffsetDialog(candidate, manager.document_units, graph.feature_name(source_id),
+                                         settings.get('distance', 0.), self.window,
+                                         preview=preview, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+            preview(None)
+        self.report_status(translate('Exact cylindrical offset updated. The source was kept.'))
         return True
 
     def open_offset_surface(self, *, surface_id=None, edit_id=None):
@@ -3800,6 +3891,10 @@ class LayoutManager:
     def create_revolute_joint(self):
         from UI.main.rigid_joint_dialog import create_revolute_joint
         return create_revolute_joint(self)
+
+    def create_as_built_joint(self):
+        from UI.main.rigid_joint_dialog import create_as_built_joint
+        return create_as_built_joint(self)
 
     def create_rigid_joint(self):
         from UI.main.rigid_joint_dialog import create_rigid_joint
@@ -5010,6 +5105,10 @@ class LayoutManager:
             return self.open_thicken_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_untrim:'):
             return self.untrim_surface_body(command.split(':', 1)[1])
+        if command.startswith('surface_body_offset_cylinder:'):
+            return self.open_cylindrical_offset(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_cylinder_offset:'):
+            return self.open_cylindrical_offset(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_point_patch:'):
@@ -5731,7 +5830,9 @@ class LayoutManager:
 
         self.plotter.enable_lightkit() 
         self.plotter.enable_parallel_projection()
-        self.plotter.view_isometric()
+        orientation = self.preferences.get('modeling_orientation', DEFAULT_MODELING_ORIENTATION)
+        self.set_document_orientation(orientation)
+        view_isometric(self.plotter, orientation)
 
     def show_scene_context_menu(self, position):
         if (gesture := getattr(self, 'marking_gesture', None)) is not None:
@@ -6406,6 +6507,7 @@ class LayoutManager:
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
             ("offset_surface", "Offset Surface", self.open_offset_surface),
+            ("offset_cylindrical_surface", "Offset Cylindrical Surface", self.open_cylindrical_offset),
             ("patch_surface", "Patch Surface", self.open_patch_surface),
             ("patch_boundary", "Patch Boundary Edges", self.open_boundary_patch),
             ("extrude_surface", "Extrude Surface", self.open_extrude_surface),
@@ -6638,6 +6740,7 @@ class LayoutManager:
             ("joint_origin_circle_center", "Joint Origin at Circular Center…", self.create_joint_circle_center),
             ("joint_origin_face_center", "Joint Origin at Planar Face Center…", self.create_joint_face_center),
             ("rigid_joint_aligned", "Rigid Joint…", self.create_rigid_joint),
+            ("rigid_joint_as_built", "As-Built Rigid Joint…", self.create_as_built_joint),
             ("revolute_joint_circle", "Revolute Joint…", self.create_revolute_joint),
             ("slider_joint_axis", "Slider Joint…", self.create_slider_joint),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
@@ -7118,7 +7221,8 @@ class LayoutManager:
         ], {'dimension'})
 
         self.ribbon_group(top_layout, 'project', 'Project / Include', [
-            ('project', 'Project edges', lambda: self.start_sketch_link_command('project', 'edge')),
+            ('project', 'Project Entities', lambda: self.start_sketch_link_command('project', 'entities')),
+            ('project_vertex', 'Project vertices', lambda: self.start_sketch_link_command('project', 'vertex')),
             ('project_face', 'Project faces', lambda: self.start_sketch_link_command('project', 'face')),
             ('project_silhouette', 'Project body silhouette', lambda: self.start_sketch_link_command('project', 'body')),
             ('project_curve', 'Project curves from another sketch', lambda: self.start_sketch_link_command('project', 'sketch_curve')),
@@ -7307,9 +7411,17 @@ class LayoutManager:
         try:
             if not manager.sketch_editing:
                 raise ValueError('Select a sketch plane first.')
+            if command == 'project' and kind == 'entities':
+                from UI.model.sketch_links import PROJECT_ENTITY_KINDS
+
+                available = [entity for entity in PROJECT_ENTITY_KINDS if manager.sketch_link_sources(entity)]
+                if not available:
+                    raise ValueError('Project needs an earlier solid or sketch with projectable entities.')
+                kind = next((entity for entity in available if manager.preselected_sketch_link_source(entity)),
+                            available[0])
             source_id = None
             if (manager.preselected_sketch_link_source(kind) is None
-                    and (command == 'include' or command == 'project' and kind in ('body', 'sketch_curve'))):
+                    and (command == 'include' or command == 'project' and kind in ('body', 'vertex', 'sketch_curve'))):
                 title = 'Include 3D Geometry' if command == 'include' else 'Project'
                 source_id = self.choose_sketch_link_source(kind, title)
                 if source_id is None:
@@ -7320,16 +7432,57 @@ class LayoutManager:
             return False
         session = manager.sketch_modifier
         if session.independent_projection_available:
-            from UI.main.sketch_tool_settings import SketchModifierPanel
-
-            panel = SketchModifierPanel('Project', None, self.stop_sketch_modifier)
-            keep_link = QtWidgets.QCheckBox('Projection Link')
-            keep_link.setChecked(session.keep_projection_link)
-            keep_link.setToolTip('Uncheck to keep an exact independent copy that will not update from the source.')
-            keep_link.toggled.connect(session.set_projection_link)
-            panel.form.addRow(keep_link)
-            self.show_sketch_modifier_panel(panel)
+            self.show_project_entities_panel(session)
         return True
+
+    def show_project_entities_panel(self, session):
+        from UI.main.sketch_tool_settings import SketchModifierPanel
+
+        manager = self.action_manager
+        panel = SketchModifierPanel('Project', None, self.stop_sketch_modifier)
+        panel.session = session
+        entities = QtWidgets.QComboBox()
+        for kind, title in (('edge', 'Edges'), ('vertex', 'Vertices'), ('sketch_curve', 'Sketch curves')):
+            entities.addItem(title, kind)
+            entities.model().item(entities.count() - 1).setEnabled(bool(manager.sketch_link_sources(kind)))
+        entities.setCurrentIndex(entities.findData(session.kind))
+        panel.label_field('Entities', entities)
+        keep_link = QtWidgets.QCheckBox('Projection Link')
+        keep_link.setChecked(session.keep_projection_link)
+        keep_link.setToolTip('Uncheck to keep an exact independent copy that will not update from the source.')
+        keep_link.toggled.connect(lambda checked: panel.session.set_projection_link(checked))
+        panel.form.addRow(keep_link)
+
+        def switch_entities():
+            old = panel.session
+            kind = entities.currentData()
+            if manager.sketch_modifier is not old or kind == old.kind:
+                return
+            sources = manager.sketch_link_sources(kind)
+            if not sources:
+                with QtCore.QSignalBlocker(entities):
+                    entities.setCurrentIndex(entities.findData(old.kind))
+                return
+            source_id = next((feature.id for feature in sources if feature.id == old.source_id), None)
+            if source_id is None and manager.preselected_sketch_link_source(kind) is None and kind in ('vertex', 'sketch_curve'):
+                source_id = self.choose_sketch_link_source(kind, 'Project')
+                if source_id is None:
+                    with QtCore.QSignalBlocker(entities):
+                        entities.setCurrentIndex(entities.findData(old.kind))
+                    return
+            try:
+                manager.start_sketch_link('project', kind, source_id)
+            except (ValueError, RuntimeError) as exc:
+                with QtCore.QSignalBlocker(entities):
+                    entities.setCurrentIndex(entities.findData(old.kind))
+                self.report_status(str(exc))
+                return
+            old.close()
+            panel.session = manager.sketch_modifier
+            panel.session.set_projection_link(keep_link.isChecked())
+
+        entities.currentIndexChanged.connect(switch_entities)
+        self.show_sketch_modifier_panel(panel)
 
     def choose_sketch_link_source(self, kind, title):
         sources = self.action_manager.sketch_link_sources(kind)

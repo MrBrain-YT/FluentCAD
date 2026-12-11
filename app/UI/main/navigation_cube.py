@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 import vtk
 
 from UI.model.view_projection import is_standard_face_view
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, from_world, to_world
 
 AXIS_NAMES = (
     ('Left', 'Right'),
@@ -300,12 +301,19 @@ class NavigationCube(QtWidgets.QFrame):
         self.dragging = False
         self._camera = camera
         self.scene = CubeScene()
+        self.modeling_orientation = DEFAULT_MODELING_ORIENTATION
         self.canvas = QtCore.QRect(6, 24, 130, 122)
         self.mask_state = None
         self._sync_face_controls()
         self._watch_camera()
         parent.installEventFilter(self)
         self.reposition()
+
+    def set_modeling_orientation(self, orientation):
+        if orientation != self.modeling_orientation:
+            self.modeling_orientation = orientation
+            self._end_drag()
+            self._hover(None, '')
 
     def set_cube_size(self, size, *, automatic=False):
         self.configured_size = size
@@ -381,9 +389,11 @@ class NavigationCube(QtWidgets.QFrame):
         ratio = self.devicePixelRatioF()
         size = round(self.canvas.width() * ratio), round(self.canvas.height() * ratio)
         dark = self.palette().color(QtGui.QPalette.Window).lightness() < 125
-        direction = tuple(np.round(self._camera.GetDirectionOfProjection(), 12))
-        up = tuple(np.round(self._camera.GetViewUp(), 12))
-        return self.scene.render(size, direction, up, dark, self.hovered)
+        mode = self.modeling_orientation
+        direction = from_world(np.round(self._camera.GetDirectionOfProjection(), 12), mode)
+        up = from_world(np.round(self._camera.GetViewUp(), 12), mode)
+        hovered = from_world(self.hovered, mode) if self.hovered is not None else None
+        return self.scene.render(size, direction, up, dark, hovered)
 
     def _target_at(self, point):
         if not QtCore.QRectF(self.canvas).contains(point):
@@ -391,7 +401,8 @@ class NavigationCube(QtWidgets.QFrame):
         image = self._image()
         x = (point.x() - self.canvas.x()) * image.width() / self.canvas.width()
         y = image.height() - 1 - (point.y() - self.canvas.y()) * image.height() / self.canvas.height()
-        return self.scene.pick(x, y)
+        direction, label = self.scene.pick(x, y)
+        return (to_world(direction, self.modeling_orientation) if direction is not None else None), label
 
     def paintEvent(self, event):
         super().paintEvent(event)

@@ -26,6 +26,7 @@ from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, DISPL
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
 from UI.model.named_views import NamedViewDraft
 from UI.model.object_visibility import CATEGORY_LABELS
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION
 from UI.model.view_projection import project_camera
 
 
@@ -211,7 +212,8 @@ class ViewControls:
                                              extra_geometry=owner.action_manager.shared_selection_geometry,
                                              after_camera_sync=self._sync_secondary_grid,
                                              excluded_geometry=[part[0] for part in LayoutGridOverlay.PARTS],
-                                             show_chrome=True)
+                                             show_chrome=True, modeling_orientation=getattr(
+                                                 owner.action_manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION))
         # Installed last so press/wheel reaches the existing gesture and CAD
         # input handlers only after the pane has its proper canonical renderer.
         self.viewport_focus = ViewportFocus(owner.plotter, self.viewport_scene, self._camera_commands_allowed)
@@ -845,6 +847,9 @@ class ViewControls:
                 'layout_grid': self.layout_grid.copy(),
                 'timeline_groups': deepcopy(self.owner.timeline_groups), 'axes': self.axes_action.isChecked(),
                 'sets': deepcopy(self.owner.selection_sets.sets)}
+        orientation = getattr(self.owner.action_manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION)
+        if orientation != DEFAULT_MODELING_ORIENTATION:
+            result['modeling_orientation'] = orientation
         if hidden := self.owner.action_manager.object_visibility.hidden:
             result['hidden_categories'] = [key for key in CATEGORY_LABELS if key in hidden]
         if self.environment.current != 'theme':

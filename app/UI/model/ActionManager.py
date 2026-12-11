@@ -10,6 +10,7 @@ import build123d as cad_core
 import vtk
 
 from utils.utils import Picking
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, view_isometric
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.cad_face_cells import CADFaceCache
 from UI.model.cad_pick_locator import CADPickLocators
@@ -138,6 +139,7 @@ class ActionManager():
         self.sketch_activity_callback = lambda: None
         self.sketch_annotations_callback = lambda _feature: None
         self.active_component_occurrence = None
+        self.modeling_orientation = DEFAULT_MODELING_ORIENTATION
         self.project_selection = ProjectSelection(self, SELECTION_COLOR)
         self.sketch_editing = False
         self.pending_sketch = False
@@ -1992,7 +1994,8 @@ class ActionManager():
                     if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch')
                     and projectable_sketch_curves(graph.results.get(feature.id))]
         return [feature for feature in reversed(features)
-                if hasattr(result := graph.results.get(feature.id), 'solids') and result.solids()]
+                if hasattr(result := graph.results.get(feature.id), 'solids') and result.solids()
+                and (kind != 'vertex' or result.vertices())]
 
     def _capture_sketch_link_selection(self, before=None):
         graph = self.parametric_graph
@@ -4579,7 +4582,7 @@ class ActionManager():
         self.plotter.renderer.SetTwoSidedLighting(True)
         
         if fit_camera:
-            self.plotter.view_isometric()
+            view_isometric(self.plotter, self.modeling_orientation)
             self.plotter.reset_camera()
         else:
             self.refresh_camera_clipping()

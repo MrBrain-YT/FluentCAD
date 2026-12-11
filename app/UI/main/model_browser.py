@@ -15,13 +15,15 @@ from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import component_projection
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.cylindrical_surface_offset import cylindrical_rectangle
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
                                    SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
 
 _SURFACE_EDIT_COMMANDS = {
     SURFACE_KIND: ('Edit Offset Surface…', 'edit'),
+    CYLINDER_OFFSET_KIND: ('Edit Cylindrical Offset…', 'edit_cylinder_offset'),
     EXTRUDE_SURFACE_KIND: ('Edit Extrude Surface…', 'edit_extrude'),
     REVOLVE_SURFACE_KIND: ('Edit Revolve Surface…', 'edit_revolve'),
     SWEEP_SURFACE_KIND: ('Edit Sweep Surface…', 'edit_sweep'),
@@ -443,6 +445,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 entries = [('Inspect Open Shell…', 'inspect_shell')]
                 if surface.operation == OPEN_SHELL_STITCH_KIND:
                     entries.insert(0, ('Unstitch Faces as Copies…', 'unstitch'))
+            elif face is not None and face.geom_type == GeomType.CYLINDER:
+                try:
+                    cylindrical_rectangle(face)
+                except ValueError:
+                    entries = []
+                else:
+                    entries = [('Offset Cylindrical Surface…', 'offset_cylinder')]
             elif face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
             elif face is not None:

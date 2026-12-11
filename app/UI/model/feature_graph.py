@@ -448,6 +448,10 @@ class FeatureGraph:
                     from UI.model.surface_body import rebuild_surface_body
                     result = rebuild_surface_body(source, feature.input_id, args,
                                                   body_names.get(feature.input_id, ()), number)
+                elif feature.kind == 'offset_cylindrical_surface':
+                    from UI.model.cylindrical_surface_offset import rebuild_cylindrical_offset
+                    result = rebuild_cylindrical_offset(source, feature.input_id, args,
+                                                        body_names.get(feature.input_id, ()), number)
                 elif feature.kind == 'untrim_surface':
                     from UI.model.surface_body import planar_untrim_internal_holes
                     if args != {'remove': 'all_internal'}:

@@ -5,31 +5,37 @@ from PySide6 import QtCore, QtWidgets
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.joint_origin import live_joint_frame
-from UI.model.rigid_joint import (JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM,
+from UI.model.rigid_joint import (AS_BUILT_JOINT_KIND, JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM,
                                   REVOLUTE_DRIVE_ANGLE, REVOLUTE_JOINT_KIND, REVOLUTE_LIMITS, RIGID_JOINT_KIND,
                                   SLIDER_DRIVE_DISTANCE, SLIDER_JOINT_KIND,
                                   drive_revolute_joint, drive_slider_joint, edit_rigid_joint_target, prepare_revolute_joint,
-                                  prepare_rigid_joint, prepare_slider_joint, require_movable_slot, validate_revolute_limits)
+                                  prepare_as_built_joint, prepare_rigid_joint, prepare_slider_joint, require_movable_slot, validate_revolute_limits)
 
 
 _PREVIEW_ACTOR = 'rigid_joint_adjustment_preview'
 
 
 class RigidJointDialog(QtWidgets.QDialog):
-    def __init__(self, graph, parent=None, *, editing=None, manager=None, revolute=False, slider=False):
+    def __init__(self, graph, parent=None, *, editing=None, manager=None, revolute=False, slider=False, as_built=False):
         super().__init__(parent)
         self.graph, self.editing, self.manager = graph, editing, manager
-        self.revolute, self.slider = revolute, slider
+        self.revolute, self.slider, self.as_built = revolute, slider, as_built
         self.candidate = self.preview_feature = None
         self._preview_visible = False
-        if slider:
+        if as_built:
+            self.setWindowTitle('As-Built Rigid Joint')
+        elif slider:
             self.setWindowTitle('Drive Slider Joint' if editing else 'Slider Joint')
         elif revolute:
             self.setWindowTitle('Drive Revolute Joint' if editing else 'Revolute Joint')
         else:
             self.setWindowTitle('Edit Rigid Joint' if editing else 'Rigid Joint')
         layout = QtWidgets.QVBoxLayout(self)
-        if slider:
+        if as_built:
+            description = ('Choose two body-attached circular or planar center origins. This captures their current '
+                           'relative pose without moving either component. Subsequent stationary frame changes '
+                           'carry the moving component with them.')
+        elif slider:
             description = ('Choose two circular or planar center origins on the same line with matching +Z axes '
                            'and Body-Attached X. Travel is relative to the modeled pose, along stationary +Z only. '
                            'Their existing axial gap and roll are unchanged at zero.')
@@ -48,7 +54,7 @@ class RigidJointDialog(QtWidgets.QDialog):
         layout.addWidget(explanation)
         form = QtWidgets.QFormLayout()
         self.mode = None
-        if not (revolute or slider):
+        if not (revolute or slider or as_built):
             self.mode = QtWidgets.QComboBox()
             self.mode.addItem('Align Position (Axes Already Match)', 'aligned')
             self.mode.addItem('Align Position + Orientation', 'full')
@@ -58,11 +64,11 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.moving.addItem('Choose Joint Origin…', None)
         self.stationary.addItem('Choose Joint Origin…', None)
         for feature in graph.features:
-            if revolute or slider:
+            if revolute or slider or as_built:
                 origin = graph.results.get(feature.id)
                 if (getattr(origin, 'center_normal', None) is None or origin.body_x is None
                         or (revolute and origin.reference.get('kind') != 'edge')
-                        or origin.local_offset != (0., 0., 0.)):
+                        or (not as_built and origin.local_offset != (0., 0., 0.))):
                     continue
             if live_joint_frame(graph, feature.id) is not None:
                 item = f'{feature.name} [{feature.id[:8]}]'
@@ -81,9 +87,9 @@ class RigidJointDialog(QtWidgets.QDialog):
                 control.setEnabled(False)
         units = manager.document_units if manager is not None else 'mm'
         self.factor = LENGTH_UNITS[units]
-        self._saved_offset = () if revolute or slider else tuple(original.get(JOINT_TARGET_OFFSET, (0., 0., 0.)))
+        self._saved_offset = () if revolute or slider or as_built else tuple(original.get(JOINT_TARGET_OFFSET, (0., 0., 0.)))
         self.offsets = []
-        for axis, value in zip('' if revolute or slider else 'XYZ', self._saved_offset, strict=True):
+        for axis, value in zip('' if revolute or slider or as_built else 'XYZ', self._saved_offset, strict=True):
             control = QtWidgets.QDoubleSpinBox()
             limit = MAX_JOINT_GAP_MM / self.factor
             control.setDecimals(9)
@@ -108,7 +114,7 @@ class RigidJointDialog(QtWidgets.QDialog):
             self.travel.setKeyboardTracking(False)
             self._initial_travel = self.travel.value()
             form.addRow('Drive travel along stationary Z', self.travel)
-        else:
+        elif not as_built:
             self.angle = QtWidgets.QDoubleSpinBox()
             self.angle.setDecimals(9)
             self.angle.setRange(-360., 360.)
@@ -151,7 +157,10 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.preview.setCheckable(True)
         self.preview.setToolTip('Show only the moving component at the proposed pose, without changing the model.')
         self.preview.toggled.connect(self._preview_toggled)
-        layout.addWidget(self.preview)
+        if not as_built:
+            layout.addWidget(self.preview)
+        else:
+            self.preview.hide()
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.confirm = self.buttons.button(QtWidgets.QDialogButtonBox.Ok)
         self.confirm.setEnabled(False)
@@ -162,8 +171,9 @@ class RigidJointDialog(QtWidgets.QDialog):
             self.mode.currentIndexChanged.connect(self._selection_changed)
         self.moving.currentIndexChanged.connect(self._selection_changed)
         self.stationary.currentIndexChanged.connect(self._selection_changed)
-        for control in (*self.offsets, self.travel if slider else self.angle):
-            control.valueChanged.connect(self._setting_changed)
+        for control in (*self.offsets, self.travel, self.angle):
+            if control is not None:
+                control.valueChanged.connect(self._setting_changed)
         for checked, spin, _ in self.limit_fields.values():
             checked.toggled.connect(spin.setEnabled)
             checked.toggled.connect(self._limit_toggled)
@@ -204,7 +214,7 @@ class RigidJointDialog(QtWidgets.QDialog):
             self.refresh()
 
     def target_values(self):
-        if self.slider:
+        if self.slider or self.as_built:
             return (), 0.
         limit = MAX_JOINT_GAP_MM
         offset = tuple(saved if spin.value() == initial else max(-limit, min(limit, spin.value() * self.factor))
@@ -229,7 +239,8 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.preview.setEnabled(False)
         if self.rest_button is not None:
             self.rest_button.setEnabled(False)
-        mode = 'slider' if self.slider else 'revolute' if self.revolute else self.mode.currentData()
+        mode = ('as_built' if self.as_built else 'slider' if self.slider else 'revolute' if self.revolute
+                else self.mode.currentData())
         if self.angle is not None:
             self.angle.setEnabled(mode in ('full', 'revolute'))
         moving, stationary = self.moving.currentData(), self.stationary.currentData()
@@ -250,7 +261,10 @@ class RigidJointDialog(QtWidgets.QDialog):
                     graph = edit_rigid_joint_target(self.graph, self.editing.id, offset, angle)
                 feature = next(item for item in graph.features if item.id == self.editing.id)
             else:
-                if self.slider:
+                if self.as_built:
+                    source, args = prepare_as_built_joint(self.graph, moving, stationary)
+                    feature = Feature.create('As-Built Rigid Joint', AS_BUILT_JOINT_KIND, args, source)
+                elif self.slider:
                     source, args = prepare_slider_joint(self.graph, moving, stationary, distance=self.travel_value())
                     feature = Feature.create('Slider Joint', SLIDER_JOINT_KIND, args, source)
                 elif self.revolute:
@@ -263,10 +277,13 @@ class RigidJointDialog(QtWidgets.QDialog):
                 graph = self.graph.inserting(len(self.graph.features), (feature,))
             if feature.id not in graph.results:
                 raise ValueError(graph.blocked.get(feature.id, 'The joint target could not be solved.'))
+            if self.as_built and graph.latest_solid is not self.graph.latest_solid:
+                raise ValueError('As-Built capture would move the authored model; no change was applied.')
             self.candidate, self.preview_feature = graph, feature
             self.confirm.setEnabled(True)
-            self.preview.setEnabled(self.manager is not None)
-            self.message.setText('Ready. The pose will be recalculated when either origin is edited.')
+            self.preview.setEnabled(self.manager is not None and not self.as_built)
+            self.message.setText('Ready. Both components stay exactly where they are.' if self.as_built
+                                 else 'Ready. The pose will be recalculated when either origin is edited.')
             if self.preview.isChecked() and self.preview.isEnabled():
                 self._show_preview()
         except (ValueError, RuntimeError) as exc:
@@ -319,9 +336,10 @@ class RigidJointDialog(QtWidgets.QDialog):
         super().done(result)
 
 
-def _run_dialog(owner, graph, editing=None, *, revolute=False, slider=False):
+def _run_dialog(owner, graph, editing=None, *, revolute=False, slider=False, as_built=False):
     manager = owner.action_manager
-    dialog = RigidJointDialog(graph, owner.window, editing=editing, manager=manager, revolute=revolute, slider=slider)
+    dialog = RigidJointDialog(graph, owner.window, editing=editing, manager=manager, revolute=revolute, slider=slider,
+                              as_built=as_built)
     try:
         change = dialog.exec() == QtWidgets.QDialog.Accepted and manager.parametric_graph is graph
     finally:
@@ -330,9 +348,21 @@ def _run_dialog(owner, graph, editing=None, *, revolute=False, slider=False):
         return False
     if dialog.candidate is not graph:
         manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
-        label = 'Slider Joint' if slider else 'Revolute Joint' if revolute else 'Rigid Joint'
+        label = ('As-Built Rigid Joint' if as_built else 'Slider Joint' if slider else
+                 'Revolute Joint' if revolute else 'Rigid Joint')
         owner.report_status(f'{label} updated.' if editing else f'{label} added.')
     return True
+
+
+def create_as_built_joint(owner):
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if not owner._direct_model_allowed() or graph is None or manager.current_part is None:
+        owner.report_status('Open a parametric model with two body-attached Joint Origins.')
+        return False
+    if graph.latest_solid is not manager.current_part:
+        return False
+    return _run_dialog(owner, graph, as_built=True)
 
 
 def create_rigid_joint(owner):

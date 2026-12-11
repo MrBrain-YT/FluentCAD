@@ -30,6 +30,7 @@ class LinkedSketchGeometry:
 
 
 MAX_SKETCH_LINK_BYTES = 4 * 1024 * 1024
+PROJECT_ENTITY_KINDS = ('edge', 'vertex', 'sketch_curve')
 
 
 def freeze_sketch_geometry(geometry, plane):
@@ -106,7 +107,8 @@ def validate_sketch_links(links):
         operation, kind = link.get('operation'), link.get('kind')
         if (not isinstance(identifier, str) or not identifier or len(identifier) > 128 or identifier in identifiers
                 or not isinstance(source, str) or not source or operation not in ('project', 'intersect', 'include')
-                or kind not in ('edge', 'face', 'body', 'sketch_curve')
+                or kind not in ('edge', 'vertex', 'face', 'body', 'sketch_curve')
+                or (kind == 'vertex' and operation != 'project')
                 or (kind == 'sketch_curve' and operation == 'intersect')
                 or (operation == 'include' and kind not in ('edge', 'sketch_curve'))):
             raise ValueError('Invalid or duplicate sketch geometry link.')
@@ -193,6 +195,13 @@ def _geometry(link, shape, body_names, plane):
         return ([(0, image)], []) if isinstance(image, cad.Edge) else ([], [image])
     if not hasattr(shape, 'solids') or not shape.solids():
         raise ValueError('The linked feature has no solid geometry.')
+    if kind == 'vertex':
+        reference = link.get('reference')
+        if not isinstance(reference, dict) or reference.get('kind') != 'vertex':
+            raise ValueError('Project Vertex requires a stable body-local vertex reference.')
+        index = _resolve_project_vertex(reference, shape, link['source_id'], body_names)
+        local = plane.to_local_coords(shape.vertices()[index].center())
+        return [], [plane.from_local_coords((local.X, local.Y, 0.))]
     if kind == 'body':
         target = _body(link, shape, body_names)
     else:
@@ -239,6 +248,13 @@ def _named_geometry(link, raw_edges, points, anchors):
     )
 
 
+def _resolve_project_vertex(reference, shape, source_id, body_names):
+    if (reference.get('version') != 3 or reference.get('body_frame') is not True
+            or reference.get('track_survivors') is not False or reference.get('kind') != 'vertex'):
+        raise ValueError('Project Vertex requires a stable body-local vertex reference.')
+    return resolve_reference(reference, shape, source_id, tolerance=1.e-6, body_names=body_names)
+
+
 def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane, link_id=None):
     link = {'id': link_id or uuid4().hex, 'operation': operation, 'kind': kind, 'source_id': source_id}
     validate_sketch_links([link])
@@ -260,7 +276,13 @@ def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane
         name = body_names[owner] if owner is not None and body_names and owner < len(body_names) else None
         if name is not None and body_names.count(name) == 1:
             link['body_id'] = name
-    if 'body_id' not in link:
+    if kind == 'vertex':
+        reference = make_reference(source_id, shape, 'vertex', index, body_names, body_frame=True)
+        reference['track_survivors'] = False
+        if _resolve_project_vertex(reference, shape, source_id, body_names) != index:
+            raise ValueError('Select a uniquely identifiable B-rep vertex.')
+        link['reference'] = reference
+    elif 'body_id' not in link:
         link['reference'] = make_reference(source_id, shape, 'edge' if kind == 'edge' else 'face',
                                            index, body_names)
     raw_edges, points = _geometry(link, shape, body_names, plane)
@@ -303,3 +325,31 @@ def rebuild_sketch_link(link, shape, body_names, plane):
         if old_names != new_names or len(previous.get('points', [])) != len(points):
             raise ValueError('The linked geometry changed topology. Choose a replacement source.')
     return geometry
+
+
+def _graph_has_projected_vertex(graph):
+    if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+        return False
+    for feature in graph['features']:
+        if not isinstance(feature, dict) or feature.get('kind') != 'planar_sketch':
+            continue
+        params = feature.get('parameters')
+        if isinstance(params, dict) and isinstance(params.get('links'), list):
+            if any(isinstance(link, dict) and link.get('operation') == 'project' and link.get('kind') == 'vertex'
+                   for link in params['links']):
+                return True
+    return False
+
+
+def has_sketch_vertex_projection_manifest(manifest):
+    """Find linked source-vertex projections in any snapshot graph (detached points are legacy data)."""
+    if _graph_has_projected_vertex(manifest.get('feature_graph')):
+        return True
+    history = manifest.get('graph_history')
+    if isinstance(history, dict):
+        for key in ('undo', 'redo'):
+            graphs = history.get(key)
+            if isinstance(graphs, list) and any(_graph_has_projected_vertex(graph) for graph in graphs):
+                return True
+    draft = manifest.get('sketch_draft')
+    return isinstance(draft, dict) and _graph_has_projected_vertex(draft.get('graph'))

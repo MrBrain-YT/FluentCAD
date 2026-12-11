@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, display_label
 from UI.model.graphics_options import GRAPHICS_PRESET_NAMES
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, MODELING_ORIENTATIONS
 
 
 PREFERENCES = {
@@ -41,6 +42,8 @@ PREFERENCES = {
     ),
     'modeling': (
         ('units', 'New project length units', 'mm', tuple(LENGTH_UNITS)),
+        ('modeling_orientation', 'Default modeling orientation (new projects)', DEFAULT_MODELING_ORIENTATION,
+         MODELING_ORIENTATIONS),
         ('decimals', 'Length precision (decimal places)', 3, (0, 8)),
         ('angular_decimals', 'Angle precision (decimal places)', 3, (0, 8)),
         ('auto_look_at_sketch', 'Automatically look at the active sketch plane', True, None),
@@ -141,8 +144,11 @@ class PreferencesDialog(QtWidgets.QDialog):
             field.setValue(value)
         elif options is not None:
             field = QtWidgets.QComboBox()
-            field.addItems(options)
-            field.setCurrentText(value)
+            translate = (getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
+                         if key == 'modeling_orientation' else lambda text: text)
+            for option in options:
+                field.addItem(translate(option), option)
+            field.setCurrentIndex(field.findData(value))
         else:
             field = QtWidgets.QLineEdit(value)
             field.setPlaceholderText('Default application folder')
@@ -160,7 +166,7 @@ class PreferencesDialog(QtWidgets.QDialog):
             if isinstance(field, QtWidgets.QCheckBox):
                 field.setChecked(value)
             elif isinstance(field, QtWidgets.QComboBox):
-                field.setCurrentText(value)
+                field.setCurrentIndex(field.findData(value))
             elif isinstance(field, QtWidgets.QLineEdit):
                 field.setText(value)
             else:
@@ -209,7 +215,7 @@ class PreferencesDialog(QtWidgets.QDialog):
             if isinstance(field, QtWidgets.QCheckBox):
                 value = field.isChecked()
             elif isinstance(field, QtWidgets.QComboBox):
-                value = field.currentText()
+                value = field.currentData()
             elif isinstance(field, QtWidgets.QLineEdit):
                 value = field.text().strip()
             else:

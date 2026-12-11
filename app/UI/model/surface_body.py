@@ -18,6 +18,7 @@ from UI.model.body_visibility import resolve_solid_body_reference
 
 
 SURFACE_KIND = 'offset_surface'
+CYLINDER_OFFSET_KIND = 'offset_cylindrical_surface'
 UNTRIM_KIND = 'untrim_surface'
 TRIM_SURFACE_KIND = 'trim_planar_surface'
 EXTEND_SURFACE_KIND = 'extend_planar_surface'
@@ -33,7 +34,7 @@ REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 SWEEP_ARC_SURFACE_KIND = 'sweep_arc_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND,
+SURFACE_KINDS = frozenset((SURFACE_KIND, CYLINDER_OFFSET_KIND, UNTRIM_KIND, TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND,
                           PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, PATCH_KIND, POINT_PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
                           SWEEP_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, LOFT_SURFACE_KIND))

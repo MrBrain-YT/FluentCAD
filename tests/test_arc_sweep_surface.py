@@ -221,7 +221,7 @@ class CircularSweepRenderedTest(unittest.TestCase):
         self.assertEqual([item[0] for item in manager.selected_sketch_operation_inputs()[1]], [alternative.id])
         context = browser._object_menu(browser.groups['Surface Bodies'].child(0))
         self.addCleanup(context.deleteLater)
-        self.assertEqual([action.text() for action in context.actions()], ['Edit Circular Surface Sweep…'])
+        self.assertEqual([action.text() for action in context.actions()], ['Edit Circular Surface Sweep…', 'Offset Cylindrical Surface…'])
         with patch.object(ArcSweepSurfaceDialog, 'exec', accept(1, -1)):
             context.actions()[0].trigger()
         self.assertEqual(manager.parametric_graph.features[-1].parameters['path'][0][0], alternative.id)

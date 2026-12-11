@@ -8,6 +8,7 @@ from scipy.spatial.transform import Rotation, Slerp
 import vtk
 
 from UI.model.view_projection import is_standard_face_view
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, view_isometric, view_up_for_direction
 
 
 def _orientation(outward, up):
@@ -78,7 +79,7 @@ class CameraTransition(QtCore.QObject):
         if not self._can_rotate():
             return
         start = _Pose.read(self.camera)
-        up = (0, 0, 1) if direction[0] or direction[1] else (0, 1, 0)
+        up = view_up_for_direction(direction, getattr(self.manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION))
         target = _Pose(_orientation(direction, up), start.center, start.distance, start.scale)
         self._start(start, target)
 
@@ -129,7 +130,8 @@ class CameraTransition(QtCore.QObject):
         camera_set = self.plotter.renderer.camera_set
         self._applying = True
         try:
-            self.plotter.view_isometric(render=False)
+            view_isometric(self.plotter, getattr(self.manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION),
+                           render=False)
             target = _Pose.read(self.camera)
         finally:
             self.camera.DeepCopy(saved)
@@ -219,6 +221,9 @@ class CameraTransition(QtCore.QObject):
         self._applying = True
         try:
             pose.apply(self.camera)
+            # PyVista treats an unset camera as fresh and can replace an
+            # explicit restored pose the next time plotter.camera is read.
+            self.plotter.renderer.camera_set = True
             self.manager.refresh_camera_clipping()
             self.plotter.render()
         finally:

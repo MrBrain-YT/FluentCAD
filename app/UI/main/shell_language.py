@@ -443,6 +443,8 @@ _RU = {
     'Component properties are unavailable because body ownership is ambiguous.':
         'Свойства компонента недоступны: принадлежность тел неоднозначна.',
     'A component body has no valid solid volume.': 'У одного из тел компонента нет корректного объёма.',
+    'Default modeling orientation (new projects)': 'Вертикальная ось в новых проектах',
+    'Z up': 'Ось Z вверх', 'Y up': 'Ось Y вверх',
     'Body Properties': 'Свойства тела', 'Material name': 'Название материала',
     'Insert Mesh': 'Вставить сетку', 'Mesh Bodies': 'Сеточные тела',
     'Mesh files (*.stl *.obj *.3mf)': 'Сеточные файлы (*.stl *.obj *.3mf)', 'Mesh source units': 'Единицы исходной сетки',
@@ -450,6 +452,17 @@ _RU = {
     'Mesh Properties': 'Свойства сетки', 'Mesh Properties…': 'Свойства сетки…',
     'Surface Bodies': 'Поверхностные тела', 'Offset Surface': 'Смещение поверхности',
     'Patch Surface': 'Поверхность по профилю',
+    'Offset Cylindrical Surface': 'Сместить цилиндрическую поверхность',
+    'Offset Cylindrical Surface…': 'Сместить цилиндрическую поверхность…',
+    'Edit Cylindrical Offset…': 'Изменить цилиндрическое смещение…',
+    'A positive distance follows the selected face normal, even on an inward-facing side. '
+    'The exact angular and axial trims are retained; zero extracts an independent copy.':
+        'Положительное расстояние откладывается по нормали выбранной грани, в том числе у внутренней поверхности. '
+        'Угловые и осевые границы сохраняются точно. Нулевое смещение создаёт отдельную копию.',
+    'Select one cylindrical side of the solid.': 'Выберите одну цилиндрическую боковую грань тела.',
+    'The signed offset would collapse the cylindrical radius.': 'Смещение уничтожило бы радиус цилиндра.',
+    'Exact cylindrical offset updated. The source was kept.':
+        'Точное цилиндрическое смещение обновлено. Исходная поверхность сохранена.',
     'Patch Rectangle to Interior Point': 'Натянуть поверхность по внутренней точке',
     'Patch Rectangle to Interior Point…': 'Натянуть поверхность по внутренней точке…',
     'Edit Point Patch…': 'Изменить поверхность по точке…',
