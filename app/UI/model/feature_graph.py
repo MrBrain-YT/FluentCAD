@@ -22,7 +22,7 @@ from UI.model.align_faces import referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.timeline_timing import record_feature_timing
 from UI.model.component_graph import assign_result, validate_component_registry
-from UI.model.joint_origin import JOINT_ORIGIN, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
+from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
 from UI.model.component_placement import PLACEMENT_KIND, build_component_translation, placement_dependencies
 from UI.model.geometry_references import resolve_reference
 from UI.model.body_visibility import describe_body, resolve_body_targets, resolve_body_reference, resolve_solid_body_reference
@@ -206,6 +206,9 @@ class FeatureGraph:
     @property
     def features(self):
         return deepcopy(self._features)
+
+    def feature_name(self, feature_id):
+        return next((feature.name for feature in self._features if feature.id == feature_id), None)
 
     @property
     def parameters(self):
@@ -402,7 +405,7 @@ class FeatureGraph:
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
-                elif feature.kind == JOINT_ORIGIN:
+                elif feature.kind in JOINT_ORIGIN_KINDS:
                     try:
                         result = build_joint_origin(feature, features[:index], results, body_names)
                     except ValueError as exc:
@@ -427,6 +430,12 @@ class FeatureGraph:
                     if args != {'remove': 'all_internal'}:
                         raise ValueError('Untrim supports All Internal Holes on one planar surface only.')
                     result = planar_untrim_internal_holes(source)
+                elif feature.kind == 'patch_surface':
+                    from UI.model.surface_body import patch_planar_profile
+                    if not any(item.id == feature.input_id and item.kind == 'planar_sketch'
+                               for item in features[:index]):
+                        raise ValueError('Patch Surface needs a saved planar sketch.')
+                    result = patch_planar_profile(source, args)
                 elif feature.kind == 'thicken_surface':
                     from UI.model.solid_operations import combine_solid
                     from UI.model.surface_body import cut_thickened_surface, planar_thicken, thicken_cut_target

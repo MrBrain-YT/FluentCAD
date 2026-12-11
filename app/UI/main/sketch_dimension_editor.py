@@ -6,7 +6,7 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.sketch_precision_editor import viewport_position
 from UI.model.document_units import LENGTH_UNITS, length_expression
-from UI.model.sketch_dimensions import ANGULAR_DIMENSIONS, DIMENSION_NAMES
+from UI.model.sketch_dimensions import ANGULAR_DIMENSIONS, DIMENSION_NAMES, DimensionReferenceOffer
 
 
 class SketchDimensionEditor(QtWidgets.QFrame):
@@ -36,6 +36,12 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         self.error.setWordWrap(True)
         self.error.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.error.hide()
+        self.reference_button = QtWidgets.QPushButton(self)
+        self.reference_button.setObjectName('sketchDimensionMakeReference')
+        self.reference_button.setToolTip('Add the measured value without changing the sketch geometry.')
+        self.reference_button.installEventFilter(self)
+        self.reference_button.clicked.connect(self.commit_reference)
+        self.reference_button.hide()
         self.view.installEventFilter(self)
         self.hide()
 
@@ -73,6 +79,7 @@ class SketchDimensionEditor(QtWidgets.QFrame):
 
     def _queue_validation(self):
         if self.active:
+            self.reference_button.hide()
             self._place()
             self.timer.start()
 
@@ -92,8 +99,16 @@ class SketchDimensionEditor(QtWidgets.QFrame):
             text = str(dimension['value'])
         elif not angular:
             text = length_expression(text, unit)
+        self.reference_button.hide()
         try:
             candidate = preview(text, **options)
+        except DimensionReferenceOffer as exc:
+            self.error.setText(str(exc))
+            self.error.show()
+            self.field.setProperty('invalid', True)
+            self.reference_button.setText(f'Add reference (Driven)  {exc.measurement}')
+            self.reference_button.show()
+            candidate = None
         except (ValueError, RuntimeError) as exc:
             self.error.setText(str(exc))
             self.error.show()
@@ -129,10 +144,15 @@ class SketchDimensionEditor(QtWidgets.QFrame):
             width = max(field_width, min(310, self.view.width()))
             left = max(0, min(field_left, self.view.width() - width))
             error_height = self.error.heightForWidth(width)
-            below = top + height + 3 + error_height <= self.view.height()
-            self.setGeometry(left, top if below else top - error_height - 3, width, height + error_height + 3)
-            self.field.setGeometry(field_left - left, 0 if below else error_height + 3, field_width, height)
-            self.error.setGeometry(0, height + 3 if below else 0, width, error_height)
+            button_height = 0 if self.reference_button.isHidden() else self.reference_button.sizeHint().height() + 3
+            extra = error_height + button_height + 3
+            below = top + height + extra <= self.view.height()
+            self.setGeometry(left, max(0, top if below else top - extra), width, height + extra)
+            self.field.setGeometry(field_left - left, 0 if below else extra, field_width, height)
+            first = height + 3 if below else 0
+            self.error.setGeometry(0, first, width, error_height)
+            if button_height:
+                self.reference_button.setGeometry(0, first + error_height + 3, width, button_height - 3)
 
     def commit(self):
         if not self.active:
@@ -141,6 +161,23 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         if candidate is not None:
             self._finish(candidate)
         return True
+
+    def commit_reference(self):
+        if not self.active or self.reference_button.isHidden():
+            return False
+        preview = self.transaction[2]
+        try:
+            candidate = preview('', driven=True)
+        except (ValueError, RuntimeError) as exc:
+            self.reference_button.hide()
+            self.error.setText(str(exc))
+            self.error.show()
+            self._place()
+            return False
+        if candidate is not None:
+            self._finish(candidate)
+            return True
+        return False
 
     def cancel(self):
         if not self.active:
@@ -160,10 +197,15 @@ class SketchDimensionEditor(QtWidgets.QFrame):
     def eventFilter(self, watched, event):
         if self.active:
             kind = event.type()
-            if watched is self.field and kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.ShortcutOverride):
+            if watched in (self.field, self.reference_button) and kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.ShortcutOverride):
                 if event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter, QtCore.Qt.Key_Escape):
                     if kind == QtCore.QEvent.KeyPress:
-                        self.cancel() if event.key() == QtCore.Qt.Key_Escape else self.commit()
+                        if event.key() == QtCore.Qt.Key_Escape:
+                            self.cancel()
+                        elif watched is self.reference_button:
+                            self.commit_reference()
+                        else:
+                            self.commit()
                     event.accept()
                     return True
             if watched is self.view and kind in (QtCore.QEvent.Resize, QtCore.QEvent.Wheel,

@@ -5,7 +5,8 @@ from types import SimpleNamespace
 import math
 import numpy as np
 from UI.model.profiles import build_profiles
-from UI.model.constraints import Constraint, DRIVING_DIMENSIONS, TANGENT_DIMENSIONS, solve_constraints
+from UI.model.constraints import (Constraint, DRIVING_DIMENSIONS, SketchConstraintConflict,
+                                  TANGENT_DIMENSIONS, solve_constraints)
 from UI.model.sketch_projection_curves import named_sketch_curves
 
 
@@ -338,7 +339,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 return label + (' · ' + '–'.join(dict.fromkeys(names)) if names else '')
 
             details = '\n'.join(describe(constraint) for constraint in solved.conflicts)
-            raise ValueError(f'Sketch constraints conflict (residual {solved.residual:.3g}).'
+            raise SketchConstraintConflict(f'Sketch constraints conflict (residual {solved.residual:.3g}).'
                              + (f'\n{details}' if details else ''))
         for entry in constraints or []:
             if entry.get('driven', False):

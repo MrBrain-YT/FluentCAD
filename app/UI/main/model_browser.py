@@ -13,7 +13,7 @@ from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, edit_body_appearance
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import component_projection
-from UI.model.joint_origin import JointOrigin, live_joint_frame
+from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.surface_body import SURFACE_KIND
 
@@ -1314,14 +1314,15 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         actors = self._sketch_actors(manager, feature.id)
                         item.setData(0, QtCore.Qt.UserRole, ('sketch', feature.id))
                         item.setCheckState(0, QtCore.Qt.Checked if any(manager.object_visibility.intent(actor) for actor in actors) else QtCore.Qt.Unchecked)
-                elif feature.kind == 'joint_origin':
+                elif feature.kind in JOINT_ORIGIN_KINDS:
                     item = self._add_item(groups['Joint Origins'], feature.name, 'view_isometric')
                     self._register_object(item, ('datum', feature.id))
                     live = live_joint_frame(graph, feature.id)
                     if live is not None:
                         item.setData(0, QtCore.Qt.UserRole, ('datum', feature.id))
                         item.setCheckState(0, QtCore.Qt.Checked if feature.id in manager.visible_datum_planes else QtCore.Qt.Unchecked)
-                        item.setToolTip(0, 'Root XYZ orientation')
+                        item.setToolTip(0, 'Between two opposing planar faces' if graph.results[feature.id].opposite is not None
+                                        else 'Root XYZ orientation')
                     else:
                         item.setToolTip(0, 'Joint origin is suppressed or no longer attached to its original body and occurrence.')
                 elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):

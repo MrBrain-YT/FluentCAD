@@ -99,7 +99,7 @@ from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direc
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
-from UI.model.surface_body import (SURFACE_KIND, THICKEN_KIND, UNTRIM_KIND, SurfaceBody, planar_face_reference,
+from UI.model.surface_body import (PATCH_KIND, SURFACE_KIND, THICKEN_KIND, UNTRIM_KIND, SurfaceBody, planar_face_reference,
                                    planar_internal_trims)
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
@@ -1740,7 +1740,8 @@ class LayoutManager:
         return (feature.id in self.action_manager.parametric_graph.results
                 and feature.kind not in ('extrude', 'revolve', 'sweep', 'loft', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
-                                         'frozen_body', 'delete_body', 'remove_construction_plane', UNTRIM_KIND))
+                                         'frozen_body', 'delete_body', 'remove_construction_plane',
+                                         UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
         manager = self.action_manager
@@ -2313,6 +2314,42 @@ class LayoutManager:
             documents.refresh()
         return True
 
+    def open_patch_surface(self):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        choose_profile = 'Select exactly one visible profile from a saved planar sketch.'
+        selected = manager.extrusion_profile_indices()
+        if graph is None or len(selected) != 1 or not 0 <= selected[0] < len(manager.profiles):
+            self.report_status(translate(choose_profile))
+            return False
+        profile = manager.profiles[selected[0]]
+        source_id = profile.get('sketch_id')
+        source = next((item for item in graph.features if item.id == source_id and item.kind == 'planar_sketch'), None)
+        actor = manager.plotter.actors.get(profile.get('name'))
+        if (source is None or profile.get('temporary') or actor is None
+                or not actor.GetVisibility() or not actor.GetPickable()):
+            self.report_status(translate(choose_profile))
+            return False
+        sketch = graph.results.get(source_id)
+        keys, faces = getattr(sketch, 'profile_keys', ()), getattr(sketch, 'profiles', ())
+        index = profile.get('profile_index')
+        if (type(index) is not int or not 0 <= index < min(len(faces), len(keys))
+                or not keys[index] or not faces[index].is_same(profile['face'])):
+            self.report_status(translate('The Patch source profile is missing or ambiguous after rebuild.'))
+            return False
+        feature = Feature.create(translate('Patch Surface'), PATCH_KIND, {'profile_key': keys[index]}, source_id)
+        try:
+            candidate = graph.inserting(len(graph.features), [feature])
+            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        self.report_status(translate('Patch created an exact planar surface. The sketch was not changed.'))
+        return True
+
     def open_offset_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
@@ -2728,6 +2765,10 @@ class LayoutManager:
         from UI.main.joint_origin_commands import create_joint_origin
         return create_joint_origin(self)
 
+    def create_joint_between_faces(self):
+        from UI.main.joint_origin_commands import create_joint_between_faces
+        return create_joint_between_faces(self)
+
     def create_construction(self, method):
         manager = self.action_manager
         graph = manager.parametric_graph
@@ -2739,6 +2780,9 @@ class LayoutManager:
             return
         if method == 'two_edges':
             self.create_plane_through_two_edges(graph)
+            return
+        if method == 'point_edge_plane':
+            self.create_point_at_edge_and_plane(graph)
             return
         from UI.model.construction_geometry import selected_construction_references
         try:
@@ -2773,6 +2817,34 @@ class LayoutManager:
             self.add_construction_feature(feature)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
+
+    def create_point_at_edge_and_plane(self, graph):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
+            return
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        try:
+            from UI.model.construction_geometry import (plane_from_selection, point_at_edge_and_plane,
+                                                        selected_construction_references)
+            from UI.model.geometry_references import make_reference
+
+            source = graph.latest_solid_id
+            shape = graph.results.get(source)
+            if shape is None or shape is not manager.current_part or len(manager.selected_edge_indices) != 1:
+                raise ValueError('Ctrl-click one straight edge and one reference plane or planar face.')
+            index, = manager.selected_edge_indices
+            edges = list(shape.edges())
+            _, planes, _ = selected_construction_references(manager, body_local_planes=True)
+            if not 0 <= index < len(edges) or len(planes) != 1:
+                raise ValueError('Ctrl-click one straight edge and one reference plane or planar face.')
+            plane_ref = planes[0]
+            plane = plane_from_selection(plane_ref, graph.results, graph.body_names)
+            point_at_edge_and_plane(edges[index], plane)
+            edge_ref = make_reference(source, shape, 'edge', index, graph.body_names.get(source), body_frame=True)
+            self.add_construction_feature(Feature.create('Point At Edge and Plane', 'datum_point',
+                                                        {'method': 'point_edge_plane', 'references': [edge_ref, plane_ref]}))
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
 
     def create_plane_through_two_edges(self, graph):
         manager = self.action_manager
@@ -4973,6 +5045,7 @@ class LayoutManager:
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
             ("offset_surface", "Offset Surface", self.open_offset_surface),
+            ("patch_surface", "Patch Surface", self.open_patch_surface),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("box", "Box", lambda: create_primitive("box")),
             ("cylinder", "Cylinder", lambda: create_primitive("cylinder")),
@@ -5184,7 +5257,9 @@ class LayoutManager:
             ("axis_two_planes", "Axis Through Two Planes", lambda: self.create_construction('axis_two_planes')),
             ("axis_geometry", "Construction Axis", lambda: self.create_construction('axis_from_geometry')),
             ("datum_point", "Construction Point", lambda: self.create_construction('point')),
+            ("point_edge_plane", "Point At Edge and Plane", lambda: self.create_construction('point_edge_plane')),
             ("joint_origin", "Joint Origin (Root XYZ)…", self.create_joint_origin),
+            ("joint_origin_between_faces", "Joint Origin Between Faces…", self.create_joint_between_faces),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 

@@ -98,6 +98,14 @@ class ViewControls:
             action.setToolTip('Show or hide this category without changing individual Browser visibility')
             action.triggered.connect(lambda checked, key=category: self.set_object_category(key, checked))
             self.visibility_actions[category] = action
+        self.plane_labels_action = None
+        if (labels := getattr(owner.action_manager, 'datum_plane_labels', None)) is not None:
+            self.plane_labels_action = self.visibility_menu.addAction('Plane Names')
+            self.plane_labels_action.setCheckable(True)
+            self.plane_labels_action.setToolTip('Show names of visible parametric construction planes')
+            self.plane_labels_action.triggered.connect(self.set_plane_labels_visible)
+            if hasattr(owner, 'settings'):
+                labels.set_visible(owner.settings.value('view/plane_names', True, type=bool))
         self.visibility_menu.aboutToShow.connect(self.sync_object_visibility)
         self.sync_object_visibility()
         self.menu.insertMenu(first, self.projection_menu)
@@ -427,6 +435,22 @@ class ViewControls:
             with QtCore.QSignalBlocker(action):
                 action.setChecked(state.visible(category))
                 action.setEnabled(allowed)
+
+        if (action := getattr(self, 'plane_labels_action', None)) is not None:
+            with QtCore.QSignalBlocker(action):
+                action.setChecked(bool(self.owner.action_manager.datum_plane_labels.visible))
+                action.setEnabled(allowed)
+
+    def set_plane_labels_visible(self, visible):
+        if not self._visibility_commands_allowed():
+            self.sync_object_visibility()
+            return False
+        self.owner.action_manager.datum_plane_labels.set_visible(visible)
+        if hasattr(self.owner, 'settings'):
+            self.owner.settings.setValue('view/plane_names', bool(visible))
+        self.owner.plotter.render()
+        self.sync_object_visibility()
+        return True
 
     def set_object_category(self, category, visible):
         if not self._visibility_commands_allowed():

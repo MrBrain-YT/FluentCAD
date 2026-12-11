@@ -1739,6 +1739,75 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertIn(feature.id, manager.parametric_graph.results)
 
+    def test_point_at_real_edge_and_datum_plane_construct_visibility_and_undo(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.owner.action_manager
+        stock = manager.parametric_graph.features[0]
+        support = Feature.create('Support', 'datum_plane', {
+            'origin': [1., 0., 0.], 'normal': [1., 0., 0.], 'x_dir': [0., 1., 0.],
+        })
+        manager.install_parametric_graph(FeatureGraph([stock, support]), reset_history=True)
+        part = manager.current_part
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (24, -32, 55), (0, 0, 0), (0, 0, 1)
+        camera.parallel_projection = True
+        camera.parallel_scale = 13
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        interactor = scene.iren.interactor
+
+        def move_cursor(point):
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            interactor.SetEventPosition(round(x), round(y))
+
+        # Near screen edge on the near side, so the exact B-rep edge
+        # outranks the surrounding face but the ray stays within the box.
+        move_cursor((0., -3.9, 3.))
+        index = manager._edge_at_cursor(straight_only=True)
+        self.assertIsNotNone(index)
+        self.assertAlmostEqual(part.edges()[index].center().Y, -4.)
+        manager.scene_priority = 'edge'
+        manager._on_click()
+        self.assertEqual(manager.selected_edge_indices, {index})
+        owner.command_actions['point_edge_plane'].trigger()
+        self.assertEqual(len(manager.parametric_graph.features), 2)
+        self.assertIn('Ctrl-click', owner.report_status.call_args.args[0])
+        manager.set_datum_plane_visible(support.id, True)
+        scene.render()
+        move_cursor((1., -8., 7.))
+        interactor.SetControlKey(1)
+        actor = scene.actors[manager.datum_actor_name(support.id)]
+        self.assertEqual(manager._pick_scene_target(), ('actor', actor))
+        manager._on_click()
+        interactor.SetControlKey(0)
+        owner.command_actions['point_edge_plane'].trigger()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.name, 'Point At Edge and Plane')
+        self.assertEqual(feature.kind, 'datum_point')
+        refs = feature.parameters['references']
+        self.assertTrue(refs[0]['body_frame'])
+        self.assertEqual(refs[1]['feature_id'], support.id)
+        self.assertEqual(tuple(result.results[feature.id]), (1., -4., 3.))
+        self.assertIn(feature.id, manager.visible_datum_planes)
+        self.assertEqual(len(manager.graph_undo), 1)
+        reopened = FeatureGraph.from_data(result.to_data())
+        amended = replace(support, parameters={**support.parameters, 'origin': [3., 0., 0.]})
+        updated = reopened.replacing(amended)
+        self.assertEqual(tuple(updated.results[feature.id]), (3., -4., 3.))
+        beyond = replace(support, parameters={**support.parameters, 'origin': [9., 0., 0.]})
+        with self.assertRaisesRegex(ValueError, 'outside the selected edge'):
+            reopened.replacing(beyond)
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(feature.id, manager.parametric_graph.results)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(tuple(manager.parametric_graph.results[feature.id]), (1., -4., 3.))
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

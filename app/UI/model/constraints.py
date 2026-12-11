@@ -21,6 +21,10 @@ def is_joint_constraint(kind):
     return kind in ('coincident', 'arc_center_point') or kind.startswith('tangent_')
 
 
+class SketchConstraintConflict(ValueError):
+    """The candidate's geometric constraints could not be satisfied."""
+
+
 @dataclass(frozen=True)
 class Constraint:
     kind: str

@@ -57,6 +57,8 @@ class FeatureEditor(QtWidgets.QDialog):
         for key, value in feature.parameters.items():
             if key in ('type', 'base_id') or feature.kind == 'hole' and key in ('drill_point', 'tip_angle'):
                 continue
+            if feature.kind == 'datum_point' and feature.parameters.get('method') == 'point_edge_plane' and key == 'method':
+                continue
             if feature.kind == 'datum_axis' and feature.parameters.get('method') == 'axis_two_planes' and key == 'method':
                 continue
             if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('tangent', 'two_edges') and key == 'method':

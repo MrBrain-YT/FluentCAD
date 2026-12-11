@@ -17,6 +17,7 @@ _RU = {
     'Import Sketch DXF': 'Импорт эскиза DXF', 'XY at origin': 'XY в начале координат',
     'Placement plane': 'Плоскость вставки', 'From DXF ({unit})': 'Из DXF ({unit})',
     'DXF source units': 'Исходные единицы DXF', 'DXF layers to import': 'Импортируемые слои DXF',
+    'Plane Names': 'Названия плоскостей',
     'Save Recovery Snapshot': 'Сохранить для восстановления',
     'Open model': 'Открыть', 'Recover model': 'Восстановить проект', 'Recover…': 'Восстановить…',
     'Preferences…': 'Настройки…', 'FluentCAD Preferences': 'Настройки FluentCAD',
@@ -176,6 +177,12 @@ _RU = {
     'Select one open straight edge or circular arc for the path.': 'Выберите одно прямое ребро или незамкнутую дугу.',
     'Relative position must be between 0 and 1.': 'Относительная позиция должна быть от 0 до 1.',
     'Distance must lie within the selected path.': 'Расстояние должно быть в пределах выбранной траектории.',
+    'Point At Edge and Plane': 'Точка пересечения ребра и плоскости',
+    'Ctrl-click one straight edge and one reference plane or planar face.':
+        'Выберите прямое ребро и опорную плоскость или плоскую грань с помощью Ctrl.',
+    'The edge lies in the plane and has no unique intersection point.': 'Ребро лежит в плоскости, единственной точки нет.',
+    'The edge is parallel to the plane.': 'Ребро параллельно плоскости.',
+    'The plane intersects the supporting line outside the selected edge.': 'Плоскость пересекает продолжение ребра за его пределами.',
     'Axis Through Two Planes': 'Ось через две плоскости',
     'Select two reference planes or planar model faces.': 'Выберите две опорные плоскости или плоские грани модели.',
     'Coincident planes do not define a unique axis.': 'Совпадающие плоскости не задают единственную ось.',
@@ -367,6 +374,13 @@ _RU = {
     'From 3MF file': 'Из файла 3MF',
     'Mesh Properties': 'Свойства сетки', 'Mesh Properties…': 'Свойства сетки…',
     'Surface Bodies': 'Поверхностные тела', 'Offset Surface': 'Смещение поверхности',
+    'Patch Surface': 'Поверхность по профилю',
+    'Select exactly one visible profile from a saved planar sketch.':
+        'Выберите один видимый профиль сохранённого плоского эскиза.',
+    'The Patch source profile is missing or ambiguous after rebuild.':
+        'Исходный профиль не найден или неоднозначен после перестроения.',
+    'Patch created an exact planar surface. The sketch was not changed.':
+        'Создана точная плоская поверхность. Эскиз не изменён.',
     'Thicken…': 'Придать толщину…', 'Thicken Surface': 'Придать толщину поверхности',
     'Untrim All Internal Holes…': 'Убрать все внутренние отверстия…',
     'Untrim All Internal Holes': 'Убрать все внутренние отверстия',

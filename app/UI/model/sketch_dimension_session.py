@@ -6,11 +6,13 @@ import pyvista as pv
 from vtkmodules.vtkRenderingCore import vtkTextActor
 
 from UI.model.sketch_dimensions import (
-    ANGULAR_DIMENSIONS, LINEAR, PERPENDICULAR_DIMENSIONS, SCALE, SLOT_DIMENSIONS, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension, update_sketch_dimension,
+    ANGULAR_DIMENSIONS, DimensionReferenceOffer, LINEAR, PERPENDICULAR_DIMENSIONS, SCALE, SLOT_DIMENSIONS, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension, update_sketch_dimension,
 )
 from UI.model.sketch_constraints import segment_reference
 from UI.model.parametric_sketch import ELLIPSE_AXES, ellipse_radius_name, has_named_ellipse_axes
-from UI.model.constraints import TANGENT_DIMENSIONS, center_dimension_location, circle_tangent_dimension_geometry
+from UI.model.constraints import (SketchConstraintConflict, TANGENT_DIMENSIONS, center_dimension_location,
+                                  circle_tangent_dimension_geometry)
+from UI.model.feature_graph import RebuildError
 
 
 PREVIEW = '#ae6217'
@@ -665,6 +667,17 @@ class SketchDimensionSession:
             dimension = {**dimension, 'value': measure_dimension(dimension, state)}
         last = None
 
+        def reference_label():
+            try:
+                measurement = measure_dimension(dimension, state)
+                if not math.isfinite(float(measurement)):
+                    return None
+                return dimension_annotation({**dimension, 'driven': True}, state, graph.values_for(feature_id),
+                                            getattr(manager, 'document_units', 'mm'),
+                                            precision=getattr(manager, 'dimension_precision', None))[2]
+            except (KeyError, TypeError, ValueError, RuntimeError):
+                return None
+
         def preview(text, *, driven=None, parameter_name=None):
             nonlocal last
             if manager.history_edit_id != feature_id or manager.history_edit_graph is not graph:
@@ -672,8 +685,32 @@ class SketchDimensionSession:
             key = text, driven, parameter_name
             if last is not None and last[0] == key:
                 return last[1]
-            candidate = update_sketch_dimension(graph, feature_id, dimension, text, index, driven=driven,
-                                                parameter_name=parameter_name)
+            may_offer = (self.inline is not None and index is None and driven is not True
+                         and not dimension.get('driven', False))
+            try:
+                candidate = update_sketch_dimension(graph, feature_id, dimension, text, index, driven=driven,
+                                                    parameter_name=parameter_name)
+                if may_offer and dimension['kind'] != 'ellipse_axis_radius':
+                    solved = candidate.results[feature_id].constraint_status
+                    # Redundant at the same solved pose: this constraint did
+                    # not remove a degree of freedom. Do not offer this for
+                    # dimensions that explicitly promote an authored axis.
+                    if (solved.degrees_of_freedom == state.degrees_of_freedom
+                            and all(np.linalg.norm(solved.points[n] - p) <= 1e-7 for n, p in state.points.items())
+                            and all(abs(solved.radii[n] - r) <= 1e-7 for n, r in state.radii.items())):
+                        label = reference_label()
+                        if label is not None:
+                            raise DimensionReferenceOffer('This size is already determined by the sketch.', label)
+            except (ValueError, RuntimeError) as exc:
+                if last is not None:
+                    last = None
+                    manager.render_history_sketch(graph)
+                if (may_offer and isinstance(exc, RebuildError) and exc.feature_id == feature_id
+                        and isinstance(exc.__cause__, SketchConstraintConflict)):
+                    label = reference_label()
+                    if label is not None:
+                        raise DimensionReferenceOffer('This value conflicts with the sketch constraints.', label) from exc
+                raise
             manager.render_history_sketch(candidate)
             last = key, candidate
             return candidate

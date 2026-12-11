@@ -14,7 +14,8 @@ from UI.model.body_visibility import resolve_solid_body_reference
 
 SURFACE_KIND = 'offset_surface'
 UNTRIM_KIND = 'untrim_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND))
+PATCH_KIND = 'patch_surface'
+SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, PATCH_KIND))
 THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
 
@@ -36,6 +37,36 @@ def planar_offset(face, distance):
     # all outer and inner wires. Never rebuild its boundary from triangulation.
     delta = face.normal_at() * distance
     return SurfaceBody(face.moved(cad.Pos(*tuple(delta))))
+
+
+def patch_planar_profile(sketch, selection):
+    """Copy the one saved region with this stable boundary identity."""
+    key = selection.get('profile_key')
+    if set(selection) != {'profile_key'} or not isinstance(key, str) or not key:
+        raise ValueError('Patch Surface needs an unambiguous saved closed profile.')
+    profiles = getattr(sketch, 'profiles', ())
+    keys = getattr(sketch, 'profile_keys', ())
+    matches = [index for index, candidate in enumerate(keys) if candidate == key]
+    if len(matches) != 1 or matches[0] >= len(profiles):
+        # A removed or split boundary is not permission to patch the profile
+        # at the old numeric row or to guess from approximate geometry.
+        raise ValueError('The Patch source profile is missing or ambiguous after rebuild.')
+    face = profiles[matches[0]]
+    if (not isinstance(face, cad.Face) or face.geom_type != cad.GeomType.PLANE or not face.is_valid
+            or not math.isfinite(face.area) or face.area <= 0. or not face.outer_wire().is_closed
+            or any(not wire.is_closed for wire in face.inner_wires())):
+        raise ValueError('Patch Surface needs a valid closed planar profile.')
+    # Copy topology and exact curves, not tessellation, so both surfaces
+    # have independent handles and the source's inner trims are untouched.
+    copied = BRepBuilderAPI_Copy(face.wrapped, True, False)
+    if not copied.IsDone():
+        raise ValueError('Could not copy the exact planar profile.')
+    result = cad.Face(TopoDS.Face_s(copied.Shape()))
+    if (not result.is_valid or len(result.inner_wires()) != len(face.inner_wires())
+            or not math.isclose(result.area, face.area, rel_tol=1.e-9, abs_tol=1.e-9)
+            or result.normal_at().dot(face.normal_at()) < 1. - 1.e-9):
+        raise ValueError('Patch could not preserve the exact source profile.')
+    return SurfaceBody(result, PATCH_KIND)
 
 
 def planar_internal_trims(surface):

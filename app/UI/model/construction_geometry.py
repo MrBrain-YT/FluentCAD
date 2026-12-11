@@ -139,9 +139,48 @@ def axis_through_planes(first, second):
     return cad.Axis(position, direction.normalized())
 
 
+def point_at_edge_and_plane(edge, plane):
+    """Intersection of a finite straight B-rep edge and an analytic plane."""
+    if not isinstance(edge, cad.Edge) or edge.geom_type != cad.GeomType.LINE:
+        raise ValueError('Select one straight model edge.')
+    if not isinstance(plane, cad.Plane):
+        raise ValueError('Select one reference plane or planar model face.')
+    start, end = edge.position_at(0), edge.position_at(1)
+    direction = end - start
+    length = direction.length
+    if length <= 1e-8:
+        raise ValueError('The selected edge is too short to intersect.')
+    normal = plane.z_dir.normalized()
+    denominator = direction.dot(normal)
+    offset = (plane.origin - start).dot(normal)
+    tolerance = max(1e-8, length * 1e-10)
+    if abs(denominator) <= length * 1e-10:
+        if abs(offset) <= tolerance:
+            raise ValueError('The edge lies in the plane and has no unique intersection point.')
+        raise ValueError('The edge is parallel to the plane.')
+    parameter = offset / denominator
+    end_tolerance = tolerance / length
+    if not -end_tolerance <= parameter <= 1. + end_tolerance:
+        raise ValueError('The plane intersects the supporting line outside the selected edge.')
+    return start + direction * min(1., max(0., parameter))
+
+
 def build_construction(kind, args, results, names, number):
     refs = args.get('references', ())
     method = args.get('method')
+    if method == 'point_edge_plane':
+        if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) for ref in refs)):
+            raise ValueError('Select one straight edge and one planar face or reference plane.')
+        edge_ref, plane_ref = refs
+        if edge_ref.get('kind') != 'edge' or plane_ref.get('kind') not in ('plane', 'face'):
+            raise ValueError('Select one straight edge and one planar face or reference plane.')
+        ref_id = edge_ref.get('feature_id')
+        shape = results.get(ref_id)
+        if shape is None or not hasattr(shape, 'edges'):
+            raise ValueError('The selected edge is unavailable.')
+        index = resolve_reference(edge_ref, shape, ref_id, body_names=names.get(ref_id))
+        return point_at_edge_and_plane(list(shape.edges())[index], plane_from_selection(plane_ref, results, names))
     if kind == 'datum_point':
         return point_from_selection(refs[0], results, names)
     if method == 'axis_two_planes':

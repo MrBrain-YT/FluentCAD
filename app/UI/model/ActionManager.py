@@ -78,6 +78,8 @@ class ActionManager():
         self.construction_planes = []
         self.removed_project_objects = {}
         self.visible_datum_planes = set()
+        from UI.model.datum_plane_labels import DatumPlaneLabels
+        self.datum_plane_labels = DatumPlaneLabels()
         self.sketchs_data = {}
         self.activated_sketch_id:int = None # editing sketch id
         
@@ -339,7 +341,8 @@ class ActionManager():
             from UI.model.joint_origin import JointOrigin, live_joint_frame
             geometry = self.parametric_graph.results.get(identity)
             if isinstance(geometry, JointOrigin):
-                geometry = live_joint_frame(self.parametric_graph, identity)
+                frame = live_joint_frame(self.parametric_graph, identity)
+                return LookTarget(tuple(frame.origin), tuple(frame.z_dir), tuple(frame.y_dir)) if frame is not None else None
             if isinstance(geometry, cad_core.Plane):
                 return LookTarget(tuple(geometry.origin), tuple(geometry.z_dir))
         if kind == 'construction':
@@ -1690,6 +1693,7 @@ class ActionManager():
         if previous != graph.to_data():
             self.graph_undo.append(previous)
             self.graph_redo.clear()
+            self.datum_plane_labels.rename(feature_id, name)
             self.timeline_callback()
 
     def new_sketch_candidate(self, *, allow_empty=False):
@@ -3102,6 +3106,7 @@ class ActionManager():
         changed = self.object_visibility.set_hidden(hidden)
         if not changed or self.plotter is None:
             return
+        self.datum_plane_labels.sync()
         suppressed = changed & self.object_visibility.hidden
         if suppressed:
             self.clear_scene_hover(render=False)
@@ -3257,6 +3262,7 @@ class ActionManager():
         actor = self.plotter.actors.get(name)
         if not visible:
             self.visible_datum_planes.discard(feature_id)
+            self.datum_plane_labels.remove(feature_id)
             self.selected_scene_actors.pop(actor, None)
             self.plotter.remove_actor(name, render=False)
         elif actor is None:
@@ -3275,6 +3281,10 @@ class ActionManager():
                                               reset_camera=False, render=False, **style)
                 self.object_visibility.set(actor, 'construction', True)
                 self.visible_datum_planes.add(feature_id)
+                if isinstance(geometry, cad_core.Plane) and (label := self.parametric_graph.feature_name(feature_id)):
+                    center = np.asarray(mesh.center)
+                    anchor = center + .65 * (mesh.points[-1] - center)
+                    self.datum_plane_labels.add(self.plotter.renderer, feature_id, label, anchor, actor)
 
     def show_origin_planes(self, *, visible=True, render=True):
         """Draw the three selectable datum planes with visible borders."""

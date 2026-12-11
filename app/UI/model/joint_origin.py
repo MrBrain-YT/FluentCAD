@@ -8,9 +8,12 @@ import build123d as cad
 
 from UI.model.component_graph import component_projection
 from UI.model.geometry_references import make_reference, resolve_reference
+from UI.model.joint_between_faces import between_face_frame
 
 
 JOINT_ORIGIN = 'joint_origin'
+JOINT_BETWEEN_FACES = 'joint_origin_between_faces'
+JOINT_ORIGIN_KINDS = (JOINT_ORIGIN, JOINT_BETWEEN_FACES)
 JOINT_PLANE_METHOD = 'joint_origin_plane'
 _INPUT_PARENT = {'primitive', 'frozen_body', 'move', 'component_translate'}
 _PROFILE_PARENT = {'extrude', 'revolve', 'sweep', 'loft'}
@@ -22,6 +25,9 @@ class JointOrigin:
     reference: dict
     occurrence: str | None
     frame: cad.Plane
+    opposite: dict | None = None
+    opposite_occurrence: str | None = None
+    root_axis: int | None = None
 
 
 def owner_occurrence(features, results, body_id):
@@ -55,10 +61,10 @@ def _active_ancestry(features, source_id, target_id):
     return False
 
 
-def _resolve_frame(reference, occurrence, source_id, shape, names, features, results):
+def _resolve_reference(reference, occurrence, source_id, shape, names, features, results, kind):
     if not isinstance(reference, dict) or (reference.get('kind'), reference.get('version'),
-                                           reference.get('body_frame')) != ('vertex', 3, True):
-        raise ValueError('Joint Origin needs a unique body-local vertex reference.')
+                                           reference.get('body_frame')) != (kind, 3, True):
+        raise ValueError(f'Joint Origin needs a unique body-local {kind} reference.')
     if shape is None or not names:
         raise ValueError('The joint origin body is unavailable.')
     if reference.get('body_id') not in names or owner_occurrence(features, results, reference['body_id']) != occurrence:
@@ -68,8 +74,58 @@ def _resolve_frame(reference, occurrence, source_id, shape, names, features, res
         raise ValueError('Invalid Joint Origin vertex reference.')
     rebound = {**reference, 'feature_id': source_id, 'track_survivors': False,
                'local': {**local, 'feature_id': source_id}}
-    vertex = resolve_reference(rebound, shape, source_id, tolerance=1.e-7, body_names=names)
-    return cad.Plane(shape.vertices()[vertex].center(), x_dir=(1, 0, 0), z_dir=(0, 0, 1))
+    index = resolve_reference(rebound, shape, source_id, tolerance=1.e-7, body_names=names)
+    return shape.vertices()[index] if kind == 'vertex' else shape.faces()[index]
+
+
+def _resolve_frame(reference, occurrence, source_id, shape, names, features, results):
+    vertex = _resolve_reference(reference, occurrence, source_id, shape, names, features, results, 'vertex')
+    return cad.Plane(vertex.center(), x_dir=(1, 0, 0), z_dir=(0, 0, 1))
+
+
+def prepare_joint_between_faces(graph, indices):
+    source = graph.latest_solid_id
+    faces = list(graph.latest_solid.faces()) if source is not None else []
+    if (len(indices) != 2 or indices[0] == indices[1]
+            or any(type(index) is not int or not 0 <= index < len(faces) for index in indices)):
+        raise ValueError('Select two different faces on the current solid aggregate.')
+    selected = [faces[index] for index in indices]
+    if any(face.geom_type != cad.GeomType.PLANE for face in selected):
+        raise ValueError('Choose two planar faces.')
+    root_axis = min(range(3), key=lambda axis: abs(tuple(selected[0].normal_at())[axis]))
+    between_face_frame(*selected, root_axis)
+    names = graph.body_names.get(source, ())
+    refs = [make_reference(source, graph.latest_solid, 'face', index, names, body_frame=True)
+            for index in indices]
+    if any(ref.get('version') != 3 for ref in refs):
+        raise ValueError('Each face needs a unique stable body identity.')
+    features = graph.features
+    occurrences = [owner_occurrence(features, graph.results, ref['body_id']) for ref in refs]
+    return source, {'references': refs, 'occurrences': occurrences, 'root_axis': root_axis}
+
+
+def _between_frame(refs, occurrences, root_axis, target, prefix, results, body_names):
+    faces = [_resolve_reference(ref, occurrence, target, results.get(target), body_names.get(target, ()),
+                                prefix, results, 'face')
+             for ref, occurrence in zip(refs, occurrences, strict=True)]
+    if faces[0].is_same(faces[1]):
+        raise ValueError('The two saved references resolve to the same face.')
+    return between_face_frame(*faces, root_axis)
+
+
+def _between_origin(feature, prefix, results, body_names):
+    args = feature.parameters
+    if set(args) != {'references', 'occurrences', 'root_axis'}:
+        raise ValueError('Invalid Between Faces Joint Origin.')
+    refs, occurrences = args['references'], args['occurrences']
+    source = feature.input_id
+    if (not isinstance(refs, list) or len(refs) != 2 or not isinstance(occurrences, list) or len(occurrences) != 2
+            or any(not isinstance(ref, dict) or ref.get('feature_id') != source for ref in refs)
+            or any(value is not None and (not isinstance(value, str) or len(value) != 32) for value in occurrences)):
+        raise ValueError('Invalid face or ownership reference in the Joint Origin.')
+    frame = _between_frame(refs, occurrences, args['root_axis'], source, prefix, results, body_names)
+    return JointOrigin(source, deepcopy(refs[0]), occurrences[0], frame,
+                       deepcopy(refs[1]), occurrences[1], args['root_axis'])
 
 
 def prepare_joint_origin(graph, vertex_index):
@@ -85,6 +141,8 @@ def prepare_joint_origin(graph, vertex_index):
 
 
 def build_joint_origin(feature, prefix, results, body_names):
+    if feature.kind == JOINT_BETWEEN_FACES:
+        return _between_origin(feature, prefix, results, body_names)
     args = feature.parameters
     occurrence = args.get('occurrence')
     if (set(args) != {'reference', 'occurrence', 'orientation'} or args['orientation'] != 'root_xyz'
@@ -103,6 +161,9 @@ def resolve_origin_frame(origin, target_id, prefix, results, body_names):
     """Reusable exact model frame on an audited descendant, or a clear blocker."""
     if not isinstance(origin, JointOrigin) or not _active_ancestry(prefix, origin.source_id, target_id):
         raise ValueError('Joint Origin is not attached to this solid aggregate.')
+    if origin.opposite is not None:
+        return _between_frame((origin.reference, origin.opposite), (origin.occurrence, origin.opposite_occurrence),
+                              origin.root_axis, target_id, prefix, results, body_names)
     return _resolve_frame(origin.reference, origin.occurrence, target_id, results.get(target_id),
                           body_names.get(target_id, ()), prefix, results)
 
@@ -114,6 +175,21 @@ def live_joint_frame(graph, feature_id):
     if not isinstance(origin, JointOrigin):
         return None
     try:
-        return resolve_origin_frame(origin, graph.latest_solid_id, graph.features, graph.results, graph.body_names)
+        target = graph.latest_solid_id
+        features = graph.features
+        if target == origin.source_id:
+            # The frame was already computed against this exact graph result.
+            # Recheck later ownership changes but avoid repeating OCC overlap
+            # construction every time the Browser or datum actor refreshes.
+            refs = [(origin.reference, origin.occurrence)]
+            if origin.opposite is not None:
+                refs.append((origin.opposite, origin.opposite_occurrence))
+            names = graph.body_names.get(target, ())
+            if all(names.count(ref['body_id']) == 1 and
+                   owner_occurrence(features, graph.results, ref['body_id']) == occurrence
+                   for ref, occurrence in refs):
+                return origin.frame
+            return None
+        return resolve_origin_frame(origin, target, features, graph.results, graph.body_names)
     except ValueError:
         return None

@@ -13,6 +13,14 @@ from UI.model.parametric_sketch import bake_released_ellipse_axes, circle_radius
 from UI.model.document_units import LENGTH_UNITS
 
 
+class DimensionReferenceOffer(ValueError):
+    """A prospective driving value can instead be shown as a measurement."""
+
+    def __init__(self, reason, measurement):
+        super().__init__(reason)
+        self.measurement = measurement
+
+
 DIMENSION_NAMES = {
     **dict.fromkeys(TANGENT_DIMENSIONS, 'Circle tangent distance'),
     'ellipse_axis_radius': 'Ellipse semi-axis radius',
