@@ -6,10 +6,10 @@ import sys
 
 
 TESTS_PER_PROCESS = 24
-# This module enters a real nested Qt event loop. Running it after a long
-# VTK scene cohort can abort in the native allocator, even with no live
-# viewport in the dialog test. Execute all its tests in a fresh process.
-ISOLATED_NATIVE_MODULES = frozenset({'test_sketch_text_selection'})
+# These modules enter real nested Qt event loops. Depending on the preceding
+# VTK scene tests and native runtime, that can abort inside the allocator.
+# Run every test in these modules in a fresh process, still failing on error.
+ISOLATED_NATIVE_MODULES = frozenset({'test_sketch_text_selection', 'test_sketch_redefine_plane'})
 
 
 def test_cohorts(modules):

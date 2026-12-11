@@ -7,7 +7,7 @@ import build123d as cad
 
 from UI.model.as_built_pose import AS_BUILT_RELATIVE_POSE, capture_relative_pose, replay_relative_pose, validate_relative_pose
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, ASSEMBLY_JOINT_KINDS, CYLINDRICAL_JOINT_KIND,
-                                      MOTION_JOINT_KINDS, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND,
+                                      BALL_JOINT_KIND, MOTION_JOINT_KINDS, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND,
                                       RIGID_JOINT_KIND, SLIDER_JOINT_KIND, component_projection)
 from UI.model.component_placement import _component, _members, _preceding_solid
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, resolve_origin_frame
@@ -19,6 +19,7 @@ JOINT_TARGET_ANGLE = 'target_angle'
 REVOLUTE_DRIVE_ANGLE = 'drive_angle'
 SLIDER_DRIVE_DISTANCE = 'drive_distance'
 PLANAR_DRIVE_XY = 'drive_in_plane'
+BALL_DRIVE_XYZ = 'drive_ball_angles'
 REVOLUTE_LIMITS = 'motion_limits'
 _KEEP_REVOLUTE_LIMITS = object()
 JOINT_TARGET_KEYS = frozenset((JOINT_TARGET_OFFSET, JOINT_TARGET_ANGLE))
@@ -81,7 +82,7 @@ def validate_history(features):
             count += 1
             movers += feature.kind in MOTION_JOINT_KINDS
             if movers > 1:
-                return feature.id, 'Only one movable joint (Revolute, Slider, Cylindrical, Pin-Slot or Planar) is supported per assembly.'
+                return feature.id, 'Only one movable joint is supported per assembly.'
             if count > _MAX_INDEPENDENT_JOINTS:
                 return feature.id, 'An assembly can contain at most 16 independent joints.'
             active = active or not feature.suppressed
@@ -284,7 +285,24 @@ def planar_arguments(args):
     return (*_assembly_endpoints(args), 'planar')
 
 
+def validate_ball_angles(value):
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError('Ball Joint needs exactly three orientation angles.')
+    return tuple(_raw_revolute_angle(angle, f'{axis} angle', joint_name='Ball')
+                 for axis, angle in zip('XYZ', value, strict=True))
+
+
+def ball_arguments(args):
+    if not isinstance(args, dict) or set(args) != {
+            'moving', 'stationary', 'component', 'occurrence', 'members', BALL_DRIVE_XYZ}:
+        raise ValueError('A Ball Joint supports only three rotations around one fixed center.')
+    validate_ball_angles(args[BALL_DRIVE_XYZ])
+    return (*_assembly_endpoints(args), 'ball')
+
+
 def _assembly_joint_arguments(feature):
+    if feature.kind == BALL_JOINT_KIND:
+        return ball_arguments(feature.parameters)
     if feature.kind == PLANAR_JOINT_KIND:
         return planar_arguments(feature.parameters)
     if feature.kind == PIN_SLOT_JOINT_KIND:
@@ -336,6 +354,12 @@ def _validate_frames(mode, moving, stationary, first_pose, second_pose):
             raise ValueError('The native pin +Z must match the stationary planar normal, perpendicular to slot X.')
         if (offset - slot_x * offset.dot(slot_x)).length > 1.e-8:
             raise ValueError('The pin center must already be on the stationary X slot line, in the slot plane; no snap.')
+    elif mode == 'ball':
+        if any(item.body_x is None or item.center_normal is None or item.direction is not None
+               or item.local_offset != _ZERO_OFFSET for item in (moving, stationary)):
+            raise ValueError('Ball joints need two circular or planar centers with Body-Attached X and zero origin offsets.')
+        if (first_pose.origin - second_pose.origin).length > 1.e-8:
+            raise ValueError('Ball Joint centers must already coincide; no translation or snap.')
     elif mode == 'planar':
         if any(item.body_x is None or item.center_normal is None or item.direction is not None
                or item.reference.get('kind') != 'face' or item.local_offset != _ZERO_OFFSET
@@ -388,10 +412,10 @@ def require_movable_slot(features, requested):
     if any(feature.kind == requested for feature in features):
         label = {REVOLUTE_JOINT_KIND: 'revolute', SLIDER_JOINT_KIND: 'slider',
                  CYLINDRICAL_JOINT_KIND: 'cylindrical', PIN_SLOT_JOINT_KIND: 'Pin-Slot',
-                 PLANAR_JOINT_KIND: 'planar'}[requested]
+                 PLANAR_JOINT_KIND: 'planar', BALL_JOINT_KIND: 'ball'}[requested]
         raise ValueError(f'Only one {label} joint is supported per assembly.')
     if any(feature.kind in MOTION_JOINT_KINDS for feature in features):
-        raise ValueError('Only one movable joint (Revolute, Slider, Cylindrical, Pin-Slot or Planar) is supported per assembly.')
+        raise ValueError('Only one movable joint is supported per assembly.')
 
 
 def prepare_slider_joint(graph, moving, stationary, *, distance=0.):
@@ -415,6 +439,13 @@ def prepare_pin_slot_joint(graph, moving, stationary, *, distance=0., angle=0.):
     require_movable_slot(graph.features, PIN_SLOT_JOINT_KIND)
     base, args = _prepare_pair(graph, moving, stationary, 'pin_slot')
     return base, {**args, SLIDER_DRIVE_DISTANCE: distance, REVOLUTE_DRIVE_ANGLE: angle}
+
+
+def prepare_ball_joint(graph, moving, stationary, *, angles=(0., 0., 0.)):
+    angles = validate_ball_angles(angles)
+    require_movable_slot(graph.features, BALL_JOINT_KIND)
+    base, args = _prepare_pair(graph, moving, stationary, 'ball')
+    return base, {**args, BALL_DRIVE_XYZ: list(angles)}
 
 
 def prepare_planar_joint(graph, moving, stationary, *, xy=(0., 0.), angle=0.):
@@ -507,6 +538,14 @@ def drive_pin_slot_joint(graph, identity, distance, angle):
     return _replace_joint_pose(graph, feature, args)
 
 
+def drive_ball_joint(graph, identity, angles):
+    feature = next((item for item in graph.features if item.id == identity and item.kind == BALL_JOINT_KIND), None)
+    if feature is None or feature.id not in graph.results:
+        raise ValueError('Select one active ball joint in the Timeline.')
+    return _replace_joint_pose(graph, feature, {**feature.parameters,
+                                              BALL_DRIVE_XYZ: list(validate_ball_angles(angles))})
+
+
 def drive_planar_joint(graph, identity, xy, angle):
     feature = next((item for item in graph.features if item.id == identity and item.kind == PLANAR_JOINT_KIND), None)
     if feature is None or feature.suppressed:
@@ -576,6 +615,19 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
                 # Both degrees of freedom use the same native stationary axis.
                 pivot = second_pose.location
                 placement = pivot * cad.Pos(0, 0, distance) * cad.Rot(0, 0, angle) * pivot.inverse()
+                updated = place_bodies(original, indices, placement)
+        elif mode == 'ball':
+            x, y, z = (remainder(angle, 360.) for angle in validate_ball_angles(feature.parameters[BALL_DRIVE_XYZ]))
+            if x == y == z == 0.:
+                desired, updated = first_pose, original
+            else:
+                # Fixed-axis X, then Y, then Z, in the stationary frame.
+                # Use the actual moving center as pivot (no tolerance-sized snap).
+                pivot = cad.Plane(first_pose.origin, x_dir=second_pose.x_dir, z_dir=second_pose.z_dir).location
+                placement = pivot * cad.Rot(0, 0, z) * cad.Rot(0, y, 0) * cad.Rot(x, 0, 0) * pivot.inverse()
+                desired = cad.Plane(placement * first_pose.location)
+                if (desired.origin - first_pose.origin).length > 1.e-8:
+                    raise ValueError('The proposed Ball Joint motion did not preserve its center.')
                 updated = place_bodies(original, indices, placement)
         elif mode == 'planar':
             x, y = validate_planar_xy(feature.parameters[PLANAR_DRIVE_XY])

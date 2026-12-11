@@ -19,7 +19,7 @@ from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.restore_outer_trim import restorable_outer_trim_parent
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
-                                   SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SewnSurfaceBody, rectangular_surface_edges)
+                                   SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
 
 _SURFACE_EDIT_COMMANDS = {
@@ -38,6 +38,7 @@ _SURFACE_EDIT_COMMANDS = {
     OPEN_SHELL_STITCH_KIND: ('Edit Open Shell Stitch…', 'edit_sew'),
     TOLERANT_OPEN_SHELL_KIND: ('Edit Tolerant Stitch…', 'edit_sew_tolerant'),
     POINT_PATCH_KIND: ('Edit Point Patch…', 'edit_point_patch'),
+    TWO_POINT_PATCH_KIND: ('Edit Two-Point Patch…', 'edit_two_point_patch'),
 }
 
 
@@ -466,6 +467,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                     ('Stitch Two Faces with Gap Tolerance…', 'sew_tolerant'),
                                     ('Stitch Six Rectangles into a Solid…', 'closed_stitch'),
                                     ('Patch Rectangle to Interior Point…', 'point_patch'),
+                                    ('Patch Rectangle to Two Interior Points…', 'two_point_patch'),
                                     ('Extend Rectangular Surface…', 'extend'),
                                     ('Extend Two Opposite Edges…', 'extend_opposite')]
             if face is not None and face.geom_type == GeomType.PLANE and graph is not None:
@@ -512,6 +514,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             feature = next((feat for feat in graph.features if feat.id == key[1]), None) if graph else None
             command('Edit Sketch', 'edit_sketch', 'sketch', feature is not None and feature.id in graph.results
                     and feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch'))
+            if feature is not None and feature.kind == 'planar_sketch' and feature.id in graph.results:
+                command('Redefine Sketch Plane…', 'redefine_sketch_plane')
             if feature is not None and feature.kind in DXF_SKETCH_KINDS and feature.id in graph.results:
                 command('Save As DXF…', 'save_sketch_dxf', 'export_dxf')
         command('Rename…', 'rename')

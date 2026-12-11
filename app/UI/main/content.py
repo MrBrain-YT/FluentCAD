@@ -62,7 +62,7 @@ from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
 from UI.main.tolerant_stitch_dialog import TolerantStitchDialog
 from UI.main.closed_stitch_dialog import ClosedStitchDialog
-from UI.main.point_patch_dialog import PointPatchDialog
+from UI.main.point_patch_dialog import PointPatchDialog, TwoPointPatchDialog
 from UI.main.unstitch_surface_dialog import UnstitchSurfaceDialog
 from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDialog
 from UI.main.trim_surface_dialog import RestoreOuterTrimDialog, SplitTrimDialog, TrimSurfaceDialog
@@ -117,9 +117,9 @@ from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindric
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND,
                                    RESTORE_OUTER_TRIM_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
-                                   THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND,
+                                   THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    UNSTITCH_SURFACE_KIND, UNTRIM_KIND, SewnSurfaceBody, SurfaceBody,
-                                   boundary_patch_references, interior_patch_point_id, rectangular_surface_edges,
+                                   boundary_patch_references, interior_patch_point_id, interior_patch_two_ids, rectangular_surface_edges,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
                                    planar_stitch_second_id,
                                    resolve_planar_extend_edge, resolve_surface_segment,
@@ -1167,6 +1167,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_tolerant_stitch(edit_id=feature.id)
         if feature.kind == CLOSED_STITCH_KIND:
             return None if from_preview else lambda: self.open_closed_stitch(edit_id=feature.id)
+        if feature.kind == TWO_POINT_PATCH_KIND:
+            return None if from_preview else lambda: self.open_two_point_patch(edit_id=feature.id)
         if feature.kind == POINT_PATCH_KIND:
             return None if from_preview else lambda: self.open_point_patch(edit_id=feature.id)
         if feature.kind == OPEN_SHELL_STITCH_KIND:
@@ -1197,6 +1199,9 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
         if feature.kind == THICKEN_KIND:
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
+        if feature.kind == 'ball_joint_center':
+            from UI.main.rigid_joint_dialog import edit_ball_joint
+            return None if from_preview else lambda: edit_ball_joint(self, feature.id)
         if feature.kind == 'planar_joint_face':
             from UI.main.rigid_joint_dialog import edit_planar_joint
             return None if from_preview else lambda: edit_planar_joint(self, feature.id)
@@ -1647,6 +1652,7 @@ class LayoutManager:
                       'slider_joint_axis': 'Drive Slider Joint…',
                       'cylindrical_joint_axis': 'Drive Cylindrical Joint…',
                       'pin_slot_joint_orthogonal': 'Drive Pin-Slot Joint…',
+                      'ball_joint_center': 'Drive Ball Joint…',
                       'planar_joint_face': 'Drive Planar Joint…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
@@ -1672,6 +1678,10 @@ class LayoutManager:
             grouping.addAction('Rename…', lambda: self.rename_timeline_group(group))
             grouping.addAction('Ungroup', lambda: self.remove_timeline_group(group))
         sketch_action = menu.addAction('Edit sketch in scene') if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch') else None
+        redefine_plane_action = (menu.addAction('Redefine Sketch Plane…')
+                                 if feature.kind == 'planar_sketch' and feature.id in graph.results else None)
+        if redefine_plane_action is not None:
+            redefine_plane_action.setEnabled(self._direct_model_allowed())
         export_dxf_action = (menu.addAction(tool_icon('export_dxf'), 'Save As DXF…')
                              if result is not None and feature.kind in DXF_SKETCH_KINDS else None)
         loft_action = menu.addAction('Edit Loft') if feature.kind == 'loft' else None
@@ -1746,7 +1756,7 @@ class LayoutManager:
                   [action for action in (find_browser, find_window) if action is not None]]
         advanced = QtWidgets.QMenu('More Timeline Actions', menu)
         menu.removeAction(grouping.menuAction())
-        for action in (grouping.menuAction() if group is not None else None, extra_settings, relink_action, fallback_action, profiles_action,
+        for action in (grouping.menuAction() if group is not None else None, extra_settings, redefine_plane_action, relink_action, fallback_action, profiles_action,
                        reselect_action, repair_action, edit_action, left_action, right_action):
             if action is not None:
                 menu.removeAction(action)
@@ -1790,6 +1800,9 @@ class LayoutManager:
                 return
             if chosen == export_dxf_action:
                 self.save_sketch_dxf(feature.id)
+                return
+            if redefine_plane_action is not None and chosen == redefine_plane_action:
+                self.redefine_project_sketch_plane(feature.id)
                 return
             if chosen == edit_profile:
                 self.edit_project_sketch(profile_source)
@@ -1950,6 +1963,9 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'ball_joint_center':
+            from UI.main.rigid_joint_dialog import edit_ball_joint
+            return edit_ball_joint(self, feature.id)
         if feature.kind == 'planar_joint_face':
             from UI.main.rigid_joint_dialog import edit_planar_joint
             return edit_planar_joint(self, feature.id)
@@ -1972,6 +1988,8 @@ class LayoutManager:
             return self.open_tolerant_stitch(edit_id=feature.id)
         if feature.kind == CLOSED_STITCH_KIND:
             return self.open_closed_stitch(edit_id=feature.id)
+        if feature.kind == TWO_POINT_PATCH_KIND:
+            return self.open_two_point_patch(edit_id=feature.id)
         if feature.kind == POINT_PATCH_KIND:
             return self.open_point_patch(edit_id=feature.id)
         if feature.kind == OPEN_SHELL_STITCH_KIND:
@@ -3026,6 +3044,12 @@ class LayoutManager:
         return True
 
     def open_point_patch(self, *, surface_id=None, edit_id=None):
+        return self._open_datum_patch(surface_id, edit_id, two=False)
+
+    def open_two_point_patch(self, *, surface_id=None, edit_id=None):
+        return self._open_datum_patch(surface_id, edit_id, two=True)
+
+    def _open_datum_patch(self, surface_id, edit_id, *, two):
         if not self._direct_model_allowed():
             return False
         from UI.model.ModelConverter import b123d_to_pro_mesh
@@ -3036,15 +3060,17 @@ class LayoutManager:
             return False
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         features = graph.features
+        kind = TWO_POINT_PATCH_KIND if two else POINT_PATCH_KIND
+        dialog_type = TwoPointPatchDialog if two else PointPatchDialog
         editing = None
         current_point = None
         limit = len(features)
         if edit_id is not None:
-            editing = next((item for item in features if item.id == edit_id and item.kind == POINT_PATCH_KIND), None)
+            editing = next((item for item in features if item.id == edit_id and item.kind == kind), None)
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
-            current_point = interior_patch_point_id(editing.parameters)
+            current_point = (interior_patch_two_ids if two else interior_patch_point_id)(editing.parameters)
             limit = next(i for i, item in enumerate(features) if item.id == edit_id)
         try:
             rectangular_surface_edges(graph.results.get(surface_id))
@@ -3054,17 +3080,18 @@ class LayoutManager:
         units = LENGTH_UNITS[manager.document_units]
         available = [(f"{item.name} ({', '.join(f'{v / units:.5g}' for v in graph.results[item.id])})", item.id)
                      for item in features[:limit] if item.kind == 'datum_point' and item.id in graph.results]
-        if not available:
-            self.report_status(translate('Create a construction point before running Point Patch.'))
+        if len(available) < (2 if two else 1):
+            self.report_status(translate('Create two construction points before running Two-Point Patch.' if two
+                                         else 'Create a construction point before running Point Patch.'))
             return False
 
         def candidate(point_id):
-            params = {'point_id': point_id}
+            params = {'point_ids': list(point_id)} if two else {'point_id': point_id}
             if editing is not None:
-                step = Feature(editing.id, editing.name, POINT_PATCH_KIND, params, surface_id, editing.suppressed)
+                step = Feature(editing.id, editing.name, kind, params, surface_id, editing.suppressed)
                 draft = graph.replacing(step)
             else:
-                step = Feature.create(translate('Patch Rectangle to Interior Point'), POINT_PATCH_KIND, params, surface_id)
+                step = Feature.create(translate(dialog_type.title), kind, params, surface_id)
                 draft = graph.inserting(len(features), [step])
             return draft, draft.results[step.id].face
 
@@ -3075,13 +3102,15 @@ class LayoutManager:
             if face is not None:
                 self.plotter.add_mesh(b123d_to_pro_mesh(face), name=face_preview, color='#f4a62a', opacity=.7,
                                       pickable=False, reset_camera=False, render=False)
-            if point_id is not None:
-                self.plotter.add_mesh(pv.PolyData(np.asarray([tuple(graph.results[point_id])])), name=point_preview,
+            ids = (point_id if two else (point_id,)) if point_id is not None else ()
+            points = [tuple(graph.results[identity]) for identity in ids if identity is not None]
+            if points:
+                self.plotter.add_mesh(pv.PolyData(np.asarray(points)), name=point_preview,
                                       color='#f4a62a', point_size=12, lighting=False, pickable=False,
                                       reset_camera=False, render=False)
             self.plotter.render()
 
-        dialog = PointPatchDialog(candidate, graph.feature_name(surface_id), available, current_point, preview,
+        dialog = dialog_type(candidate, graph.feature_name(surface_id), available, current_point, preview,
                                   self.window, translate=translate)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
@@ -3095,7 +3124,14 @@ class LayoutManager:
         finally:
             dialog.deleteLater()
             preview(None, None)
-        self.report_status(translate('Point Patch updated. The rectangular boundary and the construction point were kept.'))
+        if two:
+            feature_id = editing.id if editing is not None else manager.parametric_graph.features[-1].id
+            result = manager.parametric_graph.results[feature_id]
+            a, b = result.point_errors_mm
+            self.report_status(translate('Two-Point Patch updated. Measured point deviations: {first:.6g} mm and '
+                                         '{second:.6g} mm (maximum allowed 0.0001 mm).').format(first=a, second=b))
+        else:
+            self.report_status(translate('Point Patch updated. The rectangular boundary and the construction point were kept.'))
         return True
 
     def open_closed_stitch(self, *, surface_id=None, edit_id=None):
@@ -4102,6 +4138,10 @@ class LayoutManager:
             manager.show_parametric_profiles(sketch.id, append=True)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
+
+    def create_ball_joint(self):
+        from UI.main.rigid_joint_dialog import create_ball_joint
+        return create_ball_joint(self)
 
     def create_planar_joint(self):
         from UI.main.rigid_joint_dialog import create_planar_joint
@@ -5342,6 +5382,10 @@ class LayoutManager:
             return self.open_cylindrical_offset(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_two_point_patch:'):
+            return self.open_two_point_patch(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_two_point_patch:'):
+            return self.open_two_point_patch(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_point_patch:'):
             return self.open_point_patch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_point_patch:'):
@@ -5643,6 +5687,9 @@ class LayoutManager:
             from UI.main.joint_origin_commands import joint_origin_plane
             joint_origin_plane(self, key[1])
             return
+        if command == 'redefine_sketch_plane' and key[0] == 'sketch':
+            self.redefine_project_sketch_plane(key[1])
+            return
         if command == 'save_sketch_dxf' and key[0] == 'sketch':
             self.save_sketch_dxf(key[1])
             return
@@ -5777,6 +5824,32 @@ class LayoutManager:
             manager.rename_parametric_feature(key[1], name)
         else:
             self.model_browser.rename_display_object(key, name)
+
+    def redefine_project_sketch_plane(self, sketch_id):
+        from UI.main.sketch_redefine_plane_dialog import SketchRedefinePlaneDialog
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None or not self._direct_model_allowed() or manager.active_component_occurrence is not None:
+            self.report_status('Finish the active tool or component edit before redefining a sketch plane.')
+            return False
+        try:
+            dialog = SketchRedefinePlaneDialog(graph, sketch_id, self.window, units=manager.document_units)
+            try:
+                accepted = self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
+                plan = dialog.plan
+            finally:
+                dialog.deleteLater()
+            if not accepted or plan is None:
+                return False
+            if manager.parametric_graph is not graph or not self._direct_model_allowed():
+                raise ValueError('The model changed while choosing the new sketch plane.')
+            manager.install_parametric_graph(plan.graph, allow_empty=True, preserve_camera=True)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        self.report_status('Sketch plane redefined. Local geometry and constraints were retained.')
+        return True
 
     def edit_project_sketch(self, feature):
         manager = self.action_manager
@@ -6991,6 +7064,7 @@ class LayoutManager:
             ("cylindrical_joint_axis", "Cylindrical Joint…", self.create_cylindrical_joint),
             ("pin_slot_joint_orthogonal", "Pin-Slot Joint…", self.create_pin_slot_joint),
             ("planar_joint_face", "Planar Joint…", self.create_planar_joint),
+            ("ball_joint_center", "Ball Joint…", self.create_ball_joint),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 

@@ -262,6 +262,8 @@ _RU = {
     'The enclosed region contains faces shared by more than one body.':
         'У ограниченного участка есть грани, общие для нескольких тел.',
     'The visible solid changed before applying the selection.': 'Видимое тело изменилось до применения выделения.',
+    'The visible solids changed. Reopen Select by Boundary.':
+        'Видимые тела изменились. Откройте выделение по объёму снова.',
     'Select by Boundary': 'Выделить по объёму', 'Select by Boundary…': 'Выделить по объёму…',
     'Include intersecting or touching bodies': 'Включать пересекающиеся и касающиеся тела',
     'No visible solid bodies match this volume.': 'В этом объёме нет подходящих видимых тел.',
@@ -467,6 +469,27 @@ _RU = {
     'Exact cylindrical offset updated. The source was kept.':
         'Точное цилиндрическое смещение обновлено. Исходная поверхность сохранена.',
     'Patch Rectangle to Interior Point': 'Натянуть поверхность по внутренней точке',
+    'Patch Rectangle to Two Interior Points': 'Натянуть поверхность по двум внутренним точкам',
+    'Patch Rectangle to Two Interior Points…': 'Натянуть поверхность по двум внутренним точкам…',
+    'Edit Two-Point Patch…': 'Изменить поверхность по двум точкам…',
+    'First construction point': 'Первая точка построения', 'Second construction point': 'Вторая точка построения',
+    'Choose two distinct named construction points for Patch.': 'Выберите две разные именованные точки построения.',
+    'Fits a separate B-spline face to the four straight edges and two off-plane points. '
+    'Both point distances are checked independently to 0.0001 mm. '
+    'Their projections must be separated by at least 15% of the shorter side. '
+    'The boundary stays unchanged; rails are not supported.':
+        'Подбирается отдельная B-сплайн-поверхность по четырём прямым рёбрам и двум точкам вне плоскости. '
+        'Отклонение каждой точки проверяется отдельно с допуском 0,0001 мм. '
+        'Проекции точек должны отстоять друг от друга хотя бы на 15% короткой стороны. '
+        'Контур сохраняется. Направляющие не поддерживаются.',
+    'The two point projections must be at least 15% of the shorter side apart.':
+        'Расстояние между проекциями двух точек должно быть не меньше 15% короткой стороны.',
+    'At least one selected point misses the trimmed patch by more than 0.0001 mm.':
+        'Отклонение хотя бы одной точки от подогнанной поверхности превышает 0,0001 мм.',
+    'Two-Point Patch updated. Measured point deviations: {first:.6g} mm and '
+    '{second:.6g} mm (maximum allowed 0.0001 mm).':
+        'Поверхность по двум точкам обновлена. Измеренные отклонения: {first:.6g} мм и '
+        '{second:.6g} мм (допуск 0,0001 мм).',
     'Patch Rectangle to Interior Point…': 'Натянуть поверхность по внутренней точке…',
     'Edit Point Patch…': 'Изменить поверхность по точке…',
     'Boundary surface': 'Граничная поверхность',

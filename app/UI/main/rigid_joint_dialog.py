@@ -6,11 +6,11 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.joint_origin import live_joint_frame
 from UI.model.rigid_joint import (AS_BUILT_JOINT_KIND, CYLINDRICAL_JOINT_KIND, JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM, PIN_SLOT_JOINT_KIND,
-                                  PLANAR_DRIVE_XY, PLANAR_JOINT_KIND,
+                                  BALL_DRIVE_XYZ, BALL_JOINT_KIND, PLANAR_DRIVE_XY, PLANAR_JOINT_KIND,
                                   REVOLUTE_DRIVE_ANGLE, REVOLUTE_JOINT_KIND, REVOLUTE_LIMITS, RIGID_JOINT_KIND,
                                   SLIDER_DRIVE_DISTANCE, SLIDER_JOINT_KIND,
-                                  drive_cylindrical_joint, drive_pin_slot_joint, drive_planar_joint, drive_revolute_joint, drive_slider_joint, edit_rigid_joint_target,
-                                  prepare_cylindrical_joint, prepare_pin_slot_joint, prepare_planar_joint, prepare_revolute_joint,
+                                  drive_ball_joint, drive_cylindrical_joint, drive_pin_slot_joint, drive_planar_joint, drive_revolute_joint, drive_slider_joint, edit_rigid_joint_target,
+                                  prepare_ball_joint, prepare_cylindrical_joint, prepare_pin_slot_joint, prepare_planar_joint, prepare_revolute_joint,
                                   prepare_as_built_joint, prepare_rigid_joint, prepare_slider_joint, require_movable_slot, validate_revolute_limits)
 
 
@@ -18,15 +18,18 @@ _PREVIEW_ACTOR = 'rigid_joint_adjustment_preview'
 
 
 class RigidJointDialog(QtWidgets.QDialog):
-    def __init__(self, graph, parent=None, *, editing=None, manager=None, revolute=False, slider=False, as_built=False, cylindrical=False, pin_slot=False, planar=False):
+    def __init__(self, graph, parent=None, *, editing=None, manager=None, revolute=False, slider=False, as_built=False, cylindrical=False, pin_slot=False, planar=False, ball=False):
         super().__init__(parent)
         self.graph, self.editing, self.manager = graph, editing, manager
         self.revolute, self.slider, self.as_built = revolute, slider, as_built
         self.cylindrical, self.pin_slot, self.planar = cylindrical, pin_slot, planar
+        self.ball = ball
         self.candidate = self.preview_feature = None
         self._preview_visible = False
         if as_built:
             self.setWindowTitle('As-Built Rigid Joint')
+        elif ball:
+            self.setWindowTitle('Drive Ball Joint' if editing else 'Ball Joint')
         elif planar:
             self.setWindowTitle('Drive Planar Joint' if editing else 'Planar Joint')
         elif pin_slot:
@@ -44,6 +47,10 @@ class RigidJointDialog(QtWidgets.QDialog):
             description = ('Choose two body-attached circular or planar center origins. This captures their current '
                            'relative pose without moving either component. Subsequent stationary frame changes '
                            'carry the moving component with them.')
+        elif ball:
+            description = ('Choose coincident circular or planar center origins with Body-Attached X. '
+                           'Rotation is about their shared point: fixed stationary X first, then Y, then Z. '
+                           'Zero retains the modeled orientation; no translation is applied.')
         elif planar:
             description = ('Choose two planar-face center origins in one plane, with matching +Z and Body-Attached X. '
                            'Travel uses stationary X and Y. Twist is about the moving center’s normal; '
@@ -76,7 +83,7 @@ class RigidJointDialog(QtWidgets.QDialog):
         layout.addWidget(explanation)
         form = QtWidgets.QFormLayout()
         self.mode = None
-        if not (revolute or slider or as_built or cylindrical or pin_slot or planar):
+        if not (revolute or slider or as_built or cylindrical or pin_slot or planar or ball):
             self.mode = QtWidgets.QComboBox()
             self.mode.addItem('Align Position (Axes Already Match)', 'aligned')
             self.mode.addItem('Align Position + Orientation', 'full')
@@ -86,7 +93,7 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.moving.addItem('Choose Joint Origin…', None)
         self.stationary.addItem('Choose Joint Origin…', None)
         for feature in graph.features:
-            if revolute or slider or as_built or cylindrical or pin_slot or planar:
+            if revolute or slider or as_built or cylindrical or pin_slot or planar or ball:
                 origin = graph.results.get(feature.id)
                 if (getattr(origin, 'center_normal', None) is None or origin.body_x is None
                         or ((revolute or cylindrical) and origin.reference.get('kind') != 'edge')
@@ -145,7 +152,20 @@ class RigidJointDialog(QtWidgets.QDialog):
             self._initial_travel = self.travel.value()
             travel_label = 'Drive travel along slot X' if pin_slot else 'Drive travel along stationary Z'
             form.addRow(travel_label, self.travel)
-        if not (slider or as_built):
+        self.ball_angles = []
+        self._saved_ball_angles = tuple(original.get(BALL_DRIVE_XYZ, (0., 0., 0.)))
+        if ball:
+            for axis, value in zip('XYZ', self._saved_ball_angles, strict=True):
+                control = QtWidgets.QDoubleSpinBox()
+                control.setDecimals(9)
+                control.setRange(-360., 360.)
+                control.setValue(value)
+                control.setSuffix('°')
+                control.setKeyboardTracking(False)
+                self.ball_angles.append(control)
+                form.addRow(f'Drive angle around stationary {axis}', control)
+        self._initial_ball_angles = tuple(control.value() for control in self.ball_angles)
+        if not (slider or as_built or ball):
             self.angle = QtWidgets.QDoubleSpinBox()
             self.angle.setDecimals(9)
             self.angle.setRange(-360., 360.)
@@ -205,7 +225,7 @@ class RigidJointDialog(QtWidgets.QDialog):
             self.mode.currentIndexChanged.connect(self._selection_changed)
         self.moving.currentIndexChanged.connect(self._selection_changed)
         self.stationary.currentIndexChanged.connect(self._selection_changed)
-        for control in (*self.offsets, self.travel, self.angle):
+        for control in (*self.offsets, *self.ball_angles, self.travel, self.angle):
             if control is not None:
                 control.valueChanged.connect(self._setting_changed)
         for checked, spin, _ in self.limit_fields.values():
@@ -247,8 +267,13 @@ class RigidJointDialog(QtWidgets.QDialog):
             self._requested_rest = rest
             self.refresh()
 
+    def ball_values(self):
+        return tuple(saved if control.value() == initial else control.value()
+                     for saved, initial, control in zip(self._saved_ball_angles, self._initial_ball_angles,
+                                                        self.ball_angles, strict=True))
+
     def target_values(self):
-        if self.slider or self.as_built:
+        if self.slider or self.as_built or self.ball:
             return (), 0.
         limit = MAX_JOINT_GAP_MM
         offset = tuple(saved if spin.value() == initial else max(-limit, min(limit, spin.value() * self.factor))
@@ -273,7 +298,7 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.preview.setEnabled(False)
         if self.rest_button is not None:
             self.rest_button.setEnabled(False)
-        mode = ('as_built' if self.as_built else 'planar' if self.planar else 'pin_slot' if self.pin_slot
+        mode = ('as_built' if self.as_built else 'ball' if self.ball else 'planar' if self.planar else 'pin_slot' if self.pin_slot
                 else 'cylindrical' if self.cylindrical
                 else 'slider' if self.slider
                 else 'revolute' if self.revolute else self.mode.currentData())
@@ -289,7 +314,9 @@ class RigidJointDialog(QtWidgets.QDialog):
             if self.rest_button is not None:
                 self.rest_button.setEnabled('rest' in limits)
             if self.editing:
-                if self.planar:
+                if self.ball:
+                    graph = drive_ball_joint(self.graph, self.editing.id, self.ball_values())
+                elif self.planar:
                     graph = drive_planar_joint(self.graph, self.editing.id, offset, angle)
                 elif self.pin_slot:
                     graph = drive_pin_slot_joint(self.graph, self.editing.id, self.travel_value(), angle)
@@ -306,6 +333,9 @@ class RigidJointDialog(QtWidgets.QDialog):
                 if self.as_built:
                     source, args = prepare_as_built_joint(self.graph, moving, stationary)
                     feature = Feature.create('As-Built Rigid Joint', AS_BUILT_JOINT_KIND, args, source)
+                elif self.ball:
+                    source, args = prepare_ball_joint(self.graph, moving, stationary, angles=self.ball_values())
+                    feature = Feature.create('Ball Joint', BALL_JOINT_KIND, args, source)
                 elif self.planar:
                     source, args = prepare_planar_joint(self.graph, moving, stationary, xy=offset, angle=angle)
                     feature = Feature.create('Planar Joint', PLANAR_JOINT_KIND, args, source)
@@ -389,10 +419,10 @@ class RigidJointDialog(QtWidgets.QDialog):
         super().done(result)
 
 
-def _run_dialog(owner, graph, editing=None, *, revolute=False, slider=False, as_built=False, cylindrical=False, pin_slot=False, planar=False):
+def _run_dialog(owner, graph, editing=None, *, revolute=False, slider=False, as_built=False, cylindrical=False, pin_slot=False, planar=False, ball=False):
     manager = owner.action_manager
     dialog = RigidJointDialog(graph, owner.window, editing=editing, manager=manager, revolute=revolute, slider=slider,
-                              as_built=as_built, cylindrical=cylindrical, pin_slot=pin_slot, planar=planar)
+                              as_built=as_built, cylindrical=cylindrical, pin_slot=pin_slot, planar=planar, ball=ball)
     try:
         change = dialog.exec() == QtWidgets.QDialog.Accepted and manager.parametric_graph is graph
     finally:
@@ -401,7 +431,7 @@ def _run_dialog(owner, graph, editing=None, *, revolute=False, slider=False, as_
         return False
     if dialog.candidate is not graph:
         manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
-        label = ('As-Built Rigid Joint' if as_built else 'Planar Joint' if planar else 'Pin-Slot Joint' if pin_slot else
+        label = ('As-Built Rigid Joint' if as_built else 'Ball Joint' if ball else 'Planar Joint' if planar else 'Pin-Slot Joint' if pin_slot else
                  'Cylindrical Joint' if cylindrical else
                  'Slider Joint' if slider else
                  'Revolute Joint' if revolute else 'Rigid Joint')
@@ -459,7 +489,7 @@ def _create_movable_joint(owner, kind):
         return False
     return _run_dialog(owner, graph, revolute=kind == REVOLUTE_JOINT_KIND, slider=kind == SLIDER_JOINT_KIND,
                        cylindrical=kind == CYLINDRICAL_JOINT_KIND, pin_slot=kind == PIN_SLOT_JOINT_KIND,
-                       planar=kind == PLANAR_JOINT_KIND)
+                       planar=kind == PLANAR_JOINT_KIND, ball=kind == BALL_JOINT_KIND)
 
 
 def create_revolute_joint(owner):
@@ -544,3 +574,19 @@ def edit_planar_joint(owner, feature_id):
         owner.report_status('Select an active Planar Joint in the Timeline.')
         return False
     return _run_dialog(owner, graph, feature, planar=True)
+
+
+def create_ball_joint(owner):
+    return _create_movable_joint(owner, BALL_JOINT_KIND)
+
+
+def edit_ball_joint(owner, feature_id):
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if not owner._direct_model_allowed() or graph is None or graph.latest_solid is not manager.current_part:
+        return False
+    feature = next((item for item in graph.features if item.id == feature_id and item.kind == BALL_JOINT_KIND), None)
+    if feature is None or feature_id not in graph.results:
+        owner.report_status('Select an active Ball Joint in the Timeline.')
+        return False
+    return _run_dialog(owner, graph, feature, ball=True)

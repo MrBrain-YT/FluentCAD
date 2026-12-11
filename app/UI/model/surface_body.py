@@ -31,6 +31,7 @@ TOLERANT_OPEN_SHELL_KIND = 'stitch_open_shell_with_tolerance'
 UNSTITCH_SURFACE_KIND = 'unstitch_surface_face'
 PATCH_KIND = 'patch_surface'
 POINT_PATCH_KIND = 'patch_interior_point'
+TWO_POINT_PATCH_KIND = 'patch_two_interior_points'
 BOUNDARY_PATCH_KIND = 'patch_boundary_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
 REVOLVE_SURFACE_KIND = 'revolve_surface'
@@ -38,7 +39,7 @@ SWEEP_SURFACE_KIND = 'sweep_surface'
 SWEEP_ARC_SURFACE_KIND = 'sweep_arc_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
 SURFACE_KINDS = frozenset((SURFACE_KIND, CYLINDER_OFFSET_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTEND_OPPOSITE_SURFACE_KIND,
-                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, PATCH_KIND, POINT_PATCH_KIND,
+                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, PATCH_KIND, POINT_PATCH_KIND, TWO_POINT_PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
                           SWEEP_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, LOFT_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
@@ -50,6 +51,13 @@ class SurfaceBody:
     """A trimmed OCC face, intentionally not a solid result."""
     face: cad.Face
     operation: str = SURFACE_KIND
+
+
+@dataclass(frozen=True)
+class TwoPointPatchBody(SurfaceBody):
+    """Fitted B-spline with measured, independently verified point residuals."""
+    point_errors_mm: tuple = ()
+    kernel_g0_error_mm: float = 0.
 
 
 @dataclass(frozen=True)
@@ -818,25 +826,50 @@ def interior_patch_point_id(selection):
     return point_id
 
 
+def interior_patch_two_ids(selection):
+    points = selection.get('point_ids')
+    if (set(selection) != {'point_ids'} or not isinstance(points, list) or len(points) != 2
+            or any(not isinstance(identity, str) or not identity for identity in points)
+            or points[0] == points[1]):
+        raise ValueError('Choose two distinct named construction points for Patch.')
+    return tuple(points)
+
+
 def patch_interior_point(boundary, point):
     """Fit a C0 rectangular patch to one off-plane construction point."""
+    return _fit_rectangular_point_patch(boundary, (point,), POINT_PATCH_KIND)
+
+
+def patch_two_interior_points(boundary, first, second):
+    """Fit a single bounded C0 rectangle to exactly two off-plane construction points."""
+    return _fit_rectangular_point_patch(boundary, (first, second), TWO_POINT_PATCH_KIND)
+
+
+def _fit_rectangular_point_patch(boundary, points, operation):
     ordered = rectangular_surface_edges(boundary)
     face = boundary.face
-    if not isinstance(point, cad.Vector) or not all(math.isfinite(value) for value in tuple(point)):
-        raise ValueError('Choose one valid construction point for Patch.')
+    if any(not isinstance(point, cad.Vector) or not all(math.isfinite(value) for value in tuple(point))
+           for point in points):
+        raise ValueError('Choose valid construction points for Patch.')
     origin = ordered[0].position_at(0)
     axes = (ordered[0].position_at(1) - origin, ordered[-1].position_at(0) - origin)
     sides = tuple(axis.length for axis in axes)
     if min(sides) < 1. or max(sides) > 100. or max(sides) / min(sides) > 5.:
         raise ValueError('Point Patch supports rectangles with 1–100 mm sides and an aspect ratio up to 5:1.')
-    relative = point - origin
-    fractions = tuple(relative.dot(axis.normalized()) / side for axis, side in zip(axes, sides))
-    if any(not .1 < fraction < .9 for fraction in fractions):
-        raise ValueError('The projected construction point must lie inside the middle 80% of the rectangle.')
     normal = face.normal_at()
-    height = abs(relative.dot(normal))
-    if not .01 <= height <= .25 * min(sides):
-        raise ValueError('Set the construction point at least 0.01 mm off the plane and at most one quarter of the shorter side.')
+    for point in points:
+        relative = point - origin
+        fractions = tuple(relative.dot(axis.normalized()) / side for axis, side in zip(axes, sides))
+        if any(not .1 < fraction < .9 for fraction in fractions):
+            raise ValueError('The projected construction point must lie inside the middle 80% of the rectangle.')
+        height = abs(relative.dot(normal))
+        if not .01 <= height <= .25 * min(sides):
+            raise ValueError('Set the construction point at least 0.01 mm off the plane and at most one quarter of the shorter side.')
+    if len(points) == 2:
+        delta = points[1] - points[0]
+        planar_distance = (delta - normal * delta.dot(normal)).length
+        if planar_distance < .15 * min(sides):
+            raise ValueError('The two point projections must be at least 15% of the shorter side apart.')
 
     copied = BRepBuilderAPI_Copy(face.wrapped, True, False)
     if not copied.IsDone():
@@ -845,17 +878,22 @@ def patch_interior_point(boundary, point):
     fill = BRepOffsetAPI_MakeFilling(3, 21, 3, False, 1.e-6, 1.e-5, .01, .1, 8, 9)
     for edge in wire.edges():
         fill.Add(edge.wrapped, GeomAbs_C0, True)
-    fill.Add(point.to_pnt())
+    for point in points:
+        fill.Add(point.to_pnt())
     fill.Build()
     if not fill.IsDone() or fill.Shape().IsNull() or fill.Shape().ShapeType() != TopAbs_FACE:
-        raise ValueError('OCC could not fit one trimmed face to the boundary and construction point.')
+        raise ValueError('OCC could not fit one trimmed face to the boundary and selected points.')
     result = cad.Face(TopoDS.Face_s(fill.Shape()))
     deviation = fill.G0Error()
     if (result.geom_type != cad.GeomType.BSPLINE or not result.is_valid or result.inner_wires()
             or not result.outer_wire().is_closed or not math.isfinite(result.area) or result.area <= face.area
-            or not math.isfinite(deviation) or deviation > POINT_PATCH_TOLERANCE_MM
-            or result.distance_to(cad.Vertex(*point)) > POINT_PATCH_TOLERANCE_MM):
+            or not math.isfinite(deviation) or deviation > POINT_PATCH_TOLERANCE_MM):
         raise ValueError('The fitted patch did not meet the verified 0.0001 mm boundary and point tolerance.')
+    # OCC's G0 estimate is not sufficient for the final trimmed face:
+    # measure each point independently after the kernel has built it.
+    errors = tuple(result.distance_to(cad.Vertex(*point)) for point in points)
+    if any(not math.isfinite(error) or error > POINT_PATCH_TOLERANCE_MM for error in errors):
+        raise ValueError('At least one selected point misses the trimmed patch by more than 0.0001 mm.')
     result_edges = list(result.outer_wire().edges())
     matches = [{i for i, candidate in enumerate(result_edges) if _equal_straight_edges(edge, candidate)}
                for edge in ordered]
@@ -868,7 +906,9 @@ def patch_interior_point(boundary, point):
     if any(result.normal_at(u, v).dot(normal) <= .1
            for u in (.1, .3, .5, .7, .9) for v in (.1, .3, .5, .7, .9)):
         raise ValueError('The fitted patch has a steep or reversing normal. Move the point closer to the plane.')
-    return SurfaceBody(result, POINT_PATCH_KIND)
+    if operation == TWO_POINT_PATCH_KIND:
+        return TwoPointPatchBody(result, operation, errors, deviation)
+    return SurfaceBody(result, operation)
 
 
 def planar_internal_trims(surface):

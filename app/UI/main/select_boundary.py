@@ -15,7 +15,7 @@ def match_solid_bounds(bodies, lower, upper, *, crossing):
     if (len(lower) != 3 or len(upper) != 3 or not all(isfinite(value) for value in (*lower, *upper))
             or not all(high - low > _TOLERANCE for low, high in zip(lower, upper))):
         raise ValueError('Set an upper value greater than the lower value on all axes.')
-    region = None
+    region = center = None
     for index, body, bounds in bodies:
         minimum, maximum = tuple(bounds.min), tuple(bounds.max)
         if any(maximum[i] < lower[i] - _TOLERANCE or minimum[i] > upper[i] + _TOLERANCE for i in range(3)):
@@ -26,7 +26,8 @@ def match_solid_bounds(bodies, lower, upper, *, crossing):
             if region is None:
                 region = cad.Pos(*((high + low) / 2 for low, high in zip(lower, upper))) * cad.Box(
                     *(high - low for low, high in zip(lower, upper)))
-            if body.is_inside(region.center(), tolerance=_TOLERANCE) or body.distance_to(region) <= _TOLERANCE:
+                center = region.center()
+            if body.is_inside(center, tolerance=_TOLERANCE) or body.distance_to(region) <= _TOLERANCE:
                 yield index
 
 
@@ -85,11 +86,14 @@ def select_boundary_command(owner):
     manager = owner.action_manager
     if manager.sketch_editing or not manager.scene_selection_enabled():
         return
-    if manager.current_part is None:
+    part = manager.current_part
+    if part is None:
         owner.report_status('Show a solid body before selecting by boundary.')
         return
-    bodies = tuple((index, body, body.bounding_box()) for index, body in enumerate(manager.current_part.solids())
-                   if index not in owner.model_browser.hidden_bodies)
+    cache = manager._volume_boundary_bounds
+    hidden = frozenset(owner.model_browser.hidden_bodies)
+    bodies = cache.visible(part, hidden)
+    revision = cache.revision
     if not bodies:
         owner.report_status('Show a solid body before selecting by boundary.')
         return
@@ -97,6 +101,10 @@ def select_boundary_command(owner):
     dialog = BoundarySelectionDialog(owner.window, manager.document_units, bodies, translate)
     try:
         if owner.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted and dialog.matches:
+            if (manager.current_part is not part or cache.revision != revision
+                    or frozenset(owner.model_browser.hidden_bodies) != hidden):
+                owner.report_status(translate('The visible solids changed. Reopen Select by Boundary.'))
+                return
             owner.select_project_objects([('body', index) for index in dialog.matches])
     finally:
         dialog.deleteLater()

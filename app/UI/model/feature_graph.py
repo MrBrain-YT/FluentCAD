@@ -195,6 +195,8 @@ def feature_dependencies(feature):
         dependencies.update(identity for identity in surfaces if isinstance(identity, str))
     if feature.kind == 'restore_outer_trim_surface' and isinstance(ancestor := args.get('ancestor_surface_id'), str):
         dependencies.add(ancestor)
+    if feature.kind == 'patch_two_interior_points' and isinstance(points := args.get('point_ids'), list):
+        dependencies.update(point for point in points if isinstance(point, str))
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
     if feature.kind == PLACEMENT_KIND:
@@ -514,6 +516,16 @@ class FeatureGraph:
                         blocked[feature.id] = 'The trim sketch is suppressed or blocked.'
                         continue
                     result = trim_planar_surface(source, results[sketch_id], args)
+                elif feature.kind == 'patch_two_interior_points':
+                    from UI.model.surface_body import interior_patch_two_ids, patch_two_interior_points
+                    point_ids = interior_patch_two_ids(args)
+                    datum_ids = {item.id for item in features[:index] if item.kind == 'datum_point'}
+                    if any(identity not in datum_ids for identity in point_ids):
+                        raise ValueError('Two-Point Patch needs two construction points earlier in the Timeline.')
+                    if any(identity not in results for identity in point_ids):
+                        blocked[feature.id] = 'A Two-Point Patch construction point is suppressed or blocked.'
+                        continue
+                    result = patch_two_interior_points(source, *(results[identity] for identity in point_ids))
                 elif feature.kind == 'patch_interior_point':
                     from UI.model.surface_body import interior_patch_point_id, patch_interior_point
                     point_id = interior_patch_point_id(args)
