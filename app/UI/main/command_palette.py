@@ -5,6 +5,7 @@ from UI.main.workspace_controls import chrome_button
 
 
 ALIASES = {
+    'manage_lost_projections': 'потерянные проекции восстановить связь',
     'sketch': 'эскиз чертить', 'extrude': 'вытянуть выдавить', 'revolve': 'вращение вращать',
     'sweep': 'вытянуть вдоль траектории', 'loft': 'лофт сечения', 'shell': 'оболочка',
     'hole': 'отверстие сверление', 'thread': 'резьба', 'fillet_all': 'скругление всех рёбер',

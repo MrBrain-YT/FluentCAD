@@ -17,7 +17,7 @@ from UI.model.timeline import validate_timeline
 from UI.model.feature_graph import FeatureGraph
 from UI.model.sketch_blend import has_sketch_line_blend_manifest
 from UI.model.document_units import validate_units
-from UI.model.surface_body import (CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND,
+from UI.model.surface_body import (CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, RESTORE_OUTER_TRIM_KIND,
                                    has_surface_manifest)
 from UI.model.project_to_surface import has_sketch_surface_projection_manifest
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
@@ -26,12 +26,14 @@ from UI.model.sketch_pattern import (has_rectangular_pattern_distribution_manife
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND
 from UI.model.document_view import validate_document_view
 from UI.model.canvas_image import CanvasImage
-from UI.model.component_graph import (AS_BUILT_JOINT_KIND, CYLINDRICAL_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_JOINT_KIND,
+from UI.model.component_graph import (AS_BUILT_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_JOINT_KIND,
                                       SLIDER_JOINT_KIND, has_component_manifest)
 from UI.model.component_placement import PLACEMENT_KIND
 from UI.model.joint_center_basis import validate_body_x
 from UI.model.joint_direction import valid_direction_spec
-from UI.model.rigid_joint import JOINT_TARGET_ANGLE, JOINT_TARGET_KEYS, JOINT_TARGET_OFFSET, as_built_arguments, cylindrical_arguments, revolute_arguments, slider_arguments, validate_joint_target
+from UI.model.rigid_joint import (JOINT_TARGET_ANGLE, JOINT_TARGET_KEYS, JOINT_TARGET_OFFSET,
+                                  as_built_arguments, cylindrical_arguments, pin_slot_arguments,
+                                  revolute_arguments, slider_arguments, validate_joint_target)
 from UI.model.joint_origin import (JOINT_ADJUSTMENT_KEYS, JOINT_BETWEEN_FACES, JOINT_BODY_X, JOINT_CENTER_KINDS,
                                    JOINT_DIRECTION, JOINT_EDGE_INTERSECTION, JOINT_ORIGIN, JOINT_ORIGIN_KINDS,
                                    validate_joint_adjustments)
@@ -120,6 +122,8 @@ def _joint_frame_capabilities(manifest):
                 as_built_arguments(feature.get('parameters'))
             if isinstance(feature, dict) and feature.get('kind') == CYLINDRICAL_JOINT_KIND:
                 cylindrical_arguments(feature.get('parameters'))
+            if isinstance(feature, dict) and feature.get('kind') == PIN_SLOT_JOINT_KIND:
+                pin_slot_arguments(feature.get('parameters'))
             if isinstance(feature, dict) and feature.get('kind') == RIGID_JOINT_KIND:
                 joint_count += 1
                 args = feature.get('parameters')
@@ -232,6 +236,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 20
     if _uses_v21_data(manifest):
         manifest['version'] = 21
+    if has_component_manifest(manifest, (PIN_SLOT_JOINT_KIND, RESTORE_OUTER_TRIM_KIND)):
+        manifest['version'] = 22
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -405,7 +411,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 22)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 23)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -451,8 +457,10 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid Slider Joint data version or arc Sweep data version in snapshot.')
             if version < 21 and (version == 20) != _uses_v20_data(manifest):
                 raise ValueError('Invalid As-Built Rigid Joint data version, vertex Projection, cylindrical Offset or Y-up view data version in snapshot.')
-            if (version == 21) != _uses_v21_data(manifest):
+            if version < 22 and (version == 21) != _uses_v21_data(manifest):
                 raise ValueError('Invalid Cylindrical Joint data version, surface Projection or Split Trim data version in snapshot.')
+            if (version == 22) != has_component_manifest(manifest, (PIN_SLOT_JOINT_KIND, RESTORE_OUTER_TRIM_KIND)):
+                raise ValueError('Invalid Pin-Slot Joint data version or Restore Outer Trim data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

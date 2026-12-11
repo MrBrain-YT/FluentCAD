@@ -6,6 +6,7 @@ from PySide6 import QtCore, QtWidgets
 import vtk
 
 from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, world_up
+from UI.model.adaptive_graphics import InteractiveGraphics
 
 
 class MouseNavigation(QtCore.QObject):
@@ -41,19 +42,38 @@ class MouseNavigation(QtCore.QObject):
         self.picker.PickFromListOn()
         self.input_rect = viewport.rect
         self._input_depth = 0
+        self.adaptive_graphics = InteractiveGraphics()
+        self._adaptive_drag_pending = False
         self._last_frame = QtCore.QElapsedTimer()
         self._frame_timer = QtCore.QTimer(self)
         self._frame_timer.setSingleShot(True)
         self._frame_timer.setTimerType(QtCore.Qt.PreciseTimer)
         self._frame_timer.timeout.connect(self._draw_frame)
         viewport.installEventFilter(self)
+        self._top_level = None
+        self._watch_top_level()
+
+    def _watch_top_level(self):
+        top = self.viewport.window()
+        if top is self._top_level:
+            return
+        if self._top_level is not None and self._top_level is not self.viewport:
+            self._top_level.removeEventFilter(self)
+        self._top_level = top
+        if top is not self.viewport:
+            top.installEventFilter(self)
 
     def eventFilter(self, watched, event):
-        if watched is not self.viewport:
-            return False
         kind = event.type()
+        if watched is not self.viewport:
+            if watched is self._top_level and kind in (QtCore.QEvent.Hide, QtCore.QEvent.WindowDeactivate):
+                self._lose_navigation(redraw=kind != QtCore.QEvent.Hide)
+            return False
+        if kind in (QtCore.QEvent.Show, QtCore.QEvent.ParentChange):
+            self._watch_top_level()
         if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
             # Some tools pick from the last rendered buffer on press.
+            self.finish_adaptive_navigation()
             self._flush_frame()
         if (kind == QtCore.QEvent.MouseButtonDblClick
                 and event.button() == QtCore.Qt.MiddleButton
@@ -79,6 +99,7 @@ class MouseNavigation(QtCore.QObject):
             if self.active_button is None or not event.buttons() & self.active_button:
                 self.previous = self.active_button = None
                 self.pivot_marker.hide()
+                self.finish_adaptive_navigation()
                 self._flush_frame()
                 return False
             current, previous = event.position(), self.previous
@@ -107,6 +128,7 @@ class MouseNavigation(QtCore.QObject):
             self.previous = None
             self.active_button = None
             self.pivot_marker.hide()
+            self.finish_adaptive_navigation()
             self._flush_frame()
             if self.mode == 'orbit_center' and event.button() == QtCore.Qt.LeftButton:
                 position = self._body_at(self._pixel(event.position()))
@@ -118,13 +140,7 @@ class MouseNavigation(QtCore.QObject):
                     self.manager.status_callback('Click a visible body to set the orbit center, or press Escape.')
             return True
         elif kind in (QtCore.QEvent.UngrabMouse, QtCore.QEvent.Hide, QtCore.QEvent.WindowDeactivate):
-            self.previous = None
-            self.active_button = None
-            self.pivot_marker.hide()
-            if kind == QtCore.QEvent.Hide:
-                self._frame_timer.stop()
-            else:
-                self._flush_frame()
+            self._lose_navigation(redraw=kind != QtCore.QEvent.Hide)
         elif kind == QtCore.QEvent.Wheel:
             if self.touchpad_gestures and not event.pixelDelta().isNull() and not event.modifiers() & QtCore.Qt.ControlModifier:
                 pos = event.position()
@@ -151,6 +167,7 @@ class MouseNavigation(QtCore.QObject):
         return False
 
     def set_mode(self, mode):
+        self.finish_adaptive_navigation()
         self._flush_frame()
         changed = mode != self.mode
         self.mode = mode
@@ -264,11 +281,38 @@ class MouseNavigation(QtCore.QObject):
         finally:
             self._input_depth -= 1
 
+    def set_adaptive_graphics(self, enabled):
+        # A preference/preset change must clear the transient override
+        # before the authoritative graphics options are applied.
+        self.finish_adaptive_navigation(redraw=False)
+        self.adaptive_graphics.enabled = bool(enabled)
+
+    def finish_adaptive_navigation(self, *, redraw=True):
+        self._adaptive_drag_pending = False
+        if self.adaptive_graphics.end() and redraw:
+            if self._frame_timer.isActive():
+                self._flush_frame()
+            else:
+                self._draw_frame()
+
+    def _lose_navigation(self, *, redraw):
+        self.previous = self.active_button = None
+        self.pivot_marker.hide()
+        self.finish_adaptive_navigation(redraw=redraw)
+        if redraw:
+            self._flush_frame()
+        else:
+            self._frame_timer.stop()
+
     def _refresh(self):
         if not self._input_depth:
+            self.finish_adaptive_navigation(redraw=False)
             self._frame_timer.stop()
             self._draw_frame()
             return
+        if (self.adaptive_graphics.enabled and self.active_button is not None and self.previous is not None
+                and not self.manager.sketch_editing and not getattr(self.manager, 'interaction_locked', False)):
+            self._adaptive_drag_pending = True
         if self._frame_timer.isActive():
             return
         # Apply every camera delta immediately, but submit only the most
@@ -287,9 +331,16 @@ class MouseNavigation(QtCore.QObject):
 
     def _draw_frame(self):
         self._last_frame.start()
+        eligible, self._adaptive_drag_pending = self._adaptive_drag_pending, False
         if self.manager.sketch_editing:
             self.manager.update_grid_lod(render=False)
-        self.viewport.render()
+        if self.manager.sketch_editing or getattr(self.manager, 'interaction_locked', False):
+            self.finish_adaptive_navigation(redraw=False)
+            eligible = False
+        if eligible:
+            self.adaptive_graphics.draw(self.viewport.ren_win, self.viewport.renderer, self.viewport.render)
+        else:
+            self.viewport.render()
 
     def pan(self, previous, current):
         depth = self._focal_depth()

@@ -52,7 +52,10 @@ class GraphicsMenu:
         return state
 
     def apply_preferences(self):
-        self.sync().apply(self.owner.plotter.renderer)
+        owner = self.owner
+        if configure := getattr(getattr(owner, 'mouse_navigation', None), 'set_adaptive_graphics', None):
+            configure(getattr(owner, 'preferences', {}).get('adaptive_navigation_graphics', False))
+        self.sync().apply(owner.plotter.renderer)
 
     def _commit(self, options):
         owner = self.owner

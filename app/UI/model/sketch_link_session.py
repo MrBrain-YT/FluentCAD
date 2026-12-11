@@ -10,12 +10,13 @@ from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
 class SketchLinkSession:
-    def __init__(self, manager, command, kind, source_id, replace_id=None, preselected=()):
+    def __init__(self, manager, command, kind, source_id, replace_id=None, preselected=(), *, repair_lost=False):
         self.manager = manager
         self.command = command
         self.kind = kind
         self.source_id = source_id
         self.replace_id = replace_id
+        self.repair_lost = repair_lost
         self.keep_projection_link = True
         self.independent_projection_available = (command == 'project' and kind in PROJECT_ENTITY_KINDS
                                                  and replace_id is None)
@@ -180,6 +181,8 @@ class SketchLinkSession:
             return False
         manager = self.manager
         graph, feature_id = manager.history_edit_graph, manager.history_edit_id
+        if self.repair_lost:
+            return self._apply_lost_repair(graph, feature_id)
         params = next(feature.parameters for feature in graph.features if feature.id == feature_id)
         if not self.keep_projection_link:
             return self._apply_independent_projection(graph, feature_id, params)
@@ -223,6 +226,26 @@ class SketchLinkSession:
             manager.status_callback(f'{self.command.title()} linked. Continue selecting geometry or press Enter to finish.')
         return True
 
+
+    def _apply_lost_repair(self, graph, feature_id):
+        from UI.model.sketch_lost_projections import relink_lost_projection
+
+        manager = self.manager
+        try:
+            replacement, = self.links
+            geometry, = self.projected_geometry
+            candidate = relink_lost_projection(graph, feature_id, self.replace_id, replacement, geometry)
+        except (ValueError, RuntimeError) as exc:
+            manager.status_callback(str(exc))
+            return False
+        self.clear_preview(render=False)
+        manager.record_sketch_constraint_change(candidate)
+        manager.history_edit_graph = candidate
+        manager.history_selection = None
+        manager.render_history_sketch()
+        manager.stop_sketch_modifier()
+        manager.status_callback('Lost projection repaired. The projection keeps its original identity.')
+        return True
 
     def _apply_independent_projection(self, graph, feature_id, params):
         manager = self.manager

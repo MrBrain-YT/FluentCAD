@@ -443,6 +443,9 @@ _RU = {
     'Component properties are unavailable because body ownership is ambiguous.':
         'Свойства компонента недоступны: принадлежность тел неоднозначна.',
     'A component body has no valid solid volume.': 'У одного из тел компонента нет корректного объёма.',
+    'Adaptive graphics while dragging the view': 'Адаптивная графика при перемещении вида',
+    'Temporarily pauses anti-aliasing only when dragging is slow; full quality returns on release.':
+        'При медленном перемещении вида сглаживание временно отключается и возвращается при отпускании мыши.',
     'Default modeling orientation (new projects)': 'Вертикальная ось в новых проектах',
     'Z up': 'Ось Z вверх', 'Y up': 'Ось Y вверх',
     'Body Properties': 'Свойства тела', 'Material name': 'Название материала',
@@ -590,6 +593,19 @@ _RU = {
         'Создана точная плоская поверхность. Эскиз не изменён.',
     'Thicken…': 'Придать толщину…', 'Thicken Surface': 'Придать толщину поверхности',
     'Untrim All Internal Holes…': 'Убрать все внутренние отверстия…',
+    'Restore Outer Trim as Copy': 'Восстановить наружный контур отдельной копией',
+    'Restore Outer Trim as Copy…': 'Восстановить наружный контур отдельной копией…',
+    'Trimmed surface': 'Обрезанная поверхность', 'Finite original surface': 'Исходная ограниченная поверхность',
+    'Restores the original finite outer boundary in the preview. '
+    'Internal holes, the trimmed face, and the original are kept.':
+        'Предпросмотр показывает восстановленный наружный контур исходной ограниченной поверхности. '
+        'Внутренние отверстия, обрезанная грань и исходник сохраняются.',
+    'Original finite outer boundary restored as a separate surface.':
+        'Исходный наружный контур восстановлен на отдельной поверхности.',
+    'The outer boundary was not reduced. Use the internal-hole operation for holes.':
+        'Наружный контур не был уменьшен. Для отверстий выберите операцию внутренних отверстий.',
+    'The internal holes changed; outer-only restoration would be ambiguous.':
+        'Внутренние отверстия изменились, однозначно восстановить только наружный контур нельзя.',
     'Trim Planar Surface as Copy': 'Обрезать плоскую поверхность в копию',
     'Split Rectangular Surface by Strip': 'Разделить прямоугольную поверхность полосой',
     'Split Rectangular Surface by Strip…': 'Разделить прямоугольную поверхность полосой…',

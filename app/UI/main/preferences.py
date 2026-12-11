@@ -35,6 +35,7 @@ PREFERENCES = {
     'graphics': (
         ('quality', 'Graphics preset', 'Balanced', GRAPHICS_PRESET_NAMES),
         ('edges', 'Smooth edges (FXAA)', True, None),
+        ('adaptive_navigation_graphics', 'Adaptive graphics while dragging the view', False, None),
         ('advanced_transparency', 'Advanced Transparency', True, None),
         ('display', 'Default visual style', 'Shaded', tuple(DISPLAY_LABELS.values())),
         ('hidden_edge_dimming', 'Hidden edge dimming (%)', DEFAULT_EDGE_STRENGTH, (0, 100)),
@@ -99,6 +100,8 @@ class PreferencesDialog(QtWidgets.QDialog):
             for key, title, default, options in definitions:
                 field = self.value_field(key, default, options)
                 field.setAccessibleName(title)
+                if key == 'adaptive_navigation_graphics':
+                    field.setToolTip('Temporarily pauses anti-aliasing only when dragging is slow; full quality returns on release.')
                 self.fields[key] = field
                 if key == 'recovery_folder':
                     row = QtWidgets.QHBoxLayout()

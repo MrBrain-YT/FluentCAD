@@ -7,7 +7,7 @@ import build123d as cad
 
 from UI.model.as_built_pose import AS_BUILT_RELATIVE_POSE, capture_relative_pose, replay_relative_pose, validate_relative_pose
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, ASSEMBLY_JOINT_KINDS, CYLINDRICAL_JOINT_KIND,
-                                      MOTION_JOINT_KINDS, REVOLUTE_JOINT_KIND,
+                                      MOTION_JOINT_KINDS, PIN_SLOT_JOINT_KIND, REVOLUTE_JOINT_KIND,
                                       RIGID_JOINT_KIND, SLIDER_JOINT_KIND, component_projection)
 from UI.model.component_placement import _component, _members, _preceding_solid
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, resolve_origin_frame
@@ -80,7 +80,7 @@ def validate_history(features):
             count += 1
             movers += feature.kind in MOTION_JOINT_KINDS
             if movers > 1:
-                return feature.id, 'Only one movable joint (Revolute, Slider or Cylindrical) is supported per assembly.'
+                return feature.id, 'Only one movable joint (Revolute, Slider, Cylindrical or Pin-Slot) is supported per assembly.'
             if count > _MAX_INDEPENDENT_JOINTS:
                 return feature.id, 'An assembly can contain at most 16 independent joints.'
             active = active or not feature.suppressed
@@ -259,7 +259,18 @@ def cylindrical_arguments(args):
     return (*_assembly_endpoints(args), 'cylindrical')
 
 
+def pin_slot_arguments(args):
+    if (not isinstance(args, dict) or set(args) !=
+            {'moving', 'stationary', 'component', 'occurrence', 'members', SLIDER_DRIVE_DISTANCE, REVOLUTE_DRIVE_ANGLE}):
+        raise ValueError('A Pin-Slot Joint only supports slot travel and rotation about its pin axis.')
+    validate_slider_distance(args[SLIDER_DRIVE_DISTANCE], joint_name='Pin-Slot')
+    _raw_revolute_angle(args[REVOLUTE_DRIVE_ANGLE], 'drive angle', joint_name='Pin-Slot')
+    return (*_assembly_endpoints(args), 'pin_slot')
+
+
 def _assembly_joint_arguments(feature):
+    if feature.kind == PIN_SLOT_JOINT_KIND:
+        return pin_slot_arguments(feature.parameters)
     if feature.kind == CYLINDRICAL_JOINT_KIND:
         return cylindrical_arguments(feature.parameters)
     if feature.kind == AS_BUILT_JOINT_KIND:
@@ -295,6 +306,18 @@ def _validate_frames(mode, moving, stationary, first_pose, second_pose):
                 raise ValueError('The circular centers must already coincide and their +Z axes must match; no snap or lift.')
         elif not same_direction or (separation - axis * separation.dot(axis)).length > 1.e-8:
             raise ValueError(f'{mode.title()} centers must already lie on the same line with matching +Z axes; no lateral snap.')
+    elif mode == 'pin_slot':
+        if (any(item.body_x is None or item.center_normal is None or item.direction is not None
+                or item.local_offset != _ZERO_OFFSET for item in (moving, stationary))
+                or moving.reference.get('kind') != 'edge' or stationary.reference.get('kind') != 'face'):
+            raise ValueError('Pin-Slot needs a moving circular center and a stationary planar center, both '
+                             'with Body-Attached X and zero origin offsets.')
+        slot_x = second_pose.x_dir
+        offset = first_pose.origin - second_pose.origin
+        if (first_pose.z_dir - second_pose.z_dir).length > 1.e-8:
+            raise ValueError('The native pin +Z must match the stationary planar normal, perpendicular to slot X.')
+        if (offset - slot_x * offset.dot(slot_x)).length > 1.e-8:
+            raise ValueError('The pin center must already be on the stationary X slot line, in the slot plane; no snap.')
     else:
         raise ValueError('Invalid rigid joint mode.')
 
@@ -336,10 +359,10 @@ def prepare_revolute_joint(graph, moving, stationary, *, angle=0., limits=None):
 def require_movable_slot(features, requested):
     if any(feature.kind == requested for feature in features):
         label = {REVOLUTE_JOINT_KIND: 'revolute', SLIDER_JOINT_KIND: 'slider',
-                 CYLINDRICAL_JOINT_KIND: 'cylindrical'}[requested]
+                 CYLINDRICAL_JOINT_KIND: 'cylindrical', PIN_SLOT_JOINT_KIND: 'Pin-Slot'}[requested]
         raise ValueError(f'Only one {label} joint is supported per assembly.')
     if any(feature.kind in MOTION_JOINT_KINDS for feature in features):
-        raise ValueError('Only one movable joint (Revolute, Slider or Cylindrical) is supported per assembly.')
+        raise ValueError('Only one movable joint (Revolute, Slider, Cylindrical or Pin-Slot) is supported per assembly.')
 
 
 def prepare_slider_joint(graph, moving, stationary, *, distance=0.):
@@ -354,6 +377,14 @@ def prepare_cylindrical_joint(graph, moving, stationary, *, distance=0., angle=0
     angle = _raw_revolute_angle(angle, 'drive angle', joint_name='cylindrical')
     require_movable_slot(graph.features, CYLINDRICAL_JOINT_KIND)
     base, args = _prepare_pair(graph, moving, stationary, 'cylindrical')
+    return base, {**args, SLIDER_DRIVE_DISTANCE: distance, REVOLUTE_DRIVE_ANGLE: angle}
+
+
+def prepare_pin_slot_joint(graph, moving, stationary, *, distance=0., angle=0.):
+    distance = validate_slider_distance(distance, joint_name='Pin-Slot')
+    angle = _raw_revolute_angle(angle, 'drive angle', joint_name='Pin-Slot')
+    require_movable_slot(graph.features, PIN_SLOT_JOINT_KIND)
+    base, args = _prepare_pair(graph, moving, stationary, 'pin_slot')
     return base, {**args, SLIDER_DRIVE_DISTANCE: distance, REVOLUTE_DRIVE_ANGLE: angle}
 
 
@@ -430,6 +461,15 @@ def drive_cylindrical_joint(graph, identity, distance, angle):
     return _replace_joint_pose(graph, feature, args)
 
 
+def drive_pin_slot_joint(graph, identity, distance, angle):
+    feature = next((item for item in graph.features if item.id == identity and item.kind == PIN_SLOT_JOINT_KIND), None)
+    if feature is None or feature.suppressed:
+        raise ValueError('Select one active Pin-Slot Joint in the Timeline.')
+    args = {**feature.parameters, SLIDER_DRIVE_DISTANCE: validate_slider_distance(distance, joint_name='Pin-Slot'),
+            REVOLUTE_DRIVE_ANGLE: _raw_revolute_angle(angle, 'drive angle', joint_name='Pin-Slot')}
+    return _replace_joint_pose(graph, feature, args)
+
+
 def _replace_joint_pose(graph, feature, args):
     if args == feature.parameters:
         return graph
@@ -490,6 +530,20 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
                 # Both degrees of freedom use the same native stationary axis.
                 pivot = second_pose.location
                 placement = pivot * cad.Pos(0, 0, distance) * cad.Rot(0, 0, angle) * pivot.inverse()
+                updated = place_bodies(original, indices, placement)
+        elif mode == 'pin_slot':
+            distance = validate_slider_distance(feature.parameters[SLIDER_DRIVE_DISTANCE], joint_name='Pin-Slot')
+            angle = remainder(feature.parameters[REVOLUTE_DRIVE_ANGLE], 360.)
+            displacement = second_pose.x_dir * distance
+            twisted = _target_frame(first_pose, _ZERO_OFFSET, angle)
+            desired = cad.Plane(first_pose.origin + displacement, x_dir=twisted.x_dir, z_dir=first_pose.z_dir)
+            if angle == 0.:
+                updated = original if distance == 0. else move_copy_bodies(original, indices, tuple(displacement))
+            else:
+                # Rotate about the *pin's own origin*, not the stationary
+                # slot's center. The moving pin axis travels along the slot.
+                pin = first_pose.location
+                placement = cad.Pos(*tuple(displacement)) * pin * cad.Rot(0, 0, angle) * pin.inverse()
                 updated = place_bodies(original, indices, placement)
         elif mode == 'as_built':
             desired = replay_relative_pose(second_pose, feature.parameters[AS_BUILT_RELATIVE_POSE])

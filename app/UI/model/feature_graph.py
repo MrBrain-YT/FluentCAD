@@ -193,6 +193,8 @@ def feature_dependencies(feature):
         dependencies.add(point)
     if feature.kind == 'stitch_closed_solid' and isinstance(surfaces := args.get('surface_ids'), list):
         dependencies.update(identity for identity in surfaces if isinstance(identity, str))
+    if feature.kind == 'restore_outer_trim_surface' and isinstance(ancestor := args.get('ancestor_surface_id'), str):
+        dependencies.add(ancestor)
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
     if feature.kind == PLACEMENT_KIND:
@@ -452,6 +454,15 @@ class FeatureGraph:
                     from UI.model.cylindrical_surface_offset import rebuild_cylindrical_offset
                     result = rebuild_cylindrical_offset(source, feature.input_id, args,
                                                         body_names.get(feature.input_id, ()), number)
+                elif feature.kind == 'restore_outer_trim_surface':
+                    from UI.model.restore_outer_trim import restorable_outer_trim_parent, restore_outer_trim
+                    trimmed_step = next((item for item in features[:index] if item.id == feature.input_id), None)
+                    ancestor_id = args.get('ancestor_surface_id')
+                    if (set(args) != {'ancestor_surface_id'} or not isinstance(ancestor_id, str)
+                            or trimmed_step is None or restorable_outer_trim_parent(trimmed_step) != ancestor_id
+                            or ancestor_id not in results):
+                        raise ValueError('The saved immediate finite trim source is missing or no longer matches.')
+                    result = restore_outer_trim(source, results[ancestor_id])
                 elif feature.kind == 'untrim_surface':
                     from UI.model.surface_body import planar_untrim_internal_holes
                     if args != {'remove': 'all_internal'}:

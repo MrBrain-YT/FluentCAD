@@ -73,3 +73,26 @@ class SplitTrimDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         form.addRow(self.buttons)
         self.resize(450, self.sizeHint().height())
+
+
+class RestoreOuterTrimDialog(QtWidgets.QDialog):
+    """Review a finite, verified original surface domain before copying it."""
+
+    def __init__(self, trimmed, original, parent, *, translate=None):
+        super().__init__(parent)
+        text = translate or (lambda value: value)
+        self.setWindowTitle(text('Restore Outer Trim as Copy'))
+        form = QtWidgets.QFormLayout(self)
+        for label, value in (('Trimmed surface', trimmed), ('Finite original surface', original)):
+            field = QtWidgets.QLabel(value)
+            field.setTextFormat(QtCore.Qt.PlainText)
+            form.addRow(text(label), field)
+        note = QtWidgets.QLabel(text('Restores the original finite outer boundary in the preview. '
+                                    'Internal holes, the trimmed face, and the original are kept.'))
+        note.setWordWrap(True)
+        form.addRow(note)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        form.addRow(self.buttons)
+        self.resize(450, self.sizeHint().height())

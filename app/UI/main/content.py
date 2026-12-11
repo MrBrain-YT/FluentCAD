@@ -65,7 +65,7 @@ from UI.main.closed_stitch_dialog import ClosedStitchDialog
 from UI.main.point_patch_dialog import PointPatchDialog
 from UI.main.unstitch_surface_dialog import UnstitchSurfaceDialog
 from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDialog
-from UI.main.trim_surface_dialog import SplitTrimDialog, TrimSurfaceDialog
+from UI.main.trim_surface_dialog import RestoreOuterTrimDialog, SplitTrimDialog, TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import ArcSweepSurfaceDialog, LoftSurfaceDialog, SweepSurfaceDialog
 from UI.main.offset_surface_dialog import (CylindricalOffsetDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
                                     OffsetSurfaceDialog, RevolveSurfaceDialog)
@@ -114,8 +114,8 @@ from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
-                                   OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND,
-                                   SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
+                                   OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND,
+                                   RESTORE_OUTER_TRIM_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
                                    THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND,
                                    UNSTITCH_SURFACE_KIND, UNTRIM_KIND, SewnSurfaceBody, SurfaceBody,
                                    boundary_patch_references, interior_patch_point_id, rectangular_surface_edges,
@@ -618,6 +618,9 @@ class LayoutManager:
 
     def update_tool_state(self):
         manager = self.action_manager
+        if manager.interaction_locked or manager.sketch_editing:
+            if finish_navigation := getattr(getattr(self, 'mouse_navigation', None), 'finish_adaptive_navigation', None):
+                finish_navigation()
         if (summary := getattr(self, 'selection_summary', None)) is not None:
             summary.refresh()
         if (palette := getattr(self, 'sketch_palette', None)) is not None:
@@ -1191,6 +1194,9 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
         if feature.kind == THICKEN_KIND:
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
+        if feature.kind == 'pin_slot_joint_orthogonal':
+            from UI.main.rigid_joint_dialog import edit_pin_slot_joint
+            return None if from_preview else lambda: edit_pin_slot_joint(self, feature.id)
         if feature.kind == 'cylindrical_joint_axis':
             from UI.main.rigid_joint_dialog import edit_cylindrical_joint
             return None if from_preview else lambda: edit_cylindrical_joint(self, feature.id)
@@ -1633,7 +1639,8 @@ class LayoutManager:
         menu = QtWidgets.QMenu(self.timeline_widget)
         edit_label = {'revolute_joint_circle': 'Drive Revolute Joint…',
                       'slider_joint_axis': 'Drive Slider Joint…',
-                      'cylindrical_joint_axis': 'Drive Cylindrical Joint…'}.get(feature.kind, 'Edit Feature')
+                      'cylindrical_joint_axis': 'Drive Cylindrical Joint…',
+                      'pin_slot_joint_orthogonal': 'Drive Pin-Slot Joint…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
@@ -1929,12 +1936,16 @@ class LayoutManager:
                 and feature.kind not in ('extrude', 'revolve', 'sweep', 'loft', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
                                          'frozen_body', 'delete_body', 'remove_construction_plane', 'rigid_joint_as_built',
-                                         SPLIT_TRIM_SURFACE_KIND, UNSTITCH_SURFACE_KIND, UNTRIM_KIND, PATCH_KIND))
+                                         RESTORE_OUTER_TRIM_KIND, SPLIT_TRIM_SURFACE_KIND, UNSTITCH_SURFACE_KIND,
+                                         UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'pin_slot_joint_orthogonal':
+            from UI.main.rigid_joint_dialog import edit_pin_slot_joint
+            return edit_pin_slot_joint(self, feature.id)
         if feature.kind == 'cylindrical_joint_axis':
             from UI.main.rigid_joint_dialog import edit_cylindrical_joint
             return edit_cylindrical_joint(self, feature.id)
@@ -3581,6 +3592,53 @@ class LayoutManager:
         self.report_status(translate('Planar trim copy updated. The original surface and sketch were kept.'))
         return True
 
+    def open_restore_outer_trim(self, surface_id):
+        if not self._direct_model_allowed():
+            return False
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.restore_outer_trim import restorable_outer_trim_parent
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        trimmed = next((step for step in graph.features if step.id == surface_id and step.id in graph.results), None)
+        if trimmed is None:
+            return False
+        try:
+            ancestor_id = restorable_outer_trim_parent(trimmed)
+            step = Feature.create(translate('Restore Outer Trim as Copy'), RESTORE_OUTER_TRIM_KIND,
+                                  {'ancestor_surface_id': ancestor_id}, surface_id)
+            candidate = graph.inserting(len(graph.features), [step])
+        except (ValueError, RuntimeError) as exc:
+            message = str(exc)
+            _step, separator, reason = message.partition(': ')
+            localized = translate(reason) if separator else reason
+            self.report_status(localized if separator and localized != reason else translate(message))
+            return False
+        preview = 'restore-outer-trim-preview'
+        dialog = RestoreOuterTrimDialog(trimmed.name, graph.feature_name(ancestor_id),
+                                        self.window, translate=translate)
+        try:
+            actor = self.plotter.add_mesh(b123d_to_pro_mesh(candidate.results[step.id].face), name=preview,
+                                          color='#f4a62a', opacity=.72, pickable=False, reset_camera=False, render=False)
+            mapper = actor.GetMapper()
+            mapper.SetResolveCoincidentTopologyToPolygonOffset()
+            mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-6., -6.)
+            self.plotter.render()
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+            self.plotter.remove_actor(preview, render=True)
+        self.report_status(translate('Original finite outer boundary restored as a separate surface.'))
+        return True
+
     def untrim_surface_body(self, surface_id):
         if not self._direct_model_allowed():
             return False
@@ -3941,6 +3999,10 @@ class LayoutManager:
             manager.show_parametric_profiles(sketch.id, append=True)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
+
+    def create_pin_slot_joint(self):
+        from UI.main.rigid_joint_dialog import create_pin_slot_joint
+        return create_pin_slot_joint(self)
 
     def create_cylindrical_joint(self):
         from UI.main.rigid_joint_dialog import create_cylindrical_joint
@@ -5199,6 +5261,8 @@ class LayoutManager:
             return self.open_extend_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_extend:'):
             return self.open_extend_surface(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_restore_outer_trim:'):
+            return self.open_restore_outer_trim(command.split(':', 1)[1])
         if command.startswith('surface_body_split_trim:'):
             return self.open_split_trim_surface(command.split(':', 1)[1])
         if command.startswith('surface_body_trim:'):
@@ -5978,6 +6042,12 @@ class LayoutManager:
         if any(kind in ('point', 'entity') for kind, _ in manager.history_selection_items):
             menu.addAction('Move / Copy', self.start_sketch_move_command)
         if manager.selected_sketch_links():
+            from UI.model.sketch_lost_projections import lost_projections
+            chosen = set(manager.selected_sketch_links())
+            lost = next((row.identifier for row in lost_projections(manager.history_edit_graph, manager.history_edit_id)
+                         if row.identifier in chosen), None)
+            if lost is not None:
+                menu.addAction('Manage Lost Projections…', lambda: self.manage_lost_projections(lost))
             menu.addAction('Break Link…', lambda: self.manage_sketch_link(relink=False))
         if selection[0] == 'link' or len(manager.history_selection_items) > 1:
             return
@@ -6808,6 +6878,7 @@ class LayoutManager:
             ("revolute_joint_circle", "Revolute Joint…", self.create_revolute_joint),
             ("slider_joint_axis", "Slider Joint…", self.create_slider_joint),
             ("cylindrical_joint_axis", "Cylindrical Joint…", self.create_cylindrical_joint),
+            ("pin_slot_joint_orthogonal", "Pin-Slot Joint…", self.create_pin_slot_joint),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 
@@ -7297,6 +7368,7 @@ class LayoutManager:
             ('intersect', 'Intersect bodies', lambda: self.start_sketch_link_command('intersect', 'body')),
             ('intersect_face', 'Intersect faces', lambda: self.start_sketch_link_command('intersect', 'face')),
             ('intersect_edge', 'Intersect edges', lambda: self.start_sketch_link_command('intersect', 'edge')),
+            ('manage_lost_projections', 'Manage Lost Projections…', self.manage_lost_projections),
             ('relink', 'Relink…', lambda: self.manage_sketch_link(relink=True)),
             ('break_link', 'Break Link…', lambda: self.manage_sketch_link(relink=False)),
         ], set())
@@ -7431,6 +7503,71 @@ class LayoutManager:
             self.panel_inputs.exec_dialog(dialog)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
+
+    def manage_lost_projections(self, initial_id=None):
+        from UI.main.lost_projection_dialog import LostProjectionDialog
+        from UI.model.sketch_lost_projections import lost_projections, remove_lost_projection
+
+        manager = self.action_manager
+        if not manager.sketch_editing or manager.history_edit_id is None:
+            self.report_status('Edit a sketch before managing its lost projections.')
+            return False
+        self.disable_active_tool()
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        rows = lost_projections(graph, sketch_id)
+        if not rows:
+            self.report_status('No unresolved projections in this sketch. Suppressed sources are not counted.')
+            return False
+        selected = list(manager.history_selection_items)
+        segments = list(manager.history_selected_segments)
+
+        def current():
+            return manager.history_edit_graph is graph and manager.history_edit_id == sketch_id
+
+        def highlight(identifier):
+            if current():
+                manager.set_history_selection([('link', identifier)] if identifier else [])
+
+        dialog = LostProjectionDialog(rows, self.window, highlight)
+        for i, row in enumerate(rows):
+            if row.identifier == initial_id:
+                dialog.table.setCurrentItem(dialog.table.topLevelItem(i))
+                break
+        try:
+            accepted = self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
+            action, identifier = dialog.action, dialog.identifier
+        finally:
+            if current():
+                manager.set_history_selection(selected, segments=segments)
+            dialog.deleteLater()
+        if not accepted or not current():
+            return False
+        row = next(item for item in rows if item.identifier == identifier)
+        try:
+            if action == 'relink':
+                source_id = manager.preselected_sketch_link_source(row.kind, single=True)
+                if source_id is None:
+                    source_id = self.choose_sketch_link_source(row.kind, 'Relink Lost Projection')
+                if not source_id or not current():
+                    return False
+                manager.start_sketch_link('project', row.kind, source_id, replace_id=identifier, repair_lost=True)
+                return True
+            candidate = remove_lost_projection(graph, sketch_id, identifier)
+            choice = QtWidgets.QMessageBox.question(
+                self.window, 'Remove Lost Projection',
+                'Remove this projection and its last saved geometry from the sketch?',
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel, QtWidgets.QMessageBox.Cancel)
+            if choice != QtWidgets.QMessageBox.Yes or not current():
+                return False
+            manager.record_sketch_constraint_change(candidate)
+            manager.history_edit_graph = candidate
+            manager.history_selection = None
+            manager.render_history_sketch()
+            self.report_status('Lost projection removed.')
+            return True
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(f'Lost projection unchanged: {exc}')
+            return False
 
     def manage_sketch_link(self, relink):
         title = 'Relink' if relink else 'Break Link'

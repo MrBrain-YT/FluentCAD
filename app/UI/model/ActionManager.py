@@ -2073,7 +2073,7 @@ class ActionManager():
             self.flush_history_tools()
         self.sketch_modifier = SketchSurfaceProjectionSession(self, source_id, target_id, settings)
 
-    def start_sketch_link(self, command, kind, source_id=None, replace_id=None):
+    def start_sketch_link(self, command, kind, source_id=None, replace_id=None, *, repair_lost=False):
         from UI.model.sketch_link_session import SketchLinkSession
         if command == 'project_surface':
             raise ValueError('Use Project to Surface to choose both a source segment and a target face.')
@@ -2085,6 +2085,11 @@ class ActionManager():
             if feature is None or not any(item['id'] == replace_id and item['operation'] == command and item['kind'] == kind
                                           for item in feature.parameters.get('links', [])):
                 raise ValueError('Select a matching sketch link to repair.')
+        if repair_lost:
+            from UI.model.sketch_lost_projections import lost_projections
+            if not any(row.identifier == replace_id and row.can_relink
+                       for row in lost_projections(self.history_edit_graph, self.history_edit_id)):
+                raise ValueError('Select an unresolved single-entity projection to repair.')
         sources = self.sketch_link_sources(kind)
         source_label = 'sketch with curves' if kind == 'sketch_curve' else 'solid'
         if not sources:
@@ -2107,10 +2112,10 @@ class ActionManager():
                                                  body_names=graph.body_names.get(source_id)) for reference in preselected]
             except ValueError:
                 self.sketch_link_preselection.pop(kind)
-                self.sketch_modifier = SketchLinkSession(self, command, kind, source_id, replace_id)
+                self.sketch_modifier = SketchLinkSession(self, command, kind, source_id, replace_id, repair_lost=repair_lost)
                 self.status_callback('The previous selection could not be resolved. Select the source again in the scene.')
                 return
-        self.sketch_modifier = SketchLinkSession(self, command, kind, source_id, replace_id, preselected=preselected)
+        self.sketch_modifier = SketchLinkSession(self, command, kind, source_id, replace_id, preselected=preselected, repair_lost=repair_lost)
         if preselected:
             self.sketch_link_preselection.pop(kind)
             return
