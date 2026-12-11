@@ -137,13 +137,14 @@ class RigidJointTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not rotate'):
             prepare_rigid_joint(flipped, moving.id, fixed.id)
         graph, joint = joined(base, moving, fixed)
-        with self.assertRaisesRegex(ValueError, 'already contains'):
+        with self.assertRaisesRegex(ValueError, 'cannot share'):
             prepare_rigid_joint(graph, moving.id, fixed.id)
         with self.assertRaisesRegex(ValueError, 'would become unavailable'):
             prepare_joint_offset(graph, fixed.id, (0, 0, 0), flip=True)
         duplicate = Feature.create('Cycle', RIGID_JOINT_KIND, joint.parameters, joint.id)
-        with self.assertRaisesRegex(ValueError, 'Only one'):
-            graph.inserting(len(graph.features), (duplicate,))
+        invalid = graph.inserting(len(graph.features), (duplicate,))
+        self.assertNotIn(duplicate.id, invalid.results)
+        self.assertIn('same pre-assembly solid aggregate', invalid.blocked[duplicate.id])
         late = Feature.create('Later Move', 'move', {'translation': [2, 0, 0]}, graph.latest_solid_id)
         with self.assertRaisesRegex(ValueError, 'Suppress or remove'):
             graph.inserting(len(graph.features), (late,))

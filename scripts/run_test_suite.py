@@ -6,6 +6,25 @@ import sys
 
 
 TESTS_PER_PROCESS = 24
+# This module enters a real nested Qt event loop. Running it after a long
+# VTK scene cohort can abort in the native allocator, even with no live
+# viewport in the dialog test. Execute all its tests in a fresh process.
+ISOLATED_NATIVE_MODULES = frozenset({'test_sketch_text_selection'})
+
+
+def test_cohorts(modules):
+    for start in range(0, len(modules), TESTS_PER_PROCESS):
+        group = []
+        for name in modules[start:start + TESTS_PER_PROCESS]:
+            if name in ISOLATED_NATIVE_MODULES:
+                if group:
+                    yield group
+                    group = []
+                yield [name]
+            else:
+                group.append(name)
+        if group:
+            yield group
 
 
 def main():
@@ -23,12 +42,12 @@ def main():
     if extra_paths := env.get('PYTHONPATH'):
         paths.append(extra_paths)
     env['PYTHONPATH'] = os.pathsep.join(paths)
-    count = (len(modules) + TESTS_PER_PROCESS - 1) // TESTS_PER_PROCESS
+    cohorts = list(test_cohorts(modules))
+    assert [name for names in cohorts for name in names] == modules
+    count = len(cohorts)
     # Qt/VTK/OCCT use native objects and platform-specific graphics contexts.
     # Limit their lifetime without skipping tests or retrying failed batches.
-    for index in range(count):
-        start = index * TESTS_PER_PROCESS
-        names = modules[start:start + TESTS_PER_PROCESS]
+    for index, names in enumerate(cohorts):
         print(f'Unittest process {index + 1}/{count}: {len(names)} modules ({names[0]} through {names[-1]})',
               flush=True)
         status = subprocess.run([sys.executable, '-X', 'faulthandler', '-m', 'unittest', '-v', *names],

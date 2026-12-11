@@ -506,6 +506,23 @@ _RU = {
     'Stitch Planar Surfaces as Copy': 'Соединить плоские поверхности в копию',
     'Stitch Planar Surfaces as Copy…': 'Соединить плоские поверхности в копию…',
     'Edit Planar Stitch…': 'Изменить соединение поверхностей…',
+    'Stitch Two Faces into an Open Shell': 'Сшить две грани в открытую оболочку',
+    'Stitch Two Faces into an Open Shell…': 'Сшить две грани в открытую оболочку…',
+    'Edit Open Shell Stitch…': 'Изменить сшивку открытой оболочки…',
+    'Inspect Open Shell': 'Проверить открытую оболочку',
+    'Inspect Open Shell…': 'Проверить открытую оболочку…',
+    '{faces} faces, one shared seam, {edges} open boundary edges.':
+        'Граней: {faces}. Один общий шов. Открытых граничных рёбер: {edges}.',
+    'Show the shell to highlight its open edges.': 'Включите видимость оболочки, чтобы подсветить открытые рёбра.',
+    'The two planar faces must be nonparallel and meet at one complete straight outer edge. '
+    'This creates an open shell without filling gaps. Both originals are kept.':
+        'Непараллельные плоские грани должны иметь одно общее прямое наружное ребро целиком. '
+        'Создаётся открытая оболочка без заполнения зазоров. Исходники сохраняются.',
+    'Open Shell Stitch needs two nonparallel planar faces. Use Planar Stitch for coplanar faces.':
+        'Для открытой оболочки нужны две непараллельные плоские грани. Для граней в одной плоскости выберите плоское соединение.',
+    'Stitch needs two distinct single-face surface bodies.': 'Выберите две разные поверхности, каждая из одной грани.',
+    'Exact open shell updated. Both original surfaces were kept.':
+        'Точная открытая оболочка обновлена. Обе исходные поверхности сохранены.',
     'First surface': 'Первая поверхность', 'Second surface': 'Вторая поверхность',
     'Select the second planar surface': 'Выберите вторую плоскую поверхность',
     'Select the second planar surface.': 'Выберите вторую плоскую поверхность.',

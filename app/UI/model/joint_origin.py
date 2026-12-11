@@ -201,7 +201,12 @@ def owner_occurrence(features, results, body_id):
 
 def _active_ancestry(features, source_id, target_id):
     """Never reattach to a different/unaudited aggregate branch with similar geometry."""
-    entries = {feature.id: feature for feature in features}
+    entries, prior_pose, pose_parents = {}, {}, {}
+    for feature in features:
+        entries[feature.id] = feature
+        if feature.kind == RIGID_JOINT_KIND and not feature.suppressed:
+            pose_parents[feature.id] = prior_pose.get(feature.input_id, feature.input_id)
+            prior_pose[feature.input_id] = feature.id
     seen = set()
     while target_id is not None and target_id not in seen:
         if target_id == source_id:
@@ -210,7 +215,9 @@ def _active_ancestry(features, source_id, target_id):
         feature = entries.get(target_id)
         if feature is None:
             break
-        if feature.kind in _INPUT_PARENT:
+        if feature.kind == RIGID_JOINT_KIND:
+            target_id = pose_parents.get(feature.id, feature.input_id)
+        elif feature.kind in _INPUT_PARENT:
             target_id = feature.input_id
         elif feature.kind in _PROFILE_PARENT:
             target_id = feature.parameters.get('base_id')

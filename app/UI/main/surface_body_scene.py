@@ -1,6 +1,7 @@
-"""Render exact SurfaceBody graph results without making them solid targets."""
+"""Render exact faces and open shells without making them solid targets."""
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.surface_body import SewnSurfaceBody
 
 
 class SurfaceBodyScene:
@@ -26,7 +27,7 @@ class SurfaceBodyScene:
         for identity, result in desired.items():
             visible = identity in active
             if result is not self.results.get(identity):
-                mesh = b123d_to_pro_mesh(result.face)
+                mesh = b123d_to_pro_mesh(result.shell if isinstance(result, SewnSurfaceBody) else result.face)
                 actor = self.actors[identity] = self.plotter.add_mesh(
                     mesh, name=f'{self.prefix}{identity}', color='#6cbedd', opacity=.6,
                     pickable=False, reset_camera=False, render=False)

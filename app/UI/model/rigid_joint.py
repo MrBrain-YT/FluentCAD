@@ -1,4 +1,4 @@
-"""One associative rigid joint with an aligned or body-attached full frame."""
+"""Independent associative rigid joints over one audited pre-assembly aggregate."""
 
 from math import isfinite
 
@@ -6,6 +6,8 @@ from UI.model.component_graph import RIGID_JOINT_KIND, component_projection
 from UI.model.component_placement import _component, _members, _preceding_solid
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, resolve_origin_frame
 from UI.model.transforms import move_copy_bodies, place_bodies
+
+_MAX_INDEPENDENT_JOINTS = 16
 
 
 def dependencies(args):
@@ -16,19 +18,59 @@ def dependencies(args):
 
 
 def validate_history(features):
-    """This first constrained pose is terminal relative to solids and ownership."""
-    found = active = False
+    """The supported assembly block remains terminal for solids and ownership."""
+    count, active = 0, False
     permitted = {'datum_plane', 'datum_axis', 'datum_point', 'planar_sketch', 'rectangle_sketch',
                  'spatial_sketch', *JOINT_ORIGIN_KINDS}
     for feature in features:
         if feature.kind == RIGID_JOINT_KIND:
-            if found:
-                return feature.id, 'Only one rigid joint is supported per document.'
-            found = True
-            active = not feature.suppressed
+            count += 1
+            if count > _MAX_INDEPENDENT_JOINTS:
+                return feature.id, 'An assembly can contain at most 16 independent rigid joints.'
+            active = active or not feature.suppressed
         elif active and not feature.suppressed and feature.kind not in permitted:
-            return feature.id, 'Suppress or remove the rigid joint before adding later solid or ownership operations.'
+            return feature.id, 'Suppress or remove active rigid joints before adding later solid or ownership operations.'
     return None
+
+
+def _assembly_source(base, prefix, results, pairs):
+    """Evaluate atop earlier successful peers, without depending on their IDs."""
+    previous = [item for item in prefix if item.kind == RIGID_JOINT_KIND]
+    if not previous:
+        if base is None or base != _preceding_solid(prefix, results):
+            raise ValueError('The rigid joint no longer follows the current solid aggregate.')
+        return base, previous
+    if base is None or any(item.input_id != base for item in previous):
+        raise ValueError('Independent rigid joints need the same pre-assembly solid aggregate.')
+    before_block = {item.id for item in prefix[:next(i for i, entry in enumerate(prefix) if entry.id == previous[0].id)]}
+    if any(origin not in before_block for origin in pairs):
+        raise ValueError('All independent Joint Origins must exist before the first rigid joint.')
+    active = [item for item in previous if not item.suppressed]
+    if any(item.id not in results for item in active):
+        raise ValueError('An earlier active rigid joint could not be resolved; suppress or repair it.')
+    effective = active[-1].id if active else base
+    if effective != _preceding_solid(prefix, results):
+        raise ValueError('The pre-assembly solid branch no longer matches the current solid aggregate.')
+    return effective, previous
+
+
+def _check_independence(previous, member_ids, moving_occ, stationary_occ, stationary_bodies, results):
+    """Reject implicit chains, multiple constraints on a body, and shared owners."""
+    bodies = set(member_ids) | stationary_bodies
+    owners = {entry for entry in (moving_occ, stationary_occ) if entry is not None}
+    for joint in previous:
+        prev_move, prev_fixed, _, prev_occ, prev_members, _ = joint_arguments(joint.parameters)
+        moving, stationary = results.get(prev_move), results.get(prev_fixed)
+        if not isinstance(moving, JointOrigin) or not isinstance(stationary, JointOrigin):
+            raise ValueError('Earlier rigid-joint ownership is unavailable; cannot prove independence.')
+        actual_prev_occ, prev_move_bodies = _pose_owner(moving)
+        prev_stationary_occ, prev_stationary_bodies = _pose_owner(stationary)
+        if (actual_prev_occ != prev_occ or not prev_move_bodies <= prev_members.keys()
+                or prev_stationary_occ == prev_occ or prev_stationary_bodies & prev_members.keys()):
+            raise ValueError('Earlier rigid-joint ownership changed; cannot prove independence.')
+        peer_owners = {owner for owner in (prev_occ, prev_stationary_occ) if owner is not None}
+        if owners & peer_owners or bodies & (set(prev_members) | prev_stationary_bodies):
+            raise ValueError('Independent rigid joints cannot share moving or stationary bodies or component owners.')
 
 
 def _pose_owner(origin):
@@ -95,10 +137,14 @@ def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned'):
     start = graph.latest_solid_id
     if start is None:
         raise ValueError('Open a parametric model with two Joint Origins.')
-    if any(feature.kind == RIGID_JOINT_KIND for feature in graph.features):
-        raise ValueError('This document already contains a rigid joint. Only one is supported.')
-    first, second, first_pose, second_pose = _origins(moving, stationary, graph.features, graph.results,
-                                                      graph.body_names, start)
+    features = graph.features
+    preceding = [item for item in features if item.kind == RIGID_JOINT_KIND]
+    if len(preceding) >= _MAX_INDEPENDENT_JOINTS:
+        raise ValueError('An assembly can contain at most 16 independent rigid joints.')
+    base = preceding[0].input_id if preceding else start
+    source, peers = _assembly_source(base, features, graph.results, (moving, stationary))
+    first, second, first_pose, second_pose = _origins(moving, stationary, features, graph.results,
+                                                      graph.body_names, source)
     moving_occ, moving_bodies = _pose_owner(first)
     stationary_occ, stationary_bodies = _pose_owner(second)
     if moving_occ is None or moving_occ == stationary_occ or moving_bodies & stationary_bodies:
@@ -109,27 +155,26 @@ def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned'):
     if component is None:
         raise ValueError('The moving occurrence is unavailable.')
     creation = _component(graph.results, component)
-    members = _members(graph.features, graph.results, creation.definition.identity, graph.body_names.get(start, ()))
+    members = _members(graph.features, graph.results, creation.definition.identity, graph.body_names.get(source, ()))
     if not moving_bodies <= members.keys() or stationary_bodies & members.keys():
         raise ValueError('The selected origins no longer match the owned moving and stationary bodies.')
+    _check_independence(peers, members, moving_occ, stationary_occ, stationary_bodies, graph.results)
     _validate_frames(mode, first, second, first_pose, second_pose)
     args = {'moving': moving, 'stationary': stationary, 'component': component,
             'occurrence': moving_occ, 'members': members}
     if mode == 'full':
         args['mode'] = 'full'
-    return start, args
+    return base, args
 
 
 def build_rigid_joint(feature, prefix, results, body_names, seen):
     moving, stationary, component, occurrence, members, mode = joint_arguments(feature.parameters)
     if not dependencies(feature.parameters).issubset(seen - {feature.id}):
         raise ValueError('A rigid joint dependency is missing or occurs later in the Timeline.')
-    source = feature.input_id
-    if source is None or source != _preceding_solid(prefix, results):
-        return None, 'The rigid joint no longer follows the current solid aggregate.'
-    names = body_names.get(source, ())
-    original = results[source]
     try:
+        source, peers = _assembly_source(feature.input_id, prefix, results, (moving, stationary))
+        names = body_names.get(source, ())
+        original = results[source]
         first, second, first_pose, second_pose = _origins(moving, stationary, prefix, results, body_names, source)
         moving_occ, moving_bodies = _pose_owner(first)
         stationary_occ, stationary_bodies = _pose_owner(second)
@@ -139,6 +184,7 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
         if (_members(prefix, results, creation.definition.identity, names) != members
                 or not moving_bodies <= members.keys() or stationary_bodies & members.keys()):
             raise ValueError('Component ownership changed. No bodies were moved.')
+        _check_independence(peers, members, moving_occ, stationary_occ, stationary_bodies, results)
         _validate_frames(mode, first, second, first_pose, second_pose)
         displacement = second_pose.origin - first_pose.origin
         if not all(isfinite(value) and abs(value) <= 1.e6 for value in displacement):

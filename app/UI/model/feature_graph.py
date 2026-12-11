@@ -181,7 +181,7 @@ def feature_dependencies(feature):
         dependencies.add(args['centers'].get('sketch_id'))
     if feature.kind == 'feature_pattern':
         dependencies.update((args.get('seed_id'), args.get('before_id')))
-    if feature.kind == 'stitch_planar_surfaces' and isinstance(second := args.get('second_surface_id'), str):
+    if feature.kind in ('stitch_planar_surfaces', 'stitch_open_shell') and isinstance(second := args.get('second_surface_id'), str):
         dependencies.add(second)
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
@@ -329,9 +329,9 @@ class FeatureGraph:
 
     def surface_body_steps(self):
         """Project surface-body results without copying every feature's CAD parameters."""
-        from UI.model.surface_body import SURFACE_KINDS, SurfaceBody
+        from UI.model.surface_body import SURFACE_KINDS, SewnSurfaceBody, SurfaceBody
         return tuple((index, item.id, item.name, result) for index, item in enumerate(self._features, 1)
-                     if item.kind in SURFACE_KINDS and isinstance(result := self.results.get(item.id), SurfaceBody))
+                     if item.kind in SURFACE_KINDS and isinstance(result := self.results.get(item.id), (SurfaceBody, SewnSurfaceBody)))
 
     @staticmethod
     def _build(features, parameters, previous=None, *, timings=None):
@@ -446,15 +446,16 @@ class FeatureGraph:
                 elif feature.kind == 'extend_planar_surface':
                     from UI.model.surface_body import planar_extend_surface
                     result = planar_extend_surface(source, feature.input_id, args, number)
-                elif feature.kind == 'stitch_planar_surfaces':
-                    from UI.model.surface_body import planar_stitch_second_id, stitch_planar_surfaces
+                elif feature.kind in ('stitch_planar_surfaces', 'stitch_open_shell'):
+                    from UI.model.surface_body import planar_stitch_second_id, sew_open_shell, stitch_planar_surfaces
                     second_id = planar_stitch_second_id(args)
                     if second_id in (feature.id, feature.input_id) or second_id not in seen:
                         raise ValueError('Planar Stitch needs a distinct second surface earlier in the Timeline.')
                     if second_id not in results:
                         blocked[feature.id] = 'The second Stitch surface is suppressed or blocked.'
                         continue
-                    result = stitch_planar_surfaces(source, results[second_id])
+                    stitch = sew_open_shell if feature.kind == 'stitch_open_shell' else stitch_planar_surfaces
+                    result = stitch(source, results[second_id])
                 elif feature.kind == 'trim_planar_surface':
                     from UI.model.surface_body import trim_planar_surface, trim_surface_profile
                     sketch_id, _ = trim_surface_profile(args)

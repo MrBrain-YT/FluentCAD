@@ -5,10 +5,10 @@ import math
 
 import build123d as cad
 from OCP.BRepAdaptor import BRepAdaptor_Surface
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
-from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse, BRepAlgoAPI_Section
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace, BRepBuilderAPI_Sewing
 from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
-from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_FACE, TopAbs_SHELL
+from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_VERTEX
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Iterator
 
@@ -21,6 +21,7 @@ UNTRIM_KIND = 'untrim_surface'
 TRIM_SURFACE_KIND = 'trim_planar_surface'
 EXTEND_SURFACE_KIND = 'extend_planar_surface'
 PLANAR_STITCH_KIND = 'stitch_planar_surfaces'
+OPEN_SHELL_STITCH_KIND = 'stitch_open_shell'
 PATCH_KIND = 'patch_surface'
 BOUNDARY_PATCH_KIND = 'patch_boundary_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
@@ -28,7 +29,7 @@ REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
 SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND,
-                          PLANAR_STITCH_KIND, PATCH_KIND,
+                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
                           SWEEP_SURFACE_KIND, LOFT_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
@@ -40,6 +41,14 @@ class SurfaceBody:
     """A trimmed OCC face, intentionally not a solid result."""
     face: cad.Face
     operation: str = SURFACE_KIND
+
+
+@dataclass(frozen=True)
+class SewnSurfaceBody:
+    """A single exact manifold open shell, not a planar face or a solid."""
+    shell: cad.Shell
+    free_edges: tuple
+    operation: str = OPEN_SHELL_STITCH_KIND
 
 
 def planar_offset(face, distance):
@@ -568,33 +577,48 @@ def planar_stitch_second_id(parameters):
     return identity
 
 
-def stitch_planar_surfaces(first, second):
-    """Merge two adjacent coplanar faces, with no fitted seams or gap-filling."""
+_SEAM_EPSILON = 1.e-8
+
+
+def _checked_planar_stitch_faces(first, second):
     if not all(isinstance(surface, SurfaceBody) for surface in (first, second)):
-        raise ValueError('Planar Stitch needs two distinct planar surface bodies.')
+        raise ValueError('Stitch needs two distinct single-face surface bodies.')
     a, b = first.face, second.face
     if not all(face.geom_type == cad.GeomType.PLANE and face.is_valid and face.outer_wire().is_closed
                and math.isfinite(face.area) and face.area > 1.e-9
                and all(wire.is_closed for wire in face.inner_wires()) for face in (a, b)):
-        raise ValueError('Planar Stitch requires two valid planar faces with closed boundaries.')
-    normal = a.normal_at()
-    # Numerical equality only. No user tolerance, fuzzy kernel operation,
-    # projected seam or healing across even an otherwise sewable gap.
-    position_epsilon = 1.e-8
-    if (normal.cross(b.normal_at()).length > 1.e-10
-            or abs((b.center() - a.center()).dot(normal)) > position_epsilon):
-        raise ValueError('Planar Stitch requires both surfaces on the same plane.')
+        raise ValueError('Stitch requires two valid planar faces with closed boundaries.')
+    return a, b
+
+
+def _equal_straight_edges(a, b):
+    if a.geom_type != cad.GeomType.LINE or b.geom_type != cad.GeomType.LINE:
+        return False
+    p, q, u, v = (edge.position_at(i) for edge in (a, b) for i in (0, 1))
+    return (((p - u).length <= _SEAM_EPSILON and (q - v).length <= _SEAM_EPSILON)
+            or ((p - v).length <= _SEAM_EPSILON and (q - u).length <= _SEAM_EPSILON))
+
+
+def _complete_stitch_seam(a, b):
     edges = [list(face.outer_wire().edges()) for face in (a, b)]
     if any(len(items) > 256 for items in edges):
         raise ValueError('Planar Stitch currently supports at most 256 outer edges per surface.')
-    endpoints = [[(edge.position_at(0), edge.position_at(1)) for edge in items
-                  if edge.geom_type == cad.GeomType.LINE and edge.length > position_epsilon]
-                 for items in edges]
-    shared = [(p, q) for p, q in endpoints[0] for u, v in endpoints[1]
-              if ((p - u).length <= position_epsilon and (q - v).length <= position_epsilon)
-              or ((p - v).length <= position_epsilon and (q - u).length <= position_epsilon)]
+    endpoints = [[edge for edge in items if edge.geom_type == cad.GeomType.LINE
+                  and edge.length > _SEAM_EPSILON] for items in edges]
+    shared = [edge for edge in endpoints[0] for other in endpoints[1] if _equal_straight_edges(edge, other)]
     if len(shared) != 1:
         raise ValueError('The two surfaces must share exactly one complete straight outer edge.')
+    return shared[0]
+
+
+def stitch_planar_surfaces(first, second):
+    """Merge two adjacent coplanar faces, with no fitted seams or gap-filling."""
+    a, b = _checked_planar_stitch_faces(first, second)
+    normal = a.normal_at()
+    if (normal.cross(b.normal_at()).length > 1.e-10
+            or abs((b.center() - a.center()).dot(normal)) > _SEAM_EPSILON):
+        raise ValueError('Planar Stitch requires both surfaces on the same plane.')
+    shared = _complete_stitch_seam(a, b)
     copied = [BRepBuilderAPI_Copy(face.wrapped, True, False) for face in (a, b)]
     if not all(builder.IsDone() for builder in copied):
         raise ValueError('Could not copy the source surfaces without changing their boundaries.')
@@ -626,12 +650,85 @@ def stitch_planar_surfaces(first, second):
             or len(holes) != len(a.inner_wires()) + len(b.inner_wires()) or any(not wire.is_closed for wire in holes)
             or not math.isclose(face.area, a.area + b.area, rel_tol=1.e-9, abs_tol=1.e-9)):
         raise ValueError('Planar Stitch did not preserve the exact combined area and trim loops.')
-    p, q = shared[0]
-    if face.outer_wire().distance_to(cad.Vertex(*((p + q) * .5))) <= position_epsilon:
+    if face.outer_wire().distance_to(cad.Vertex(*shared.center())) <= _SEAM_EPSILON:
         raise ValueError('The original seam remains on the outer boundary.')
     if face.normal_at().dot(normal) < 0.:
         face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
     return SurfaceBody(face, PLANAR_STITCH_KIND)
+
+
+def sew_open_shell(first, second):
+    """Sew two noncoplanar exact planar faces across one verified full outer edge."""
+    a, b = _checked_planar_stitch_faces(first, second)
+    normal = a.normal_at()
+    if normal.cross(b.normal_at()).length <= 1.e-7:
+        raise ValueError('Open Shell Stitch needs two nonparallel planar faces. Use Planar Stitch for coplanar faces.')
+    seam = _complete_stitch_seam(a, b)
+    copied = [BRepBuilderAPI_Copy(face.wrapped, True, False) for face in (a, b)]
+    if not all(builder.IsDone() for builder in copied):
+        raise ValueError('Could not copy the source surfaces without changing their boundaries.')
+    shapes = [builder.Shape() for builder in copied]
+
+    # Nonparallel planes intersect along a line, but concave trims may
+    # intersect on other intervals or at isolated points on that line.
+    section = BRepAlgoAPI_Section(*shapes)
+    if not section.IsDone():
+        raise ValueError('Could not verify the exact intersection of both surfaces.')
+    intersection = section.Shape()
+    edges = TopExp_Explorer(intersection, TopAbs_EDGE)
+    common = cad.Edge(TopoDS.Edge_s(edges.Current())) if edges.More() else None
+    if common is not None:
+        edges.Next()
+    if common is None or edges.More() or not _equal_straight_edges(seam, common):
+        raise ValueError('The exact intersection must be only the complete selected seam.')
+    common_ends = tuple(common.vertices())
+    vertices = TopExp_Explorer(intersection, TopAbs_VERTEX)
+    while vertices.More():
+        vertex = cad.Vertex(TopoDS.Vertex_s(vertices.Current()))
+        if not any(vertex.is_same(end) for end in common_ends):
+            raise ValueError('The two faces also touch outside the seam.')
+        vertices.Next()
+
+    # Sewing mode on, degenerate analysis on, no free-edge cutting or
+    # non-manifold mode. The seam must already coincide before this call.
+    sewing = BRepBuilderAPI_Sewing(_SEAM_EPSILON, True, True, False, False)
+    sewing.SetLocalTolerancesMode(False)
+    for shape in shapes:
+        sewing.Add(shape)
+    sewing.Perform()
+    output = sewing.SewedShape()
+    if (output.IsNull() or output.ShapeType() != TopAbs_SHELL or output.Closed()
+            or sewing.NbContigousEdges() != 1 or sewing.NbMultipleEdges() or sewing.NbDeletedFaces()):
+        raise ValueError('Sewing did not produce one open manifold shell with a single seam.')
+    shell = cad.Shell(TopoDS.Shell_s(output))
+    faces = list(shell.faces())
+    if len(faces) != 2 or not shell.is_valid or shell.solids():
+        raise ValueError('Sewing did not produce a valid exact two-face shell.')
+    matched = [next((face for face in faces if face.normal_at().cross(source.normal_at()).length <= 1.e-10), None)
+               for source in (a, b)]
+    for face, source in zip(matched, (a, b)):
+        if (face is None or face.geom_type != cad.GeomType.PLANE or not face.outer_wire().is_closed
+                or (face.center() - source.center()).length > 1.e-7
+                or len(face.edges()) != len(source.edges())
+                or len(face.inner_wires()) != len(source.inner_wires())
+                or not math.isclose(face.area, source.area, rel_tol=1.e-9, abs_tol=1.e-9)):
+            raise ValueError('Sewing could not preserve both exact trimmed source faces.')
+    if matched[0].normal_at().dot(normal) < 0.:
+        shell = cad.Shell(TopoDS.Shell_s(shell.wrapped.Reversed()))
+    a_edges, b_edges = (list(face.edges()) for face in shell.faces())
+    shared, free = [], []
+    for edge in shell.edges():
+        owners = sum(any(edge.is_same(candidate) for candidate in group) for group in (a_edges, b_edges))
+        if owners == 2:
+            shared.append(edge)
+        elif owners == 1:
+            free.append(edge)
+        else:
+            raise ValueError('The sewn shell has disconnected topology.')
+    if (len(shared) != 1 or not _equal_straight_edges(seam, shared[0])
+            or len(free) != sewing.NbFreeEdges() or len(free) != len(a.edges()) + len(b.edges()) - 2):
+        raise ValueError('The sewn shell has an unexpected shared or free edge.')
+    return SewnSurfaceBody(shell, tuple(free))
 
 
 def planar_internal_trims(surface):

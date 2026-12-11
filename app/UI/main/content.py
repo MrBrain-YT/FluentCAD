@@ -57,7 +57,7 @@ from UI.main.mass_dialog import MassDialog
 from UI.main.surface_controller import SurfaceController
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
-from UI.main.stitch_surface_dialog import StitchSurfaceDialog
+from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDialog
 from UI.main.trim_surface_dialog import TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import LoftSurfaceDialog, SweepSurfaceDialog
 from UI.main.offset_surface_dialog import ExtendSurfaceDialog, ExtrudeSurfaceDialog, OffsetSurfaceDialog, RevolveSurfaceDialog
@@ -104,8 +104,9 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
-                                   PATCH_KIND, PLANAR_STITCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SWEEP_SURFACE_KIND,
-                                   THICKEN_KIND, TRIM_SURFACE_KIND, UNTRIM_KIND, SurfaceBody, boundary_patch_references,
+                                   OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, REVOLVE_SURFACE_KIND,
+                                   SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, TRIM_SURFACE_KIND, UNTRIM_KIND,
+                                   SewnSurfaceBody, SurfaceBody, boundary_patch_references,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
                                    planar_stitch_second_id,
                                    resolve_planar_extend_edge, resolve_surface_segment,
@@ -141,6 +142,8 @@ class LayoutManager:
             self.action_manager.scene_filters = set(stored_filters) & (self.action_manager.scene_filters | {'body'})
             if not self.settings.contains('selection/constraint_filter'):
                 self.action_manager.scene_filters.add('constraint')
+            if not self.settings.contains('selection/text_filter') and 'curve' in self.action_manager.scene_filters:
+                self.action_manager.scene_filters.add('text')
         priority = self.settings.value('selection/priority', 'auto', type=str)
         if priority in ('auto', 'component', 'body', 'face', 'edge', 'vertex'):
             self.action_manager.scene_priority = priority
@@ -1137,6 +1140,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == OPEN_SHELL_STITCH_KIND:
+            return None if from_preview else lambda: self.open_shell_stitch(edit_id=feature.id)
         if feature.kind == PLANAR_STITCH_KIND:
             return None if from_preview else lambda: self.open_planar_stitch(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
@@ -1786,6 +1791,8 @@ class LayoutManager:
         shape = graph.results.get(feature.id)
         if isinstance(shape, SurfaceBody):
             return shape.face
+        if isinstance(shape, SewnSurfaceBody):
+            return shape.shell
         if hasattr(shape, 'bounding_box'):
             return shape
         if hasattr(shape, 'profiles'):
@@ -1823,6 +1830,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == OPEN_SHELL_STITCH_KIND:
+            return self.open_shell_stitch(edit_id=feature.id)
         if feature.kind == PLANAR_STITCH_KIND:
             return self.open_planar_stitch(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
@@ -2761,6 +2770,12 @@ class LayoutManager:
         return True
 
     def open_planar_stitch(self, *, surface_id=None, edit_id=None):
+        return self._open_surface_stitch(surface_id, edit_id, PLANAR_STITCH_KIND, StitchSurfaceDialog)
+
+    def open_shell_stitch(self, *, surface_id=None, edit_id=None):
+        return self._open_surface_stitch(surface_id, edit_id, OPEN_SHELL_STITCH_KIND, OpenShellStitchDialog)
+
+    def _open_surface_stitch(self, surface_id, edit_id, kind, dialog_type):
         if not self._direct_model_allowed():
             return False
         from build123d import GeomType
@@ -2775,32 +2790,33 @@ class LayoutManager:
         selected = None
         limit = len(features)
         if edit_id is not None:
-            editing = next((item for item in features if item.id == edit_id and item.kind == PLANAR_STITCH_KIND), None)
+            editing = next((item for item in features if item.id == edit_id and item.kind == kind), None)
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
             selected = planar_stitch_second_id(editing.parameters)
             limit = next(i for i, item in enumerate(features) if item.id == edit_id)
         planar = {identity: (f'{name} · {translate("Timeline")} {index}', index)
-                  for index, identity, name, result in graph.surface_body_steps() if result.face.geom_type == GeomType.PLANE}
+                  for index, identity, name, result in graph.surface_body_steps()
+                  if isinstance(result, SurfaceBody) and result.face.geom_type == GeomType.PLANE}
         if surface_id not in planar:
             self.report_status(translate('Choose the first planar surface in the Browser.'))
             return False
         available = [(name, identity) for identity, (name, index) in planar.items()
                      if identity != surface_id and index <= limit]
         if not available:
-            self.report_status(translate('Planar Stitch needs two distinct planar surface bodies.'))
+            self.report_status(translate('Stitch needs two distinct single-face surface bodies.'))
             return False
 
         def candidate(second_id):
             params = {'second_surface_id': second_id}
             if editing is not None:
-                changed = Feature(editing.id, editing.name, PLANAR_STITCH_KIND, params, surface_id, editing.suppressed)
+                changed = Feature(editing.id, editing.name, kind, params, surface_id, editing.suppressed)
                 return graph.replacing(changed)
-            step = Feature.create(translate('Stitch Planar Surfaces as Copy'), PLANAR_STITCH_KIND, params, surface_id)
+            step = Feature.create(translate(dialog_type.title), kind, params, surface_id)
             return graph.inserting(limit, [step])
 
-        dialog = StitchSurfaceDialog(candidate, planar[surface_id][0], available, selected,
+        dialog = dialog_type(candidate, planar[surface_id][0], available, selected,
                                      self.window, translate=translate)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
@@ -2813,7 +2829,40 @@ class LayoutManager:
             manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
         finally:
             dialog.deleteLater()
-        self.report_status(translate('Exact stitched planar copy updated. Both originals were kept.'))
+        message = ('Exact open shell updated. Both original surfaces were kept.' if kind == OPEN_SHELL_STITCH_KIND
+                   else 'Exact stitched planar copy updated. Both originals were kept.')
+        self.report_status(translate(message))
+        return True
+
+    def inspect_open_shell(self, surface_id):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        shell = graph.results.get(surface_id) if graph is not None else None
+        if not isinstance(shell, SewnSurfaceBody):
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        preview = 'sewn-shell-open-edge-inspection'
+        actor = self.surface_body_scene.actors.get(surface_id)
+        visible = actor is not None and actor.GetVisibility()
+        try:
+            if visible:
+                mesh = pv.merge([manager.sketch_edge_mesh(edge) for edge in shell.free_edges], merge_points=False)
+                wire = self.plotter.add_mesh(mesh, name=preview, color='#f4a62a', line_width=5.,
+                                             lighting=False, pickable=False, reset_camera=False, render=False)
+                mapper = wire.GetMapper()
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-6., -6.)
+                self.plotter.render()
+            details = translate('{faces} faces, one shared seam, {edges} open boundary edges.').format(
+                faces=len(shell.shell.faces()), edges=len(shell.free_edges))
+            if not visible:
+                details += '\n' + translate('Show the shell to highlight its open edges.')
+            QtWidgets.QMessageBox.information(self.window, translate('Inspect Open Shell'), details)
+        finally:
+            if visible:
+                self.plotter.remove_actor(preview, render=True)
         return True
 
     def open_extend_surface(self, *, surface_id=None, edit_id=None):
@@ -3157,7 +3206,7 @@ class LayoutManager:
         layout = QtWidgets.QVBoxLayout(dialog)
         controls = {}
         filters = [('face', 'Solid faces'), ('edge', 'Solid edges'), ('vertex', 'Solid vertices'),
-                   ('profile', 'Sketch profiles'), ('curve', 'Curves and axes'),
+                   ('profile', 'Sketch profiles'), ('curve', 'Curves and axes'), ('text', 'Sketch text'),
                    ('point', 'Sketch and construction points'), ('constraint', 'Sketch dimensions and constraints'),
                    ('plane', 'Planes'), ('body', 'Whole bodies')]
         for kind, label in filters:
@@ -3199,6 +3248,7 @@ class LayoutManager:
         if self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted:
             manager.scene_filters = {kind for kind, control in controls.items() if control.isChecked()}
             self.settings.setValue('selection/constraint_filter', 'constraint' in manager.scene_filters)
+            self.settings.setValue('selection/text_filter', 'text' in manager.scene_filters)
             manager.selection_through = through.isChecked()
             manager.scene_priority = priority.currentData()
             manager.selection_shape = selection_shape.currentData()
@@ -4508,6 +4558,12 @@ class LayoutManager:
             return self.untrim_surface_body(command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_sew:'):
+            return self.open_shell_stitch(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_sew:'):
+            return self.open_shell_stitch(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_inspect_shell:'):
+            return self.inspect_open_shell(command.split(':', 1)[1])
         if command.startswith('surface_body_stitch:'):
             return self.open_planar_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_stitch:'):

@@ -3,12 +3,16 @@ from PySide6 import QtCore, QtWidgets
 
 
 class StitchSurfaceDialog(QtWidgets.QDialog):
+    title = 'Stitch Planar Surfaces as Copy'
+    description = ('Both faces must be coplanar and share one complete straight outer edge. '
+                   'The result is one planar face, not a shell or solid. Both originals are kept.')
+
     def __init__(self, candidate, primary, surfaces, selected, parent, *, translate=None):
         super().__init__(parent)
         text = self.translate = translate or (lambda value: value)
         self.build_candidate = candidate
         self.candidate = None
-        self.setWindowTitle(text('Stitch Planar Surfaces as Copy'))
+        self.setWindowTitle(text(self.title))
         form = QtWidgets.QFormLayout(self)
         name = QtWidgets.QLabel(primary)
         name.setTextFormat(QtCore.Qt.PlainText)
@@ -19,8 +23,7 @@ class StitchSurfaceDialog(QtWidgets.QDialog):
             self.second.addItem(label, identity)
         self.second.setCurrentIndex(self.second.findData(selected) if selected is not None else 0)
         form.addRow(text('Second surface'), self.second)
-        note = QtWidgets.QLabel(text('Both faces must be coplanar and share one complete straight outer edge. '
-                                    'The result is one planar face, not a shell or solid. Both originals are kept.'))
+        note = QtWidgets.QLabel(text(self.description))
         note.setWordWrap(True)
         form.addRow(note)
         self.message = QtWidgets.QLabel()
@@ -47,3 +50,9 @@ class StitchSurfaceDialog(QtWidgets.QDialog):
             self.message.setText(translated if separator and translated != reason else self.translate(message))
             return
         super().accept()
+
+
+class OpenShellStitchDialog(StitchSurfaceDialog):
+    title = 'Stitch Two Faces into an Open Shell'
+    description = ('The two planar faces must be nonparallel and meet at one complete straight outer edge. '
+                   'This creates an open shell without filling gaps. Both originals are kept.')

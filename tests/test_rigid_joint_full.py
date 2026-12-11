@@ -137,7 +137,7 @@ class RigidFullFrameTest(unittest.TestCase):
                                    {'body_ids': assignment.parameters['body_ids'][1:], 'destination': None}, joint.input_id)
         stale = solved.inserting(first, (transfer,))
         self.assertIn('ownership changed', stale.blocked[joint.id])
-        with self.assertRaisesRegex(ValueError, 'already contains'):
+        with self.assertRaisesRegex(ValueError, 'cannot share'):
             prepare_rigid_joint(solved, moving.id, fixed.id, mode='full')
 
     def test_same_v13_guard_for_body_lock_alone_and_live_undo_redo_full_joint(self):

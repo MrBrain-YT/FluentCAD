@@ -15,8 +15,8 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.setWindowTitle('Rigid Joint')
         layout = QtWidgets.QVBoxLayout(self)
         explanation = QtWidgets.QLabel(
-            'A single associative joint places one component against a stationary origin. Full orientation '
-            'requires two circle or planar face center origins with Body-Attached X enabled. No motion or joint networks.')
+            'Each joint places one independent component against a separate stationary base. Full orientation '
+            'requires two circle or planar face center origins with Body-Attached X enabled. No shared bodies, shared owners or motion chains.')
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
         form = QtWidgets.QFormLayout()
@@ -83,9 +83,6 @@ def create_rigid_joint(owner):
         owner.report_status('Open a parametric model with two Joint Origins.')
         return False
     if graph.latest_solid is not manager.current_part:
-        return False
-    if any(feature.kind == RIGID_JOINT_KIND for feature in graph.features):
-        owner.report_status('This document already contains a rigid joint. Only one is supported.')
         return False
     dialog = RigidJointDialog(graph, owner.window)
     if (dialog.exec() != QtWidgets.QDialog.Accepted or manager.parametric_graph is not graph

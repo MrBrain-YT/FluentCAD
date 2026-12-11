@@ -17,8 +17,8 @@ from UI.model.component_graph import component_projection
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
-                                   PLANAR_STITCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SWEEP_SURFACE_KIND, TRIM_SURFACE_KIND,
-                                   rectangular_surface_edges)
+                                   OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
+                                   SWEEP_SURFACE_KIND, TRIM_SURFACE_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
 
 _SURFACE_EDIT_COMMANDS = {
@@ -31,6 +31,7 @@ _SURFACE_EDIT_COMMANDS = {
     TRIM_SURFACE_KIND: ('Edit Planar Trim…', 'edit_trim'),
     EXTEND_SURFACE_KIND: ('Edit Surface Extension…', 'edit_extend'),
     PLANAR_STITCH_KIND: ('Edit Planar Stitch…', 'edit_stitch'),
+    OPEN_SHELL_STITCH_KIND: ('Edit Open Shell Stitch…', 'edit_sew'),
 }
 
 
@@ -422,14 +423,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         mesh = item.data(0, QtCore.Qt.UserRole) if item is not None else None
         if isinstance(mesh, (tuple, list)) and len(mesh) == 2 and mesh[0] == 'surface_body':
             menu = QtWidgets.QMenu(self)
-            entries = [('Stitch Planar Surfaces as Copy…', 'stitch'), ('Trim Planar Surface as Copy…', 'trim'),
+            entries = [('Stitch Two Faces into an Open Shell…', 'sew'),
+                       ('Stitch Planar Surfaces as Copy…', 'stitch'), ('Trim Planar Surface as Copy…', 'trim'),
                        ('Offset Surface…', 'offset'),
                        ('Untrim All Internal Holes…', 'untrim'),
                        ('Thicken…', 'thicken')]
             graph = self.manager.parametric_graph if self.manager is not None else None
             surface = graph.results.get(mesh[1]) if graph is not None else None
             face = getattr(surface, 'face', None)
-            if face is not None and face.geom_type != GeomType.PLANE:
+            if isinstance(surface, SewnSurfaceBody):
+                entries = [('Inspect Open Shell…', 'inspect_shell')]
+            elif face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
             elif face is not None:
                 try:

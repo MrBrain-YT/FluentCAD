@@ -64,7 +64,7 @@ class ActionManager():
         self.document_units = 'mm'
         self.dimension_precision = (3, 3)
         self.auto_look_at_sketch = True
-        self.scene_filters = {'profile', 'plane', 'curve', 'point', 'vertex', 'edge', 'face', 'constraint'}
+        self.scene_filters = {'profile', 'plane', 'curve', 'point', 'vertex', 'edge', 'face', 'constraint', 'text'}
         self.selection_through = True
         self.selection_shape = 'window'
         self.scene_priority = 'auto'
@@ -105,6 +105,7 @@ class ActionManager():
         self.history_link_actors = {}
         self.history_mirror_point_actors = {}
         self.history_entity_actors = {}
+        self.history_text_entities = set()
         self.history_segment_actors = {}
         self.history_dimension_labels = {}
         self.history_dimension_lines = {}
@@ -1840,6 +1841,7 @@ class ActionManager():
         self.history_link_actors = {}
         self.history_mirror_point_actors = {}
         self.history_entity_actors = {}
+        self.history_text_entities = set()
         self.history_segment_actors = {}
         self.history_dimension_labels = {}
         self.history_dimension_lines = {}
@@ -2382,17 +2384,22 @@ class ActionManager():
             picker = self._pick_actor([*self.history_reference_points, *self.history_mirror_point_actors], tolerance=.006)
             if picker is not None:
                 return 'reference', picker.GetActor()
-        if filtered and 'curve' not in self.scene_filters:
-            return None
         curves = (dict.fromkeys([*self.history_segment_actors, *self.history_link_actors])
                   if include_references else self.history_entity_actors)
+        if filtered:
+            allowed = self.scene_filters & {'curve', 'text'}
+            if not allowed:
+                return None
+            if len(allowed) == 1:
+                curves = tuple(actor for actor in curves if self._history_actor_filter(actor) in allowed)
         picker = self._pick_actor(curves, tolerance=.006)
         if picker is not None:
             actor = picker.GetActor()
             if actor in self.history_entity_actors:
-                if by_segment:
+                index = self.history_entity_actors[actor]
+                if by_segment and index not in self.history_text_entities:
                     return 'segment', self.history_segment_actors[actor][:2]
-                return 'entity', self.history_entity_actors[actor]
+                return 'entity', index
             if include_references:
                 return 'reference', actor
         return None
@@ -2431,17 +2438,21 @@ class ActionManager():
             mesh = actor.GetMapper().GetInput()
         return self._highlight_geometry(mesh, HOVER_COLOR, width=4, size=14)
 
+    def _history_actor_filter(self, actor):
+        return 'text' if self.history_entity_actors.get(actor) in self.history_text_entities else 'curve'
+
     def _select_history_rectangle(self, window, extend, subtract=False, toggle=False):
         curves = {}
-        for actor, index in self.history_entity_actors.items() if 'curve' in self.scene_filters else ():
-            if actor.GetVisibility() and actor.GetPickable():
+        for actor, index in self.history_entity_actors.items():
+            if self._history_actor_filter(actor) in self.scene_filters and actor.GetVisibility() and actor.GetPickable():
                 curves.setdefault(index, []).append(actor)
         targets, segments = [], []
         for index, actors in curves.items():
             hits = [actor for actor in actors if window.matches_actor(actor)]
             if hits and (window.crossing or len(hits) == len(actors)):
                 targets.append(('entity', index))
-                segments.extend(self.history_segment_actors[actor][:2] for actor in hits)
+                if index not in self.history_text_entities:
+                    segments.extend(self.history_segment_actors[actor][:2] for actor in hits)
         targets.extend(('point', name) for name, actor in self.history_point_actors.items()
                        if 'point' in self.scene_filters and isinstance(name, str) and actor.GetVisibility() and actor.GetPickable()
                        and window.matches_actor(actor))
@@ -2449,7 +2460,7 @@ class ActionManager():
             targets.extend(('link', link_id) for actor, (link_id, _) in self.history_link_actors.items()
                            if 'curve' in self.scene_filters and actor.GetVisibility() and actor.GetPickable()
                            and window.matches_actor(actor))
-            targets = [target for target in targets if target[0] != 'entity']
+            targets = [target for target in targets if target[0] != 'entity' or target[1] in self.history_text_entities]
             targets.extend(('segment', segment) for segment in segments)
         if (not self._selecting_sketch_sources() and 'constraint' in self.scene_filters
                 and hasattr(window, 'matches_screen_rect')):
@@ -2474,10 +2485,16 @@ class ActionManager():
             return
 
         targets = self.history_selection_items if extend else ()
-        segments = self._history_segment_selection() if extend else ()
+        segments = self.history_selected_segments if extend else ()
+        if extend:
+            # Expand ordinary whole-curve selections as before, but keep authored
+            # text as one object even when its glyphs consist of many contours.
+            whole_curves = self._history_whole_entities() - self.history_text_entities
+            segments = [*segments, *((index, segment) for index, segment, _, _ in self.history_segment_actors.values()
+                                       if index in whole_curves)]
         segment_hits = [value for kind, value in hits if kind == 'segment']
         latest_segments = merge(segments, segment_hits)
-        remaining = merge((target for target in targets if target[0] != 'entity'),
+        remaining = merge((target for target in targets if target[0] != 'entity' or target[1] in self.history_text_entities),
                           (target for target in hits if target[0] != 'segment'))
         remaining.extend(dict.fromkeys(('entity', index) for index, _ in latest_segments))
         active = set(remaining)
@@ -2513,6 +2530,8 @@ class ActionManager():
         selected_entities = self._history_whole_entities()
         selected_segments = set(self.history_selected_segments)
         for entity_index, tool in enumerate(sketch.tools):
+            if tool.type == 'text':
+                self.history_text_entities.add(entity_index)
             editable = tool.type in CURVE_TYPES or tool.type in ('line', 'curve', 'circle')
             for segment, edge in indexed_sketch_edges(tool, self.active_normal):
                 selected = entity_index in selected_entities or (entity_index, segment) in selected_segments
@@ -2709,7 +2728,7 @@ class ActionManager():
                 target = 'offset', offset
         self.history_drag_name = target[1] if not extend and target and target[0] in ('point', 'radius') else None
         self.history_drag_start = self.plotter.iren.get_event_position() if self.history_drag_name is not None else None
-        hits = [target] if target and target[0] in ('segment', 'point', 'link', 'constraint', 'offset') else []
+        hits = [target] if target and target[0] in ('segment', 'entity', 'point', 'link', 'constraint', 'offset') else []
         self._apply_history_selection_hits(hits, extend, toggle=extend and toggle)
 
     def _history_handle_at_cursor(self, named_only=False, excluded=(), cursor=None):
