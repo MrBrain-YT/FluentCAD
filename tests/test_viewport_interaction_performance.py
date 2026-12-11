@@ -24,13 +24,13 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
-    def viewport(self):
+    def viewport(self, renderer_type=vtk.vtkRenderer):
         widget = QtWidgets.QWidget()
         self.addCleanup(widget.close)
         widget.resize(600, 400)
         widget.ren_win = vtk.vtkRenderWindow()
         widget.ren_win.SetSize(600, 400)
-        widget.renderer = vtk.vtkRenderer()
+        widget.renderer = renderer_type()
         widget.ren_win.AddRenderer(widget.renderer)
         widget.camera = widget.renderer.GetActiveCamera()
         widget.camera.SetPosition(10, -20, 30)
@@ -65,15 +65,18 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
         np.testing.assert_allclose(batched.camera.GetPosition(), immediate.camera.GetPosition(), atol=1e-12)
         np.testing.assert_allclose(batched.camera.GetFocalPoint(), immediate.camera.GetFocalPoint(), atol=1e-12)
 
-    def test_event_loop_draws_pending_navigation_without_releasing_the_button(self):
-        # Pumping the loop dispatches events for the whole QApplication. Run
-        # this real timer check apart from the suite's other Qt/VTK windows.
+    def run_in_fresh_app(self, scenario):
+        # Standalone render-window fixtures must not share the event queue
+        # or VTK lifetime with the suite's many embedded QtInteractor views.
         result = subprocess.run(
             [sys.executable, '-X', 'faulthandler', str(Path(__file__).resolve()),
-             'ViewportInteractionPerformanceTests._check_navigation_timer'],
+             f'ViewportInteractionPerformanceTests.{scenario}'],
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_event_loop_draws_pending_navigation_without_releasing_the_button(self):
+        self.run_in_fresh_app('_check_navigation_timer')
 
     def _check_navigation_timer(self):
         viewport = self.viewport()
@@ -97,8 +100,18 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
         self.assertIsNotNone(navigation.previous)
 
     def test_gestures_keep_exact_clip_and_cell_pick_before_next_frame(self):
+        self.run_in_fresh_app('_check_gesture_clipping')
+
+    def _check_gesture_clipping(self):
+        class CountingRenderer(vtk.vtkRenderer):
+            fits = 0
+
+            def ComputeVisiblePropBounds(self):
+                self.fits += 1
+                return super().ComputeVisiblePropBounds()
+
         def setup(parallel, batch):
-            view = self.viewport()
+            view = self.viewport(renderer_type=CountingRenderer)
             view.camera.SetParallelProjection(parallel)
             view.camera.SetViewAngle(35)
             cube = vtk.vtkCubeSource()
@@ -116,15 +129,11 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
             picker.PickFromListOn()
             manager = ActionManager(None)
             manager.plotter = view
-            # This wraps the native bounds computation, not the re-entrant
-            # ModifiedEvent notifications SetClippingRange itself emits.
-            bounds = view.renderer.ComputeVisiblePropBounds
-            view.renderer.ComputeVisiblePropBounds = fits = Mock(side_effect=bounds)
             observer = view.camera.AddObserver('ModifiedEvent', manager.refresh_camera_clipping)
             self.addCleanup(view.camera.RemoveObserver, observer)
             manager.refresh_camera_clipping()
             options = {'camera_edit': manager.defer_camera_clipping} if batch else {}
-            return view, MouseNavigation(view, manager, **options), picker, fits
+            return view, MouseNavigation(view, manager, **options), picker, view.renderer
 
         def pick(view, picker):
             view.renderer.SetWorldPoint(0., 0., 0., 1.)
@@ -142,15 +151,15 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
                            ('zoom', (QtCore.QPointF(301, 198), 1.12))]
                 for name, args in motions:
                     for nav, fits in ((immediate, old_fits), (deferred, new_fits)):
-                        fits.reset_mock()
+                        fits.fits = 0
                         nav._navigate(getattr(nav, name), *args)
                         self.assertTrue(nav._frame_timer.isActive())
                         # Do not let the next test pump an unrelated frame.
                         nav._frame_timer.stop()
                         nav.viewport.render.assert_not_called()
                     if name != 'zoom' or not parallel:
-                        self.assertGreater(old_fits.call_count, 1)
-                        new_fits.assert_called_once()
+                        self.assertGreater(old_fits.fits, 1)
+                        self.assertEqual(new_fits.fits, 1)
                     for method in ('GetPosition', 'GetFocalPoint', 'GetViewUp',
                                    'GetParallelScale', 'GetClippingRange'):
                         np.testing.assert_allclose(getattr(after.camera, method)(),
@@ -161,9 +170,9 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
                     np.testing.assert_allclose(new_point, old_point, atol=1e-10)
 
                 # Edits outside a gesture must still update immediately.
-                new_fits.reset_mock()
+                new_fits.fits = 0
                 after.camera.Azimuth(5)
-                new_fits.assert_called_once()
+                self.assertEqual(new_fits.fits, 1)
 
     def test_projected_edge_cache_invalidates_for_camera_viewport_and_geometry(self):
         view = self.viewport()
