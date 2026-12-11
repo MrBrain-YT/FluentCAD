@@ -22,6 +22,7 @@ from UI.model.align_faces import referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.timeline_timing import record_feature_timing
 from UI.model.component_graph import assign_result, validate_component_registry
+from UI.model.joint_origin import JOINT_ORIGIN, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
 from UI.model.component_placement import PLACEMENT_KIND, build_component_translation, placement_dependencies
 from UI.model.geometry_references import resolve_reference
 from UI.model.body_visibility import describe_body, resolve_body_targets, resolve_body_reference, resolve_solid_body_reference
@@ -184,6 +185,9 @@ def feature_dependencies(feature):
         dependencies.update(placement_dependencies(args))
     if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
         dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
+    if (feature.kind == 'datum_plane' and args.get('method') == JOINT_PLANE_METHOD
+            and isinstance(origin_id := args.get('origin_id'), str)):
+        dependencies.add(origin_id)
     for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral', 'mirror_plane', 'direction_x', 'direction_y'):
         if isinstance(selection := args.get(field), dict) and isinstance(selection.get('feature_id'), str):
             dependencies.add(selection['feature_id'])
@@ -316,9 +320,9 @@ class FeatureGraph:
 
     def surface_body_steps(self):
         """Project surface-body results without copying every feature's CAD parameters."""
-        from UI.model.surface_body import SURFACE_KIND, SurfaceBody
+        from UI.model.surface_body import SURFACE_KINDS, SurfaceBody
         return tuple((index, item.id, item.name, result) for index, item in enumerate(self._features, 1)
-                     if item.kind == SURFACE_KIND and isinstance(result := self.results.get(item.id), SurfaceBody))
+                     if item.kind in SURFACE_KINDS and isinstance(result := self.results.get(item.id), SurfaceBody))
 
     @staticmethod
     def _build(features, parameters, previous=None, *, timings=None):
@@ -398,10 +402,31 @@ class FeatureGraph:
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
+                elif feature.kind == JOINT_ORIGIN:
+                    try:
+                        result = build_joint_origin(feature, features[:index], results, body_names)
+                    except ValueError as exc:
+                        blocked[feature.id] = str(exc)
+                        continue
+                elif feature.kind == 'datum_plane' and args.get('method') == JOINT_PLANE_METHOD:
+                    origin_id = args.get('origin_id')
+                    if not isinstance(origin_id, str) or origin_id == feature.id or origin_id not in seen:
+                        raise ValueError('The Joint Origin is missing or occurs later in the Timeline.')
+                    try:
+                        result = resolve_origin_frame(results.get(origin_id), feature.input_id,
+                                                      features[:index], results, body_names)
+                    except ValueError as exc:
+                        blocked[feature.id] = str(exc)
+                        continue
                 elif feature.kind == 'offset_surface':
                     from UI.model.surface_body import rebuild_surface_body
                     result = rebuild_surface_body(source, feature.input_id, args,
                                                   body_names.get(feature.input_id, ()), number)
+                elif feature.kind == 'untrim_surface':
+                    from UI.model.surface_body import planar_untrim_internal_holes
+                    if args != {'remove': 'all_internal'}:
+                        raise ValueError('Untrim supports All Internal Holes on one planar surface only.')
+                    result = planar_untrim_internal_holes(source)
                 elif feature.kind == 'thicken_surface':
                     from UI.model.solid_operations import combine_solid
                     from UI.model.surface_body import cut_thickened_surface, planar_thicken, thicken_cut_target

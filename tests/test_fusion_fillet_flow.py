@@ -1667,6 +1667,78 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertAlmostEqual(origin.X, 11.)
         self.assertAlmostEqual(origin.Z, 5.)
 
+    def test_plane_along_real_edge_relative_endpoints_distance_edit_and_rebuild(self):
+        from dataclasses import replace
+        from UI.model.plane_along_path import resolve_path_frame
+
+        owner, manager = self.owner, self.owner.action_manager
+        stock = manager.parametric_graph.features[0]
+        part = manager.current_part
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (0, 0, 40), (0, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 12
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        renderer.SetWorldPoint(0., 3.9, 3., 1.)
+        renderer.WorldToDisplay()
+        x, y = renderer.GetDisplayPoint()[:2]
+        scene.iren.interactor.SetEventPosition(round(x), round(y))
+        index = manager._edge_at_cursor(straight_only=True)
+        self.assertIsNotNone(index)
+        self.assertAlmostEqual(part.edges()[index].center().Y, 4.)
+        manager.scene_priority = 'edge'
+        manager._on_click()
+        self.assertEqual(manager.selected_edge_indices, {index})
+        owner.command_actions['plane_along_path'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.windowTitle(), 'Plane Along Path')
+        refs = dialog.feature.parameters['references']
+        self.assertTrue(all(ref['body_frame'] for ref in refs))
+        edge, start, _ = resolve_path_frame(refs, dialog.graph.results, dialog.graph.body_names)
+        dialog.relative.setValue(0.)
+        first = dialog.result_shape
+        self.assertLess((first.origin - start).length, 1e-8)
+        dialog.relative.setValue(1.)
+        last = dialog.result_shape
+        self.assertAlmostEqual((last.origin - start).length, edge.length)
+        self.assertAlmostEqual(last.z_dir.dot((last.origin - start).normalized()), 1.)
+        self.assertIs(manager.current_part, part)
+        dialog.mode.setCurrentIndex(dialog.mode.findData('distance'))
+        self.assertAlmostEqual(dialog.distance.value(), 10.)
+        dialog.distance.setValue(11.)
+        self.assertIsNone(dialog.candidate)
+        self.assertIsNone(dialog.preview)
+        dialog.distance.setValue(3.25)
+        self.assertIsNotNone(dialog.preview)
+        self.assertAlmostEqual((dialog.result_shape.origin - start).length, 3.25)
+        dialog.accept()
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual(feature.parameters['distance'], 3.25)
+        self.assertNotIn('relative', feature.parameters)
+        self.assertIn(feature.id, manager.visible_datum_planes)
+        self.assertEqual(len(manager.graph_undo), 1)
+        reopened = FeatureGraph.from_data(graph.to_data())
+        updated = reopened.replacing(replace(stock, parameters={**stock.parameters, 'dimensions': [20., 8., 6.]}))
+        edge, start, _ = resolve_path_frame(refs, updated.results, updated.body_names)
+        self.assertAlmostEqual(edge.length, 20.)
+        self.assertAlmostEqual((updated.results[feature.id].origin - start).length, 3.25)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        self.assertEqual(editor.windowTitle(), 'Edit Plane Along Path')
+        editor.mode.setCurrentIndex(editor.mode.findData('relative'))
+        editor.relative.setValue(.75)
+        editor.accept()
+        self.assertEqual(manager.parametric_graph.features[-1].parameters['relative'], .75)
+        self.assertTrue(manager.undo_solid())
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(feature.id, manager.parametric_graph.results)
+        self.assertTrue(manager.redo_solid())
+        self.assertIn(feature.id, manager.parametric_graph.results)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

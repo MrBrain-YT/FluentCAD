@@ -8,7 +8,7 @@ import numpy as np
 from UI.model.constraints import DRIVING_DIMENSIONS
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
-from UI.model.parametric_sketch import circle_radius_name
+from UI.model.parametric_sketch import ELLIPSE_AXES, circle_radius_name, ellipse_radius_name, has_named_ellipse_axes
 from UI.model.sketch_projection_curves import sketch_curve_name
 
 # No external or derived geometry descriptors enter a clipboard snapshot.
@@ -70,6 +70,9 @@ class SketchClipboard:
         names = {name: f'paste:{prefix}:{i}' for i, name in enumerate(self.points)}
         radius_indices = {circle_radius_name(i): circle_radius_name(len(indices) + i)
                           for i, entity in enumerate(self.entities) if entity['type'] == 'circle'}
+        radius_indices.update({ellipse_radius_name(i, axis): ellipse_radius_name(len(indices) + i, axis)
+                               for i, entity in enumerate(self.entities) if has_named_ellipse_axes(entity)
+                               for axis in ELLIPSE_AXES})
         remap = {**names, **radius_indices}
         coordinates = {new: (self.points[old] + offset).tolist() for old, new in names.items()}
         params.setdefault('points', {}).update(coordinates)
@@ -102,7 +105,10 @@ class SketchClipboard:
             raise ValueError('This paste would move geometry already in the sketch.')
         if (any(np.linalg.norm(result.points[name] - pos) > 1e-6 for name, pos in coordinates.items())
                 or any(abs(result.radii[circle_radius_name(index)] - entity['radius']) > 1e-6
-                       for index, entity in zip(new_entities, self.entities) if entity['type'] == 'circle')):
+                       for index, entity in zip(new_entities, self.entities) if entity['type'] == 'circle')
+                or any(abs(result.radii[ellipse_radius_name(index, axis)] - entity[f'radius_{axis}']) > 1e-6
+                       for index, entity in zip(new_entities, self.entities) if has_named_ellipse_axes(entity)
+                       for axis in ELLIPSE_AXES)):
             raise ValueError('The copied constraints could not preserve the shape.')
         used = {name for item in self.entities for name in item.get('points', [item.get('center')])}
         selection = [('entity', index) for index in new_entities]
@@ -152,6 +158,11 @@ def capture_sketch_selection(graph, sketch_id, selection, segments=()):
             if kind == 'circle':
                 entry['radius'] = float(state.radii[circle_radius_name(index)])
                 owners[circle_radius_name(index)] = circle_radius_name(len(entities))
+            if has_named_ellipse_axes(original):
+                for axis in ELLIPSE_AXES:
+                    name = ellipse_radius_name(index, axis)
+                    entry[f'radius_{axis}'] = float(state.radii[name])
+                    owners[name] = ellipse_radius_name(len(entities), axis)
             entities.append(entry)
     if not points or any(name not in state.points for name in points):
         raise ValueError('Select lines, circles, arcs, ellipses, splines or named sketch points to copy.')

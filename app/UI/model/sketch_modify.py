@@ -239,9 +239,11 @@ def _mentions(value, names, entity_index=None):
 
 
 def _shift_references(value, removed):
-    if isinstance(value, str) and value.startswith('@circle:'):
-        index = int(value.split(':')[1])
-        return f'@circle:{index - (index > removed)}'
+    if isinstance(value, str) and value.startswith(('@circle:', '@ellipse:')):
+        prefix, raw = value.rsplit(':', 1)
+        if raw.isdigit():
+            index = int(raw)
+            return f'{prefix}:{index - (index > removed)}'
     if not isinstance(value, list):
         return value
     if len(value) >= 2 and isinstance(value[0], str) and value[0].startswith('@') and type(value[1]) is int:
@@ -541,7 +543,12 @@ def modified_sketch_parameters(parameters, sketch, index, segment, edge, modific
             raise ValueError('A point removed by this edit uses an expression. Edit its parameter first.')
         if not replacements:
             for constraint in params.get('constraints', []):
-                constraint['entities'] = _shift_references(constraint['entities'], index)
+                refs = _shift_references(constraint['entities'], index)
+                if (constraint['kind'] in ('tangent_arc_ellipse', 'curvature_arc_ellipse',
+                                           'tangent_spline_ellipse', 'curvature_spline_ellipse')
+                        and len(refs) == 3 and type(refs[2]) is int):
+                    refs[2] -= refs[2] > index
+                constraint['entities'] = refs
         for name in removed:
             points.pop(name)
     return params

@@ -174,6 +174,14 @@ def build_construction(kind, args, results, names, number):
         plane = plane_from_selection(refs[0], results, names)
         return cad.Plane(plane.origin + plane.z_dir * number(args.get('offset', 0)),
                          x_dir=plane.x_dir, z_dir=plane.z_dir)
+    if method == 'plane_along_path':
+        from UI.model.plane_along_path import plane_along_edge, resolve_path_frame
+
+        if kind != 'datum_plane' or ('relative' in args) == ('distance' in args):
+            raise ValueError('Choose exactly one relative or absolute path position.')
+        edge, start, frame = resolve_path_frame(refs, results, names)
+        mode = 'relative' if 'relative' in args else 'distance'
+        return plane_along_edge(edge, start, mode, number(args[mode]), body_frame=frame)
     if method == 'two_edges':
         if kind != 'datum_plane' or len(refs) != 2:
             raise ValueError('Select two straight model edges.')

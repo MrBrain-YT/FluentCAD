@@ -4,12 +4,17 @@ from dataclasses import dataclass
 import math
 
 import build123d as cad
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace
+from OCP.TopoDS import TopoDS
 
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.body_visibility import resolve_solid_body_reference
 
 
 SURFACE_KIND = 'offset_surface'
+UNTRIM_KIND = 'untrim_surface'
+SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND))
 THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
 
@@ -18,6 +23,7 @@ _MAX_OFFSET_MM = 1.e8
 class SurfaceBody:
     """A trimmed OCC face, intentionally not a solid result."""
     face: cad.Face
+    operation: str = SURFACE_KIND
 
 
 def planar_offset(face, distance):
@@ -30,6 +36,46 @@ def planar_offset(face, distance):
     # all outer and inner wires. Never rebuild its boundary from triangulation.
     delta = face.normal_at() * distance
     return SurfaceBody(face.moved(cad.Pos(*tuple(delta))))
+
+
+def planar_internal_trims(surface):
+    """Return the closed internal boundaries eligible for this Untrim mode."""
+    if not isinstance(surface, SurfaceBody):
+        raise ValueError('Untrim requires a planar surface body.')
+    face = surface.face
+    if not isinstance(face, cad.Face) or face.geom_type != cad.GeomType.PLANE or not face.is_valid:
+        raise ValueError('Untrim requires a valid planar surface body.')
+    holes = surface.face.inner_wires()
+    if not holes:
+        raise ValueError('The surface has no internal holes to untrim.')
+    if not face.outer_wire().is_closed or any(not wire.is_closed for wire in holes):
+        raise ValueError('Untrim requires closed trim boundaries.')
+    return holes
+
+
+def planar_untrim_internal_holes(surface):
+    """Create an exact bounded face, keeping the analytic plane and outer trim."""
+    planar_internal_trims(surface)
+    original = surface.face
+    # OCC may attach pcurves while building a face. Give it an independent
+    # wire with copied exact curves so it cannot update the source's edges.
+    outer = BRepBuilderAPI_Copy(original.outer_wire().wrapped, True, False)
+    if not outer.IsDone():
+        raise ValueError('Could not copy the original outer boundary.')
+    plane = BRepAdaptor_Surface(original.wrapped).Plane()
+    build = BRepBuilderAPI_MakeFace(plane, TopoDS.Wire_s(outer.Shape()), True)
+    if not build.IsDone():
+        raise ValueError('Could not reconstruct the planar surface from its outer boundary.')
+    face = cad.Face(build.Face())
+    # The analytic support plane does not carry the topological orientation.
+    # Match the source orientation so follow-on signed offsets and Thicken
+    # act on the same side as they would on the original face.
+    if face.normal_at().dot(original.normal_at()) < 0.:
+        face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
+    if (not face.is_valid or face.inner_wires() or not math.isfinite(face.area)
+            or face.area <= original.area or face.normal_at().dot(original.normal_at()) < 1. - 1.e-9):
+        raise ValueError('Untrim did not produce a valid expanded planar surface.')
+    return SurfaceBody(face, UNTRIM_KIND)
 
 
 def planar_thicken(surface, thickness, symmetric=False):
@@ -129,14 +175,15 @@ def same_solid_after_surface_edit(before, after):
     return (existing != candidate
             and all(before.get(field) == after.get(field) for field in
                     ('parameters', 'parameter_annotations', 'body_materials'))
-            and [entry for entry in existing if entry['kind'] != SURFACE_KIND]
-            == [entry for entry in candidate if entry['kind'] != SURFACE_KIND])
+            and [entry for entry in existing if entry['kind'] not in SURFACE_KINDS]
+            == [entry for entry in candidate if entry['kind'] not in SURFACE_KINDS])
 
 
 def has_surface_manifest(manifest):
     def has_surface(graph):
         return (isinstance(graph, dict) and isinstance(graph.get('features'), list)
-                and any(isinstance(item, dict) and item.get('kind') == SURFACE_KIND
+                and any(isinstance(item, dict) and isinstance(item.get('kind'), str)
+                        and item['kind'] in SURFACE_KINDS
                         for item in graph['features']))
 
     draft, history, view = (manifest.get(key) for key in ('sketch_draft', 'graph_history', 'view'))

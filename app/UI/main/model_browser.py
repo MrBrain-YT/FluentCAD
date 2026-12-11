@@ -13,7 +13,9 @@ from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, edit_body_appearance
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import component_projection
+from UI.model.joint_origin import JointOrigin, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
+from UI.model.surface_body import SURFACE_KIND
 
 
 class ModelBrowserPanel(QtWidgets.QFrame):
@@ -305,7 +307,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     surface_body_visibility_requested = QtCore.Signal(str, bool)
     GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'folder'), ('Origin', 'folder'),
               ('Bodies', 'folder'), ('Components', 'folder'), ('Surface Bodies', 'folder'),
-              ('Mesh Bodies', 'folder'), ('Sketches', 'folder'), ('Construction planes', 'folder'),
+              ('Mesh Bodies', 'folder'), ('Sketches', 'folder'), ('Construction planes', 'folder'), ('Joint Origins', 'folder'),
               ('Analysis', 'folder'), ('Selection Sets', 'folder'))
     OBJECT_ROLE = QtCore.Qt.UserRole + 2
     body_visibility_changed = QtCore.Signal()
@@ -353,6 +355,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.groups['Surface Bodies'].setHidden(True)
         self._surface_body_rows = ()
         self.groups['Components'].setHidden(True)
+        self.groups['Joint Origins'].setHidden(True)
         self._section_rows = {}
         self._mass_rows = {}
         self._surface_rows = {}
@@ -403,8 +406,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         mesh = item.data(0, QtCore.Qt.UserRole) if item is not None else None
         if isinstance(mesh, (tuple, list)) and len(mesh) == 2 and mesh[0] == 'surface_body':
             menu = QtWidgets.QMenu(self)
-            for label, verb in (('Edit Offset Surface…', 'edit'), ('Offset Surface…', 'offset'),
-                                ('Thicken…', 'thicken')):
+            entries = [('Offset Surface…', 'offset'), ('Untrim All Internal Holes…', 'untrim'),
+                       ('Thicken…', 'thicken')]
+            if self.surface_is_offset(mesh[1]):
+                entries.insert(0, ('Edit Offset Surface…', 'edit'))
+            for label, verb in entries:
                 action = menu.addAction(label)
                 action.setEnabled(self.visibility_editable())
                 action.triggered.connect(lambda _checked=False, key=verb: self.command_requested.emit(
@@ -440,6 +446,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if feature is not None and feature.kind in DXF_SKETCH_KINDS and feature.id in graph.results:
                 command('Save As DXF…', 'save_sketch_dxf', 'export_dxf')
         command('Rename…', 'rename')
+        if kind == 'datum' and graph is not None and isinstance(graph.results.get(key[1]), JointOrigin):
+            command('Create Construction Plane…', 'joint_origin_plane', 'plane',
+                    live_joint_frame(graph, key[1]) is not None)
         if kind == 'body':
             command('Appearance…', 'appearance', 'appearance')
             if component_projection(graph)[0]:
@@ -836,6 +845,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.filter_objects(self.query)
         self.tree_changed.emit()
 
+    def surface_is_offset(self, identity):
+        graph = self.manager.parametric_graph if self.manager is not None else None
+        return graph is not None and getattr(graph.results.get(identity), 'operation', None) == SURFACE_KIND
+
     def set_surface_body_rows(self, rows):
         if rows == self._surface_body_rows:
             return
@@ -848,7 +861,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 row = self._add_item(group, name, 'plane')
                 row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
                 row.setData(0, QtCore.Qt.UserRole, ('surface_body', identity))
-                row.setData(0, QtCore.Qt.UserRole + 1, f'surface_body_edit:{identity}')
+                if self.surface_is_offset(identity):
+                    row.setData(0, QtCore.Qt.UserRole + 1, f'surface_body_edit:{identity}')
                 row.setCheckState(0, QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked)
             self._sync_group_visibility(group)
             group.setHidden(not rows)
@@ -1245,7 +1259,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
             row.setExpanded(occurrence.identity in expanded or occurrence.identity not in previous_components)
             component_rows[definition.identity] = row
-        for name in ('Origin', 'Bodies', 'Sketches', 'Construction planes'):
+        for name in ('Origin', 'Bodies', 'Sketches', 'Construction planes', 'Joint Origins'):
             item = groups[name]
             previously_empty = not item.childCount()
             item.takeChildren()
@@ -1300,6 +1314,16 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         actors = self._sketch_actors(manager, feature.id)
                         item.setData(0, QtCore.Qt.UserRole, ('sketch', feature.id))
                         item.setCheckState(0, QtCore.Qt.Checked if any(manager.object_visibility.intent(actor) for actor in actors) else QtCore.Qt.Unchecked)
+                elif feature.kind == 'joint_origin':
+                    item = self._add_item(groups['Joint Origins'], feature.name, 'view_isometric')
+                    self._register_object(item, ('datum', feature.id))
+                    live = live_joint_frame(graph, feature.id)
+                    if live is not None:
+                        item.setData(0, QtCore.Qt.UserRole, ('datum', feature.id))
+                        item.setCheckState(0, QtCore.Qt.Checked if feature.id in manager.visible_datum_planes else QtCore.Qt.Unchecked)
+                        item.setToolTip(0, 'Root XYZ orientation')
+                    else:
+                        item.setToolTip(0, 'Joint origin is suppressed or no longer attached to its original body and occurrence.')
                 elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
                     icon = {'datum_plane': 'plane', 'datum_axis': 'line', 'datum_point': 'point'}[feature.kind]
                     item = self._add_item(groups['Construction planes'], feature.name, icon)
@@ -1321,7 +1345,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             item = self._add_item(groups['Construction planes'], plane.get('label', f'Offset plane {index}'), 'plane')
             self._register_object(item, ('construction', plane['name']))
             self._actor_checkbox(item, plane.get('name'))
-        for name in ('Bodies', 'Components', 'Sketches', 'Construction planes'):
+        for name in ('Bodies', 'Components', 'Sketches', 'Construction planes', 'Joint Origins'):
             groups[name].setHidden(not groups[name].childCount())
         for row in component_rows.values():
             self._sync_group_visibility(row)

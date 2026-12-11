@@ -9,6 +9,7 @@ from UI.model.sketch_dimensions import (
     ANGULAR_DIMENSIONS, LINEAR, PERPENDICULAR_DIMENSIONS, SCALE, SLOT_DIMENSIONS, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension, update_sketch_dimension,
 )
 from UI.model.sketch_constraints import segment_reference
+from UI.model.parametric_sketch import ELLIPSE_AXES, ellipse_radius_name, has_named_ellipse_axes
 from UI.model.constraints import TANGENT_DIMENSIONS, center_dimension_location, circle_tangent_dimension_geometry
 
 
@@ -82,13 +83,13 @@ def _dimension_geometry(manager, annotation, kind):
         # when the individual tessellated arc segments are subpixel.
         arrows = [_arrowhead(manager, arc[0], arc[8], .75),
                   _arrowhead(manager, arc[-1], arc[-9], .75)]
-    elif kind in SCALE:
+    elif kind in SCALE or kind == 'ellipse_axis_radius':
         start, rim, end = paths[0]
         if np.linalg.norm(end - rim) > 1e-9:
             arrows = [_arrowhead(manager, rim, end)]
         else:
             arrows = [_arrowhead(manager, rim, start)]
-        if SCALE[kind] == 2:
+        if SCALE.get(kind) == 2:
             arrows.append(_arrowhead(manager, start, rim))
     for path in paths:
         # Keep a zero-length leader/extension from rendering as a square dot.
@@ -359,6 +360,8 @@ class SketchDimensionSession:
         self.editing = False
 
     def prompt(self):
+        if self.mode == 'ellipse_axis_radius':
+            return 'Pick one end of a full ellipse’s semi-axis.'
         if self.mode == 'circle_tangent_distance':
             if self.first is not None and self.first[0] == 'circle':
                 return 'Select the straight reference line.'
@@ -400,6 +403,10 @@ class SketchDimensionSession:
 
     def _curve(self, entities, segment):
         index, offset, edge, _ = segment
+        if (self.mode in ('auto', 'ellipse_axis_radius') and 0 <= index < len(entities)
+                and has_named_ellipse_axes(entities[index])):
+            center = entities[index]['center']
+            return ('ellipse', (center, *(ellipse_radius_name(index, axis) for axis in ELLIPSE_AXES))), edge
         reference = segment_reference(entities, index, offset)
         if reference is not None and reference[0] in CURVE_KINDS.get(self.mode, ('line',)):
             if self.mode == 'axis_diameter':
@@ -510,6 +517,10 @@ class SketchDimensionSession:
         self.placement_key = key
         self.manager.plotter.render()
 
+    def _ellipse_pick(self, reference, state):
+        return dimension_from_selection(self.mode, [reference], state, ellipse_pick=self._placement(),
+                                        ellipse_tolerance=self.manager.plotter.camera.parallel_scale * .06)
+
     def hover(self):
         if self.editing:
             return
@@ -530,8 +541,13 @@ class SketchDimensionSession:
                     candidate = dimension_from_selection(self.mode, [self.first, reference], state, rim_pick=pick)
                 except ValueError as exc:
                     issue = str(exc)
-            tangent_key = (candidate['kind'], tuple(candidate['entities'][0])) if candidate else None
-            key = label, reference, tangent_key, issue
+            if reference is not None and reference[0] == 'ellipse' and self.first is None:
+                candidate = self._ellipse_pick(reference, state)
+                if candidate is None:
+                    issue = 'Pick near one end of an ellipse semi-axis.'
+            detail_key = ((candidate['kind'], tuple(candidate['entities'][0]), candidate.get('axis_side'))
+                          if candidate else None)
+            key = label, reference, detail_key, issue
             if key == self.preview_key:
                 return
             self.clear_preview(render=False)
@@ -540,8 +556,13 @@ class SketchDimensionSession:
             if reference != self.first:
                 self._highlight(reference, edge, state)
             if candidate is not None:
-                _, contact, _, _ = circle_tangent_dimension_geometry(
-                    candidate['kind'], candidate['entities'], state.points.__getitem__, state.radii.__getitem__)
+                if candidate['kind'] == 'ellipse_axis_radius':
+                    center, name = candidate['entities'][0]
+                    contact = state.points[center] + (candidate['axis_side'] * state.radii[name]
+                                                      * np.asarray(state.ellipse_axes[name]))
+                else:
+                    _, contact, _, _ = circle_tangent_dimension_geometry(
+                        candidate['kind'], candidate['entities'], state.points.__getitem__, state.radii.__getitem__)
                 world = manager.get_global_pos_in_sketch(contact)
                 self.preview.append(manager.plotter.add_points(world, color=PREVIEW, point_size=15,
                     pickable=False, reset_camera=False, render=False))
@@ -594,7 +615,16 @@ class SketchDimensionSession:
             if reference[0] == 'arc_center':
                 center_dimension_location(reference[1], state.points.__getitem__)
             selected = [reference] if self.first is None else [self.first, reference]
-            dimension = dimension_from_selection(self.mode, selected, state, rim_pick=self.rim_pick)
+            if reference[0] == 'ellipse' and self.first is None:
+                dimension = self._ellipse_pick(reference, state)
+                if dimension is None:
+                    manager.status_callback('Pick near one end of an ellipse semi-axis.')
+                    return False
+                for index, entry in enumerate(params.get('constraints', ())):
+                    if entry['kind'] == dimension['kind'] and entry['entities'] == dimension['entities']:
+                        return self._edit(entry, index)
+            else:
+                dimension = dimension_from_selection(self.mode, selected, state, rim_pick=self.rim_pick)
             if dimension is None:
                 if self.first is None and (self.mode in ('angle', 'circle_tangent_distance')
                                            or reference[0] in ('point', 'axis', 'arc_center')):
@@ -623,7 +653,13 @@ class SketchDimensionSession:
         self.editing = True
         graph, feature_id = manager.history_edit_graph, manager.history_edit_id
         state = graph.results[feature_id].constraint_status
-        if index is None and state.degrees_of_freedom == 0:
+        if index is None and dimension['kind'] == 'ellipse_axis_radius':
+            _, axis, entity_index = dimension['entities'][0][1].split(':')
+            _, params = self._sketch()
+            authored = params['entities'][int(entity_index)][f'radius_{axis}']
+            if isinstance(authored, str):
+                dimension = {**dimension, 'value': authored}
+        elif index is None and state.degrees_of_freedom == 0:
             dimension = {**dimension, 'driven': True}
         if dimension.get('driven', False):
             dimension = {**dimension, 'value': measure_dimension(dimension, state)}

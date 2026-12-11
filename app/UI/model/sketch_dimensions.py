@@ -9,12 +9,13 @@ from UI.model.constraints import (PERPENDICULAR_DIMENSIONS, TANGENT_DIMENSIONS, 
                                   center_dimension_location, is_joint_constraint, perpendicular_dimension_geometry, slot_dimensions)
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
-from UI.model.parametric_sketch import circle_radius_name
+from UI.model.parametric_sketch import bake_released_ellipse_axes, circle_radius_name
 from UI.model.document_units import LENGTH_UNITS
 
 
 DIMENSION_NAMES = {
     **dict.fromkeys(TANGENT_DIMENSIONS, 'Circle tangent distance'),
+    'ellipse_axis_radius': 'Ellipse semi-axis radius',
     'distance': 'Distance', 'center_distance': 'Circle / arc center distance', 'point_line_distance': 'Point to line distance',
     'parallel_line_distance': 'Parallel line distance', 'axis_diameter': 'Centerline diameter', 'horizontal_distance': 'Horizontal distance',
     'vertical_distance': 'Vertical distance', 'angle': 'Angle', 'line_angle': 'Angle',
@@ -32,10 +33,25 @@ SLOT_DIMENSIONS = {'slot_width', 'slot_length'}
 ANGULAR_DIMENSIONS = {'angle', 'line_angle', 'arc_sweep'}
 
 
-def dimension_from_selection(mode, selected, state, *, rim_pick=None):
+def dimension_from_selection(mode, selected, state, *, rim_pick=None, ellipse_pick=None, ellipse_tolerance=0.):
     if not selected:
         return None
     geometry, refs = selected[0]
+    if mode in ('auto', 'ellipse_axis_radius') and geometry == 'ellipse':
+        if len(selected) != 1 or ellipse_pick is None:
+            return None
+        center, *axes = refs
+        origin = state.points[center]
+        cursor = np.asarray(ellipse_pick, dtype=float)
+        if cursor.shape != (2,) or not np.isfinite(cursor).all():
+            return None
+        distance, name, side = min(
+            (np.linalg.norm(cursor - origin - sign * state.radii[name] * np.asarray(state.ellipse_axes[name])),
+             name, sign) for name in axes for sign in (-1, 1))
+        if distance > ellipse_tolerance:
+            return None
+        return {'kind': 'ellipse_axis_radius', 'entities': [[center, name]],
+                'axis_side': side, 'value': float(state.radii[name])}
     if mode == 'circle_tangent_distance':
         if len(selected) != 2 or {kind for kind, _ in selected} != {'line', 'circle'} or rim_pick is None:
             return None
@@ -162,6 +178,8 @@ def measure_dimension(dimension, state):
     kind, refs = dimension['kind'], dimension['entities']
     if kind == 'radial_gap':
         return abs(float(state.radii[refs[1][1]] - state.radii[refs[0][1]]))
+    if kind == 'ellipse_axis_radius':
+        return float(state.radii[refs[0][1]])
     if kind in TANGENT_DIMENSIONS:
         _, _, _, signed = circle_tangent_dimension_geometry(
             kind, refs, state.points.__getitem__, state.radii.__getitem__)
@@ -360,6 +378,16 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
         paths = [(p, p), (p + min(0., along) * ray, p, q,
                           q + max(0., along - span) * ray), (q, q), (p + along * ray, anchor)]
         prefix, suffix = '', ''
+    elif kind == 'ellipse_axis_radius':
+        center_name, radius_name = refs[0]
+        center = state.points[center_name]
+        radius = state.radii[radius_name]
+        direction = constraint.get('axis_side', 1) * np.asarray(state.ellipse_axes[radius_name])
+        tip = center + radius * direction
+        if anchor is None:
+            anchor = tip + radius * (.3 * direction + .2 * np.array([-direction[1], direction[0]]))
+        paths = [(center, tip, anchor)]
+        prefix, suffix = 'R', ''
     elif kind in SCALE:
         center, radius = _radial_geometry(kind, refs[0], state)
         if anchor is None:
@@ -455,8 +483,10 @@ def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, d
         text = text.strip()
         value = evaluate_expression(text, graph.values_for(feature_id))
         if (kind in SCALE or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind in TANGENT_DIMENSIONS
-                or kind in ('distance', 'radial_gap', 'center_distance')) and value <= 1e-7:
+                or kind in ('distance', 'radial_gap', 'center_distance', 'ellipse_axis_radius')) and value <= 1e-7:
             raise ValueError('Enter a positive dimension.')
+        if kind == 'ellipse_axis_radius' and value <= 1e-6:
+            raise ValueError('Enter a positive ellipse semi-axis.')
         if kind == 'angle' and not -180 <= value <= 180:
             raise ValueError('Enter an angle between −180° and 180°.')
         if kind == 'arc_sweep' and not 0 < abs(value) < 360:
@@ -479,6 +509,12 @@ def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, d
     releasing = driven and index is not None and not constraints[index].get('driven', False)
     changing_joint = (not driven and (index is None or entry != constraints[index])
                       and any(is_joint_constraint(item['kind']) for item in constraints))
+    if kind == 'ellipse_axis_radius' and not driven and (index is None or constraints[index].get('driven')):
+        # Replace the authored ellipse-size expression only on the axis the
+        # user explicitly made driving; retain the exact size as a safe seed.
+        bake_released_ellipse_axes(feature.parameters, state, [{**entry, 'driven': False}])
+    if releasing:
+        bake_released_ellipse_axes(feature.parameters, state, [constraints[index]])
     if releasing or changing_joint:
         # Seed the solved pose before dropping a driving condition or editing a joint.
         for name, point in state.points.items():

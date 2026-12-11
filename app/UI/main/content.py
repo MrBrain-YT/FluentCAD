@@ -77,6 +77,7 @@ from UI.main.spatial_sketch_dialog import SpatialSketchDialog
 from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_selections, reference_slots
 from UI.main.feature_pattern_dialog import FeaturePatternDialog
 from UI.main.path_pattern_dialog import PathPatternDialog
+from UI.main.plane_along_path_dialog import PlaneAlongPathDialog
 from UI.main.sketch_guide import SKETCH_SHORTCUTS, SPLINE_TOOLS, drawing_hint, finishable_drawing
 from UI.main.sketch_line_gesture import SketchLineGesture
 from UI.main.sketch_precision_editor import SketchPrecisionEditor, SketchSnapHint
@@ -98,7 +99,8 @@ from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direc
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
-from UI.model.surface_body import SURFACE_KIND, THICKEN_KIND, SurfaceBody, planar_face_reference
+from UI.model.surface_body import (SURFACE_KIND, THICKEN_KIND, UNTRIM_KIND, SurfaceBody, planar_face_reference,
+                                   planar_internal_trims)
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
@@ -592,9 +594,11 @@ class LayoutManager:
                 self.set_ribbon_action(None)
         for shortcut in getattr(self, 'sketch_shortcuts', ()):
             shortcut.setEnabled(manager.sketch_editing and not manager.interaction_locked)
-        precision = getattr(self, 'sketch_precision', None)
-        if precision is not None:
-            precision.set_tool(manager.active_tool if manager.sketch_editing and not manager.interaction_locked else None)
+        sketch_tool = manager.active_tool if manager.sketch_editing and not manager.interaction_locked else None
+        if (precision := getattr(self, 'sketch_precision', None)) is not None:
+            precision.set_tool(sketch_tool)
+        if (polygon_sides := getattr(self, 'sketch_polygon_sides', None)) is not None:
+            polygon_sides.set_tool(sketch_tool)
         action = getattr(self, 'active_ribbon_action', None)
         if (getattr(self, 'preferences', {}).get('command_hints', True) and action is not None
                 and session is not None and session is manager.active_tool and session.is_drawing):
@@ -1736,7 +1740,7 @@ class LayoutManager:
         return (feature.id in self.action_manager.parametric_graph.results
                 and feature.kind not in ('extrude', 'revolve', 'sweep', 'loft', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
-                                         'frozen_body', 'delete_body', 'remove_construction_plane'))
+                                         'frozen_body', 'delete_body', 'remove_construction_plane', UNTRIM_KIND))
 
     def edit_feature_settings(self, feature):
         manager = self.action_manager
@@ -1744,6 +1748,8 @@ class LayoutManager:
             raise ValueError('Finish or cancel the current tool first.')
         if feature.kind == SURFACE_KIND:
             return self.open_offset_surface(edit_id=feature.id)
+        if feature.kind == 'datum_plane' and feature.parameters.get('method') == 'plane_along_path':
+            return self.open_plane_along_path(editing=feature)
         if feature.kind == THICKEN_KIND:
             return self.open_thicken_surface(edit_id=feature.id)
         if DraftDialog.can_edit(manager.parametric_graph, feature):
@@ -2363,6 +2369,39 @@ class LayoutManager:
         self.report_status(translate('Exact planar surface updated. The solid was not changed.'))
         return True
 
+    def untrim_surface_body(self, surface_id):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        if graph is None or surface_id not in graph.results:
+            return False
+        try:
+            holes = planar_internal_trims(graph.results[surface_id])
+        except ValueError as exc:
+            self.report_status(translate(str(exc)))
+            return False
+        title = translate('Untrim All Internal Holes')
+        message = translate('Create a separate exact surface without its {count} internal trim loop(s)? '
+                            'The original surface and the outer boundary will be kept.').format(count=len(holes))
+        if QtWidgets.QMessageBox.question(self.window, title, message,
+                                          QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                                          QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
+            return False
+        if manager.parametric_graph is not graph:
+            self.report_status(translate('The model changed while editing the surface.'))
+            return False
+        try:
+            step = Feature.create(translate('Untrim/Internal Holes'), UNTRIM_KIND, {'remove': 'all_internal'}, surface_id)
+            candidate = graph.inserting(len(graph.features), [step])
+            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        self.report_status(translate('Untrim created a separate surface. The original was not changed.'))
+        return True
+
     def open_thicken_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
@@ -2685,6 +2724,10 @@ class LayoutManager:
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
 
+    def create_joint_origin(self):
+        from UI.main.joint_origin_commands import create_joint_origin
+        return create_joint_origin(self)
+
     def create_construction(self, method):
         manager = self.action_manager
         graph = manager.parametric_graph
@@ -2752,6 +2795,29 @@ class LayoutManager:
             refs = [make_reference(source_id, shape, 'edge', index, names, body_frame=True) for index in indices]
             self.add_construction_feature(Feature.create('Plane Through Two Edges', 'datum_plane',
                                                          {'method': 'two_edges', 'references': refs}))
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+
+    def open_plane_along_path(self, *, editing=None):
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if (graph is None or manager.interaction_locked or manager.pending_sketch or manager.sketch_editing
+                or manager.selecting_sketch_plane):
+            return
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        try:
+            refs = ()
+            if editing is None:
+                from UI.model.plane_along_path import path_plane_references
+
+                source_id = graph.latest_solid_id
+                shape = graph.results.get(source_id)
+                if shape is None or shape is not manager.current_part or len(manager.selected_edge_indices) != 1:
+                    raise ValueError('Select one open straight edge or circular arc for the path.')
+                index, = manager.selected_edge_indices
+                refs = path_plane_references(shape, source_id, graph.body_names.get(source_id), index)
+            dialog = PlaneAlongPathDialog(manager, self.window, references=refs, editing=editing, translate=translate)
+            self.show_scene_operation(dialog, dialog.windowTitle())
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
@@ -2938,6 +3004,14 @@ class LayoutManager:
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while editing the operation.')
                         manager.install_parametric_graph(dialog.graph.replacing(dialog.edited), allow_empty=True)
+                    elif isinstance(dialog, PlaneAlongPathDialog):
+                        if manager.parametric_graph is not dialog.graph:
+                            raise ValueError('The model changed while editing the construction plane.')
+                        manager.install_parametric_graph(dialog.candidate, allow_empty=True)
+                        if dialog.editing is None:
+                            manager.set_datum_plane_visible(dialog.feature.id, True)
+                            manager.timeline_callback()
+                            manager.plotter.render()
                     elif isinstance(dialog, SpatialSketchDialog):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while editing the 3D sketch.')
@@ -3573,6 +3647,8 @@ class LayoutManager:
         self.plotter.customContextMenuRequested.connect(self.show_scene_context_menu)
         self.add_viewport_navigation()
         self.sketch_precision = SketchPrecisionEditor(self.plotter, self.finish_sketch_interaction, self.cancel_selection)
+        from UI.main.sketch_polygon_sides import SketchPolygonSides
+        self.sketch_polygon_sides = SketchPolygonSides(self.plotter)
         self.sketch_dimension_editor = SketchDimensionEditor(self.plotter)
         self.sketch_snap_hint = SketchSnapHint(self.plotter)
         self.operation_panel = OperationPanel(self.viewport)
@@ -3627,6 +3703,8 @@ class LayoutManager:
             return translate_component(self, command.removeprefix('translate_component:'))
         if command.startswith('surface_body_thicken:'):
             return self.open_thicken_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_untrim:'):
+            return self.untrim_surface_body(command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit:'):
@@ -3865,6 +3943,10 @@ class LayoutManager:
             return
         if command == 'move_to_component' and key[0] == 'body':
             self.transfer_component_bodies(key)
+            return
+        if command == 'joint_origin_plane' and key[0] == 'datum':
+            from UI.main.joint_origin_commands import joint_origin_plane
+            joint_origin_plane(self, key[1])
             return
         if command == 'save_sketch_dxf' and key[0] == 'sketch':
             self.save_sketch_dxf(key[1])
@@ -4455,8 +4537,17 @@ class LayoutManager:
                     manager.move_history_point(names[2], start + normal * np.copysign(value / 2, signed_radius))
                     return
                 fields = [('radius_x', 'Major radius'), ('radius_y', 'Minor radius'), ('rotation', 'Rotation (degrees)')] if kind == 'ellipse' else [('radius', 'Half-width')]
-                if kind == 'ellipse' and not entity.get('is_closed', True):
-                    fields += [('start_angle', 'Start angle'), ('end_angle', 'End angle')]
+                if kind == 'ellipse':
+                    from UI.model.parametric_sketch import ELLIPSE_AXES, ellipse_radius_name
+                    driven_axes = {constraint['entities'][0][1] for constraint in params.get('constraints', ())
+                                   if constraint['kind'] == 'ellipse_axis_radius' and not constraint.get('driven')}
+                    locked = {f'radius_{axis}' for axis in ELLIPSE_AXES
+                              if ellipse_radius_name(selection[1], axis) in driven_axes}
+                    fields = [(key, label) for key, label in fields if key not in locked]
+                    if locked:
+                        self.report_status('Edit constrained ellipse sizes from their dimension labels.')
+                    if not entity.get('is_closed', True):
+                        fields += [('start_angle', 'Start angle'), ('end_angle', 'End angle')]
                 for key, label in fields:
                     value, ok = self.panel_inputs.getText(self.window, 'Geometry', label + ':', text=str(entity.get(key, 0)))
                     if not ok: return
@@ -5085,6 +5176,7 @@ class LayoutManager:
             ("plane", "Offset plane", create_offset_plane),
             ("plane_three_points", "Plane Through Three Points", lambda: self.create_construction('three_points')),
             ("plane_two_edges", "Plane Through Two Edges", lambda: self.create_construction('two_edges')),
+            ("plane_along_path", "Plane Along Path", self.open_plane_along_path),
             ("plane_midplane", "Midplane", lambda: self.create_construction('midplane')),
             ("plane_angle", "Plane at Angle", lambda: self.create_construction('angle')),
             ("plane_tangent", "Tangent Plane", lambda: self.create_construction('tangent')),
@@ -5092,6 +5184,7 @@ class LayoutManager:
             ("axis_two_planes", "Axis Through Two Planes", lambda: self.create_construction('axis_two_planes')),
             ("axis_geometry", "Construction Axis", lambda: self.create_construction('axis_from_geometry')),
             ("datum_point", "Construction Point", lambda: self.create_construction('point')),
+            ("joint_origin", "Joint Origin (Root XYZ)…", self.create_joint_origin),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 
@@ -5444,13 +5537,8 @@ class LayoutManager:
             if not self.action_manager.sketch_editing:
                 QtWidgets.QMessageBox.information(self.window, "Sketch", "Select a sketch plane first.")
                 return
-            sides = 6
-            if kind in ("polygon", "circumscribed_polygon", "edge_polygon"):
-                sides, ok = self.panel_inputs.getInt(self.window, "Polygon", "Number of sides:", 6, 3, 128)
-                if not ok:
-                    return
             self.disable_active_tool()
-            self.action_manager.activate_straight_shape(kind, sides)
+            self.action_manager.activate_straight_shape(kind)
 
         def start_point_circle(mode):
             if not self.action_manager.sketch_editing:
@@ -5569,6 +5657,7 @@ class LayoutManager:
             ('dimension_axis_diameter', 'Centerline Diameter', lambda: start_dimension('axis_diameter')),
             ('dimension_center_distance', 'Circle / Arc Center Distance', lambda: start_dimension('center_distance')),
             ('dimension_circle_tangent', 'Circle Tangent Distance', lambda: start_dimension('circle_tangent_distance')),
+            ('dimension_ellipse_axis', 'Ellipse Semi-axis', lambda: start_dimension('ellipse_axis_radius')),
         ], {'dimension'})
 
         def start_link(command, kind):

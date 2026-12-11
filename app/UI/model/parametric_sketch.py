@@ -1,5 +1,5 @@
 """Serializable 2-D geometry for parametric feature sketches."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from types import SimpleNamespace
 import math
@@ -76,6 +76,35 @@ def circle_radius_name(index):
     return f'@circle:{index}'
 
 
+ELLIPSE_AXES = ('x', 'y')
+
+
+def ellipse_radius_name(index, axis):
+    return f'@ellipse:{axis}:{index}'
+
+
+def has_named_ellipse_axes(entity):
+    return (entity.get('type') == 'ellipse' and entity.get('is_closed', True)
+            and isinstance(entity.get('center'), str) and 'curve_spans' not in entity)
+
+
+def bake_released_ellipse_axes(params, state, released):
+    """Freeze the last solved size when a driving semi-axis is released."""
+    if state is None:
+        return
+    names = {entry['entities'][0][1] for entry in released
+             if entry['kind'] == 'ellipse_axis_radius' and not entry.get('driven')}
+    if not names:
+        return
+    for index, entity in enumerate(params['entities']):
+        if not has_named_ellipse_axes(entity):
+            continue
+        for axis in ELLIPSE_AXES:
+            name = ellipse_radius_name(index, axis)
+            if name in names:
+                entity[f'radius_{axis}'] = float(state.radii[name])
+
+
 def build_sketch(plane, entities, number, points=None, constraints=None, linked_geometry=(), detached_geometry=(),
                  offsets=None, corners=None, mirrors=None, patterns=None):
     if not isinstance(entities, list) or len(entities) > 1000:
@@ -91,6 +120,39 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
             named_points[name] = [number(value) for value in coordinates]
         if not isinstance(constraints, (list, type(None))) or len(constraints or []) > 1000:
             raise ValueError('Invalid constraint list.')
+        eligible_axes, active_axes = {}, {}
+        axis_direction = {}
+        for index, entity in enumerate(entities):
+            if not isinstance(entity, dict) or not has_named_ellipse_axes(entity):
+                continue
+            angle = math.radians(number(entity.get('rotation', 0)))
+            for axis, unit in zip(ELLIPSE_AXES, ((math.cos(angle), math.sin(angle)), (-math.sin(angle), math.cos(angle)))):
+                axis_name = ellipse_radius_name(index, axis)
+                eligible_axes[axis_name] = entity['center'], number(entity[f'radius_{axis}'])
+                axis_direction[axis_name] = unit
+        for entry in constraints or []:
+            if not isinstance(entry, dict) or entry.get('kind') != 'ellipse_axis_radius':
+                continue
+            refs = entry.get('entities')
+            if (not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], list)
+                    or len(refs[0]) != 2 or not all(isinstance(ref, str) for ref in refs[0])
+                    or refs[0][1] not in eligible_axes or eligible_axes[refs[0][1]][0] != refs[0][0]):
+                raise ValueError('Select a named semi-axis of a full ellipse.')
+            side = entry.get('axis_side', 1)
+            if type(side) is not int or side not in (-1, 1):
+                raise ValueError('Ellipse semi-axis side must be +1 or −1.')
+            if not entry.get('driven'):
+                name = refs[0][1]
+                if name in active_axes:
+                    raise ValueError('This ellipse semi-axis already has a driving dimension.')
+                active_axes[name] = eligible_axes[name][1]
+
+        def ellipse_descriptor(index):
+            entity = entities[index]
+            axes = [ellipse_radius_name(index, axis) if ellipse_radius_name(index, axis) in active_axes
+                    else number(entity[f'radius_{axis}']) for axis in ELLIPSE_AXES]
+            return ['ellipse', entity['center'], *axes, number(entity.get('rotation', 0))]
+
         def tuples(value):
             return tuple(tuples(item) for item in value) if isinstance(value, (list, tuple)) else value
         def path_descriptors(indices):
@@ -118,7 +180,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 if kind == 'circle': return ['circle', item['center'], circle_radius_name(index)]
                 if kind == 'ellipse':
                     if not item.get('is_closed', True): raise ValueError('General curvature constraints on elliptical arcs are not yet supported.')
-                    return ['ellipse', item['center'], number(item['radius_x']), number(item['radius_y']), number(item.get('rotation', 0))]
+                    return ellipse_descriptor(index)
                 if kind in ('line','arc','spline','fit_spline','nurbs','periodic_nurbs'):
                     names = item.get('points')
                     if not isinstance(names, list) or not all(isinstance(name, str) for name in names): raise ValueError('Curve requires named points.')
@@ -179,7 +241,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 return ['@nurbs', item['degree'], [number(x) for x in item['knots']],
                         [number(x) for x in item['weights']], *item['points']]
             return [expand_nurbs(item) for item in value] if isinstance(value, list) else value
-        radii = {}
+        radii = active_axes.copy()
         parsed = []
         for index, entity in enumerate(entities):
             if isinstance(entity, dict) and entity.get('type') == 'circle':
@@ -245,8 +307,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                     raise ValueError('This constraint requires a closed ellipse.')
                 if not isinstance(ellipse.get('center'), str):
                     raise ValueError('Constrained ellipse requires a named center.')
-                constraint_entities = [constraint_entities[0], constraint_entities[1], ellipse['center']]
-                value = [ellipse['radius_x'], ellipse['radius_y'], ellipse.get('rotation', 0), value]
+                constraint_entities = [constraint_entities[0], constraint_entities[1], ellipse_descriptor(index)]
             if entry['kind'] == 'fixed_curve':
                 if not isinstance(value, list):
                     raise ValueError('A fixed curve requires explicit coordinates.')
@@ -258,6 +319,9 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 value = number(value)
             parsed.append(Constraint(entry['kind'], tuples(expand_nurbs(constraint_entities)), value, driven))
         solved = solve_constraints(named_points, radii, parsed)
+        if axis_direction:
+            passive_axes = {name: value for name, (_, value) in eligible_axes.items() if name not in active_axes}
+            solved = replace(solved, radii={**passive_axes, **solved.radii}, ellipse_axes=axis_direction)
         if solved.status == 'conflict':
             def describe(constraint):
                 names = []
@@ -376,7 +440,8 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
             tool = SimpleNamespace(type='curve', points=[point(value) for value in values])
         elif kind == 'ellipse':
             center = point(entity['center'])
-            a, b = number(entity['radius_x']), number(entity['radius_y'])
+            a, b = (solved.radii[ellipse_radius_name(index, axis)] if has_named_ellipse_axes(entity) and solved is not None
+                    else number(entity[f'radius_{axis}']) for axis in ELLIPSE_AXES)
             if min(a, b) <= 1e-6: raise ValueError('Ellipse radii must be positive.')
             angle = math.radians(number(entity.get('rotation', 0)))
             x, y = np.asarray(tuple(plane.x_dir)), np.asarray(tuple(plane.y_dir))

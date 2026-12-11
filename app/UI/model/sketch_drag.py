@@ -3,7 +3,7 @@ from copy import deepcopy
 from dataclasses import replace
 import numpy as np
 from UI.model.feature_graph import FeatureGraph
-from UI.model.parametric_sketch import circle_radius_name
+from UI.model.parametric_sketch import bake_released_ellipse_axes, circle_radius_name
 
 
 def _apply_solution(params, before, solved):
@@ -163,10 +163,11 @@ def remove_sketch_constraints(graph, feature_id, indices, *, keep_solved_geometr
     if not indices or any(type(index) is not int or not 0 <= index < len(constraints) for index in indices):
         raise ValueError('Choose an existing constraint.')
     removed = set(indices)
+    sketch = graph.results.get(feature_id)
+    state = sketch.constraint_status if sketch is not None else None
+    bake_released_ellipse_axes(params, state, [constraints[index] for index in removed])
     params['constraints'] = [item for index, item in enumerate(constraints) if index not in removed]
     if keep_solved_geometry:
-        sketch = graph.results.get(feature_id)
-        state = sketch.constraint_status if sketch is not None else None
         if state is not None:
             # Release degrees of freedom without snapping back to the original
             # unsolved pose. Parameter expressions remain authoritative.

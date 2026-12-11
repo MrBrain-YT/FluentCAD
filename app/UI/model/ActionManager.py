@@ -336,7 +336,10 @@ class ActionManager():
         if kind == 'origin':
             return LookTarget((0., 0., 0.), ORIGIN_NORMALS[identity])
         if kind == 'datum' and self.parametric_graph is not None:
+            from UI.model.joint_origin import JointOrigin, live_joint_frame
             geometry = self.parametric_graph.results.get(identity)
+            if isinstance(geometry, JointOrigin):
+                geometry = live_joint_frame(self.parametric_graph, identity)
             if isinstance(geometry, cad_core.Plane):
                 return LookTarget(tuple(geometry.origin), tuple(geometry.z_dir))
         if kind == 'construction':
@@ -3212,6 +3215,18 @@ class ActionManager():
             return self._origin_plane_mesh(identity)
         if kind == 'datum' and self.parametric_graph is not None:
             plane = self.parametric_graph.results.get(identity)
+            from UI.model.joint_origin import JointOrigin, live_joint_frame
+            if isinstance(plane, JointOrigin):
+                frame = live_joint_frame(self.parametric_graph, identity)
+                if frame is None:
+                    return None
+                origin = np.asarray(tuple(frame.origin))
+                size = 8.
+                points = np.asarray([origin, *(origin + size * np.asarray(tuple(axis))
+                                               for axis in (frame.x_dir, frame.y_dir, frame.z_dir))])
+                mesh = pv.PolyData(points, lines=np.asarray([2, 0, 1, 2, 0, 2, 2, 0, 3]))
+                mesh.cell_data['joint_axes'] = np.asarray([[228, 78, 72], [53, 173, 92], [70, 136, 239]], dtype=np.uint8)
+                return mesh
             if isinstance(plane, cad_core.Plane):
                 return self._datum_mesh(tuple(plane.origin), tuple(plane.z_dir))
             if isinstance(plane, cad_core.Axis):
@@ -3245,12 +3260,19 @@ class ActionManager():
             self.selected_scene_actors.pop(actor, None)
             self.plotter.remove_actor(name, render=False)
         elif actor is None:
+            from UI.model.joint_origin import JointOrigin
+            geometry = self.parametric_graph.results.get(feature_id) if self.parametric_graph is not None else None
+            joint = isinstance(geometry, JointOrigin)
+            if joint:
+                # Keep intent even when owner/topology changes temporarily
+                # prevent attaching a true live frame.
+                self.visible_datum_planes.add(feature_id)
             mesh = self.project_plane_mesh(('datum', feature_id))
             if mesh is not None:
-                geometry = self.parametric_graph.results.get(feature_id)
-                actor = self.plotter.add_mesh(mesh, color='#d8a24a', opacity=.3 if isinstance(geometry, cad_core.Plane) else 1.,
+                style = {'scalars': 'joint_axes', 'rgb': True, 'lighting': False} if joint else {'color': '#d8a24a'}
+                actor = self.plotter.add_mesh(mesh, opacity=.3 if isinstance(geometry, cad_core.Plane) else 1.,
                                               line_width=3, point_size=10, name=name, pickable=True,
-                                              reset_camera=False, render=False)
+                                              reset_camera=False, render=False, **style)
                 self.object_visibility.set(actor, 'construction', True)
                 self.visible_datum_planes.add(feature_id)
 
@@ -4006,6 +4028,11 @@ class ActionManager():
                 # These fields do not affect OCC results or the appearance of
                 # the body; keep the scene live during their Undo/Redo too.
                 self.parametric_graph = graph
+                from UI.model.joint_origin import JointOrigin
+                for feature_id in tuple(self.visible_datum_planes):
+                    if isinstance(graph.results.get(feature_id), JointOrigin):
+                        self.set_datum_plane_visible(feature_id, False)
+                        self.set_datum_plane_visible(feature_id, True)
                 if record:
                     self.graph_undo.append(previous)
                     self.graph_redo.clear()

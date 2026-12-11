@@ -1,7 +1,7 @@
 """Uniform scaling of native sketch geometry about a picked sketch point."""
 import numpy as np
 
-from UI.model.parametric_sketch import circle_radius_name
+from UI.model.parametric_sketch import ELLIPSE_AXES, circle_radius_name, ellipse_radius_name
 from UI.model.profiles import indexed_sketch_edges
 from UI.model.sketch_drag import solve_sketch_transform
 from UI.model.sketch_move import sketch_selection
@@ -11,7 +11,7 @@ from UI.model.sketch_projection_curves import sketch_curve_name
 LENGTH_CONSTRAINTS = frozenset({
     'distance', 'horizontal_distance', 'vertical_distance',
     'radius', 'diameter', 'arc_radius', 'arc_diameter',
-    'slot_width', 'slot_length',
+    'slot_width', 'slot_length', 'ellipse_axis_radius',
 })
 
 
@@ -24,6 +24,8 @@ def _scale_value(value, factor, origin=0.):
 def _selected_reference(ref, names, indices):
     if isinstance(ref, list):
         return bool(ref) and all(_selected_reference(item, names, indices) for item in ref)
+    if isinstance(ref, str) and ref.startswith('@ellipse:'):
+        return any(ref == ellipse_radius_name(index, axis) for index in indices for axis in ELLIPSE_AXES)
     if isinstance(ref, str) and ref.startswith('@circle:'):
         return any(ref == circle_radius_name(index) for index in indices)
     return isinstance(ref, str) and ref in names

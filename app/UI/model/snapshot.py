@@ -21,6 +21,7 @@ from UI.model.document_view import validate_document_view
 from UI.model.canvas_image import CanvasImage
 from UI.model.component_graph import has_component_manifest
 from UI.model.component_placement import PLACEMENT_KIND
+from UI.model.joint_origin import JOINT_ORIGIN
 from UI.model.document_mesh import (MAX_MESHES, MAX_MESH_BYTES, MeshBody, TriangleGeometry, mesh_document,
                                     mesh_entry, mesh_manifest)
 
@@ -109,6 +110,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 5
     if has_component_manifest(manifest, (PLACEMENT_KIND,)):
         manifest['version'] = 6
+    if has_component_manifest(manifest, (JOINT_ORIGIN,)):
+        manifest['version'] = 7
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -282,7 +285,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3, 4, 5, 6)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3, 4, 5, 6, 7)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -295,8 +298,10 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid component data version in snapshot.')
             if version < 6 and (version == 5) != has_surface_manifest(manifest):
                 raise ValueError('Invalid surface body data version in snapshot.')
-            if (version == 6) != has_component_manifest(manifest, (PLACEMENT_KIND,)):
+            if version < 7 and (version == 6) != has_component_manifest(manifest, (PLACEMENT_KIND,)):
                 raise ValueError('Invalid component placement data version in snapshot.')
+            if (version == 7) != has_component_manifest(manifest, (JOINT_ORIGIN,)):
+                raise ValueError('Invalid joint origin data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

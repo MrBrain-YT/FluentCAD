@@ -2,7 +2,7 @@
 
 This module does not mutate UI objects; callers must explicitly apply a successful result.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import numpy as np
 from scipy.optimize import least_squares
@@ -14,7 +14,7 @@ AXIAL_DIMENSIONS = {'horizontal_distance': 0, 'vertical_distance': 1}
 PERPENDICULAR_DIMENSIONS = {'point_line_distance', 'parallel_line_distance', 'axis_diameter'}
 TANGENT_DIMENSIONS = {'circle_tangent_minus': -1, 'circle_tangent_plus': 1}
 DRIVING_DIMENSIONS = {*AXIAL_DIMENSIONS, *PERPENDICULAR_DIMENSIONS, *TANGENT_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
-                      'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length', 'radial_gap', 'center_distance'}
+                      'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length', 'radial_gap', 'center_distance', 'ellipse_axis_radius'}
 
 
 def is_joint_constraint(kind):
@@ -40,6 +40,7 @@ class SolveResult:
     movable_points: frozenset = frozenset()
     conflicts: tuple = ()
     movable_radii: frozenset = frozenset()
+    ellipse_axes: dict = field(default_factory=dict)
 
 
 def arc_center_radius(start, end, middle):
@@ -601,13 +602,23 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 raise ValueError('Tangency contact must be a line endpoint.')
             radial = p(contact) - center
             return np.linalg.norm(radial) - radius, np.dot(direction(segment), radial / radius)
+        def ellipse_reference(ref, parameter):
+            _, center, a, b, rotation = ref
+            radius = lambda value: x[rmap[value]] if isinstance(value, str) else value
+            return ellipse_contact(p(center), radius(a), radius(b), rotation, parameter)
+
+        def typed_ellipse_contact(ref, value):
+            # Older direct solver callers pass a center and literal geometry.
+            return (ellipse_reference(ref, value) if isinstance(ref, (list, tuple))
+                    else ellipse_contact(p(ref), *value))
+
         def curve_contact(ref, parameter):
             if not 0 <= parameter <= 1: raise ValueError('Curve parameter must be between 0 and 1.')
             kind = ref[0]
             if kind == 'circle':
                 center, radius = circle((ref[1], ref[2]))
                 return ellipse_contact(center, radius, radius, 0, 360 * parameter)
-            if kind == 'ellipse': return ellipse_contact(p(ref[1]), ref[2], ref[3], ref[4], 360 * parameter)
+            if kind == 'ellipse': return ellipse_reference(ref, 360 * parameter)
             names, degree, knots, weights, spans = ref[1:]
             points = [p(name) for name in names]
             if kind in ('line', 'arc'):
@@ -772,11 +783,14 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 if gap <= 1e-7:
                     raise ValueError('Enter a positive radial gap.')
                 result.append(outer - inner - gap)
-            elif kind in ('radius', 'diameter'):
+            elif kind in ('radius', 'diameter', 'ellipse_axis_radius'):
                 radius_name = e[0][1]
                 if radius_name not in rmap: raise ValueError(f'Unknown radius: {radius_name}')
                 r = x[rmap[radius_name]]
-                result.append(r * (2 if kind == 'diameter' else 1) - target(c))
+                desired = target(c)
+                if kind == 'ellipse_axis_radius' and desired <= 1e-6:
+                    raise ValueError('Enter a positive ellipse semi-axis.')
+                result.append(r * (2 if kind == 'diameter' else 1) - desired)
             elif kind == 'angle':
                 a, b = direction(e[0]), direction(e[1]); angle = math.radians(target(c))
                 result.extend((np.dot(a, b) - math.cos(angle), cross(a, b) - math.sin(angle)))
@@ -837,7 +851,7 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                     result.extend((center - point) / radius**2 - (center2 - point) / radius2**2)
             elif kind in ('tangent_arc_ellipse', 'curvature_arc_ellipse'):
                 point, center, radius = arc_contact(e[0], e[1])
-                contact, tangent, curvature = ellipse_contact(p(e[2]), *c.value)
+                contact, tangent, curvature = typed_ellipse_contact(e[2], c.value)
                 result.extend(point - contact)
                 if kind == 'tangent_arc_ellipse':
                     result.append(np.dot((point - center) / radius, tangent))
@@ -898,7 +912,7 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                         if kind.startswith('curvature_') and np.linalg.norm(left[2] - right[2]) > 1e-5 * max(1., np.linalg.norm(left[2]), np.linalg.norm(right[2])):
                             raise ValueError('Curvature is discontinuous at this NURBS knot; choose a different contact point.')
                 else:
-                    other, tangent2, curvature2 = ellipse_contact(p(e[2]), *c.value)
+                    other, tangent2, curvature2 = typed_ellipse_contact(e[2], c.value)
                 result.extend(point - other)
                 if kind.startswith('tangent_'):
                     result.append(cross(tangent, tangent2))
@@ -946,6 +960,9 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 start = proposed
     lower = np.full(len(x0), -np.inf)
     lower[2 * len(point_names):] = 1e-9
+    for c in active:
+        if c.kind == 'ellipse_axis_radius':
+            lower[rmap[c.entities[0][1]]] = 1e-6 + 1e-12
     bounds = (lower, np.full(len(x0), np.inf))
     preferred_solution = None
     if np.max(np.abs(initial_residual)) > tolerance:

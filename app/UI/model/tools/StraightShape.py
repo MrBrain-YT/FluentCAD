@@ -6,6 +6,9 @@ from UI.model.types import SkecthObj
 from UI.model.sketch_pointer_input import SketchPointerInput
 
 
+POLYGON_KINDS = ('polygon', 'circumscribed_polygon', 'edge_polygon')
+
+
 def shape_points(kind, clicks, center, u_axis, v_axis, sides=6):
     """Return a closed polyline in world space, or None for a degenerate shape."""
     local = [np.array([np.dot(p - center, u_axis), np.dot(p - center, v_axis)])
@@ -26,7 +29,7 @@ def shape_points(kind, clicks, center, u_axis, v_axis, sides=6):
         perpendicular = np.array([-edge[1], edge[0]]) / length
         height = np.dot(local[2] - a, perpendicular)
         result = [a, b, b + height * perpendicular, a + height * perpendicular]
-    elif kind in ('polygon', 'circumscribed_polygon', 'edge_polygon'):
+    elif kind in POLYGON_KINDS:
         if sides < 3:
             raise ValueError('A polygon needs at least three sides.')
         if kind == 'edge_polygon':
@@ -65,6 +68,7 @@ class StraightShape(SkecthObj):
         self.kind = kind
         self.sides = sides
         self.clicks = []
+        self.last_preview_position = None
 
     def start(self):
         self.is_drawing = True
@@ -86,6 +90,15 @@ class StraightShape(SkecthObj):
             direction = edge / np.linalg.norm(edge)
             return SketchPointerInput(self.clicks[0], direction, np.cross(np.cross(u, v), direction), ('Height',))
 
+    def set_sides(self, count):
+        if self.kind not in POLYGON_KINDS or not self.is_drawing or type(count) is not int or not 3 <= count <= 128:
+            return False
+        if self.sides != count:
+            self.sides = count
+            if self.last_preview_position is not None:
+                self.draw_preview(position=self.last_preview_position)
+        return True
+
     def draw_preview(self, *_args, position=None):
         if not self.is_drawing or not self.clicks:
             return
@@ -93,6 +106,7 @@ class StraightShape(SkecthObj):
         position = self.preview_point(position)
         if position is None:
             return
+        self.last_preview_position = position
         if self.kind == 'three_point_rectangle' and len(self.clicks) == 1:
             points = [self.clicks[0], position] if np.linalg.norm(position - self.clicks[0]) > 1e-9 else None
         else:
