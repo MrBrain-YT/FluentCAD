@@ -788,7 +788,11 @@ LINK = set('project project_face project_silhouette project_curve project_vertex
 
 
 def _draw(g, key):
-    if key in SOLID:
+    if key == 'sketch_text_frame':
+        g.rect(4, 6, 24, 20, color=TEAL)
+        g.line((10, 12), (22, 12), width=2.)
+        g.line((16, 12), (16, 21), width=2.)
+    elif key in SOLID:
         _solid(g, key)
     elif key in SKETCH:
         _draw_sketch(g, key)

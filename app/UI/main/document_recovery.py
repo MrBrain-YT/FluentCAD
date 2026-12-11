@@ -1,13 +1,20 @@
 """Periodic, atomic recovery snapshots for model edits and sketch drafts."""
 from datetime import datetime
+from math import ceil
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 from PySide6 import QtCore
 
 
+DEFAULT_RECOVERY_INTERVAL = 10
+MIN_RECOVERY_INTERVAL = 5
+MAX_RECOVERY_INTERVAL = 600
+
+
 class DocumentRecovery(QtCore.QObject):
-    def __init__(self, window, fingerprint, save, report):
+    def __init__(self, window, fingerprint, save, report, *, clock=monotonic, timer_factory=QtCore.QTimer):
         super().__init__(window)
         self.fingerprint = fingerprint
         self.save = save
@@ -18,11 +25,54 @@ class DocumentRecovery(QtCore.QObject):
         self.protected_paths = lambda: ()
         path = QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.AppLocalDataLocation)
         self.directory = Path(path) / 'FluentCAD' / 'recovery' if path else None
-        self.timer = QtCore.QTimer(window)
-        self.timer.setInterval(10000)
-        self.timer.timeout.connect(self.capture)
-        self.timer.start()
+        self._clock = clock
+        self._period = DEFAULT_RECOVERY_INTERVAL
+        self._periodic = True
+        self._paused = False
+        self._last_tick = clock()
+        self.timer = timer_factory(window)
+        self.timer.setSingleShot(True)
+        self.timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self.timer.timeout.connect(self._periodic_tick)
+        self._schedule()
         window.installEventFilter(self)
+
+    def configure_periodic(self, seconds, enabled=True):
+        """Change timer settings without touching any document's recovery state."""
+        if type(seconds) is not int or not MIN_RECOVERY_INTERVAL <= seconds <= MAX_RECOVERY_INTERVAL:
+            raise ValueError('Invalid recovery interval.')
+        enabled = bool(enabled)
+        if (seconds, enabled) == (self._period, self._periodic):
+            return
+        if enabled and not self._periodic:
+            self._last_tick = self._clock()
+        self._period, self._periodic = seconds, enabled
+        self._schedule()
+
+    def _schedule(self):
+        if self._paused or not self._periodic:
+            self.timer.stop()
+            return
+        delay = self._last_tick + self._period - self._clock()
+        self.timer.start(max(0, ceil(delay * 1000)))
+
+    def _periodic_tick(self):
+        if self._paused or not self._periodic:
+            return
+        now = self._clock()
+        if now < self._last_tick + self._period:
+            self._schedule()
+            return
+        self._last_tick = now
+        try:
+            self.capture()
+        finally:
+            # Schedule after the callback and never burst through missed
+            # intervals if a native snapshot takes longer than one period.
+            finished = self._clock()
+            if finished >= self._last_tick + self._period:
+                self._last_tick = finished
+            self._schedule()
 
     def eventFilter(self, watched, event):
         kind = event.type()
@@ -33,9 +83,12 @@ class DocumentRecovery(QtCore.QObject):
             # but before the viewport can be destroyed. A canceled close has
             # no hide event, and minimizing must not stop periodic recovery.
             if kind == QtCore.QEvent.Hide:
+                self._paused = True
                 self.timer.stop()
-            elif kind == QtCore.QEvent.Show:
-                self.timer.start()
+            elif kind == QtCore.QEvent.Show and self._paused:
+                self._paused = False
+                self._last_tick = self._clock()
+                self._schedule()
         return super().eventFilter(watched, event)
 
     def capture(self, *, force=False):

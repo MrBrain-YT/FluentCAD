@@ -447,6 +447,10 @@ _RU = {
     'Component properties are unavailable because body ownership is ambiguous.':
         'Свойства компонента недоступны: принадлежность тел неоднозначна.',
     'A component body has no valid solid volume.': 'У одного из тел компонента нет корректного объёма.',
+    'Write recovery snapshots periodically': 'Периодически сохранять копии для восстановления',
+    'Recovery interval (seconds)': 'Интервал восстановления (секунды)',
+    'Applies to periodic recovery only. Manual and close/tab-switch recovery stay available.':
+        'Только для периодических копий. Ручное сохранение копии и восстановление при закрытии или смене вкладки остаются доступны.',
     'Adaptive graphics while dragging the view': 'Адаптивная графика при перемещении вида',
     'Temporarily pauses anti-aliasing only when dragging is slow; full quality returns on release.':
         'При медленном перемещении вида сглаживание временно отключается и возвращается при отпускании мыши.',
@@ -617,12 +621,20 @@ _RU = {
     'Patch created an exact planar surface. The sketch was not changed.':
         'Создана точная плоская поверхность. Эскиз не изменён.',
     'Thicken Cylindrical Surface': 'Придать толщину цилиндрической поверхности',
-    'Creates a separate tubular solid from the complete cylindrical side. Positive thickness follows the source normal, even on an inward-facing side. Negative thickness reverses direction. The source stays unchanged.':
-        'Из полной боковой поверхности создаётся отдельная труба. Положительная толщина направлена по нормали поверхности, в том числе если нормаль направлена внутрь. Отрицательная толщина меняет направление. Исходная поверхность остаётся без изменений.',
+    'Creates a separate tubular solid from the complete cylindrical side. One Side follows the face normal with a signed thickness. Symmetric offsets half the positive total thickness to each side.':
+        'Из полной боковой поверхности создаётся отдельная труба. В одностороннем режиме знак задаёт направление относительно нормали. В симметричном режиме по обе стороны откладывается половина положительной полной толщины.',
+    'Symmetric Cylindrical Thicken needs a positive total thickness greater than 0.000001 mm.':
+        'Для симметричного режима введите полную толщину больше 0,000001 мм.',
+    'The total thickness would collapse the inner cylindrical radius.':
+        'При такой полной толщине внутренний радиус трубы исчезнет.',
     'Cylindrical Thicken requires a complete 360° side, not a sector.':
         'Для придания толщины нужна полная боковая поверхность цилиндра (360°), а не сектор.',
     'Cylindrical Thicken requires a finite non-zero signed thickness greater than 0.000001 mm.':
         'Введите конечную толщину больше 0,000001 мм по модулю.',
+    'The signed thickness would collapse the cylindrical radius or the tube wall.':
+        'При такой толщине исчезнет радиус цилиндра или стенка трубы.',
+    'Symmetric Cylindrical Thicken supports only New Body.':
+        'Симметричная толщина цилиндра доступна только для создания нового тела.',
     'Cylindrical Thicken supports only one-sided New Body.':
         'Для цилиндрической поверхности доступно только одностороннее создание нового тела.',
     'Thicken created a separate tubular solid. The source surface was not changed.':

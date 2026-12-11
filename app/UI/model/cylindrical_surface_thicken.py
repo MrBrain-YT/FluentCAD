@@ -15,6 +15,8 @@ from UI.model.cylindrical_surface_offset import cylindrical_offset, cylindrical_
 from UI.model.surface_body import SurfaceBody
 
 CYLINDRICAL_THICKEN_KIND = 'thicken_cylindrical_surface'
+SYMMETRIC_CYLINDRICAL_THICKEN_KIND = 'thicken_cylindrical_surface_symmetric'
+CYLINDRICAL_THICKEN_KINDS = (CYLINDRICAL_THICKEN_KIND, SYMMETRIC_CYLINDRICAL_THICKEN_KIND)
 
 
 def cylindrical_thicken_source(surface):
@@ -33,22 +35,36 @@ def _copy_face(face):
     return cad.Face(TopoDS.Face_s(copy.Shape()))
 
 
-def cylindrical_thicken(surface, thickness):
+def cylindrical_thicken(surface, thickness, *, symmetric=False):
     original, _, _, source_area, _ = cylindrical_thicken_source(surface)
-    if type(thickness) not in (int, float) or not math.isfinite(thickness) or abs(thickness) <= 10 * _TOLERANCE:
+    if symmetric:
+        if type(thickness) not in (int, float) or not math.isfinite(thickness) or thickness <= 10 * _TOLERANCE:
+            raise ValueError('Symmetric Cylindrical Thicken needs a positive total thickness greater than 0.000001 mm.')
+    elif type(thickness) not in (int, float) or not math.isfinite(thickness) or abs(thickness) <= 10 * _TOLERANCE:
         raise ValueError('Cylindrical Thicken requires a finite non-zero signed thickness greater than 0.000001 mm.')
-    source = _copy_face(surface.face)
-    # This is an OCC offset of the actual selected face. The independent
-    # validator checks the original and offset trims before sewing.
-    offset = cylindrical_offset(source, thickness).face
-    shifted, _, _, _, _ = cylindrical_rectangle(offset)
+
     radius = original.Radius()
-    shifted_radius = shifted.Radius()
-    if min(radius, shifted_radius) <= 10 * _TOLERANCE:
-        raise ValueError('The signed thickness would collapse the cylindrical radius.')
     center = cad.Vector(original.Location().Coord())
     axis = cad.Vector(original.Axis().Direction().Coord())
-    inner, outer = (source, offset) if radius < shifted_radius else (offset, source)
+    if symmetric:
+        half = thickness / 2.
+        if radius - half <= 10 * _TOLERANCE:
+            raise ValueError('The total thickness would collapse the inner cylindrical radius.')
+        # Independently offset the original face in both directions. Each call
+        # copies source topology and verifies its own exact analytic trim.
+        pair = (cylindrical_offset(surface.face, -half).face,
+                cylindrical_offset(surface.face, half).face)
+    else:
+        pair = (_copy_face(surface.face), cylindrical_offset(surface.face, thickness).face)
+    ordered = sorted(((cylindrical_rectangle(face), face) for face in pair),
+                     key=lambda item: item[0][0].Radius())
+    reference_walls, (inner, outer) = zip(*ordered)
+    inner_radius, outer_radius = (description[0].Radius() for description in reference_walls)
+    if inner_radius <= 10 * _TOLERANCE or outer_radius - inner_radius <= 10 * _TOLERANCE:
+        raise ValueError('The signed thickness would collapse the cylindrical radius or the tube wall.')
+    if symmetric and not all(math.isclose(actual, expected, rel_tol=0., abs_tol=_TOLERANCE)
+                             for actual, expected in ((inner_radius, radius - half), (outer_radius, radius + half))):
+        raise ValueError('The two exact offsets did not preserve symmetric half thicknesses.')
 
     def rims(face):
         return sorted((edge for edge in face.edges() if edge.geom_type == cad.GeomType.CIRCLE),
@@ -56,7 +72,6 @@ def cylindrical_thicken(surface, thickness):
 
     # Build end annuli from the genuine, unchanged native trim curves, not
     # from a cylinder primitive or a synthesized bounding box.
-    reference_walls = [cylindrical_rectangle(wall) for wall in (inner, outer)]
     caps = [cad.Face(cad.Wire(outside), [cad.Wire(inside)])
             for outside, inside in zip(rims(outer), rims(inner))]
     if len(caps) != 2 or any(not cap.is_valid or cap.geom_type != cad.GeomType.PLANE
@@ -117,7 +132,7 @@ def cylindrical_thicken(surface, thickness):
     properties = GProp_GProps()
     BRepGProp.VolumeProperties_s(native, properties, True, False, False)
     volume = properties.Mass()
-    expected_volume = source_area * abs(radius - shifted_radius) * (radius + shifted_radius) / (2 * radius)
+    expected_volume = source_area * (outer_radius - inner_radius) * (outer_radius + inner_radius) / (2 * radius)
     if (not solid.is_valid or len(solid.solids()) != 1 or len(solid.shells()) != 1
             or not math.isfinite(volume) or volume <= 0.
             or not math.isclose(volume, expected_volume, rel_tol=1.e-9, abs_tol=1.e-9)):

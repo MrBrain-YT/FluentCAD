@@ -24,7 +24,8 @@ SLIDER_DRIVE_DISTANCE = 'drive_distance'
 PLANAR_DRIVE_XY = 'drive_in_plane'
 BALL_DRIVE_XYZ = 'drive_ball_angles'
 REVOLUTE_LIMITS = 'motion_limits'
-_KEEP_REVOLUTE_LIMITS = object()
+SLIDER_LIMITS = 'motion_limits'
+_KEEP_MOTION_LIMITS = object()
 JOINT_TARGET_KEYS = frozenset((JOINT_TARGET_OFFSET, JOINT_TARGET_ANGLE))
 MAX_JOINT_GAP_MM = 1.e6
 _ZERO_OFFSET = (0., 0., 0.)
@@ -256,11 +257,39 @@ def validate_slider_distance(value, *, joint_name='Slider'):
     return float(value)
 
 
+def validate_slider_limits(data):
+    """Optional signed world-length bounds on the stationary local +Z drive."""
+    if data is None:
+        return {}
+    if not isinstance(data, dict) or set(data) - {'minimum', 'maximum', 'rest'}:
+        raise ValueError('Invalid Slider motion settings.')
+    values = {key: validate_slider_distance(value, joint_name=f'Slider {key}') for key, value in data.items()}
+    lower = values.get('minimum', -MAX_JOINT_GAP_MM)
+    upper = values.get('maximum', MAX_JOINT_GAP_MM)
+    if lower > upper:
+        raise ValueError('Slider minimum must not exceed the maximum.')
+    if 'rest' in values and not lower <= values['rest'] <= upper:
+        raise ValueError('The Slider rest distance is outside the permitted interval.')
+    return values
+
+
+def _limited_slider_distance(value, limits):
+    distance = validate_slider_distance(value)
+    if 'minimum' in limits and distance < limits['minimum']:
+        raise ValueError('The Slider drive distance is below the minimum.')
+    if 'maximum' in limits and distance > limits['maximum']:
+        raise ValueError('The Slider drive distance is above the maximum.')
+    return distance
+
+
 def slider_arguments(args):
-    if (not isinstance(args, dict) or set(args)
+    if (not isinstance(args, dict) or set(args) - {SLIDER_LIMITS}
             != {'moving', 'stationary', 'component', 'occurrence', 'members', SLIDER_DRIVE_DISTANCE}):
         raise ValueError('A slider only supports signed axial travel; no rotation or lateral offset.')
-    validate_slider_distance(args[SLIDER_DRIVE_DISTANCE])
+    limits = validate_slider_limits(args.get(SLIDER_LIMITS))
+    if SLIDER_LIMITS in args and not limits:
+        raise ValueError('Omit empty Slider motion settings.')
+    _limited_slider_distance(args[SLIDER_DRIVE_DISTANCE], limits)
     return (*_assembly_endpoints(args), 'slider')
 
 
@@ -563,10 +592,13 @@ def require_movable_slot(features, requested):
         raise ValueError('Only one movable joint is supported per assembly.')
 
 
-def prepare_slider_joint(graph, moving, stationary, *, distance=0.):
-    distance = validate_slider_distance(distance)
+def prepare_slider_joint(graph, moving, stationary, *, distance=0., limits=None):
+    limits = validate_slider_limits(limits)
+    distance = _limited_slider_distance(distance, limits)
     require_movable_slot(graph.features, SLIDER_JOINT_KIND)
     base, args = _prepare_pair(graph, moving, stationary, 'slider')
+    if limits:
+        args[SLIDER_LIMITS] = limits
     return base, {**args, SLIDER_DRIVE_DISTANCE: distance}
 
 
@@ -643,12 +675,12 @@ def edit_rigid_joint_target(graph, identity, offset, angle):
     return _replace_joint_pose(graph, feature, args)
 
 
-def drive_revolute_joint(graph, identity, angle, *, limits=_KEEP_REVOLUTE_LIMITS):
+def drive_revolute_joint(graph, identity, angle, *, limits=_KEEP_MOTION_LIMITS):
     feature = next((item for item in graph.features if item.id == identity and item.kind == REVOLUTE_JOINT_KIND), None)
     if feature is None or feature.suppressed:
         raise ValueError('Select one active revolute joint in the Timeline.')
     args = dict(feature.parameters)
-    limits = validate_revolute_limits(args.get(REVOLUTE_LIMITS) if limits is _KEEP_REVOLUTE_LIMITS else limits)
+    limits = validate_revolute_limits(args.get(REVOLUTE_LIMITS) if limits is _KEEP_MOTION_LIMITS else limits)
     args[REVOLUTE_DRIVE_ANGLE] = _limited_revolute_angle(angle, limits)
     if limits:
         args[REVOLUTE_LIMITS] = limits
@@ -657,11 +689,17 @@ def drive_revolute_joint(graph, identity, angle, *, limits=_KEEP_REVOLUTE_LIMITS
     return _replace_joint_pose(graph, feature, args)
 
 
-def drive_slider_joint(graph, identity, distance):
+def drive_slider_joint(graph, identity, distance, *, limits=_KEEP_MOTION_LIMITS):
     feature = next((item for item in graph.features if item.id == identity and item.kind == SLIDER_JOINT_KIND), None)
     if feature is None or feature.suppressed:
         raise ValueError('Select one active slider joint in the Timeline.')
-    args = {**feature.parameters, SLIDER_DRIVE_DISTANCE: validate_slider_distance(distance)}
+    args = dict(feature.parameters)
+    limits = validate_slider_limits(args.get(SLIDER_LIMITS) if limits is _KEEP_MOTION_LIMITS else limits)
+    args[SLIDER_DRIVE_DISTANCE] = _limited_slider_distance(distance, limits)
+    if limits:
+        args[SLIDER_LIMITS] = limits
+    else:
+        args.pop(SLIDER_LIMITS, None)
     return _replace_joint_pose(graph, feature, args)
 
 

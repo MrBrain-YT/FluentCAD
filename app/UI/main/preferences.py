@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
+from UI.main.document_recovery import DEFAULT_RECOVERY_INTERVAL, MAX_RECOVERY_INTERVAL, MIN_RECOVERY_INTERVAL
 from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, display_label
 from UI.model.graphics_options import GRAPHICS_PRESET_NAMES
 from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, MODELING_ORIENTATIONS
@@ -58,7 +59,9 @@ PREFERENCES = {
         # The old startup key was saved as True even without an explicit opt-in.
         ('home_auto_show', 'Show Home automatically', False, None),
         ('recovery_on_start', 'Show available recovery files on the start screen', True, None),
-        ('recovery_interval', 'Recovery interval (seconds)', 10, (5, 600)),
+        ('recovery_periodic', 'Write recovery snapshots periodically', True, None),
+        ('recovery_interval', 'Recovery interval (seconds)', DEFAULT_RECOVERY_INTERVAL,
+         (MIN_RECOVERY_INTERVAL, MAX_RECOVERY_INTERVAL)),
         ('recovery_folder', 'Recovery folder', '', None),
         ('recovery_limit', 'Keep latest recovery files (0 keeps all)', 0, (0, 1000)),
     ),
@@ -103,6 +106,11 @@ class PreferencesDialog(QtWidgets.QDialog):
                 if key == 'adaptive_navigation_graphics':
                     field.setToolTip('Temporarily pauses anti-aliasing only when dragging is slow; full quality returns on release.')
                 self.fields[key] = field
+                if key == 'recovery_interval':
+                    periodic = self.fields['recovery_periodic']
+                    field.setEnabled(periodic.isChecked())
+                    periodic.toggled.connect(field.setEnabled)
+                    field.setToolTip('Applies to periodic recovery only. Manual and close/tab-switch recovery stay available.')
                 if key == 'recovery_folder':
                     row = QtWidgets.QHBoxLayout()
                     row.addWidget(field)

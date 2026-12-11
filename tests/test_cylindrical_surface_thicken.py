@@ -21,7 +21,8 @@ from UI.main.model_browser import ModelBrowser
 from UI.main.offset_surface_dialog import CylindricalThickenDialog
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.model.ActionManager import ActionManager
-from UI.model.cylindrical_surface_thicken import CYLINDRICAL_THICKEN_KIND, cylindrical_thicken
+from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_KIND, SYMMETRIC_CYLINDRICAL_THICKEN_KIND,
+                                               cylindrical_thicken)
 from UI.model.feature_graph import Feature
 from UI.model.snapshot import load_snapshot, save_snapshot
 from UI.model.surface_body import SurfaceBody
@@ -213,3 +214,116 @@ class CylindricalThickenRenderedTest(unittest.TestCase):
         self.assertAlmostEqual(manager.current_part.solids()[-1].volume, math.pi * 24 * 6)
         self.assertNotIn(preview, plotter.actors)
         self.assertIs(scene.actors[skin.id], actor)
+
+        def symmetric_edit(dialog):
+            self.assertFalse(dialog.direction.currentData())
+            dialog.distance.setText('4')
+            dialog.preview_button.click()
+            self.assertIn(preview, plotter.actors)
+            dialog.direction.setCurrentIndex(dialog.direction.findData(True))
+            self.assertNotIn(preview, plotter.actors)
+            self.assertIsNone(dialog.candidate)
+            for invalid, reason in (('-4', 'positive total thickness'), ('10', 'collapse')):
+                dialog.distance.setText(invalid)
+                dialog.preview_button.click()
+                self.assertIsNone(dialog.candidate)
+                self.assertIn(reason, dialog.message.text())
+            dialog.distance.setText('4')
+            dialog.preview_button.click()
+            self.assertIsNotNone(dialog.candidate, dialog.message.text())
+            self.assertAlmostEqual(plotter.actors[preview].GetMapper().GetInput().GetBounds()[1], 7., delta=.15)
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            return dialog.result()
+
+        with patch.object(CylindricalThickenDialog, 'exec', symmetric_edit):
+            browser_command()
+        direct = manager.parametric_graph.features[-1]
+        self.assertEqual(direct.kind, SYMMETRIC_CYLINDRICAL_THICKEN_KIND)
+        self.assertEqual(len(manager.current_part.solids()), 3)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 2)
+        with patch.object(CylindricalThickenDialog, 'exec', symmetric_edit):
+            self.assertTrue(owner.timeline_feature_editor(step, manager.parametric_graph)())
+        symmetric_step = manager.parametric_graph.features[-1]
+        self.assertEqual(symmetric_step.id, step.id)
+        self.assertEqual(symmetric_step.kind, SYMMETRIC_CYLINDRICAL_THICKEN_KIND)
+        self.assertAlmostEqual(manager.current_part.solids()[-1].volume, math.pi * 40 * 6)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.features[-1].kind, CYLINDRICAL_THICKEN_KIND)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(manager.parametric_graph.features[-1].kind, SYMMETRIC_CYLINDRICAL_THICKEN_KIND)
+
+        def inspect_mode(dialog):
+            self.assertTrue(dialog.direction.currentData())
+            self.assertEqual(dialog.distance.text(), '4')
+            return QtWidgets.QDialog.Rejected
+
+        with patch.object(CylindricalThickenDialog, 'exec', inspect_mode):
+            self.assertFalse(owner.timeline_feature_editor(symmetric_step, manager.parametric_graph)())
+        self.assertIs(scene.actors[skin.id], actor)
+        self.assertNotIn(preview, plotter.actors)
+
+
+class SymmetricCylindricalThickenModelTest(unittest.TestCase):
+    def test_both_sides_are_exact_independent_of_source_orientation_and_keep_trim_planes(self):
+        frame = gp_Ax3(gp_Pnt(-3., 2., 7.), gp_Dir(-1., 2., 3.), gp_Dir(2., 1., 0.))
+        support = gp_Cylinder(frame, 5.)
+        face = cad.Face(BRepBuilderAPI_MakeFace(support, 0., math.tau, -2., 9.).Face())
+        origin = cad.Vector(frame.Location().Coord())
+        axis = cad.Vector(frame.Direction().Coord())
+        radial = cad.Vector(frame.XDirection().Coord())
+        for source in (face, -face):
+            evidence = _brep(source)
+            solid = cylindrical_thicken(SurfaceBody(source), 4., symmetric=True)
+            self.assertTrue(solid.is_valid)
+            self.assertTrue(solid.shells()[0].wrapped.Closed())
+            walls = [f for f in solid.faces() if f.geom_type == cad.GeomType.CYLINDER]
+            ends = [f for f in solid.faces() if f.geom_type == cad.GeomType.PLANE]
+            self.assertEqual(sorted(round(radius(f), 8) for f in walls), [3., 7.])
+            self.assertEqual(sorted(round((f.center() - origin).dot(axis), 8) for f in ends), [-2., 9.])
+            self.assertAlmostEqual(solid.volume, math.pi * 40 * 11)
+            self.assertFalse(any(edge.is_same(original) for edge in solid.edges() for original in source.edges()))
+            for inside in (3.01, 4.9, 5.1, 6.99):
+                self.assertTrue(solid.is_inside(origin + axis + radial * inside))
+            for outside in (0., 2.99, 7.01):
+                self.assertFalse(solid.is_inside(origin + axis + radial * outside))
+            self.assertEqual(_brep(source), evidence)
+        for invalid in (-4., 0., math.nan, math.inf, True):
+            with self.assertRaisesRegex(ValueError, 'positive total thickness'):
+                cylindrical_thicken(SurfaceBody(face), invalid, symmetric=True)
+        for collapse in (10., 11.):
+            with self.assertRaisesRegex(ValueError, 'collapse the inner'):
+                cylindrical_thicken(SurfaceBody(face), collapse, symmetric=True)
+        arc = cad.Face(BRepBuilderAPI_MakeFace(support, 0., 1.5, -2., 9.).Face())
+        with self.assertRaisesRegex(ValueError, '360°'):
+            cylindrical_thicken(SurfaceBody(arc), 4., symmetric=True)
+        vertical = next(f for f in cad.Cylinder(5., 6.).faces() if f.geom_type == cad.GeomType.CYLINDER)
+        pierced = vertical.cut(cad.Box(3., 2., 2.).moved(cad.Pos(0., 4.8, 0.)))
+        with self.assertRaisesRegex(ValueError, 'without holes or caps'):
+            cylindrical_thicken(SurfaceBody(pierced), 4., symmetric=True)
+
+    def test_parameter_rebuild_stable_identity_and_archive_with_symmetric_in_history(self):
+        graph, stock_feature, skin = source_graph()
+        step = replace(feature(graph, skin), kind=SYMMETRIC_CYLINDRICAL_THICKEN_KIND)
+        built = graph.inserting(2, [step])
+        names = (*graph.body_names[stock_feature.id], f'body:{step.id}')
+        self.assertEqual(built.body_names[step.id], names)
+        self.assertIs(built.results[skin.id], graph.results[skin.id])
+        self.assertAlmostEqual(built.latest_solid.solids()[-1].volume, math.pi * 10 * 6)
+        self.assertNotIn(step.id, built.body_deletion(0)[1])
+        self.assertIn(step.id, built.body_deletion(1)[1])
+        with self.assertRaisesRegex(ValueError, 'only New Body'):
+            built.replacing(replace(step, parameters={**step.parameters, 'operation': 'cut'}))
+        built.set_parameters({'radius': '7', 'height': '8', 'amount': '4'})
+        self.assertAlmostEqual(built.latest_solid.solids()[-1].volume, math.pi * 56 * 8)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'symmetric.fcad'
+            save_snapshot(path, built.latest_solid, [], [], feature_graph=built,
+                          graph_history={'undo': [graph.to_data()], 'redo': [built.to_data()]})
+            with ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 26)
+            _, _, _, reopened, history = load_snapshot(path, include_feature_graph=True, include_graph_history=True)
+        self.assertEqual(reopened.features[-1].kind, SYMMETRIC_CYLINDRICAL_THICKEN_KIND)
+        self.assertEqual(reopened.body_names[step.id], names)
+        self.assertAlmostEqual(reopened.latest_solid.solids()[-1].volume, math.pi * 56 * 8)
+        self.assertEqual(history, {'undo': [graph.to_data()], 'redo': [built.to_data()]})

@@ -484,9 +484,17 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 if edge is None:
                     raise ValueError('The sketch text path segment is missing.')
                 path = plane.to_local_coords(edge)
+            frame = None
+            if 'frame' in entity:
+                from UI.model.sketch_text_frame import place_text_in_frame, text_frame_size
+                if path is not None or '\n' in content or '\r' in content:
+                    raise ValueError('A Text Frame supports one line without a text path.')
+                frame = text_frame_size(entity['frame'], number)
             center = point(entity['center'])
             text = cad.Text(content, size, font=font, rotation=number(entity.get('rotation', 0)),
                             path=path, position_on_path=position)
+            if frame is not None:
+                text = place_text_in_frame(text, frame)
             shape = plane.from_local_coords(text)
             if path is None:
                 shape = shape.translate(cad.Vector(center) - plane.origin)

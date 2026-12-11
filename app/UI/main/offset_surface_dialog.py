@@ -157,5 +157,15 @@ class CylindricalThickenDialog(CylindricalOffsetDialog):
     title = 'Thicken Cylindrical Surface'
     distance_label = 'Thickness'
     description = ('Creates a separate tubular solid from the complete cylindrical side. '
-                   'Positive thickness follows the source normal, even on an inward-facing side. '
-                   'Negative thickness reverses direction. The source stays unchanged.')
+                   'One Side follows the face normal with a signed thickness. '
+                   'Symmetric offsets half the positive total thickness to each side.')
+
+    def __init__(self, candidate, unit, source_name, initial, parent, *, preview, translate=None, symmetric=False):
+        super().__init__(lambda thickness: candidate(thickness, self.direction.currentData()), unit,
+                         source_name, initial, parent, preview=preview, translate=translate)
+        self.direction = QtWidgets.QComboBox()
+        self.direction.addItem(self.translate('One Side (signed)'), False)
+        self.direction.addItem(self.translate('Symmetric (total thickness)'), True)
+        self.layout().insertRow(1, self.translate('Direction'), self.direction)
+        self.direction.setCurrentIndex(int(symmetric))
+        self.direction.currentIndexChanged.connect(lambda _index: self.invalidate_preview())

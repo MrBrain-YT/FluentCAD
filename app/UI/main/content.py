@@ -114,7 +114,8 @@ from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
-from UI.model.cylindrical_surface_thicken import CYLINDRICAL_THICKEN_KIND, cylindrical_thicken_source
+from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_KIND, CYLINDRICAL_THICKEN_KINDS,
+                                               SYMMETRIC_CYLINDRICAL_THICKEN_KIND, cylindrical_thicken_source)
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND,
                                    RESTORE_OUTER_TRIM_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
@@ -583,11 +584,11 @@ class LayoutManager:
             self.view_controls.set_display(self.default_display_style())
         else:
             self.view_controls.refresh_display()
-        self.recovery.timer.setInterval(settings['recovery_interval'] * 1000)
         self.recovery.directory = Path(settings['recovery_folder']) if settings['recovery_folder'] else self.default_recovery_directory
         self.recovery.limit = settings['recovery_limit']
         self.recovery.protected_paths = lambda: [doc.state.get('recovery', (None, None))[0]
                                                  for doc in self.documents.documents if doc.state is not None]
+        self.recovery.configure_periodic(settings['recovery_interval'], settings.get('recovery_periodic', True))
         self.documents.start.refresh()
         font = self.window.font()
         font.setPointSizeF(self.default_font_size * settings['text_scale'] / 100.)
@@ -1198,7 +1199,7 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_cylindrical_offset(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
-        if feature.kind in (THICKEN_KIND, CYLINDRICAL_THICKEN_KIND):
+        if feature.kind in (THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
         if feature.kind == 'ball_joint_center':
             from UI.main.rigid_joint_dialog import edit_ball_joint
@@ -2023,7 +2024,7 @@ class LayoutManager:
             return self.open_plane_along_path(editing=feature)
         if feature.kind == 'datum_point' and feature.parameters.get('method') == 'point_along_path':
             return self.open_point_along_path(editing=feature)
-        if feature.kind in (THICKEN_KIND, CYLINDRICAL_THICKEN_KIND):
+        if feature.kind in (THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS):
             return self.open_thicken_surface(edit_id=feature.id)
         if DraftDialog.can_edit(manager.parametric_graph, feature):
             self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature), 'Edit Draft')
@@ -3823,7 +3824,7 @@ class LayoutManager:
         features = graph.features
         editing = None
         if edit_id is not None:
-            editing = next((item for item in features if item.id == edit_id and item.kind in (THICKEN_KIND, CYLINDRICAL_THICKEN_KIND)), None)
+            editing = next((item for item in features if item.id == edit_id and item.kind in (THICKEN_KIND, *CYLINDRICAL_THICKEN_KINDS)), None)
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
@@ -3833,7 +3834,7 @@ class LayoutManager:
             return False
         from build123d import GeomType
 
-        if (editing is not None and editing.kind == CYLINDRICAL_THICKEN_KIND
+        if (editing is not None and editing.kind in CYLINDRICAL_THICKEN_KINDS
                 or editing is None and graph.results[surface_id].face.geom_type == GeomType.CYLINDER):
             return self._open_cylindrical_thicken(graph, source, editing, translate)
         settings = (editing.parameters if editing is not None else {
@@ -3897,15 +3898,16 @@ class LayoutManager:
             self.report_status(translate(str(exc)))
             return False
 
-        def candidate(thickness):
+        def candidate(thickness, symmetric):
+            kind = SYMMETRIC_CYLINDRICAL_THICKEN_KIND if symmetric else CYLINDRICAL_THICKEN_KIND
             parameters = {'base_id': (editing.parameters['base_id'] if editing else graph.latest_solid_id),
                           'thickness': thickness}
             if editing is not None:
-                step = Feature(editing.id, editing.name, CYLINDRICAL_THICKEN_KIND, parameters,
+                step = Feature(editing.id, editing.name, kind, parameters,
                                source.id, editing.suppressed)
                 result = graph.replacing(step)
             else:
-                step = Feature.create(translate('Thicken Cylindrical Surface'), CYLINDRICAL_THICKEN_KIND,
+                step = Feature.create(translate('Thicken Cylindrical Surface'), kind,
                                       parameters, source.id)
                 result = graph.inserting(len(graph.features), [step])
             tube = result.results[step.id].solids()[-1]
@@ -3922,7 +3924,8 @@ class LayoutManager:
 
         initial = editing.parameters['thickness'] if editing is not None else LENGTH_UNITS[manager.document_units]
         dialog = CylindricalThickenDialog(candidate, manager.document_units, source.name, initial, self.window,
-                                          preview=preview, translate=translate)
+                                          preview=preview, translate=translate,
+                                          symmetric=editing is not None and editing.kind == SYMMETRIC_CYLINDRICAL_THICKEN_KIND)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
@@ -7560,6 +7563,7 @@ class LayoutManager:
         ]
         create_commands.extend([
             ('sketch_text', 'Text', self.edit_sketch_text),
+            ('sketch_text_frame', 'Text Frame', lambda: self.edit_sketch_text(frame=True)),
             ('sketch_text_path', 'Text on Path', lambda: self.edit_sketch_text(on_path=True)),
         ])
         self.ribbon_group(top_layout, 'create', "Create", create_commands,
@@ -7736,7 +7740,7 @@ class LayoutManager:
         self.tool_tabs_widgets["sketch"] = tool_bar
         return tool_bar
     
-    def edit_sketch_text(self, *, index=None, on_path=False):
+    def edit_sketch_text(self, *, index=None, on_path=False, frame=False):
         manager = self.action_manager
         self.disable_active_tool()
         try:
@@ -7747,7 +7751,7 @@ class LayoutManager:
             selected = manager._history_segment_selection() if on_path else ()
             if on_path and len(selected) != 1:
                 raise ValueError('Select one curve segment in the scene for Text on Path.')
-            dialog = SketchTextDialog(manager, self.window, index=index, path=selected[0] if selected else None)
+            dialog = SketchTextDialog(manager, self.window, index=index, path=selected[0] if selected else None, frame=frame)
             self.panel_inputs.exec_dialog(dialog)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
