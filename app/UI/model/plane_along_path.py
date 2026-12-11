@@ -1,4 +1,4 @@
-"""An exact normal plane on one oriented analytic CAD edge."""
+"""Exact point and normal-plane stations on one oriented analytic CAD edge."""
 import math
 
 import build123d as cad
@@ -54,7 +54,8 @@ def resolve_path_frame(references, results, names):
     return edge, start.center(), frame
 
 
-def plane_along_edge(edge, start, mode, value, *, body_frame=None):
+def path_station(edge, start, mode, value):
+    """Return the native arc-length station and whether the saved start follows edge orientation."""
     _require_path_edge(edge)
     length = edge.length
     if not math.isfinite(value):
@@ -74,7 +75,16 @@ def plane_along_edge(edge, start, mode, value, *, body_frame=None):
     at_end = (edge.position_at(1) - start).length <= tolerance
     if at_start == at_end:
         raise ValueError('The saved start vertex is no longer an unambiguous endpoint.')
-    station = distance if at_start else length - distance
+    return (distance if at_start else length - distance), at_start
+
+
+def point_along_edge(edge, start, mode, value):
+    station, _ = path_station(edge, start, mode, value)
+    return edge.position_at(station, cad.PositionMode.LENGTH)
+
+
+def plane_along_edge(edge, start, mode, value, *, body_frame=None):
+    station, at_start = path_station(edge, start, mode, value)
     point = edge.position_at(station, cad.PositionMode.LENGTH)
     direction = edge.tangent_at(station, cad.PositionMode.LENGTH) * (1 if at_start else -1)
     if edge.geom_type == cad.GeomType.CIRCLE:

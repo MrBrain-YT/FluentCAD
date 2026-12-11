@@ -7,7 +7,7 @@ import unittest
 import build123d as cad
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
-from UI.model.plane_along_path import plane_along_edge
+from UI.model.plane_along_path import plane_along_edge, point_along_edge
 
 
 class PlaneAlongPathTest(unittest.TestCase):
@@ -45,3 +45,17 @@ class PlaneAlongPathTest(unittest.TestCase):
             plane_along_edge(edge, cad.Vector(1, 0, 0), 'relative', .2)
         with self.assertRaisesRegex(ValueError, 'open straight edge'):
             plane_along_edge(cad.Edge.make_circle(3.), cad.Vector(3, 0, 0), 'relative', .2)
+
+    def test_point_station_has_no_plane_dependency_and_respects_saved_arc_start(self):
+        arc = cad.Edge.make_three_point_arc((8., 0., 0.), (math.sqrt(32), math.sqrt(32), 0.), (0., 8., 0.))
+        first, last = cad.Vector(8., 0., 0.), cad.Vector(0., 8., 0.)
+        self.assertLess((point_along_edge(arc, first, 'relative', 0.) - first).length, 1e-9)
+        self.assertLess((point_along_edge(arc, first, 'relative', 1.) - last).length, 1e-9)
+        station = point_along_edge(arc, first, 'distance', 2. * math.pi)
+        self.assertAlmostEqual(station.X, math.sqrt(32))
+        self.assertAlmostEqual(station.Y, math.sqrt(32))
+        self.assertLess((point_along_edge(arc.reversed(), first, 'relative', .5) - station).length, 1e-9)
+        with self.assertRaisesRegex(ValueError, 'within'):
+            point_along_edge(arc, first, 'distance', 100.)
+        with self.assertRaisesRegex(ValueError, 'open straight edge'):
+            point_along_edge(cad.Edge.make_circle(8.), first, 'relative', 0.)

@@ -2274,6 +2274,73 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertIn(created[1].id, manager.parametric_graph.results)
 
+    def test_point_along_real_edge_relative_absolute_units_timeline_and_undo(self):
+        from dataclasses import replace
+        from UI.model.plane_along_path import resolve_path_frame
+
+        owner, manager = self.owner, self.owner.action_manager
+        stock = manager.parametric_graph.features[0]
+        manager.document_units = 'cm'
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (0, 0, 40), (0, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 12
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        renderer.SetWorldPoint(0., 3.9, 3., 1.)
+        renderer.WorldToDisplay()
+        x, y = renderer.GetDisplayPoint()[:2]
+        scene.iren.interactor.SetEventPosition(round(x), round(y))
+        index = manager._edge_at_cursor(straight_only=True)
+        self.assertIsNotNone(index)
+        manager.scene_priority = 'edge'
+        manager._on_click()
+        self.assertEqual(manager.selected_edge_indices, {index})
+        owner.command_actions['point_along_path'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.windowTitle(), 'Point Along Path')
+        refs = dialog.feature.parameters['references']
+        self.assertTrue(all(ref['body_frame'] for ref in refs))
+        edge, start, _ = resolve_path_frame(refs, dialog.graph.results, dialog.graph.body_names)
+        dialog.relative.setValue(0.)
+        self.assertEqual(tuple(dialog.result_shape), tuple(start))
+        dialog.relative.setValue(1.)
+        self.assertAlmostEqual((dialog.result_shape - start).length, edge.length)
+        self.assertIsNotNone(dialog.preview)
+        dialog.mode.setCurrentIndex(dialog.mode.findData('distance'))
+        self.assertTrue(dialog.distance.apply_input('1.1 cm'))
+        self.assertIsNone(dialog.candidate)
+        self.assertTrue(dialog.distance.apply_input('0.325 cm'))
+        self.assertAlmostEqual((dialog.result_shape - start).length, 3.25)
+        dialog.accept()
+        actual = manager.parametric_graph
+        point = actual.features[-1]
+        self.assertEqual(point.kind, 'datum_point')
+        self.assertEqual(point.parameters['distance'], 3.25)
+        self.assertIn(point.id, manager.visible_datum_planes)
+        self.assertEqual(len(manager.graph_undo), 1)
+        reopened = FeatureGraph.from_data(actual.to_data())
+        resized = reopened.replacing(replace(stock, parameters={**stock.parameters, 'dimensions': [20., 8., 6.]}))
+        edge, new_start, _ = resolve_path_frame(refs, resized.results, resized.body_names)
+        self.assertAlmostEqual(edge.length, 20.)
+        self.assertAlmostEqual((resized.results[point.id] - new_start).length, 3.25)
+        owner.edit_feature_settings(point)
+        editor = owner.active_operation_dialog
+        self.assertEqual(editor.windowTitle(), 'Edit Point Along Path')
+        editor.mode.setCurrentIndex(editor.mode.findData('relative'))
+        editor.relative.setValue(.75)
+        editor.accept()
+        edited = manager.parametric_graph
+        self.assertEqual(edited.features[-1].parameters['relative'], .75)
+        self.assertAlmostEqual((edited.results[point.id] - start).length, 7.5)
+        self.assertTrue(manager.undo_solid())
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(point.id, manager.parametric_graph.results)
+        self.assertTrue(manager.redo_solid())
+        self.assertAlmostEqual((manager.parametric_graph.results[point.id] - start).length, 3.25)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

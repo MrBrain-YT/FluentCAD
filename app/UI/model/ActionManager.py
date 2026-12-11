@@ -1829,11 +1829,13 @@ class ActionManager():
         actors = self._selected_sketch_segment_actors() if command in ('trim', 'extend') else ()
         self.sketch_modifier.preselect(actors)
 
-    def start_sketch_offset(self, distance, chain_selection, corner_mode=None, *, both_sides=None, expression=None):
+    def start_sketch_offset(self, distance, chain_selection, corner_mode=None, *, both_sides=None, expression=None,
+                            match_topology=None):
         from UI.model.sketch_offset_session import SketchOffsetSession
         self._prepare_named_sketch()
         self.sketch_modifier = SketchOffsetSession(self, distance, chain_selection, corner_mode,
-                                                   both_sides=both_sides, expression=expression)
+                                                   both_sides=both_sides, expression=expression,
+                                                   match_topology=match_topology)
         self.sketch_modifier.preselect(self._selected_sketch_segment_actors())
 
     def start_sketch_corner(self, command, size):

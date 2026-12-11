@@ -69,9 +69,9 @@ def body_names_for_feature(feature, result, results, names, parameters):
         originals = tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
         return (*originals, *(f'{originals[index]}/path-pattern:{feature.id}:{slot}' if originals[index] else None
                               for slot in range(1, copies + 1) for index in indices))
-    if feature.kind == 'component_translate':
+    if feature.kind in ('component_translate', 'rigid_joint_aligned'):
         if len(inputs) != len(output) or len(input_names) != len(output):
-            raise ValueError('Component translation did not retain body identities.')
+            raise ValueError('Component placement did not retain body identities.')
         return input_names
     if feature.kind == 'move' and 'body_targets' in feature.parameters:
         # The subset transform retains original ordering and appends any

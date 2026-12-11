@@ -668,6 +668,9 @@ def _utility(g, key):
         g.polygon((4, 18), (16, 10), (28, 15), (15, 24), fill=LIGHT)
         g.polygon((8, 11), (22, 4), (22, 21), (8, 27), fill=LIGHT, color=VIOLET)
         g.line((7, 19), (25, 11), color=TEAL, width=2)
+    elif key == 'point_along_path':
+        g.arc(2, 5, 28, 25, 0, 175, color=TEAL)
+        g.dot(16, 6, ACCENT)
     elif key == 'plane_along_path':
         _plane(g)
         g.arc(2, 5, 28, 25, 0, 175, color=TEAL)

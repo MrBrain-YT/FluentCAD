@@ -136,6 +136,10 @@ class SketchToolSettings:
                 both.setToolTip('Create two linked offsets at the same positive distance')
                 both.toggled.connect(panel.refresh)
                 panel.form.addRow(both)
+                match = QtWidgets.QCheckBox('Match topology')
+                match.setToolTip('Keep one exact curve per source segment; reject joins that add or remove curves')
+                match.toggled.connect(panel.refresh)
+                panel.form.addRow(match)
 
                 def start():
                     graph = manager.history_edit_graph or manager.parametric_graph
@@ -147,7 +151,8 @@ class SketchToolSettings:
                         except ValueError:
                             distance.load_parameter(distance.value(), variables)
                     manager.start_sketch_offset(distance.value, chain.isChecked, join.currentData,
-                                                both_sides=both.isChecked, expression=distance.stored_expression)
+                                                both_sides=both.isChecked, expression=distance.stored_expression,
+                                                match_topology=match.isChecked)
             else:
                 start = partial(manager.start_sketch_modifier, 'offset', distance.value)
         elif command in ('fillet', 'chamfer'):

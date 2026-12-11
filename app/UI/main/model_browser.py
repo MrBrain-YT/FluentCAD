@@ -16,8 +16,9 @@ from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import component_projection
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND, REVOLVE_SURFACE_KIND,
-                                   SURFACE_KIND, SWEEP_SURFACE_KIND, TRIM_SURFACE_KIND)
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND, REVOLVE_SURFACE_KIND,
+                                   SURFACE_KIND, SWEEP_SURFACE_KIND, TRIM_SURFACE_KIND,
+                                   rectangular_surface_edges)
 
 
 _SURFACE_EDIT_COMMANDS = {
@@ -28,6 +29,7 @@ _SURFACE_EDIT_COMMANDS = {
     LOFT_SURFACE_KIND: ('Edit Loft Surface…', 'edit_loft'),
     BOUNDARY_PATCH_KIND: ('Replace Patch Boundary from Selected Edges', 'edit_boundary'),
     TRIM_SURFACE_KIND: ('Edit Planar Trim…', 'edit_trim'),
+    EXTEND_SURFACE_KIND: ('Edit Surface Extension…', 'edit_extend'),
 }
 
 
@@ -423,9 +425,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                        ('Untrim All Internal Holes…', 'untrim'),
                        ('Thicken…', 'thicken')]
             graph = self.manager.parametric_graph if self.manager is not None else None
-            face = getattr(graph.results.get(mesh[1]), 'face', None) if graph is not None else None
+            surface = graph.results.get(mesh[1]) if graph is not None else None
+            face = getattr(surface, 'face', None)
             if face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
+            elif face is not None:
+                try:
+                    rectangular_surface_edges(surface)
+                except ValueError:
+                    pass
+                else:
+                    entries.insert(0, ('Extend Rectangular Surface…', 'extend'))
             if edit := _SURFACE_EDIT_COMMANDS.get(self.surface_operation(mesh[1])):
                 entries.insert(0, edit)
             for label, verb in entries:
@@ -470,8 +480,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if origin_feature is not None:
                 available = live_joint_frame(graph, key[1]) is not None
                 command('Edit Joint Origin Frame…', 'joint_origin_offsets', available=available)
-                command('Reorient X from Edge…', 'joint_origin_direction', available=(
-                    available or not origin_feature.suppressed and JOINT_DIRECTION in origin_feature.parameters))
+                direction_editable = (available and graph.results[key[1]].body_x is None
+                                      or not origin_feature.suppressed and JOINT_DIRECTION in origin_feature.parameters)
+                command('Reorient X from Edge…', 'joint_origin_direction', available=direction_editable)
                 command('Create Construction Plane…', 'joint_origin_plane', 'plane', available)
         if kind == 'body':
             command('Appearance…', 'appearance', 'appearance')
@@ -1352,6 +1363,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                 'joint_origin_face_center': 'Planar face centroid'}.get(feature.kind, 'Root XYZ orientation')
                         if data.direction is not None:
                             mode += '; X is based on a projected straight edge'
+                        elif data.body_x is not None:
+                            mode += '; X follows the owning body'
                         item.setToolTip(0, mode)
                     else:
                         item.setToolTip(0, 'Joint origin is suppressed or no longer attached to its original body and occurrence.')

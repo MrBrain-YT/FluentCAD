@@ -77,3 +77,27 @@ class RevolveSurfaceDialog(_SurfaceScalarDialog):
     description = ('Enter a signed angle in degrees, not zero or a full turn. '
                    'The segment and axis must be coplanar without touching.')
     angular = True
+
+
+class ExtendSurfaceDialog(_SurfaceScalarDialog):
+    title = 'Extend Rectangular Surface'
+    description = ('Extends the highlighted outer edge outward in the surface plane. '
+                   'The result is a separate rectangular surface; hide the original to see it alone.')
+
+    def __init__(self, candidate, unit, source_name, choices, selected, highlight, initial, parent, *, translate=None):
+        self.build_extend = candidate
+        super().__init__(self._candidate_for_distance, unit, source_name, initial, parent, translate=translate)
+        self.edge = QtWidgets.QComboBox()
+        self.edge.addItem(self.translate('Select an outer edge'), None)
+        for label, reference in choices:
+            self.edge.addItem(label, reference)
+        self.layout().insertRow(1, self.translate('Outer edge'), self.edge)
+        # Highlight the real boundary, not the order of tessellated segments.
+        self.edge.currentIndexChanged.connect(lambda index: highlight(index - 1))
+        self.edge.setCurrentIndex(selected + 1 if selected is not None else 0)
+
+    def _candidate_for_distance(self, distance):
+        selection = self.edge.currentData()
+        if selection is None:
+            raise ValueError('Select an outer edge.')
+        return self.build_extend(selection, distance)

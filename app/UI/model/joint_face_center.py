@@ -9,6 +9,8 @@ from OCP.GProp import GProp_GProps
 from OCP.TopAbs import TopAbs_IN
 from OCP.gp import gp_Dir
 
+from UI.model.joint_center_basis import center_x_direction
+
 
 def _trim_centroid(face):
     if not isinstance(face, cad.Face) or face.geom_type != cad.GeomType.PLANE or not face.is_valid:
@@ -31,7 +33,7 @@ def face_orientation_seed(face, body):
     return [local.X(), local.Y(), local.Z()], root_axis
 
 
-def face_center_frame(face, body, local_normal, root_axis):
+def face_center_frame(face, body, local_normal, root_axis, body_x=None):
     if (not isinstance(local_normal, (list, tuple)) or len(local_normal) != 3
             or any(type(value) not in (int, float) or not -1. <= value <= 1. for value in local_normal)
             or not math.isclose(sum(value * value for value in local_normal), 1., rel_tol=0., abs_tol=1.e-8)
@@ -41,8 +43,5 @@ def face_center_frame(face, body, local_normal, root_axis):
     witness = gp_Dir(*local_normal).Transformed(body.location.wrapped.Transformation())
     if not gp_Dir(*tuple(normal)).IsEqual(witness, 1.e-7):
         raise ValueError('The face normal no longer matches the original body-local orientation.')
-    root = cad.Vector(*(float(axis == root_axis) for axis in range(3)))
-    x_axis = root - normal * root.dot(normal)
-    if x_axis.length <= 1.e-7:
-        raise ValueError('The saved root X seed is now parallel to the face normal.')
+    x_axis = center_x_direction(body, normal, root_axis, body_x)
     return cad.Plane(point, x_dir=x_axis, z_dir=normal)

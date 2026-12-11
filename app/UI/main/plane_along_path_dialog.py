@@ -1,6 +1,8 @@
-"""Construct and edit a perpendicular datum on a single open B-rep edge."""
+"""Construct and edit a point or perpendicular plane on a single open B-rep edge."""
 from dataclasses import replace
 
+import numpy as np
+import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.expression_spinbox import ExpressionSpinBox
@@ -11,17 +13,20 @@ from UI.model.plane_along_path import resolve_path_frame
 
 class PlaneAlongPathDialog(QtWidgets.QDialog):
     kind = 'plane_along_path'
+    result_kind = 'datum_plane'
+    title = 'Plane Along Path'
+    edit_title = 'Edit Plane Along Path'
 
     def __init__(self, manager, parent=None, *, references=(), editing=None, translate=None):
         super().__init__(parent)
         self.manager = manager
         self.graph = manager.parametric_graph
         self.editing = editing
-        self.feature = editing or Feature.create('Plane Along Path', 'datum_plane', {
-            'method': 'plane_along_path', 'references': list(references), 'relative': .5,
+        self.feature = editing or Feature.create(self.title, self.result_kind, {
+            'method': self.kind, 'references': list(references), 'relative': .5,
         })
         self.translate = translate or (lambda value: value)
-        self.setWindowTitle(self.translate('Edit Plane Along Path' if editing else 'Plane Along Path'))
+        self.setWindowTitle(self.translate(self.edit_title if editing else self.title))
         self.preview = self.result_shape = self.candidate = None
         self.form = QtWidgets.QFormLayout()
         self.mode = QtWidgets.QComboBox()
@@ -95,15 +100,18 @@ class PlaneAlongPathDialog(QtWidgets.QDialog):
             feature = replace(self.feature, parameters=params)
             candidate = (self.graph.replacing(feature) if self.editing else
                          self.graph.inserting(len(self.graph.features), [feature]))
-            plane = candidate.results[feature.id]
-            mesh = self.manager._datum_mesh(tuple(plane.origin), tuple(plane.z_dir))
-            self.preview = self.manager._highlight_geometry(mesh, '#51b4de', opacity=.34)
+            result = candidate.results[feature.id]
+            self.preview = self.preview_geometry(result)
             self.message.clear()
-            self.result_shape, self.candidate = plane, candidate
+            self.result_shape, self.candidate = result, candidate
         except (ValueError, KeyError, RuntimeError) as exc:
             self.message.setText(self.translate(str(exc)))
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.candidate is not None)
         self.manager.plotter.render()
+
+    def preview_geometry(self, plane):
+        mesh = self.manager._datum_mesh(tuple(plane.origin), tuple(plane.z_dir))
+        return self.manager._highlight_geometry(mesh, '#51b4de', opacity=.34)
 
     def accept(self):
         active = self.active_field()
@@ -121,3 +129,12 @@ class PlaneAlongPathDialog(QtWidgets.QDialog):
             self.preview = None
         if render:
             self.manager.plotter.render()
+
+class PointAlongPathDialog(PlaneAlongPathDialog):
+    kind = 'point_along_path'
+    result_kind = 'datum_point'
+    title = 'Point Along Path'
+    edit_title = 'Edit Point Along Path'
+
+    def preview_geometry(self, point):
+        return self.manager._highlight_geometry(pv.PolyData(np.asarray([tuple(point)])), '#51b4de', size=13)

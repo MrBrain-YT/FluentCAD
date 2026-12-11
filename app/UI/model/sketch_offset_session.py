@@ -14,12 +14,13 @@ from UI.model.sketch_offset import build_offset_sides, offset_chain_closed, offs
 class SketchOffsetSession:
     command = 'offset_chain'
 
-    def __init__(self, manager, distance, chain_selection, corner_mode=None, *, both_sides=None, expression=None):
+    def __init__(self, manager, distance, chain_selection, corner_mode=None, *, both_sides=None, expression=None, match_topology=None):
         self.manager = manager
         self.distance = distance
         self.chain_selection = chain_selection
         self.corner_mode = corner_mode or (lambda: 'auto')
         self.both_sides = both_sides or (lambda: False)
+        self.match_topology = match_topology or (lambda: False)
         self.expression = expression or (lambda: None)
         self.prompt = 'Offset: click a chain or select its segments, then press Enter to apply.'
         self.selected = []
@@ -122,7 +123,8 @@ class SketchOffsetSession:
                 self.clear_preview()
                 manager.status_callback(str(exc))
                 return
-        key = tuple(map(tuple, references)), distance, join, both, message
+        match = self.match_topology()
+        key = tuple(map(tuple, references)), distance, join, both, match, message
         if key == self.preview_key:
             return
         self.clear_preview()
@@ -130,7 +132,8 @@ class SketchOffsetSession:
         if references:
             self._draw((self.edges[name] for name, _ in references), '#c58524', 4)
             try:
-                sides = build_offset_sides(self.plane, self.edges, references, distance, join=join, both_sides=both)
+                sides = build_offset_sides(self.plane, self.edges, references, distance, join=join,
+                                           both_sides=both, match_topology=match)
                 for side, groups in sides:
                     self._draw((edge for group in groups for edge in group), '#3d84ca' if side == 'minus' else '#199987', 4)
             except (RuntimeError, ValueError) as exc:
@@ -185,18 +188,20 @@ class SketchOffsetSession:
         graph, feature_id = manager.history_edit_graph, manager.history_edit_id
         features = graph.features
         feature = next(item for item in features if item.id == feature_id)
-        both = self.both_sides()
+        both, match = self.both_sides(), self.match_topology()
         entry = {'id': uuid4().hex, 'sources': self.selected, 'distance': self.expression() or self.distance(),
                  'closed': offset_chain_closed(self.edges, self.selected), 'join': self.corner_mode()}
         if both:
             entry['both_sides'] = True
+        if match:
+            entry['match_topology'] = True
         feature.parameters.setdefault('offsets', []).append(entry)
         try:
             candidate = FeatureGraph(features, graph.parameters, previous=graph)
-            if both and (candidate.blocked.keys() - graph.blocked.keys()
+            if (both or match) and (candidate.blocked.keys() - graph.blocked.keys()
                          or any(issues.keys() - graph.link_issues.get(key, {}).keys()
                                 for key, issues in candidate.link_issues.items())):
-                raise ValueError('Two-sided offset would break a dependent sketch or model feature.')
+                raise ValueError('Offset would break a dependent sketch or model feature.')
         except (ValueError, RuntimeError) as exc:
             manager.status_callback(str(exc))
             return False

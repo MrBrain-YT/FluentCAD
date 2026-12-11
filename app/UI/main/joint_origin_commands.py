@@ -5,7 +5,7 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
-from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_CIRCLE_CENTER, JOINT_DIRECTION, JOINT_EDGE_INTERSECTION,
+from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_CENTER_KINDS, JOINT_CIRCLE_CENTER, JOINT_DIRECTION, JOINT_EDGE_INTERSECTION,
                                    JOINT_FACE_CENTER, JOINT_ORIGIN, JOINT_PLANE_METHOD, MAX_JOINT_OFFSET_MM,
                                    live_joint_frame, prepare_joint_between_faces, prepare_joint_circle_center,
                                    prepare_joint_edge_intersection, prepare_joint_face_center, prepare_joint_offset,
@@ -214,7 +214,7 @@ def reorient_joint_origin(owner, feature_id):
 
 
 class JointOriginOffsetDialog(QtWidgets.QDialog):
-    def __init__(self, name, units, offsets, parent=None, *, angle=0., flip=False):
+    def __init__(self, name, units, offsets, parent=None, *, angle=0., flip=False, body_attached=None):
         super().__init__(parent)
         self.setWindowTitle('Edit Joint Origin Frame')
         self.factor = LENGTH_UNITS[units]
@@ -223,7 +223,7 @@ class JointOriginOffsetDialog(QtWidgets.QDialog):
         title = QtWidgets.QLabel(name)
         title.setTextFormat(QtCore.Qt.PlainText)
         layout.addWidget(title)
-        info = QtWidgets.QLabel('Offsets use the original anchor axes. Angle rotates X/Y about the anchor’s +Z. '
+        info = QtWidgets.QLabel('Offsets use the anchor axes before rotation and flip. Angle rotates X/Y about the anchor’s +Z. '
                                 'Flip Normal then reverses Y and Z, keeping X and the position unchanged.')
         info.setWordWrap(True)
         layout.addWidget(info)
@@ -249,6 +249,12 @@ class JointOriginOffsetDialog(QtWidgets.QDialog):
         self.flip = QtWidgets.QCheckBox('Flip Normal')
         self.flip.setChecked(flip)
         form.addRow(self.flip)
+        self.body_lock = None
+        if body_attached is not None:
+            self.body_lock = QtWidgets.QCheckBox('Body-Attached X')
+            self.body_lock.setToolTip('X rotates with this body instead of using a root axis. Required for a full orientation joint.')
+            self.body_lock.setChecked(body_attached)
+            form.addRow(self.body_lock)
         self.initial = tuple(field.value() for field in self.fields)
         layout.addLayout(form)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -285,13 +291,15 @@ def edit_joint_origin_offsets(owner, feature_id):
         return False
     feature = next(entry for entry in graph.features if entry.id == feature_id)
     origin = graph.results[feature_id]
+    body_attached = origin.body_x is not None if feature.kind in JOINT_CENTER_KINDS and origin.direction is None else None
     dialog = JointOriginOffsetDialog(feature.name, manager.document_units, origin.local_offset, owner.window,
-                                     angle=origin.local_angle, flip=origin.flip_normal)
+                                     angle=origin.local_angle, flip=origin.flip_normal, body_attached=body_attached)
     if dialog.exec() != QtWidgets.QDialog.Accepted or manager.parametric_graph is not graph:
         return False
     try:
+        body_option = {'body_attached': dialog.body_lock.isChecked()} if dialog.body_lock is not None else {}
         candidate = prepare_joint_offset(graph, feature_id, dialog.offsets(), angle=dialog.rotation(),
-                                         flip=dialog.flip.isChecked())
+                                         flip=dialog.flip.isChecked(), **body_option)
         if candidate is not graph:
             manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
             owner.report_status('Joint Origin frame updated.')

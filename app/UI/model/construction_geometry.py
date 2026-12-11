@@ -345,6 +345,18 @@ def build_construction(kind, args, results, names, number):
             raise ValueError('The selected edge is unavailable.')
         index = resolve_reference(edge_ref, shape, ref_id, body_names=names.get(ref_id))
         return point_at_edge_and_plane(list(shape.edges())[index], plane_from_selection(plane_ref, results, names))
+    if method in ('plane_along_path', 'point_along_path'):
+        from UI.model.plane_along_path import plane_along_edge, point_along_edge, resolve_path_frame
+
+        expected_kind = 'datum_plane' if method == 'plane_along_path' else 'datum_point'
+        if kind != expected_kind or ('relative' in args) == ('distance' in args):
+            raise ValueError('Choose exactly one relative or absolute path position.')
+        edge, start, frame = resolve_path_frame(refs, results, names)
+        mode = 'relative' if 'relative' in args else 'distance'
+        value = number(args[mode])
+        if expected_kind == 'datum_point':
+            return point_along_edge(edge, start, mode, value)
+        return plane_along_edge(edge, start, mode, value, body_frame=frame)
     if kind == 'datum_point':
         return point_from_selection(refs[0], results, names)
     if method == 'axis_normal_through_point':
@@ -387,14 +399,6 @@ def build_construction(kind, args, results, names, number):
         plane = plane_from_selection(refs[0], results, names)
         return cad.Plane(plane.origin + plane.z_dir * number(args.get('offset', 0)),
                          x_dir=plane.x_dir, z_dir=plane.z_dir)
-    if method == 'plane_along_path':
-        from UI.model.plane_along_path import plane_along_edge, resolve_path_frame
-
-        if kind != 'datum_plane' or ('relative' in args) == ('distance' in args):
-            raise ValueError('Choose exactly one relative or absolute path position.')
-        edge, start, frame = resolve_path_frame(refs, results, names)
-        mode = 'relative' if 'relative' in args else 'distance'
-        return plane_along_edge(edge, start, mode, number(args[mode]), body_frame=frame)
     if method == 'two_edges':
         if kind != 'datum_plane' or len(refs) != 2:
             raise ValueError('Select two straight model edges.')

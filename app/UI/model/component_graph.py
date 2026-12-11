@@ -6,6 +6,7 @@ import re
 from uuid import uuid4
 
 
+RIGID_JOINT_KIND = 'rigid_joint_aligned'
 COMPONENT_KINDS = frozenset({'component_create', 'component_assign'})
 _MAX_COMPONENTS = 128
 _ID = re.compile(r'[0-9a-f]{32}', re.ASCII)

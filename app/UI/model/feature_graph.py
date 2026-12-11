@@ -24,6 +24,8 @@ from UI.model.timeline_timing import record_feature_timing
 from UI.model.component_graph import assign_result, validate_component_registry
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
 from UI.model.component_placement import PLACEMENT_KIND, build_component_translation, placement_dependencies
+from UI.model.rigid_joint import (RIGID_JOINT_KIND, build_rigid_joint, dependencies as rigid_dependencies,
+                                  validate_history as validate_rigid_history)
 from UI.model.geometry_references import resolve_reference
 from UI.model.body_visibility import describe_body, resolve_body_targets, resolve_body_reference, resolve_solid_body_reference
 from UI.model.operation_geometry import affected_bodies, extrusion_target, revolution_axis, revolution_limit, thin_sketch_chains
@@ -183,6 +185,8 @@ def feature_dependencies(feature):
         dependencies.add(destination)
     if feature.kind == PLACEMENT_KIND:
         dependencies.update(placement_dependencies(args))
+    if feature.kind == RIGID_JOINT_KIND:
+        dependencies.update(rigid_dependencies(args))
     if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
         dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
     if (feature.kind == 'datum_plane' and args.get('method') == JOINT_PLANE_METHOD
@@ -329,6 +333,8 @@ class FeatureGraph:
 
     @staticmethod
     def _build(features, parameters, previous=None, *, timings=None):
+        if issue := validate_rigid_history(features):
+            raise RebuildError(issue[1], issue[0])
         values = resolve_parameters(parameters)
         results, blocked, seen = {}, {}, set()
         body_names, link_issues, measurements = {}, {}, {}
@@ -405,6 +411,11 @@ class FeatureGraph:
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
+                elif feature.kind == RIGID_JOINT_KIND:
+                    result, issue = build_rigid_joint(feature, features[:index], results, body_names, seen)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
                 elif feature.kind in JOINT_ORIGIN_KINDS:
                     try:
                         result = build_joint_origin(feature, features[:index], results, body_names)
@@ -430,6 +441,9 @@ class FeatureGraph:
                     if args != {'remove': 'all_internal'}:
                         raise ValueError('Untrim supports All Internal Holes on one planar surface only.')
                     result = planar_untrim_internal_holes(source)
+                elif feature.kind == 'extend_planar_surface':
+                    from UI.model.surface_body import planar_extend_surface
+                    result = planar_extend_surface(source, feature.input_id, args, number)
                 elif feature.kind == 'trim_planar_surface':
                     from UI.model.surface_body import trim_planar_surface, trim_surface_profile
                     sketch_id, _ = trim_surface_profile(args)
@@ -1368,8 +1382,8 @@ class FeatureGraph:
         index = next((i for i, feature in enumerate(features) if feature.id == feature_id), None)
         if index is None or type(position) is not int or not 0 <= position < len(features):
             raise ValueError('Invalid feature or position.')
-        if position != index and any(item.kind == PLACEMENT_KIND
+        if position != index and any(item.kind in (PLACEMENT_KIND, RIGID_JOINT_KIND)
                                      for item in features[min(index, position):max(index, position) + 1]):
-            raise ValueError('Cannot reorder across a component placement.')
+            raise ValueError('Cannot reorder across a component placement or rigid joint.')
         features.insert(position, features.pop(index))
         self._commit(features, self.parameters)

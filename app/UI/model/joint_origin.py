@@ -7,9 +7,10 @@ from types import SimpleNamespace
 
 import build123d as cad
 
-from UI.model.component_graph import component_projection
+from UI.model.component_graph import RIGID_JOINT_KIND, component_projection
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.joint_between_faces import between_face_frame
+from UI.model.joint_center_basis import local_x_seed, validate_body_x
 from UI.model.joint_circle_center import circle_center_frame, circle_orientation_seed
 from UI.model.joint_edge_intersection import edge_intersection_frame
 from UI.model.joint_direction import direction_seed, projected_direction, valid_direction_spec
@@ -28,12 +29,13 @@ JOINT_LOCAL_OFFSET = 'local_offset'
 JOINT_LOCAL_ANGLE = 'local_angle'
 JOINT_FLIP_NORMAL = 'flip_normal'
 JOINT_DIRECTION = 'x_direction_edge'
+JOINT_BODY_X = 'body_local_x'
 JOINT_ADJUSTMENT_KEYS = frozenset((JOINT_LOCAL_OFFSET, JOINT_LOCAL_ANGLE, JOINT_FLIP_NORMAL))
 _JOINT_FRAME_KEYS = JOINT_ADJUSTMENT_KEYS | {JOINT_DIRECTION}
 _KEEP = object()
 MAX_JOINT_OFFSET_MM = 1.e6
 ZERO_OFFSET = (0., 0., 0.)
-_INPUT_PARENT = {'primitive', 'frozen_body', 'move', 'component_translate'}
+_INPUT_PARENT = {'primitive', 'frozen_body', 'move', 'component_translate', RIGID_JOINT_KIND}
 _PROFILE_PARENT = {'extrude', 'revolve', 'sweep', 'loft'}
 
 
@@ -51,6 +53,7 @@ class JointOrigin:
     flip_normal: bool = False
     center_normal: tuple[float, float, float] | None = None
     direction: dict | None = None
+    body_x: tuple[float, float, float] | None = None
 
 
 def validate_local_offset(value):
@@ -89,7 +92,7 @@ def _adjust_frame(frame, offset, angle, flip, projected_x=None):
     return cad.Plane(point, x_dir=x_dir, z_dir=z_dir)
 
 
-def prepare_joint_offset(graph, feature_id, offset, *, angle=_KEEP, flip=_KEEP):
+def prepare_joint_offset(graph, feature_id, offset, *, angle=_KEEP, flip=_KEEP, body_attached=_KEEP):
     """Edit the existing feature in place and rebuild all consumers atomically."""
     feature = next((entry for entry in graph.features if entry.id == feature_id and
                     entry.kind in JOINT_ORIGIN_KINDS), None)
@@ -101,9 +104,22 @@ def prepare_joint_offset(graph, feature_id, offset, *, angle=_KEEP, flip=_KEEP):
         JOINT_LOCAL_ANGLE: origin.local_angle if angle is _KEEP else angle,
         JOINT_FLIP_NORMAL: origin.flip_normal if flip is _KEEP else flip,
     })
-    if (origin.local_offset, origin.local_angle, origin.flip_normal) == (offset, angle, flip):
-        return graph
     params = dict(feature.parameters)
+    if body_attached is not _KEEP:
+        if type(body_attached) is not bool:
+            raise ValueError('Choose whether body-attached X is enabled.')
+        if body_attached and feature.kind not in JOINT_CENTER_KINDS:
+            raise ValueError('Body-attached X needs a circle or planar face center Joint Origin.')
+        if body_attached and JOINT_DIRECTION in params:
+            raise ValueError('Remove the extra X reference edge before making X body-attached.')
+        if body_attached and origin.body_x is None:
+            index = next(i for i, entry in enumerate(graph.features) if entry.id == feature.id)
+            anchor = _build_anchor(feature, graph.features[:index], graph.results, graph.body_names)
+            source = feature.input_id
+            body = _center_body(graph.results[source], graph.body_names[source], origin.reference)
+            params[JOINT_BODY_X] = local_x_seed(anchor.frame, body)
+        elif not body_attached:
+            params.pop(JOINT_BODY_X, None)
     for key in JOINT_ADJUSTMENT_KEYS:
         params.pop(key, None)
     if offset != ZERO_OFFSET:
@@ -145,6 +161,8 @@ def prepare_joint_reorientation(graph, feature_id, edge_index):
     if edge_index is None:  # explicit removal, may repair a stale direction
         params.pop(JOINT_DIRECTION, None)
         return _replace_joint_frame(graph, feature, params)
+    if JOINT_BODY_X in params:
+        raise ValueError('Switch off body-attached X before using an extra reference edge.')
     target, source = graph.latest_solid_id, feature.input_id
     if not _active_ancestry(entries, source, target):
         raise ValueError('The origin is not attached to this solid history branch.')
@@ -321,29 +339,32 @@ def prepare_joint_face_center(graph, face_index):
     return _prepare_joint_center(graph, face_index, 'face')
 
 
-def _resolve_center_frame(ref, occurrence, local_normal, root_axis, source, prefix, results, body_names, kind):
+def _resolve_center_frame(ref, occurrence, local_normal, root_axis, source, prefix, results, body_names, kind, body_x=None):
     shape, names = results.get(source), body_names.get(source, ())
     item = _resolve_reference(ref, occurrence, source, shape, names, prefix, results, kind)
     build_frame = circle_center_frame if kind == 'edge' else face_center_frame
-    return build_frame(item, _center_body(shape, names, ref), local_normal, root_axis)
+    return build_frame(item, _center_body(shape, names, ref), local_normal, root_axis, body_x)
 
 
 def _center_origin(feature, prefix, results, body_names):
     args, source = feature.parameters, feature.input_id
     kind = 'edge' if feature.kind == JOINT_CIRCLE_CENTER else 'face'
     normal_key = 'circle_normal' if kind == 'edge' else 'face_normal'
-    if set(args) - _JOINT_FRAME_KEYS != {'reference', 'occurrence', normal_key, 'root_axis'}:
+    if set(args) - _JOINT_FRAME_KEYS - {JOINT_BODY_X} != {'reference', 'occurrence', normal_key, 'root_axis'}:
         raise ValueError('Invalid Center Joint Origin.')
     ref, occurrence = args['reference'], args['occurrence']
     if (not isinstance(ref, dict) or ref.get('feature_id') != source
             or occurrence is not None and (not isinstance(occurrence, str) or len(occurrence) != 32)):
         raise ValueError(f'Invalid {kind} or ownership reference in the Joint Origin.')
+    body_x = validate_body_x(args[JOINT_BODY_X]) if JOINT_BODY_X in args else None
+    if body_x is not None and JOINT_DIRECTION in args:
+        raise ValueError('Body-attached X cannot combine with an extra reference edge.')
     frame = _resolve_center_frame(ref, occurrence, args[normal_key], args['root_axis'],
-                                  source, prefix, results, body_names, kind)
+                                  source, prefix, results, body_names, kind, body_x)
     offset, angle, flip = validate_joint_adjustments(args)
     return JointOrigin(source, deepcopy(ref), occurrence, frame,
                        root_axis=args['root_axis'], local_offset=offset, local_angle=angle, flip_normal=flip,
-                       center_normal=tuple(args[normal_key]))
+                       center_normal=tuple(args[normal_key]), body_x=body_x)
 
 
 def prepare_joint_origin(graph, vertex_index):
@@ -408,7 +429,7 @@ def resolve_origin_frame(origin, target_id, prefix, results, body_names):
                             origin.reference['kind'], origin.root_axis, target_id, prefix, results, body_names)
     elif origin.center_normal is not None:
         frame = _resolve_center_frame(origin.reference, origin.occurrence, origin.center_normal, origin.root_axis,
-                                      target_id, prefix, results, body_names, origin.reference['kind'])
+                                      target_id, prefix, results, body_names, origin.reference['kind'], origin.body_x)
     else:
         frame = _resolve_frame(origin.reference, origin.occurrence, target_id, results.get(target_id),
                                body_names.get(target_id, ()), prefix, results)

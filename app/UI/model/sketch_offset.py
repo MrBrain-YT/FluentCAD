@@ -119,8 +119,78 @@ def _joined_offset(edges, distance, closed):
     return groups
 
 
-def build_offset_chain(plane, edges, references, distance, expected_closed=None, *, join='auto'):
+def _overlap_bounds(a, b):
+    return not (a.max.X < b.min.X - TOLERANCE or b.max.X < a.min.X - TOLERANCE
+                or a.max.Y < b.min.Y - TOLERANCE or b.max.Y < a.min.Y - TOLERANCE)
+
+
+def _simple_offset_chain(edges, closed):
+    # The ordered chain may only intersect at shared consecutive endpoints.
+    joins = {}
+    for index, first in enumerate(edges):
+        if index + 1 == len(edges) and not closed:
+            break
+        next_index = (index + 1) % len(edges)
+        b = first.position_at(1)
+        a = edges[next_index].position_at(0)
+        if (a - b).length > TOLERANCE:
+            raise ValueError('Match Topology requires a connected chain in source order.')
+        if next_index != index:
+            joins.setdefault(tuple(sorted((index, next_index))), []).append(a)
+
+    bounds = [edge.bounding_box() for edge in edges]
+    for index, first in enumerate(edges):
+        for next_index, second in enumerate(edges[index + 1:], index + 1):
+            if not _overlap_bounds(bounds[index], bounds[next_index]):
+                continue
+            for hit in first.intersect(second) or ():
+                allowed = joins.get((index, next_index), ())
+                if not isinstance(hit, cad.Vertex) or not any((hit.center() - point).length <= TOLERANCE for point in allowed):
+                    raise ValueError('Match Topology rejects overlapping or self-intersecting chains.')
+
+
+def _offset_orientation(edge):
+    return (edge.position_at(.5) - edge.arc_center).cross(edge.tangent_at(.5)).Z
+
+
+def _match_offset_topology(source, groups, distance, closed):
+    if len(source) != len(groups) or any(len(group) != 1 for group in groups):
+        raise ValueError('Match Topology requires one output curve per source segment; joins cannot add a curve.')
+    oriented = []
+    for original, (result,) in zip(source, groups):
+        if (result.geom_type != original.geom_type or result.length <= TOLERANCE
+                or original.is_closed != result.is_closed):
+            raise ValueError('Match Topology cannot change the source curve type or closure.')
+        if result.geom_type == cad.GeomType.LINE:
+            axis = original.tangent_at(.5)
+            aligned = axis.dot(result.tangent_at(.5))
+            perpendicular = cad.Vector(0, 0, 1).cross(axis)
+            actual = abs((result.position_at(.5) - original.position_at(0)).dot(perpendicular))
+            if abs(aligned) < 1. - TOLERANCE:
+                raise ValueError('Match Topology could not verify a parallel straight segment.')
+        else:
+            if (result.arc_center - original.arc_center).length > TOLERANCE:
+                raise ValueError('Match Topology could not verify a concentric circular curve.')
+            aligned = _offset_orientation(original) * _offset_orientation(result)
+            actual = abs(result.radius - original.radius)
+        if abs(actual - abs(distance)) > TOLERANCE:
+            raise ValueError('Match Topology could not verify the exact offset distance.')
+        oriented.append(result if aligned > 0 else result.reversed())
+    _simple_offset_chain(oriented, closed)
+    source_bounds = [edge.bounding_box() for edge in source]
+    for result in oriented:
+        box = result.bounding_box()
+        if any(_overlap_bounds(box, bounds) and result.intersect(original)
+               for original, bounds in zip(source, source_bounds)):
+            raise ValueError('Match Topology rejects offsets that intersect the source chain.')
+    return [(edge,) for edge in oriented]
+
+
+def build_offset_chain(plane, edges, references, distance, expected_closed=None, *, join='auto',
+                       match_topology=False):
     """Return locally offset curves in world coordinates, grouped by source segment."""
+    if type(match_topology) is not bool:
+        raise ValueError('Invalid Match Topology flag.')
     if not math.isfinite(distance) or abs(distance) <= TOLERANCE:
         raise ValueError('Offset distance must be non-zero.')
     if not isinstance(join, str) or join not in OFFSET_JOINS:
@@ -138,6 +208,10 @@ def build_offset_chain(plane, edges, references, distance, expected_closed=None,
         (a.position_at(1) - b.position_at(0)).length > TOLERANCE for a, b in zip(local, local[1:])
     )):
         raise ValueError('Offset source segments no longer form a connected chain.')
+    if match_topology:
+        if len(local) > 32 or any(edge.geom_type not in (cad.GeomType.LINE, cad.GeomType.CIRCLE) for edge in local):
+            raise ValueError('Match Topology supports up to 32 straight segments or circular curves.')
+        _simple_offset_chain(local, closed)
     if any(edge.geom_type in NATIVE_CURVES for edge in local) or (len(local) > 1 and join != 'auto'):
         try:
             groups = curved_offset_chain(local, distance, closed, 'round' if join == 'round' else 'bevel')
@@ -148,22 +222,28 @@ def build_offset_chain(plane, edges, references, distance, expected_closed=None,
         if edge.geom_type == cad.GeomType.CIRCLE and not edge.is_closed:
             radial = edge.position_at(.5) - edge.arc_center
             left = cad.Vector(0, 0, 1).cross(edge.tangent_at(.5))
-            distance *= 1 if radial.dot(left) > 0 else -1
-        groups = [offset_edge(edge, distance, (0, 0, 1)).replacement]
+            signed_distance = distance * (1 if radial.dot(left) > 0 else -1)
+        else:
+            signed_distance = distance
+        groups = [offset_edge(edge, signed_distance, (0, 0, 1)).replacement]
     else:
         try:
             groups = _joined_offset(local, distance, closed)
         except (RuntimeError, ValueError) as exc:
             raise ValueError(f'Cannot offset this chain. {exc}') from exc
+    if match_topology:
+        groups = _match_offset_topology(local, groups, distance, closed)
     return tuple(tuple(plane.from_local_coords(edge) for edge in group) for group in groups)
 
 
-def build_offset_sides(plane, edges, sources, distance, expected_closed=None, *, join='auto', both_sides=False):
+def build_offset_sides(plane, edges, sources, distance, expected_closed=None, *, join='auto', both_sides=False,
+                       match_topology=False):
     """Build both exact sides atomically, or retain the legacy one-side behavior."""
     if type(both_sides) is not bool:
         raise ValueError('Invalid two-sided offset flag.')
     if not both_sides:
-        return ((None, build_offset_chain(plane, edges, sources, distance, expected_closed, join=join)),)
+        return ((None, build_offset_chain(plane, edges, sources, distance, expected_closed,
+                                          join=join, match_topology=match_topology)),)
     if not math.isfinite(distance) or distance <= TOLERANCE:
         raise ValueError('A two-sided offset needs a positive distance.')
     if len(sources) > 32 or any(name not in edges or
@@ -172,7 +252,8 @@ def build_offset_sides(plane, edges, sources, distance, expected_closed=None, *,
     sides = []
     for name, sign in (('plus', 1), ('minus', -1)):
         try:
-            groups = build_offset_chain(plane, edges, sources, sign * distance, expected_closed, join=join)
+            groups = build_offset_chain(plane, edges, sources, sign * distance, expected_closed,
+                                        join=join, match_topology=match_topology)
         except (ValueError, RuntimeError) as exc:
             raise ValueError(f'Two-sided offset was not applied: one side cannot be created. {exc}') from exc
         sides.append((name, groups))
@@ -255,18 +336,22 @@ def paired_offset_id(name):
 
 
 def change_paired_offset_distance(graph, sketch_id, offset_id, distance):
+    return change_matched_offset_distance(graph, sketch_id, offset_id, distance, pair_only=True)
+
+
+def change_matched_offset_distance(graph, sketch_id, offset_id, distance, *, pair_only=False):
     from UI.model.feature_graph import FeatureGraph
     params = next(item.parameters for item in graph.features if item.id == sketch_id)
-    entry = next((item for item in params.get('offsets', []) if item['id'] == offset_id and item.get('both_sides')), None)
-    if entry is None:
-        raise ValueError('Select a two-sided sketch offset.')
+    entry = next((item for item in params.get('offsets', ()) if item['id'] == offset_id), None)
+    if entry is None or not (entry.get('both_sides') or (not pair_only and entry.get('match_topology'))):
+        raise ValueError('Select a two-sided or topology-matched sketch offset.')
     entry['distance'] = distance
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
     candidate.edit(sketch_id, parameters=params)
     previous, changed = (item.results[sketch_id] for item in (graph, candidate))
-    if ({name for name, _ in changed.offset_edges if paired_offset_id(name) == offset_id}
-            != {name for name, _ in previous.offset_edges if paired_offset_id(name) == offset_id}):
-        raise ValueError('The distance would change the topology of the two-sided offset.')
+    if ({name for name, _ in changed.offset_edges if offset_curve_id(name) == offset_id}
+            != {name for name, _ in previous.offset_edges if offset_curve_id(name) == offset_id}):
+        raise ValueError('The distance would change the offset topology.')
     if (candidate.blocked.keys() - graph.blocked.keys()
             or any(issues.keys() - graph.link_issues.get(key, {}).keys()
                    for key, issues in candidate.link_issues.items())):
@@ -304,7 +389,8 @@ def rebuild_sketch_offsets(offsets, plane, entities, tools, normal, number, corn
             raise ValueError('Invalid sketch offset closure flag.')
         sides = build_offset_sides(plane, edges, sources, number(entry.get('distance')),
                                    expected_closed=closed, join=entry.get('join', 'auto'),
-                                   both_sides=entry.get('both_sides', False))
+                                   both_sides=entry.get('both_sides', False),
+                                   match_topology=entry.get('match_topology', False))
         for side, groups in sides:
             prefix = f'offset:{offset_id}' + (f':{side}' if side is not None else '')
             output.extend((f'{prefix}:{i}:{j}', edge)

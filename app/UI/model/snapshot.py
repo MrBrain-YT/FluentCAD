@@ -19,10 +19,11 @@ from UI.model.document_units import validate_units
 from UI.model.surface_body import has_surface_manifest
 from UI.model.document_view import validate_document_view
 from UI.model.canvas_image import CanvasImage
-from UI.model.component_graph import has_component_manifest
+from UI.model.component_graph import RIGID_JOINT_KIND, has_component_manifest
 from UI.model.component_placement import PLACEMENT_KIND
+from UI.model.joint_center_basis import validate_body_x
 from UI.model.joint_direction import valid_direction_spec
-from UI.model.joint_origin import (JOINT_ADJUSTMENT_KEYS, JOINT_BETWEEN_FACES, JOINT_CENTER_KINDS,
+from UI.model.joint_origin import (JOINT_ADJUSTMENT_KEYS, JOINT_BETWEEN_FACES, JOINT_BODY_X, JOINT_CENTER_KINDS,
                                    JOINT_DIRECTION, JOINT_EDGE_INTERSECTION, JOINT_ORIGIN, JOINT_ORIGIN_KINDS,
                                    validate_joint_adjustments)
 from UI.model.document_mesh import (MAX_MESHES, MAX_MESH_BYTES, MeshBody, TriangleGeometry, mesh_document,
@@ -70,7 +71,7 @@ def _joint_frame_capabilities(manifest):
     draft = manifest.get('sketch_draft')
     if isinstance(draft, dict):
         graphs.append(draft.get('graph'))
-    adjustments = direction = False
+    adjustments = direction = body_lock = False
     for graph in graphs:
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
             continue
@@ -86,7 +87,12 @@ def _joint_frame_capabilities(manifest):
             if JOINT_DIRECTION in parameters:
                 valid_direction_spec(parameters[JOINT_DIRECTION], feature.get('input_id'))
                 direction = True
-    return adjustments, direction
+            if JOINT_BODY_X in parameters:
+                if feature['kind'] not in JOINT_CENTER_KINDS or JOINT_DIRECTION in parameters:
+                    raise ValueError('Invalid body-attached Joint Origin.')
+                validate_body_x(parameters[JOINT_BODY_X])
+                body_lock = True
+    return adjustments, direction, body_lock
 
 
 def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature_graph=None, graph_history=None,
@@ -148,13 +154,15 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 8
     if has_component_manifest(manifest, (JOINT_EDGE_INTERSECTION,)):
         manifest['version'] = 9
-    has_joint_adjustments, has_joint_direction = _joint_frame_capabilities(manifest)
+    has_joint_adjustments, has_joint_direction, has_body_lock = _joint_frame_capabilities(manifest)
     if has_joint_adjustments:
         manifest['version'] = 10
     if has_component_manifest(manifest, JOINT_CENTER_KINDS):
         manifest['version'] = 11
     if has_joint_direction:
         manifest['version'] = 12
+    if has_body_lock or has_component_manifest(manifest, (RIGID_JOINT_KIND,)):
+        manifest['version'] = 13
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -328,7 +336,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -349,13 +357,15 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid Between Faces Joint Origin data version in snapshot.')
             if version < 10 and (version == 9) != has_component_manifest(manifest, (JOINT_EDGE_INTERSECTION,)):
                 raise ValueError('Invalid Edge Intersection Joint Origin data version in snapshot.')
-            has_joint_adjustments, has_joint_direction = _joint_frame_capabilities(manifest)
+            has_joint_adjustments, has_joint_direction, has_body_lock = _joint_frame_capabilities(manifest)
             if version < 11 and (version == 10) != has_joint_adjustments:
                 raise ValueError('Invalid local Joint Origin adjustments data version in snapshot.')
             if version < 12 and (version == 11) != has_component_manifest(manifest, JOINT_CENTER_KINDS):
                 raise ValueError('Invalid Circular or Planar Face Center Joint Origin data version in snapshot.')
-            if (version == 12) != has_joint_direction:
+            if version < 13 and (version == 12) != has_joint_direction:
                 raise ValueError('Invalid Joint Origin X Direction data version in snapshot.')
+            if (version == 13) != (has_body_lock or has_component_manifest(manifest, (RIGID_JOINT_KIND,))):
+                raise ValueError('Invalid aligned Rigid Joint data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

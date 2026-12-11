@@ -18,14 +18,16 @@ from UI.model.body_visibility import resolve_solid_body_reference
 SURFACE_KIND = 'offset_surface'
 UNTRIM_KIND = 'untrim_surface'
 TRIM_SURFACE_KIND = 'trim_planar_surface'
+EXTEND_SURFACE_KIND = 'extend_planar_surface'
 PATCH_KIND = 'patch_surface'
 BOUNDARY_PATCH_KIND = 'patch_boundary_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
 REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, TRIM_SURFACE_KIND, PATCH_KIND, BOUNDARY_PATCH_KIND,
-                          EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND, SWEEP_SURFACE_KIND, LOFT_SURFACE_KIND))
+SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, PATCH_KIND,
+                          BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
+                          SWEEP_SURFACE_KIND, LOFT_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
 
@@ -475,6 +477,85 @@ def trim_planar_surface(surface, sketch, selection):
     if face.normal_at().dot(normal) < 0.:
         face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
     return SurfaceBody(face, TRIM_SURFACE_KIND)
+
+
+def rectangular_surface_edges(surface):
+    if not isinstance(surface, SurfaceBody):
+        raise ValueError('Surface Extend requires one planar rectangular surface.')
+    face = surface.face
+    if not face.is_valid or face.geom_type != cad.GeomType.PLANE or face.inner_wires():
+        raise ValueError('Surface Extend currently requires a planar rectangle without holes.')
+    edges = list(face.outer_wire().edges())
+    if len(edges) != 4 or any(edge.geom_type != cad.GeomType.LINE for edge in edges):
+        raise ValueError('Surface Extend currently requires exactly four straight outer edges.')
+    ordered = _ordered_patch_boundary(edges)
+    a, b, c, d = (edge.position_at(0) for edge in ordered)
+    u, v = b - a, d - a
+    if (abs(u.normalized().dot(v.normalized())) > 1.e-10 or (c - (a + u + v)).length > 1.e-7
+            or not math.isclose(face.area, u.length * v.length, rel_tol=1.e-9, abs_tol=1.e-9)):
+        raise ValueError('Surface Extend currently requires a planar rectangle without holes.')
+    return ordered
+
+
+def _extend_reference_frame(face):
+    # Use the exact analytic support plane, not the model bounding box. A
+    # rigid placement of that plane does not move the reference in its frame.
+    plane = BRepAdaptor_Surface(face.wrapped, True).Plane().Position()
+    frame = cad.Plane(plane.Location().Coord(), x_dir=plane.XDirection().Coord(),
+                      z_dir=plane.Direction().Coord()).location.inverse()
+    return face.moved(frame), frame
+
+
+def planar_extend_edge_references(surface, source_id):
+    edges = rectangular_surface_edges(surface)
+    face, transform = _extend_reference_frame(surface.face)
+    local_edges = list(face.edges())
+    choices = []
+    for edge in edges:
+        local_edge = edge.moved(transform)
+        matches = [i for i, candidate in enumerate(local_edges) if candidate.is_same(local_edge)]
+        if len(matches) != 1:
+            raise ValueError('The rectangle boundary could not be identified unambiguously.')
+        choices.append((edge, make_reference(source_id, face, 'edge', matches[0])))
+    return choices
+
+
+def resolve_planar_extend_edge(surface, source_id, reference):
+    if (not isinstance(reference, dict) or reference.get('version') != 2 or reference.get('kind') != 'edge'
+            or reference.get('geometry') != 'LINE'):
+        raise ValueError('Surface Extend needs a persistent straight boundary reference.')
+    ordered = rectangular_surface_edges(surface)
+    local_face, transform = _extend_reference_frame(surface.face)
+    local = local_face.edges()[resolve_reference(reference, local_face, source_id)]
+    matches = [i for i, edge in enumerate(ordered) if edge.moved(transform).is_same(local)]
+    if len(matches) != 1:
+        raise ValueError('The saved outer edge is missing or ambiguous after rebuild.')
+    return ordered, matches[0]
+
+
+def planar_extend_surface(surface, source_id, selection, number):
+    if set(selection) != {'edge', 'distance'}:
+        raise ValueError('Choose one straight outer edge and an outward extension distance.')
+    ordered, index = resolve_planar_extend_edge(surface, source_id, selection['edge'])
+    distance = number(selection['distance'])
+    if not math.isfinite(distance) or not 1.e-7 <= distance <= _MAX_OFFSET_MM:
+        raise ValueError('Surface Extend needs a finite positive outward distance.')
+    points = [item.position_at(0) for item in ordered]
+    following = (index + 1) % 4
+    outward = ((points[index] + points[following]) * .5 - (points[0] + points[2]) * .5).normalized()
+    edge_length = ordered[index].length
+    for corner in (index, following):
+        points[corner] = points[corner] + outward * distance
+    wire = cad.Wire.make_polygon(points, close=True)
+    face = cad.Face(wire)
+    original = surface.face
+    if (face.geom_type != cad.GeomType.PLANE or not face.is_valid or face.inner_wires()
+            or len(face.edges()) != 4
+            or not math.isclose(face.area, original.area + distance * edge_length, rel_tol=1.e-9, abs_tol=1.e-9)):
+        raise ValueError('Could not extend the rectangle into one exact planar face.')
+    if face.normal_at().dot(original.normal_at()) < 0.:
+        face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
+    return SurfaceBody(face, EXTEND_SURFACE_KIND)
 
 
 def planar_internal_trims(surface):

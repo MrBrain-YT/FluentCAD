@@ -174,6 +174,7 @@ _RU = {
     'Click straight edge…': 'Щёлкните прямое ребро…', 'Edge selected · Change': 'Ребро выбрано · Изменить',
     'Select straight edge': 'Выбрать прямое ребро', 'Click a straight pattern edge.': 'Щёлкните прямое ребро оси массива.',
     'Select a straight edge or construction axis.': 'Выберите прямое ребро или вспомогательную ось.',
+    'Point Along Path': 'Точка вдоль траектории', 'Edit Point Along Path': 'Изменить точку вдоль траектории',
     'Plane Along Path': 'Плоскость вдоль траектории', 'Edit Plane Along Path': 'Изменить плоскость вдоль траектории',
     'Distance type': 'Тип расстояния', 'Relative position': 'Относительная позиция',
     'Distance along path': 'Расстояние вдоль траектории',
@@ -499,6 +500,24 @@ _RU = {
     'Thicken…': 'Придать толщину…', 'Thicken Surface': 'Придать толщину поверхности',
     'Untrim All Internal Holes…': 'Убрать все внутренние отверстия…',
     'Trim Planar Surface as Copy': 'Обрезать плоскую поверхность в копию',
+    'Extend Rectangular Surface': 'Удлинить прямоугольную поверхность',
+    'Extend Rectangular Surface…': 'Удлинить прямоугольную поверхность…',
+    'Edit Surface Extension…': 'Изменить удлинение поверхности…',
+    'Select an outer edge': 'Выберите наружное ребро',
+    'Select an outer edge.': 'Выберите наружное ребро.',
+    'Outer edge': 'Наружное ребро', 'Edge {index} at ({point})': 'Ребро {index} в точке ({point})',
+    'Extends the highlighted outer edge outward in the surface plane. '
+    'The result is a separate rectangular surface; hide the original to see it alone.':
+        'Подсвеченное ребро смещается наружу в плоскости поверхности. '
+        'Создаётся отдельный прямоугольник. Скрыть исходник можно в браузере.',
+    'Show the source surface in the Browser before selecting an edge.':
+        'Включите видимость исходной поверхности в браузере перед выбором ребра.',
+    'Surface Extend currently requires a planar rectangle without holes.':
+        'Удлинение пока поддерживает только плоский прямоугольник без отверстий.',
+    'Surface Extend needs a finite positive outward distance.':
+        'Задайте конечное положительное расстояние удлинения.',
+    'Exact rectangular extension updated. The original surface was kept.':
+        'Точный удлинённый прямоугольник обновлён. Исходная поверхность сохранена.',
     'Trim Planar Surface as Copy…': 'Обрезать плоскую поверхность в копию…',
     'Edit Planar Trim…': 'Изменить плоскую обрезку…',
     'Trim profile': 'Профиль обрезки',
