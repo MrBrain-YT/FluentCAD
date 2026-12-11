@@ -34,12 +34,21 @@ class MouseNavigation(QtCore.QObject):
         self.picker = vtk.vtkCellPicker()
         self.picker.PickFromListOn()
         self.input_rect = viewport.rect
+        self._input_depth = 0
+        self._last_frame = QtCore.QElapsedTimer()
+        self._frame_timer = QtCore.QTimer(self)
+        self._frame_timer.setSingleShot(True)
+        self._frame_timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self._frame_timer.timeout.connect(self._draw_frame)
         viewport.installEventFilter(self)
 
     def eventFilter(self, watched, event):
         if watched is not self.viewport:
             return False
         kind = event.type()
+        if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
+            # Some tools pick from the last rendered buffer on press.
+            self._flush_frame()
         if self.mode == 'zoom_window' and self.window_event(event):
             return True
         if self.mode == 'look_at' and self.look_at_event(event):
@@ -57,6 +66,7 @@ class MouseNavigation(QtCore.QObject):
             if self.active_button is None or not event.buttons() & self.active_button:
                 self.previous = self.active_button = None
                 self.pivot_marker.hide()
+                self._flush_frame()
                 return False
             current, previous = event.position(), self.previous
             self.previous = current
@@ -72,17 +82,19 @@ class MouseNavigation(QtCore.QObject):
                 self.pivot_marker.hide()
                 direction = -1 if self.invert_zoom else 1
                 turns = direction * (previous.y() - current.y()) / 30.
-                self.zoom(previous, self.zoom_base ** float(np.clip(turns, -8, 8)))
+                self._navigate(self.zoom, previous, self.zoom_base ** float(np.clip(turns, -8, 8)))
             elif mode == 'orbit' and not self.manager.sketch_editing:
-                self.orbit(current - previous, custom=self.active_button == QtCore.Qt.MiddleButton, show_pivot=True)
+                self._navigate(self.orbit, current - previous,
+                               custom=self.active_button == QtCore.Qt.MiddleButton, show_pivot=True)
             else:
                 self.pivot_marker.hide()
-                self.pan(previous, current)
+                self._navigate(self.pan, previous, current)
             return True
         elif kind == QtCore.QEvent.MouseButtonRelease and event.button() == self.active_button:
             self.previous = None
             self.active_button = None
             self.pivot_marker.hide()
+            self._flush_frame()
             if self.mode == 'orbit_center' and event.button() == QtCore.Qt.LeftButton:
                 position = self._body_at(self._pixel(event.position()))
                 if position is not None:
@@ -96,32 +108,37 @@ class MouseNavigation(QtCore.QObject):
             self.previous = None
             self.active_button = None
             self.pivot_marker.hide()
+            if kind == QtCore.QEvent.Hide:
+                self._frame_timer.stop()
+            else:
+                self._flush_frame()
         elif kind == QtCore.QEvent.Wheel:
             if self.touchpad_gestures and not event.pixelDelta().isNull() and not event.modifiers() & QtCore.Qt.ControlModifier:
                 pos = event.position()
                 if event.modifiers() & QtCore.Qt.ShiftModifier and not self.manager.sketch_editing:
-                    self.orbit(QtCore.QPointF(event.pixelDelta()))
+                    self._navigate(self.orbit, QtCore.QPointF(event.pixelDelta()))
                 else:
-                    self.pan(pos, pos + QtCore.QPointF(event.pixelDelta()))
+                    self._navigate(self.pan, pos, pos + QtCore.QPointF(event.pixelDelta()))
                 return True
             turns = event.angleDelta().y() / 120 or event.pixelDelta().y() / 100
             if turns:
                 direction = -1 if self.invert_zoom else 1
-                self.zoom(event.position(), self.zoom_base ** np.clip(turns * direction, -8, 8))
+                self._navigate(self.zoom, event.position(), self.zoom_base ** np.clip(turns * direction, -8, 8))
             return True
         elif kind == QtCore.QEvent.NativeGesture and self.touchpad_gestures:
             if event.gestureType() == QtCore.Qt.ZoomNativeGesture:
-                self.zoom(event.position(), float(np.clip(1. + event.value(), .5, 2.)))
+                self._navigate(self.zoom, event.position(), float(np.clip(1. + event.value(), .5, 2.)))
                 return True
             if event.gestureType() == QtCore.Qt.PanNativeGesture:
                 if event.modifiers() & QtCore.Qt.ShiftModifier and not self.manager.sketch_editing:
-                    self.orbit(event.delta())
+                    self._navigate(self.orbit, event.delta())
                 else:
-                    self.pan(event.position(), event.position() + event.delta())
+                    self._navigate(self.pan, event.position(), event.position() + event.delta())
                 return True
         return False
 
     def set_mode(self, mode):
+        self._flush_frame()
         changed = mode != self.mode
         self.mode = mode
         self.look_at_origin = None
@@ -226,9 +243,38 @@ class MouseNavigation(QtCore.QObject):
         camera.SetPosition(*(np.asarray(camera.GetPosition()) + offset))
         camera.SetFocalPoint(*(np.asarray(camera.GetFocalPoint()) + offset))
 
+    def _navigate(self, callback, *args, **kwargs):
+        self._input_depth += 1
+        try:
+            return callback(*args, **kwargs)
+        finally:
+            self._input_depth -= 1
+
     def _refresh(self):
+        if not self._input_depth:
+            self._frame_timer.stop()
+            self._draw_frame()
+            return
+        if self._frame_timer.isActive():
+            return
+        # Apply every camera delta immediately, but submit only the most
+        # recent pose in each display interval. No loss of drag distance or
+        # cursor-anchored zoom precision on a burst of pointer events.
+        screen = self.viewport.screen()
+        hz = screen.refreshRate() if screen is not None else 60.
+        interval = max(4, round(1000 / max(hz, 30.)))
+        elapsed = self._last_frame.elapsed() if self._last_frame.isValid() else interval
+        self._frame_timer.start(max(0, interval - elapsed))
+
+    def _flush_frame(self):
+        if self._frame_timer.isActive():
+            self._frame_timer.stop()
+            self._draw_frame()
+
+    def _draw_frame(self):
+        self._last_frame.start()
         if self.manager.sketch_editing:
-            self.manager.update_grid_lod()
+            self.manager.update_grid_lod(render=False)
         self.viewport.render()
 
     def pan(self, previous, current):

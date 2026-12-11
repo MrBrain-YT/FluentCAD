@@ -30,7 +30,7 @@ from UI.model.solid_operations import build_extrusion, build_revolution, build_p
 from UI.model.operation_geometry import extrusion_target, revolution_axis, revolution_limit
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.sketch_projection_curves import projectable_sketch_curves
-from UI.model.edge_selection import nearest_screen_edge, nearest_screen_polyline
+from UI.model.edge_selection import nearest_screen_edge, nearest_screen_polyline, ScreenEdgeCache
 from UI.model.selection_window import LassoWindow, SelectionWindow
 from UI.model.project_selection import ProjectSelection
 from UI.model.object_visibility import OBJECT_CATEGORIES, ObjectVisibility
@@ -147,6 +147,8 @@ class ActionManager():
         self.v_axis = np.array([0., 1., 0.])
         self.grid_step = 1.0  # fixed model-space grid and snap spacing
         self.grid_visible = True
+        self._sketch_grid_stamp = None
+        self._sketch_grid_actor = None
         self.snap_to_grid = True
         self.snap_to_points = True
 
@@ -165,6 +167,7 @@ class ActionManager():
         self._hover_cell_picker.PickFromListOn()
         self._hover_locators = CADPickLocators(capacity=2)
         self._face_cache = CADFaceCache()
+        self._screen_edges = ScreenEdgeCache()
         self._selection_body_groups = None
         self._canonical_body_mesh = None
         self.hover_target = None
@@ -1376,14 +1379,8 @@ class ActionManager():
     def _edge_on_face(self, face_index, straight_only=False, tolerance=12.):
         candidates, _ = self._body_face_geometry(face_index)
         renderer = self.plotter.renderer
-
-        def screen_points(index):
-            for point in self._edge_points(index):
-                renderer.SetWorldPoint(*point, 1.)
-                renderer.WorldToDisplay()
-                yield renderer.GetDisplayPoint()[:2]
-
-        lines = ((index, list(screen_points(index))) for index in candidates
+        self._screen_edges.prepare(renderer, self.current_part)
+        lines = ((index, self._screen_edges.project(renderer, index, self._edge_points(index))) for index in candidates
                  if not straight_only or self._body_edges[index].geom_type == cad_core.GeomType.LINE)
         return nearest_screen_polyline(lines, self.plotter.iren.get_event_position(), tolerance)
 
@@ -3074,10 +3071,10 @@ class ActionManager():
         self.update_grid_lod()
         self.status_callback("Sketch active. Choose a drawing tool.")
         
-    def update_grid_lod(self, *args):
+    def update_grid_lod(self, *args, render=True):
         """Extend the grid on zoom without changing its model-space spacing."""
         if self.sketch_editing:
-            self.redraw_grid()
+            self.redraw_grid(render=render)
 
     def set_grid_step(self, value):
         if not np.isfinite(value) or value <= 0:
@@ -3090,30 +3087,46 @@ class ActionManager():
         if self.sketch_editing:
             self.redraw_grid()
 
-    def redraw_grid(self):
-        self.plotter.remove_actor("sketch_grid")
+    def redraw_grid(self, *, render=True):
+        actor = self.plotter.actors.get('sketch_grid')
         if not self.grid_visible:
+            self._sketch_grid_stamp = self._sketch_grid_actor = None
+            if actor is not None:
+                self.plotter.remove_actor('sketch_grid', render=render)
             return
-        # Grid vertices and snapping use the same fixed basis, origin and step.
-        # Bound the amount of geometry for extreme zoom-out.
-        radius = min(250, max(10, int(np.ceil(self.plotter.camera.parallel_scale * 2 / self.grid_step))))
+        # The grid is anchored to the model, not to individual camera
+        # increments. Small pans and zooms often leave these values unchanged.
+        step = self.grid_step
+        radius = min(250, max(10, int(np.ceil(self.plotter.camera.parallel_scale * 2 / step))))
         u, v = self.get_local_pos_in_sketch(self.plotter.camera.focal_point)
-        u_center, v_center = round(u / self.grid_step), round(v / self.grid_step)
-        u_start, u_end = (u_center - radius) * self.grid_step, (u_center + radius) * self.grid_step
-        v_start, v_end = (v_center - radius) * self.grid_step, (v_center + radius) * self.grid_step
-        points = []
-        lines = []
-        for index in range(-radius, radius + 1):
-            u_line, v_line = (u_center + index) * self.grid_step, (v_center + index) * self.grid_step
-            for a, b in (((u_line, v_start), (u_line, v_end)),
-                         ((u_start, v_line), (u_end, v_line))):
-                start = len(points)
-                points.extend((self.get_global_pos_in_sketch(a), self.get_global_pos_in_sketch(b)))
-                lines.extend((2, start, start + 1))
-        grid = pv.PolyData(np.asarray(points))
-        grid.lines = np.asarray(lines)
-        self.plotter.add_mesh(grid, color="#555555", opacity=0.45,
-                              name="sketch_grid", pickable=False, reset_camera=False)
+        u_center, v_center = round(u / step), round(v / step)
+        stamp = (radius, u_center, v_center, step, tuple(self.active_center), tuple(self.u_axis), tuple(self.v_axis))
+        owned_actor = actor is not None and actor is self._sketch_grid_actor
+        if owned_actor and stamp == self._sketch_grid_stamp:
+            return
+
+        offsets = np.arange(-radius, radius + 1, dtype=float)
+        u_values, v_values = (u_center + offsets) * step, (v_center + offsets) * step
+        lines = np.empty((len(offsets), 4, 2), dtype=float)
+        lines[:, 0:2, 0] = u_values[:, None]
+        lines[:, 0:2, 1] = v_values[[0, -1]]
+        lines[:, 2:4, 0] = u_values[[0, -1]]
+        lines[:, 2:4, 1] = v_values[:, None]
+        uv = lines.reshape(-1, 2)
+        points = self.active_center + uv[:, :1] * self.u_axis + uv[:, 1:] * self.v_axis
+        cells = np.empty((len(points) // 2, 3), dtype=np.int64)
+        cells[:, 0] = 2
+        cells[:, 1:] = np.arange(len(points), dtype=np.int64).reshape(-1, 2)
+        grid = pv.PolyData(points)
+        grid.lines = cells.ravel()
+        if owned_actor:
+            actor.mapper.dataset = grid
+        else:
+            actor = self.plotter.add_mesh(grid, color='#555555', opacity=.45, name='sketch_grid',
+                                          pickable=False, reset_camera=False, render=False)
+        self._sketch_grid_actor, self._sketch_grid_stamp = actor, stamp
+        if render:
+            self.plotter.render()
 
     def align_camera_to_normal(self, normal):
         """Разворачивает камеру лицом к нормали"""
@@ -3735,6 +3748,7 @@ class ActionManager():
 
     def _clear_cad_pick_caches(self):
         self._face_cache.clear()
+        self._screen_edges.clear()
         self._hover_locators.clear()
         self._hover_cell_picker.InitializePickList()
         self._hover_cell_picker.RemoveAllLocators()

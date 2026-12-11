@@ -1,5 +1,51 @@
 """Screen-space picking of edges belonging to a visible CAD face."""
+from collections import OrderedDict
+
 import numpy as np
+from vtkmodules.vtkRenderingCore import vtkRenderer
+
+
+class ScreenEdgeCache:
+    """Reuse exact screen polylines while the scene projection is unchanged."""
+
+    def __init__(self, capacity=256):
+        self.capacity = capacity
+        self._geometry = None
+        self._stamp = None
+        self._samples = OrderedDict()
+
+    def clear(self):
+        self._geometry = self._stamp = None
+        self._samples.clear()
+
+    def prepare(self, renderer, geometry):
+        if not isinstance(renderer, vtkRenderer):
+            self.clear()
+            return
+        camera = renderer.GetActiveCamera()
+        stamp = (renderer.GetAddressAsString(''), camera.GetAddressAsString(''), camera.GetMTime(),
+                 renderer.GetViewport(), renderer.GetOrigin(), renderer.GetSize(),
+                 renderer.GetPixelAspect())
+        if geometry is not self._geometry or stamp != self._stamp:
+            self._geometry = geometry
+            self._stamp = stamp
+            self._samples.clear()
+
+    def project(self, renderer, index, points):
+        if index in self._samples:
+            self._samples.move_to_end(index)
+            return self._samples[index]
+        projected = []
+        for point in points:
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            projected.append(renderer.GetDisplayPoint()[:2])
+        result = np.asarray(projected, dtype=float)
+        if self._stamp is not None:
+            self._samples[index] = result
+            if len(self._samples) > self.capacity:
+                self._samples.popitem(last=False)
+        return result
 
 
 def nearest_screen_edge(edges, candidate_indices, cursor, project, tolerance=12.0, samples=65):

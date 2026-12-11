@@ -82,9 +82,24 @@ class GridAndShapesTest(unittest.TestCase):
         manager.activated_sketch_id = 1
         manager.sketchs_data[1] = {"sketch_func": []}
         class Plotter:
-            camera = SimpleNamespace(parallel_scale=5., focal_point=(2., 3., 4.))
-            def remove_actor(self, name): pass
-            def add_mesh(self, mesh, **kwargs): self.mesh = mesh
+            def __init__(self):
+                self.camera = SimpleNamespace(parallel_scale=5., focal_point=(2., 3., 4.))
+                self.actors = {}
+
+            @property
+            def mesh(self):
+                return self.actors['sketch_grid'].mapper.dataset
+
+            def remove_actor(self, name, **kwargs):
+                self.actors.pop(name, None)
+
+            def add_mesh(self, mesh, **kwargs):
+                actor = SimpleNamespace(mapper=SimpleNamespace(dataset=mesh))
+                self.actors[kwargs['name']] = actor
+                return actor
+
+            def render(self):
+                pass
         manager.plotter = Plotter()
         return manager
 
