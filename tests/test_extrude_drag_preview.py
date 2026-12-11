@@ -1,0 +1,158 @@
+"""Distance handles must not rebuild large solids while the mouse is held."""
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+import build123d as cad
+import numpy as np
+import pyvista as pv
+from PySide6 import QtTest, QtWidgets
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+
+from UI.main.extrude_dialog import ExtrudeDialog
+from UI.main.extrude_drag_preview import ExtrudeDragPreview
+from UI.main.extrude_handle import apply_handle_drag
+from UI.model.ActionManager import ActionManager
+
+
+class ExtrudeDragPreviewTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def viewport(self):
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
+        self.addCleanup(plotter.close)
+        plotter.suppress_rendering = True
+        plotter.camera_position = [(36, -42, 34), (0, 0, 3), (0, 0, 1)]
+        return plotter
+
+    def dialog(self, *, operation='cut'):
+        plotter = self.viewport()
+        manager = ActionManager(plotter)
+        manager.current_part = cad.Pos(0, 0, 6) * cad.Box(10, 10, 12)
+        manager.profiles = [{'face': cad.Face.make_rect(2, 2), 'name': 'rectangle'}]
+        body = plotter.add_mesh(pv.Box(bounds=(-5, 5, -5, 5, 0, 12)), name='main_part', opacity=.84, render=False)
+        dialog = ExtrudeDialog(manager, 0)
+        self.addCleanup(dialog.reject)
+        dialog.operation.setCurrentIndex(dialog.operation.findData(operation))
+        dialog.flush_preview()
+        self.assertIsNotNone(dialog.handle)
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        return dialog, body
+
+    def test_drag_timer_only_updates_the_guide_and_release_builds_final_cut(self):
+        dialog, body = self.dialog()
+        manager, handle = dialog.manager, dialog.handle
+        base = manager.current_part
+        with patch.object(manager, 'build_extrusion', wraps=manager.build_extrusion) as exact:
+            handle._pointer_position = (300., 200.)
+            handle.start_drag()
+            for distance in (3., 4., 7.):
+                self.assertTrue(apply_handle_drag(handle, dialog.distance, 0., distance))
+                # Deliver both the motion timer and the old exact-preview deadline.
+                QtTest.QTest.qWait(65)
+                guide = manager.plotter.actors[ExtrudeDragPreview.name]
+                if distance == 3.:
+                    first_guide = guide
+                    mesh = guide.mapper.dataset
+                self.assertIs(guide, first_guide)
+                self.assertEqual(guide.mapper.dataset.GetAddressAsString(''), mesh.GetAddressAsString(''))
+                self.assertAlmostEqual(guide.GetBounds()[5], distance)
+                self.assertFalse(guide.GetPickable())
+                self.assertTrue(body.GetVisibility())
+                self.assertIsNone(dialog.result_shape)
+            dialog.accept()
+            self.assertEqual(dialog.result(), QtWidgets.QDialog.Rejected)
+            exact.assert_not_called()
+            handle.end_drag()
+            exact.assert_called_once()
+            self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+            self.assertAlmostEqual(dialog.result_shape.volume, base.volume - 28, places=5)
+            self.assertIs(manager.current_part, base)
+            self.assertNotIn(ExtrudeDragPreview.name, manager.plotter.actors)
+            self.assertIn('extrude_preview', manager.plotter.actors)
+            self.assertFalse(body.GetVisibility())
+            self.assertAlmostEqual(body.GetProperty().GetOpacity(), .84)
+
+    def test_cancel_during_drag_does_not_replace_stock_or_leave_drag_actors(self):
+        dialog, body = self.dialog()
+        handle = dialog.handle
+        with patch.object(dialog.manager, 'build_extrusion', wraps=dialog.manager.build_extrusion) as exact:
+            handle.start_drag()
+            apply_handle_drag(handle, dialog.distance, 0., 4.)
+            handle.sync(render=False)
+            self.assertIn(ExtrudeDragPreview.name, dialog.manager.plotter.actors)
+            dialog.reject()
+            QtTest.QTest.qWait(65)
+            exact.assert_not_called()
+        self.assertNotIn(ExtrudeDragPreview.name, dialog.manager.plotter.actors)
+        self.assertNotIn('extrude_preview', dialog.manager.plotter.actors)
+        self.assertTrue(body.GetVisibility())
+        self.assertAlmostEqual(body.GetProperty().GetOpacity(), .84)
+
+    def test_guide_caps_follow_an_oblique_profile_without_reflection(self):
+        plotter = self.viewport()
+        plane = cad.Plane(origin=(40., -3., 8.), z_dir=(1., 1., 1.))
+        face = plane.from_local_coords(cad.Face.make_rect(2, 3))
+        normal, origin = np.asarray(tuple(plane.z_dir)), np.asarray(tuple(plane.origin))
+        guide = ExtrudeDragPreview(plotter, (face,), normal, origin, 'join')
+        self.addCleanup(guide.close)
+        points = np.array(guide.actor.mapper.dataset.points)
+        for limits in ((2., 12.), (-5., 0.), (-3., 4.)):
+            self.assertTrue(guide.update(*limits))
+            mapped = np.array([guide.transform.TransformPoint(point) for point in points])
+            along = (mapped - origin) @ normal
+            np.testing.assert_allclose((along.min(), along.max()), limits, atol=1e-5)
+            np.testing.assert_allclose((mapped - origin - points) @ (np.eye(3) - np.outer(normal, normal)), 0., atol=1e-6)
+        self.assertFalse(guide.update(0., 0.))
+        self.assertFalse(guide.actor.GetVisibility())
+
+    def test_symmetric_whole_and_opposite_handle_share_the_offset_origin(self):
+        dialog, _ = self.dialog(operation='new_body')
+        dialog.start.setCurrentIndex(dialog.start.findData('offset'))
+        dialog.offset.setValue(2.)
+        dialog.direction.setCurrentIndex(dialog.direction.findData('symmetric'))
+        dialog.measurement.setCurrentIndex(dialog.measurement.findData('whole'))
+        dialog.flush_preview()
+        handle = dialog.handle
+        handle.start_drag('opposite')
+        apply_handle_drag(handle, dialog.distance, 0., 8.)
+        handle.sync(render=False)
+        guide = dialog.manager.plotter.actors[ExtrudeDragPreview.name]
+        np.testing.assert_allclose(guide.GetBounds()[4:], (-2., 6.))
+        handle.end_drag()
+        dialog.direction.setCurrentIndex(dialog.direction.findData('two'))
+        dialog.flush_preview()
+        handle.start_drag('opposite')
+        apply_handle_drag(handle, dialog.second_distance, 0., 3.)
+        handle.sync(render=False)
+        guide = dialog.manager.plotter.actors[ExtrudeDragPreview.name]
+        np.testing.assert_allclose(guide.GetBounds()[4:], (-1., 10.))
+        handle.end_drag()
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+
+    def test_non_prismatic_drag_leaves_arrow_active_and_defers_exact_preview(self):
+        dialog, body = self.dialog(operation='new_body')
+        dialog.taper.setValue(6.)
+        dialog.flush_preview()
+        handle = dialog.handle
+        with patch.object(dialog.manager, 'build_extrusion', wraps=dialog.manager.build_extrusion) as exact:
+            handle.start_drag()
+            apply_handle_drag(handle, dialog.distance, 0., 4.)
+            handle.sync(render=False)
+            self.assertIn('Release', dialog.message.text())
+            self.assertTrue(body.GetVisibility())
+            self.assertNotIn(ExtrudeDragPreview.name, dialog.manager.plotter.actors)
+            exact.assert_not_called()
+            handle.end_drag()
+            exact.assert_called_once()
+            self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+
+
+if __name__ == '__main__':
+    unittest.main()

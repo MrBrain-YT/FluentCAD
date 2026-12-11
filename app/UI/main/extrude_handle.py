@@ -335,6 +335,8 @@ class ExtrudeHandle:
                 self.hit_filter.segments[key] = (self.anchor + self.normal * offset, point)
             if key in editors and show_editor:
                 editors[key].set_point(point)
+        if self.drag_start is not None and hasattr(self.dialog, 'update_distance_drag_preview'):
+            self.dialog.update_distance_drag_preview()
         if render:
             self.plotter.render()
 
@@ -344,6 +346,8 @@ class ExtrudeHandle:
         point = np.asarray(self.representations[key].GetWorldPosition())
         cursor = getattr(self, '_pointer_position', None)
         self.drag_start = (key, tuple(cursor if cursor is not None else cursor_position(self)), field.value(), axis_drag_projection(self.plotter, point, direction))
+        if hasattr(self.dialog, 'begin_distance_drag'):
+            self.dialog.begin_distance_drag()
 
     def drag(self, key='primary'):
         if self.drag_start is None or self.drag_start[0] != key:
@@ -356,7 +360,9 @@ class ExtrudeHandle:
 
     def end_drag(self, *args):
         self.drag_start = None
-        finish_handle_drag(self)
+        stop_handle_sync(self)
+        if not hasattr(self.dialog, 'end_distance_drag') or not self.dialog.end_distance_drag():
+            finish_handle_drag(self)
 
     def close(self):
         stop_handle_sync(self)

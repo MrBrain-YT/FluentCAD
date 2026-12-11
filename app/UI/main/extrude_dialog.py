@@ -5,6 +5,7 @@ import numpy as np
 import pyvista as pv
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.main.expression_spinbox import ExpressionSpinBox
+from UI.main.extrude_drag_preview import ExtrudeDragPreview
 from UI.main.extrude_handle import ExtrudeHandle, MoveAxisHandles, ParameterHandles, CompositeHandles, create_operation_handles
 from UI.main.scene_pick_field import allow_clear
 from UI.main.icons import tool_icon
@@ -65,6 +66,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.picking_second = False
         self.second_selection = self.second_label = None
         self.result_shape = None
+        self._distance_dragging = self._distance_drag_dirty = False
+        self._distance_guide = self._distance_guide_key = self._distance_body_opacity = None
         self.setWindowTitle('Extrude')
         self.setMinimumWidth(290)
         layout = QtWidgets.QVBoxLayout(self)
@@ -293,6 +296,11 @@ class ExtrudeDialog(QtWidgets.QDialog):
 
     def request_preview(self, *args):
         """Coalesce rapid field and drag events without committing an old result."""
+        if getattr(self, '_distance_dragging', False):
+            self._distance_drag_dirty = True
+            self.result_shape = None
+            self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
+            return
         timer = getattr(self, '_preview_timer', None)
         if timer is None:
             timer = self._preview_timer = QtCore.QTimer(self)
@@ -303,6 +311,93 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
         if not timer.isActive():
             timer.start()
+
+    def begin_distance_drag(self):
+        if self._distance_dragging:
+            return
+        self._distance_dragging = True
+        timer = getattr(self, '_preview_timer', None)
+        self._distance_drag_dirty = timer is not None and timer.isActive()
+        if self._distance_drag_dirty:
+            timer.stop()
+
+    def _distance_guide_range(self):
+        mode = self.direction.currentData()
+        if (self.extent.currentData() != 'distance'
+                or mode == 'two' and self.second_extent.currentData() != 'distance'
+                or self.start.currentData() not in ('profile', 'offset')
+                or self.thin.isChecked() or self.taper.value()
+                or mode == 'two' and self.second_taper.value()):
+            return None
+        offset = self.effective_start_offset()
+        distance = self.distance.value() * self.distance_scale()
+        if mode == 'symmetric':
+            first, last = -abs(distance), abs(distance)
+        elif mode == 'two':
+            opposite = self.second_distance.value()
+            if distance <= 0 or opposite <= 0:
+                return None
+            first, last = -opposite, distance
+        else:
+            first, last = sorted((0., distance))
+        return offset + first, offset + last
+
+    def update_distance_drag_preview(self):
+        if not (self._distance_dragging and self._distance_drag_dirty):
+            return
+        plotter = self.manager.plotter
+        if 'extrude_preview' in plotter.actors:
+            plotter.remove_actor('extrude_preview', render=False)
+        if self._opacities:
+            self._clear_material_preview()
+        body = self.preview_body()
+        if body is not None:
+            body.SetVisibility(getattr(self, '_body_original_visibility', True))
+        limits = self._distance_guide_range()
+        if limits is None or self.index is None or self.picking_geometry:
+            self._clear_distance_guide()
+            self.message.setText('Release to update the exact preview.')
+            return
+
+        operation = self.operation.currentData()
+        handle = self.handle
+        faces = tuple(self.manager.profiles[index]['face'] for index in self.indices)
+        key = (tuple(id(face) for face in faces), tuple(handle.normal), operation)
+        if key != self._distance_guide_key:
+            self._clear_distance_guide()
+            self._distance_guide_key = key
+            try:
+                self._distance_guide = ExtrudeDragPreview(plotter, faces, handle.normal, handle.anchor, operation)
+            except (ValueError, RuntimeError):
+                self.message.setText('Release to update the exact preview.')
+                return
+            if body is not None and operation in ('cut', 'intersect'):
+                prop = body.GetProperty()
+                opacity = prop.GetOpacity()
+                self._distance_body_opacity = prop, opacity
+                prop.SetOpacity(min(opacity, .35))
+        if self._distance_guide is not None:
+            if self._distance_guide.update(*limits) and hasattr(self.manager, 'refresh_camera_clipping'):
+                self.manager.refresh_camera_clipping()
+            self.message.setText('Tool volume. Release to see the exact result.')
+
+    def _clear_distance_guide(self):
+        if self._distance_guide is not None:
+            self._distance_guide.close()
+            self._distance_guide = None
+        if self._distance_body_opacity is not None:
+            prop, opacity = self._distance_body_opacity
+            prop.SetOpacity(opacity)
+            self._distance_body_opacity = None
+        self._distance_guide_key = None
+
+    def end_distance_drag(self):
+        self._distance_dragging = False
+        dirty, self._distance_drag_dirty = self._distance_drag_dirty, False
+        self._clear_distance_guide()
+        if dirty:
+            self.update_preview()
+        return dirty
 
     def flush_preview(self):
         timer = getattr(self, '_preview_timer', None)
@@ -322,11 +417,16 @@ class ExtrudeDialog(QtWidgets.QDialog):
                 field.setFocus()
                 return
             field.interpretText()
+        if getattr(self, '_distance_dragging', False):
+            return  # A guide is not an exact result; finish the gesture first.
         self.flush_preview()
         if self.result_shape is not None:
             super().accept()
 
     def update_preview(self, *args):
+        if self._distance_dragging:
+            self.request_preview()
+            return
         is_distance = self.extent.currentData() == 'distance'
         to_object = self.extent.currentData() == 'to_object'
         use_plane = self.target.currentData() == 'plane'
@@ -772,6 +872,9 @@ class ExtrudeDialog(QtWidgets.QDialog):
         return options
 
     def clear_preview(self, *args):
+        if hasattr(self, '_distance_dragging'):
+            self._distance_dragging = self._distance_drag_dirty = False
+            self._clear_distance_guide()
         automatic = getattr(self, '_automatic_profile', None)
         if (automatic is not None and args == (QtWidgets.QDialog.Rejected,)
                 and self.manager.selected_profile_indices == [automatic]):
