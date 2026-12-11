@@ -45,6 +45,9 @@ class SlicerShutdownTests(unittest.TestCase):
         self.assertFalse(self.window.close())
         self.assertTrue(self.window.isVisible())
         self.assertTrue(self.coordinator.waiting)
+        self.close_native.assert_not_called()  # Wait for the first event-loop tick.
+        self.assertTrue(self.coordinator.timer.isActive())
+        self.coordinator.timer.timeout.emit()
         self.assertEqual(self.close_native.call_count, 2)
         self.assertEqual({args.args[0] for args in self.close_native.call_args_list}, self.live)
         self.live.remove(111)
@@ -64,7 +67,7 @@ class SlicerShutdownTests(unittest.TestCase):
         self.assertFalse(self.coordinator.waiting)
         self.coordinator.poll()
         self.assertTrue(self.window.isVisible())
-        self.assertEqual(self.close_native.call_count, 2)
+        self.close_native.assert_not_called()
 
     def test_no_owned_processes_closes_normally(self):
         self.live.clear()

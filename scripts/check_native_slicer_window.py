@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 
@@ -36,25 +37,71 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
     from PySide6 import QtTest, QtWidgets
     from UI.main.slicer_host import NativeSlicerHost
-    from UI.main.slicer_shutdown import WindowsSlicerProcesses
+    from UI.main.slicer_shutdown import SlicerShutdown, WindowsSlicerProcesses
 
     app = QtWidgets.QApplication([])
     parent = QtWidgets.QWidget()
     parent.resize(900, 600)
     host = NativeSlicerHost(parent)
+    assert host.supported, 'Windows host not available'
     QtWidgets.QVBoxLayout(parent).addWidget(host)
     parent.show()
     app.processEvents()
+    exchange = TemporaryDirectory(prefix='fluentcad-slicer-smoke-')
+    prompt_ready = Path(exchange.name) / 'prompt-ready'
+    acknowledge = Path(exchange.name) / 'acknowledge'
     child = subprocess.Popen([sys.executable, '-c', '''
-from PySide6 import QtWidgets
+from pathlib import Path
+import sys
+from PySide6 import QtCore, QtWidgets
+
+ready, acknowledge = map(Path, sys.argv[1:])
 app = QtWidgets.QApplication([])
-window = QtWidgets.QWidget()
+app.setQuitOnLastWindowClosed(False)
+buttons = QtWidgets.QMessageBox.StandardButton
+
+class SlicerFixture(QtWidgets.QWidget):
+    def closeEvent(self, event):
+        event.ignore()
+        if hasattr(self, 'save_prompt'):
+            return
+        self.save_prompt = QtWidgets.QMessageBox(
+            QtWidgets.QMessageBox.Icon.Question, "Unsaved model",
+            "Discard the test changes?", buttons.Discard | buttons.Cancel, self
+        )
+        self.save_prompt.finished.connect(self.answer)
+        self.save_prompt.open()
+        ready.touch()
+
+    def answer(self, result):
+        if result == buttons.Discard.value:
+            app.quit()
+        else:
+            self.save_prompt.deleteLater()
+            del self.save_prompt
+
+window = SlicerFixture()
 window.setWindowTitle("Detached slicer test fixture")
 window.resize(365, 250)
 window.show()
-app.exec()
-'''])
+
+def respond():
+    if acknowledge.exists() and hasattr(window, 'save_prompt'):
+        window.save_prompt.button(buttons.Discard).click()
+
+answer_timer = QtCore.QTimer()
+answer_timer.timeout.connect(respond)
+answer_timer.start(25)
+sys.exit(app.exec())
+''', str(prompt_ready), str(acknowledge)])
     registry = WindowsSlicerProcesses()
+    shutdown = SlicerShutdown(parent, str, host.release, host.backend.close_detached, processes=registry)
+
+    def wait_until(condition, seconds=10):
+        deadline = time.monotonic() + seconds
+        while not condition() and time.monotonic() < deadline:
+            QtTest.QTest.qWait(25)  # Keep the host's native message queue moving.
+        return condition()
     try:
         assert registry.record(sys.executable, child.pid), 'The launched process was not verified'
         assert registry.live_pids() == {child.pid}
@@ -124,19 +171,24 @@ app.exec()
         assert host.set_drop_capture(False), 'Could not restore the embedded viewport'
         assert not host.backend.visible(tool), 'Drag overlay still blocks the slicer'
         assert hit_child(host.host_handle, point, 0x7) == session.handle, 'Slicer clicks were not restored'
-        assert host.release(), 'The fixture did not detach'
-        assert not host.backend.parent(session.handle), 'The fixture still has a native parent'
+        assert not shutdown.may_close(), 'FluentCAD did not wait for the owned fixture'
+        assert host.session is None and not host.backend.parent(session.handle), 'The fixture did not detach'
         assert child.poll() is None, 'Detaching incorrectly stopped the fixture process'
-        assert host.backend.close_detached(child.pid), 'Could not post a graceful close to the owned fixture'
-        child.wait(timeout=10)
+        assert wait_until(prompt_ready.is_file), 'WM_CLOSE did not reach the detached fixture save prompt'
+        assert parent.isVisible() and shutdown.waiting and child.poll() is None, 'Closed before answering save prompt'
+        acknowledge.touch()
+        assert wait_until(lambda: child.poll() is not None), 'Fixture did not exit after answering the save prompt'
+        assert child.returncode == 0, 'Fixture did not exit cleanly'
+        assert wait_until(lambda: not parent.isVisible()), 'FluentCAD did not finish closing'
         assert not registry.live_pids(), 'Graceful close did not clear the owned process'
         print('PASS: embedded, pinned, detected native drops, detached and gracefully closed the owned fixture.')
     finally:
-        registry.dispose()
+        shutdown.dispose()
         host.release()
         if child.poll() is None:
             child.terminate()  # This is our disposable test process only.
         child.wait(timeout=10)
+        exchange.cleanup()
 
 
 if __name__ == '__main__':

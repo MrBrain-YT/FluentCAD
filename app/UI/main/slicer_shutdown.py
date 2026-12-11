@@ -112,8 +112,9 @@ class SlicerShutdown(QtCore.QObject):
             dialog.canceled.connect(self.cancel)
             self.prompt = dialog
             dialog.show()
+            # Let the Win32/Qt message loop finish restoring the detached
+            # windows before we send WM_CLOSE. Never block it waiting for a slicer.
             self.timer.start()
-            self.poll()
             return False
         return True
 
