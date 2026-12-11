@@ -4,18 +4,193 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.icons import tool_icon
+from UI.main.project_drag_preview import ProjectDragCard, ProjectThumbnails
 from UI.main.workspace_controls import chrome_button
 from UI.main.project_workspaces import ExampleWorkspace, new_project_file, rename_project_file, trash_project_file
 
 
+class ProjectFileList(QtWidgets.QListWidget):
+    project_drag_started = QtCore.Signal()
+    project_drag_finished = QtCore.Signal()
+
+    internal_drag_finished = QtCore.Signal()
+    internal_paths_dropped = QtCore.Signal(object, object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.internal_drop_available = None
+        self.internal_drop_target = None
+        self._internal_drag_paths = ()
+        self._internal_drag_accepted = None
+        self.drag_card = None
+        self.thumbnails = ProjectThumbnails(self)
+        self.thumbnails.ready.connect(self._set_preview)
+        self.currentItemChanged.connect(self._warm_preview)
+        QtWidgets.QApplication.instance().applicationStateChanged.connect(self._stop_inactive_drag)
+
+    def _warm_preview(self, current, _previous):
+        if current is not None and (path := current.data(QtCore.Qt.UserRole)):
+            self._set_preview(path, self.thumbnails.request(path, priority=True))
+
+    def queue_preview(self, item):
+        if path := item.data(QtCore.Qt.UserRole):
+            image = self.thumbnails.request(path)
+            if not image.isNull():
+                item.setIcon(QtGui.QIcon(QtGui.QPixmap.fromImage(image)))
+
+    def _set_preview(self, path, image):
+        if self.drag_card is not None:
+            self.drag_card.set_preview(path, image)
+        if image.isNull():
+            return
+        pixmap = QtGui.QPixmap.fromImage(image)
+        for row in range(self.count()):
+            item = self.item(row)
+            if item.data(QtCore.Qt.UserRole) == path:
+                item.setIcon(QtGui.QIcon(pixmap))
+
+    def _start_card(self, paths, *, poll_cursor):
+        if self.drag_card is None:
+            self.drag_card = ProjectDragCard(self.window())
+            self.destroyed.connect(self.drag_card.deleteLater)
+        self.drag_card.begin(paths, self.thumbnails.request(paths[0], priority=True), tool_icon('document'),
+                             QtGui.QCursor.pos(), poll_cursor=poll_cursor)
+
+    def _stop_card(self):
+        if self.drag_card is not None:
+            self.drag_card.stop()
+
+    def _stop_inactive_drag(self, state):
+        if state != QtCore.Qt.ApplicationActive:
+            self._finish_internal_drag()
+            self._stop_card()
+
+    def _try_internal_drag(self, paths):
+        if (not self.internal_drop_available or not self.internal_drop_target
+                or not self.internal_drop_available()):
+            return False
+        # The press began in this list inside FluentCAD. Native mouse capture
+        # keeps receiving pointer events over the foreign HWND until release,
+        # without an OLE drag operation or a translucent GPU overlay.
+        viewport = self.viewport()
+        viewport.grabMouse()
+        if QtWidgets.QWidget.mouseGrabber() is not viewport:
+            return False
+        self._internal_drag_paths = tuple(paths)
+        self._start_card(self._internal_drag_paths, poll_cursor=False)
+        self._update_internal_drag(QtGui.QCursor.pos())
+        return True
+
+    def _update_internal_drag(self, point):
+        if self.drag_card is not None:
+            self.drag_card.set_pointer(point)
+        accepted = bool(self.internal_drop_target(point))
+        if accepted != self._internal_drag_accepted:
+            self._internal_drag_accepted = accepted
+            self.viewport().setCursor(QtCore.Qt.DragCopyCursor if accepted else QtCore.Qt.ForbiddenCursor)
+
+    def _finish_internal_drag(self, point=None):
+        if not getattr(self, "_internal_drag_paths", ()):
+            return
+        paths, self._internal_drag_paths = self._internal_drag_paths, ()
+        self._internal_drag_accepted = None
+        self._stop_card()
+        viewport = self.viewport()
+        viewport.unsetCursor()
+        if QtWidgets.QWidget.mouseGrabber() is viewport:
+            viewport.releaseMouse()
+        self.setState(QtWidgets.QAbstractItemView.State.NoState)
+        if point is not None and self.internal_drop_target(point):
+            self.internal_paths_dropped.emit(paths, point)
+        self.internal_drag_finished.emit()
+
+    def mouseMoveEvent(self, event):
+        if not getattr(self, "_internal_drag_paths", ()):
+            super().mouseMoveEvent(event)
+            return
+        if not event.buttons() & QtCore.Qt.LeftButton:
+            self._finish_internal_drag()
+        else:
+            self._update_internal_drag(event.globalPosition().toPoint())
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if not getattr(self, "_internal_drag_paths", ()):
+            super().mouseReleaseEvent(event)
+            return
+        if event.button() == QtCore.Qt.LeftButton:
+            self._finish_internal_drag(event.globalPosition().toPoint())
+        event.accept()
+
+    def event(self, event):
+        if (event.type() == QtCore.QEvent.ShortcutOverride and getattr(self, '_internal_drag_paths', ())
+                and event.key() == QtCore.Qt.Key_Escape):
+            event.accept()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if self._internal_drag_paths and event.key() == QtCore.Qt.Key_Escape:
+            self._finish_internal_drag()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def viewportEvent(self, event):
+        if event.type() in (QtCore.QEvent.UngrabMouse, QtCore.QEvent.Hide):
+            self._finish_internal_drag()
+        if event.type() == QtCore.QEvent.Hide and hasattr(self, 'drag_card'):
+            self._stop_card()
+        return super().viewportEvent(event)
+
+    def startDrag(self, supported_actions):
+        urls = []
+        for item in self.selectedItems():
+            value = item.data(QtCore.Qt.UserRole)
+            if value and Path(value).is_file() and Path(value).suffix.casefold() == '.fcad':
+                urls.append(QtCore.QUrl.fromLocalFile(value))
+        if urls:
+            if self._try_internal_drag(url.toLocalFile() for url in urls):
+                return
+            mime = QtCore.QMimeData()
+            mime.setUrls(urls)
+            drag = QtGui.QDrag(self)
+            drag.setMimeData(mime)
+            self._start_card(tuple(url.toLocalFile() for url in urls), poll_cursor=True)
+            self.project_drag_started.emit()
+            try:
+                drag.exec(QtCore.Qt.CopyAction)
+            finally:
+                self._stop_card()
+                self.project_drag_finished.emit()
+
+
 class ProjectDataPanel(QtWidgets.QFrame):
+    VISIBLE_SETTING = 'layout/data_panel_visible'
+    WIDTH_SETTING = 'layout/data_panel_width'
+    DEFAULT_WIDTH = 256
+    MIN_WIDTH = 210
+    MAX_WIDTH = 560
+    MIN_WORKSPACE_WIDTH = 380
+
     def __init__(self, owner):
-        super().__init__()
+        super().__init__(getattr(owner, 'central_widget', None))
         self.owner = owner
+        self.settings = getattr(owner, 'settings', None)
+        self.preferred_width = self.DEFAULT_WIDTH
+        if self.settings is not None:
+            try:
+                self.preferred_width = self.clamp_width(
+                    self.settings.value(self.WIDTH_SETTING, self.DEFAULT_WIDTH, type=int))
+            except (TypeError, ValueError):
+                pass
+        self.resize_origin = None
+        self.workspace_parent = None
+        self.startup_refresh = False
         self.examples = None
         self.setObjectName('projectDataPanel')
         self.setAccessibleName('Data Panel')
-        self.setFixedWidth(256)
+        self.setFixedWidth(self.preferred_width)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(10, 7, 10, 8)
         layout.setSpacing(6)
@@ -67,7 +242,9 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.search.returnPressed.connect(self.open_selected)
         layout.addWidget(self.search)
 
-        self.projects = QtWidgets.QListWidget()
+        self.projects = ProjectFileList()
+        self.projects.setDragEnabled(True)
+        self.projects.setDragDropMode(QtWidgets.QAbstractItemView.DragOnly)
         self.projects.setObjectName('projectDataList')
         self.projects.setAccessibleName('Projects in the selected workspace')
         self.projects.setIconSize(QtCore.QSize(24, 24))
@@ -90,7 +267,101 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.empty.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
         layout.addWidget(self.empty, 1)
         self.workspace.currentIndexChanged.connect(self.refresh)
-        self.hide()
+        self.resize_grip = QtWidgets.QFrame(self)
+        self.resize_grip.setObjectName('projectDataResizeGrip')
+        self.resize_grip.setCursor(QtCore.Qt.SizeHorCursor)
+        self.resize_grip.setToolTip('Drag to resize the project panel')
+        self.resize_grip.setAccessibleName('Resize project panel')
+        self.resize_grip.installEventFilter(self)
+        self.resize_grip.raise_()
+
+        visible = self.settings is not None and self.settings.value(self.VISIBLE_SETTING, False, type=bool)
+        self.startup_refresh = visible
+        toggle = owner.data_panel_toggle
+        with QtCore.QSignalBlocker(toggle):
+            toggle.setChecked(visible)
+        toggle.toggled.connect(self.persist_visibility)
+        self.setVisible(visible)
+
+    @classmethod
+    def clamp_width(cls, width):
+        return min(cls.MAX_WIDTH, max(cls.MIN_WIDTH, width))
+
+    def width_limit(self):
+        parent = self.parentWidget()
+        if parent is None:
+            return self.MAX_WIDTH
+        return self.clamp_width(parent.width() - self.MIN_WORKSPACE_WIDTH)
+
+    def apply_width(self):
+        width = min(self.preferred_width, self.width_limit())
+        if self.minimumWidth() != width or self.maximumWidth() != width:
+            self.setFixedWidth(width)
+
+    def persist_visibility(self, visible):
+        if self.settings is not None:
+            self.settings.setValue(self.VISIBLE_SETTING, visible)
+
+    def persist_width(self):
+        if self.settings is not None:
+            self.settings.setValue(self.WIDTH_SETTING, self.preferred_width)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        parent = self.parentWidget()
+        if parent is not None and parent is not self.workspace_parent:
+            if self.workspace_parent is not None:
+                self.workspace_parent.removeEventFilter(self)
+            self.workspace_parent = parent
+            parent.installEventFilter(self)
+        self.apply_width()
+        if self.startup_refresh and getattr(self.owner, 'documents', None) is not None:
+            self.startup_refresh = False
+            self.refresh()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'resize_grip'):
+            self.resize_grip.setGeometry(self.width() - 7, 0, 7, self.height())
+        if hasattr(self, 'actions'):
+            controls = self.actions.layout()
+            natural = sum(controls.itemAt(i).widget().sizeHint().width() for i in range(controls.count()))
+            margins = self.layout().contentsMargins()
+            compact = self.width() - margins.left() - margins.right() < natural + max(0, controls.spacing())
+            direction = QtWidgets.QBoxLayout.TopToBottom if compact else QtWidgets.QBoxLayout.LeftToRight
+            if controls.direction() != direction:
+                controls.setDirection(direction)
+        if hasattr(self, 'folder') and self.folder.toolTip():
+            self.folder.setText(self.folder.fontMetrics().elidedText(
+                self.folder.toolTip(), QtCore.Qt.ElideMiddle, max(1, self.width() - 23)))
+
+    def eventFilter(self, watched, event):
+        if watched is self.workspace_parent and event.type() == QtCore.QEvent.Resize:
+            self.apply_width()
+        if watched is getattr(self, 'resize_grip', None):
+            kind = event.type()
+            if kind == QtCore.QEvent.MouseButtonDblClick and event.button() == QtCore.Qt.LeftButton:
+                self.resize_origin = None
+                self.preferred_width = self.DEFAULT_WIDTH
+                self.apply_width()
+                self.persist_width()
+                return True
+            if kind == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
+                self.resize_origin = (event.globalPosition().x(), self.width())
+                return True
+            if kind == QtCore.QEvent.MouseMove and self.resize_origin is not None:
+                x, width = self.resize_origin
+                new_width = min(self.width_limit(), self.clamp_width(round(width + event.globalPosition().x() - x)))
+                self.preferred_width = new_width
+                self.apply_width()
+                return True
+            if (self.resize_origin is not None
+                    and (kind in (QtCore.QEvent.UngrabMouse, QtCore.QEvent.Hide)
+                         or kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton)):
+                self.resize_origin = None
+                self.persist_width()
+                return True
+        return super().eventFilter(watched, event)
 
     def showing_examples(self):
         return self.workspace.currentData() == 'example'
@@ -134,6 +405,7 @@ class ProjectDataPanel(QtWidgets.QFrame):
             item.setData(QtCore.Qt.UserRole, path)
             item.setToolTip(path)
             self.projects.addItem(item)
+            self.projects.queue_preview(item)
             if path == previous:
                 self.projects.setCurrentItem(item)
         have_results = bool(self.projects.count())
@@ -256,6 +528,8 @@ class ProjectDataPanel(QtWidgets.QFrame):
         menu.addAction('Rename Project…', lambda: self.rename_project(path))
         menu.addAction('Delete Project…', lambda: self.delete_project(path))
         menu.addSeparator()
+        if send := getattr(self.owner, 'send_project_to_printing_workspace', None):
+            menu.addAction('Send to 3D Printing', lambda: send(path))
         menu.addAction('Unpin project' if pinned else 'Pin project', lambda: documents.pin(path, not pinned))
         if not self.showing_examples():
             menu.addAction('Remove from recent projects', lambda: documents.remove_recent(path))

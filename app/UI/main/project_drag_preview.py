@@ -1,0 +1,219 @@
+"""Small saved-model thumbnails and a pointer-transparent project drag card."""
+from collections import OrderedDict
+from pathlib import Path
+import math
+import zipfile
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from UI.main.slicer_preferences import BackgroundTask
+from UI.model.snapshot import _read_shape
+
+
+def render_project_thumb(path):
+    """Render only the saved current solid; never rebuild history or open a document."""
+    with zipfile.ZipFile(path) as archive:
+        entry = archive.getinfo('current.brep')
+        if not 0 < entry.file_size <= 12 * 1024 * 1024:
+            return QtGui.QImage()
+        shape = _read_shape(archive.read(entry))
+    bounds = shape.bounding_box().size
+    points, faces = shape.tessellate(max(bounds.X, bounds.Y, bounds.Z, 1.) / 90, 0.4)
+    if not points or not faces or len(faces) > 40000:
+        return QtGui.QImage()
+
+    # Fixed isometric camera, orthographic fit and a small software painter.
+    # This never touches the application's VTK/OpenGL viewport.
+    projected = [(0.707 * (v.X - v.Y),
+                  0.408 * (v.X + v.Y) - 0.816 * v.Z,
+                  0.577 * (v.X + v.Y + v.Z)) for v in points]
+    left = min(p[0] for p in projected)
+    right = max(p[0] for p in projected)
+    top = min(p[1] for p in projected)
+    bottom = max(p[1] for p in projected)
+    scale = 136 / max(right - left, bottom - top, 1e-8)
+    view = [QtCore.QPointF(80 + (x - (left + right) / 2) * scale,
+                           80 + (y - (top + bottom) / 2) * scale) for x, y, _ in projected]
+    image = QtGui.QImage(160, 160, QtGui.QImage.Format_ARGB32_Premultiplied)
+    image.fill(QtCore.Qt.transparent)
+    painter = QtGui.QPainter(image)
+    painter.setRenderHint(QtGui.QPainter.Antialiasing)
+    painter.setPen(QtCore.Qt.NoPen)
+    for a, b, c in sorted(faces, key=lambda tri: sum(projected[i][2] for i in tri)):
+        ax, ay, az = projected[a]
+        bx, by, bz = projected[b]
+        cx, cy, cz = projected[c]
+        ux, uy, uz = bx - ax, by - ay, bz - az
+        vx, vy, vz = cx - ax, cy - ay, cz - az
+        nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        length = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if length < 1e-10:
+            continue
+        diffuse = max(0., abs(nz) * .69 / length - ny * .50 / length - nx * .24 / length)
+        q = int(88 + diffuse * 115)
+        painter.setBrush(QtGui.QColor(q, min(255, q + 25), min(255, q + 45)))
+        painter.drawPolygon(QtGui.QPolygonF([view[a], view[b], view[c]]))
+    painter.end()
+    return image
+
+
+class ProjectThumbnails(QtCore.QObject):
+    ready = QtCore.Signal(str, QtGui.QImage)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.cache = OrderedDict()
+        self.pending = OrderedDict()
+        self.running = None
+        self.job = BackgroundTask(self)
+        self.job.completed.connect(self._finish)
+        self.job.failed.connect(lambda _: self._finish(QtGui.QImage()))
+
+    def request(self, path, *, priority=False):
+        try:
+            stat = Path(path).stat()
+            key = (str(path), stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            return QtGui.QImage()
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            return self.cache[key]
+        if key != self.running:
+            # One request per path. A newly saved version replaces any queued
+            # old version while the selected project can jump the line.
+            self.pending[key[0]] = key
+            if priority:
+                self.pending.move_to_end(key[0], last=False)
+        self._start_next()
+        return QtGui.QImage()
+
+    def _start_next(self):
+        if self.running is None and self.pending:
+            _, self.running = self.pending.popitem(last=False)
+            path = self.running[0]
+            self.job.start(lambda _: render_project_thumb(path))
+
+    def _finish(self, image):
+        key, self.running = self.running, None
+        if key is not None:
+            self.cache[key] = image
+            while len(self.cache) > 160:
+                self.cache.popitem(last=False)
+            if key[0] not in self.pending:
+                self.ready.emit(key[0], image)
+        self._start_next()
+
+
+class ProjectDragCard(QtWidgets.QWidget):
+    """A single composited card; pointer hit-tests still go to the slicer."""
+
+    def __init__(self, parent):
+        super().__init__(parent, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint
+                         | QtCore.Qt.WindowDoesNotAcceptFocus | QtCore.Qt.WindowTransparentForInput
+                         | QtCore.Qt.WindowStaysOnTopHint)
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
+        self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
+        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.timer = QtCore.QTimer(self)
+        self.timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self.timer.setInterval(16)
+        self.timer.timeout.connect(self.advance)
+        self.file = ''
+        self.icon = QtGui.QIcon()
+        self.preview = QtGui.QImage()
+        self.pointer = QtCore.QPoint()
+        self.position = QtCore.QPointF()
+        self.tilt_impulse = 0.
+        self.angle = 0.
+        self.poll_cursor = False
+        self.extra = 0
+
+    def begin(self, paths, preview, icon, point, *, poll_cursor=False):
+        self.file = str(paths[0])
+        self.extra = len(paths) - 1
+        self.preview = preview
+        self.icon = icon
+        self.poll_cursor = poll_cursor
+        self.pointer = point
+        self.angle = 0.
+        self.tilt_impulse = 0.
+        font = self.font()
+        font.setBold(True)
+        width = max(QtGui.QFontMetrics(font).horizontalAdvance(self.title()), self.fontMetrics().horizontalAdvance(self.file))
+        self.resize(min(310, max(204, width + 100)), 94)
+        self.position = self.destination()
+        self.move(self.position.toPoint())
+        self.show()
+        self.raise_()
+        self.timer.start()
+
+    def title(self):
+        name = Path(self.file).stem
+        return f'{name}  +{self.extra}' if self.extra else name
+
+    def set_pointer(self, point):
+        if point == self.pointer:
+            return
+        delta_x = point.x() - self.pointer.x()
+        self.tilt_impulse = max(-4., min(4., self.tilt_impulse + delta_x * .14))
+        self.pointer = point
+        self.position = self.destination()
+        self.move(self.position.toPoint())
+
+    def set_preview(self, path, image):
+        if self.isVisible() and self.file == str(path):
+            self.preview = image
+            self.update()
+
+    def stop(self):
+        self.timer.stop()
+        self.hide()
+        self.file = ''
+
+    def destination(self):
+        # The pointer coincides with the midpoint of the visible upper edge.
+        # Only the artwork tilts around that attachment point; it never lags.
+        return QtCore.QPointF(self.pointer.x() - self.width() / 2, self.pointer.y() - 10)
+
+    def advance(self):
+        if self.poll_cursor:
+            self.set_pointer(QtGui.QCursor.pos())
+        next_angle = self.angle * .65 + self.tilt_impulse * .35
+        self.tilt_impulse *= .82
+        if abs(next_angle - self.angle) > .005 or (self.angle and abs(next_angle) < .02):
+            self.angle = 0. if abs(next_angle) < .02 else next_angle
+            self.update()
+
+    def paintEvent(self, _event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHints(QtGui.QPainter.Antialiasing | QtGui.QPainter.SmoothPixmapTransform)
+        area = QtCore.QRectF(self.rect()).adjusted(9, 10, -9, -10)
+        anchor = QtCore.QPointF(area.center().x(), area.top())
+        painter.translate(anchor)
+        painter.rotate(self.angle)
+        painter.translate(-anchor)
+        painter.setPen(QtGui.QPen(QtGui.QColor('#59789f')))
+        painter.setBrush(QtGui.QColor('#152437'))
+        painter.drawRoundedRect(area, 10, 10)
+        thumb = QtCore.QRectF(area.left() + 8, area.top() + 8, 58, 58)
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(QtGui.QColor('#263950'))
+        painter.drawRoundedRect(thumb, 8, 8)
+        if self.preview.isNull():
+            self.icon.paint(painter, thumb.toRect().adjusted(13, 13, -13, -13))
+        else:
+            painter.drawImage(thumb.adjusted(3, 3, -3, -3), self.preview)
+        x = thumb.right() + 11
+        width = max(1, int(area.right() - x - 10))
+        font = self.font()
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QtGui.QColor('#edf5ff'))
+        title = painter.fontMetrics().elidedText(self.title(), QtCore.Qt.ElideMiddle, width)
+        painter.drawText(QtCore.QRectF(x, area.top() + 8, width, 22), QtCore.Qt.AlignVCenter, title)
+        painter.setFont(self.font())
+        painter.setPen(QtGui.QColor('#b2c5dc'))
+        path_layout = QtGui.QTextOption()
+        path_layout.setWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
+        painter.drawText(QtCore.QRectF(x, area.top() + 31, width, 34), self.file, path_layout)
+        painter.end()

@@ -363,12 +363,17 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def check_more_popup(self):
-        owner = self.workspace(950)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        settings = QtCore.QSettings(str(Path(folder.name) / 'layout.ini'), QtCore.QSettings.IniFormat)
+        settings.setValue('layout/data_panel_width', 560)
+        settings.setValue('layout/data_panel_visible', True)
+        owner = self.workspace(940, settings)
         solid = owner.tool_tabs_widgets['solid']
-        owner.data_panel.setFixedWidth(565)
-        owner.set_data_panel_visible(True)
         overflow = solid.ribbon_overflow
         QtTest.QTest.qWait(30)
+        self.assertTrue(owner.data_panel.isVisible())
+        self.assertEqual(owner.data_panel.width(), min(560, owner.data_panel.width_limit()))
         self.assertTrue(overflow.button.isVisible())
         folded = overflow.folded
         self.assertTrue(folded)
@@ -385,8 +390,13 @@ class WorkspaceRibbonTest(unittest.TestCase):
         overflow.menu.setActiveAction(submenus[-1].menuAction())
         QtTest.QTest.keyClick(overflow.menu, QtCore.Qt.Key_Right)
         self.assertTrue(submenus[-1].isVisible())
-        owner.set_data_panel_visible(False)
-        QtTest.QTest.qWait(30)
+        owner.data_panel_toggle.setChecked(False)
+        # The native popup and ribbon layout settle on separate event-loop
+        # turns. Wait for the transition, not an arbitrary 30 ms CI deadline.
+        for _ in range(40):
+            if not (submenus[-1].isVisible() or overflow.menu.isVisible() or overflow.button.isVisible()):
+                break
+            QtTest.QTest.qWait(25)
         self.assertFalse(submenus[-1].isVisible())
         self.assertFalse(overflow.menu.isVisible())
         self.assertFalse(overflow.button.isVisible())
@@ -461,14 +471,15 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner = self.workspace(670)
         menu = owner.workspace_switcher.menu()
         owner.refresh_workspace_menu()
-        self.assertEqual([(a.text(), a.isChecked()) for a in menu.actions()], [('Solid', True)])
+        self.assertEqual([(a.text(), a.isChecked(), a.isEnabled()) for a in menu.actions() if not a.isSeparator()],
+                         [('Solid', True, True), ('3D Printing', False, True)])
         self.assertIsNone(owner.tool_tabs.cornerWidget(QtCore.Qt.TopLeftCorner))
         self.assertIs(owner.workspace_switcher.parentWidget(), owner.workspace_ribbon)
         owner.action_manager.sketch_editing = True
         owner.update_tool_state()
         owner.refresh_workspace_menu()
-        self.assertEqual([(a.text(), a.isChecked()) for a in menu.actions()],
-                         [('Solid', False), ('Sketch', True)])
+        self.assertEqual([(a.text(), a.isChecked(), a.isEnabled()) for a in menu.actions() if not a.isSeparator()],
+                         [('Solid', False, True), ('Sketch', True, True), ('3D Printing', False, False)])
         menu.actions()[0].trigger()
         self.assertIs(owner.tool_tabs.currentWidget(), owner.tool_tabs_widgets['solid'])
         self.assertTrue(owner.finish_sketch_button.isVisible())

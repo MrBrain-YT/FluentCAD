@@ -12,14 +12,15 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from build123d import Box
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.document_tabs import Documents
 from UI.main.preferences import preference_values
 from UI.main.project_workspaces import ExampleWorkspace, project_filename, rename_project_file
 from UI.main.theme import apply_theme
 from UI.model.ActionManager import ActionManager
-from UI.model.snapshot import save_snapshot
+from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.snapshot import load_snapshot, save_snapshot
 
 
 class ProjectDataPanelTest(unittest.TestCase):
@@ -31,7 +32,9 @@ class ProjectDataPanelTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name).resolve()
+        self.owner = self.build_owner()
 
+    def build_owner(self):
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
         self.addCleanup(owner.window.close)
@@ -45,6 +48,7 @@ class ProjectDataPanelTest(unittest.TestCase):
         owner.add_timeline = Mock()
         owner.add_workspace()
         owner.viewport = owner.render_container
+        owner.plotter = owner.viewport
         owner.recovery = Mock(directory=None)
         owner.panel_inputs = Mock(active_dialog=None)
         owner.document_fingerprint = lambda: owner.action_manager.current_part is not None
@@ -59,7 +63,7 @@ class ProjectDataPanelTest(unittest.TestCase):
         owner.window.resize(1000, 620)
         owner.window.show()
         self.app.processEvents()
-        self.owner = owner
+        return owner
 
     def snapshot(self, folder, x):
         path = self.directory / folder / 'Bracket.fcad'
@@ -67,6 +71,158 @@ class ProjectDataPanelTest(unittest.TestCase):
         save_snapshot(path, Box(x, 2, 3), [], [])
         self.owner.documents.remember(str(path))
         return path
+
+    def test_every_recent_project_gets_its_own_thumbnail_without_selection(self):
+        paths = {str(self.snapshot(folder, x)) for folder, x in (
+            ('first', 2), ('second', 4), ('third', 7), ('last', 9))}
+        self.owner.data_panel_toggle.click()
+        listing = self.owner.data_panel.projects
+        ready = QtTest.QSignalSpy(listing.thumbnails.ready)
+        for _ in range(80):
+            if not listing.thumbnails.running and not listing.thumbnails.pending:
+                break
+            QtTest.QTest.qWait(30)
+        seen = {ready.at(i)[0] for i in range(ready.count()) if not ready.at(i)[1].isNull()}
+        cached = {key[0] for key, image in listing.thumbnails.cache.items() if not image.isNull()}
+        self.assertEqual(seen | cached, paths)
+        self.assertEqual(listing.count(), 4)
+        icons = [listing.item(row).icon().cacheKey() for row in range(listing.count())]
+        self.assertEqual(len(set(icons)), 4)
+        self.assertEqual(listing.currentRow(), 0)
+
+    def drag_panel_edge(self, panel, dx):
+        grip = panel.resize_grip
+        self.assertTrue(grip.isVisible())
+        self.assertEqual(grip.cursor().shape(), QtCore.Qt.SizeHorCursor)
+        start = grip.rect().center()
+        global_start = grip.mapToGlobal(start)
+        for kind, delta, button, buttons in (
+                (QtCore.QEvent.MouseButtonPress, 0, QtCore.Qt.LeftButton, QtCore.Qt.LeftButton),
+                (QtCore.QEvent.MouseMove, dx, QtCore.Qt.NoButton, QtCore.Qt.LeftButton),
+                (QtCore.QEvent.MouseButtonRelease, dx, QtCore.Qt.LeftButton, QtCore.Qt.NoButton)):
+            point = global_start + QtCore.QPoint(delta, 0)
+            event = QtGui.QMouseEvent(kind, QtCore.QPointF(grip.mapFromGlobal(point)),
+                                     QtCore.QPointF(point), button, buttons, QtCore.Qt.NoModifier)
+            self.app.sendEvent(grip, event)
+            self.app.processEvents()
+
+    def test_session_remembers_open_closed_and_last_width(self):
+        owner = self.owner
+        panel = owner.data_panel
+        path = self.snapshot('resume', 6)
+        owner.data_panel_toggle.click()
+        self.drag_panel_edge(panel, 123)
+        expected = panel.DEFAULT_WIDTH + 123
+        self.assertEqual(panel.width(), expected)
+        owner.window.close()
+        owner.settings.sync()
+        reopened = self.build_owner()
+        self.assertTrue(reopened.data_panel_toggle.isChecked())
+        self.assertTrue(reopened.data_panel.isVisible())
+        self.assertEqual(reopened.data_panel.width(), expected)
+        self.assertEqual(reopened.data_panel.projects.item(0).toolTip(), str(path))
+
+        reopened.data_panel.findChild(QtWidgets.QToolButton, 'projectDataClose').click()
+        reopened.window.close()
+        reopened.settings.sync()
+        hidden = self.build_owner()
+        self.assertFalse(hidden.data_panel_toggle.isChecked())
+        self.assertTrue(hidden.data_panel.isHidden())
+        hidden.data_panel_toggle.click()
+        self.app.processEvents()
+        self.assertEqual(hidden.data_panel.width(), expected)
+
+    def test_edge_resizes_both_ways_and_clamps_without_changing_visibility(self):
+        self.owner.data_panel_toggle.click()
+        panel = self.owner.data_panel
+        self.app.processEvents()
+        self.drag_panel_edge(panel, -1000)
+        self.assertEqual(panel.width(), panel.MIN_WIDTH)
+        self.assertEqual(panel.actions.layout().direction(), QtWidgets.QBoxLayout.TopToBottom)
+        self.drag_panel_edge(panel, 1000)
+        self.assertEqual(panel.width(), min(panel.MAX_WIDTH, panel.width_limit()))
+        self.assertEqual(panel.actions.layout().direction(), QtWidgets.QBoxLayout.LeftToRight)
+        self.assertTrue(panel.isVisible())
+        saved_width = panel.preferred_width
+        self.owner.window.resize(760, 620)
+        self.app.processEvents()
+        self.assertLessEqual(panel.width(), panel.width_limit())
+        self.assertEqual(panel.preferred_width, saved_width)
+        self.owner.window.resize(1000, 620)
+        self.app.processEvents()
+        self.assertEqual(panel.width(), saved_width)
+
+    def drop_paths(self, target, *paths):
+        mime = QtCore.QMimeData()
+        mime.setUrls([QtCore.QUrl.fromLocalFile(str(path)) for path in paths])
+        enter = QtGui.QDragEnterEvent(QtCore.QPoint(12, 12), QtCore.Qt.CopyAction,
+                                     mime, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+        self.app.sendEvent(target, enter)
+        drop = QtGui.QDropEvent(QtCore.QPointF(12, 12), QtCore.Qt.CopyAction,
+                                mime, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+        self.app.sendEvent(target, drop)
+        self.app.processEvents()
+        return enter.isAccepted(), drop.isAccepted()
+
+    def test_tab_drop_opens_separate_project_and_keeps_source_file(self):
+        owner = self.owner
+        first = self.snapshot('first_doc', 2)
+        second = self.snapshot('second_doc', 5)
+        source = second.read_bytes()
+        self.assertTrue(owner.documents.open_file(path=str(first)))
+        self.assertEqual(self.drop_paths(owner.document_tabs, second), (True, True))
+        self.assertEqual(owner.document_tabs.count(), 2)
+        self.assertEqual(owner.documents.current.path, str(second))
+        self.assertEqual(owner.documents.documents[0].path, str(first))
+        self.assertEqual(second.read_bytes(), source)
+
+    def test_viewport_drop_adds_separate_parametric_bodies_one_undo_and_reopens(self):
+        owner, manager = self.owner, self.owner.action_manager
+        first = self.snapshot('insert_one', 3)
+        second = self.snapshot('insert_two', 5)
+        original_files = [path.read_bytes() for path in (first, second)]
+        seed = Feature.create('Existing box', 'primitive', {'type': 'box', 'dimensions': [2, 2, 2]})
+        graph = FeatureGraph([seed])
+        manager.parametric_graph = graph
+        manager.current_part = graph.latest_solid
+        manager.plotter = Mock(actors={})
+        manager.display_result = lambda part, **_: setattr(manager, 'current_part', part)
+        self.assertEqual(self.drop_paths(owner.plotter, first, second), (True, True))
+        self.assertEqual(owner.document_tabs.count(), 1)
+        self.assertEqual(len(manager.graph_undo), 1)
+        volumes = [round(body.volume) for body in manager.current_part.solids()]
+        self.assertEqual(volumes, [8, 18, 30])  # Overlap must not fuse the models.
+        ids = manager.parametric_graph.body_names[manager.parametric_graph.latest_solid_id]
+        self.assertEqual(ids[0], graph.body_names[seed.id][0])
+        self.assertEqual(len(set(ids)), 3)
+        saved = self.directory / 'Combined.fcad'
+        save_snapshot(saved, manager.current_part, [], [], feature_graph=manager.parametric_graph,
+                      graph_history={'undo': manager.graph_undo, 'redo': []})
+        stored, _, _, restored = load_snapshot(saved, include_feature_graph=True)
+        self.assertEqual([round(solid.volume) for solid in stored.solids()], volumes)
+        self.assertEqual(restored.body_names[restored.latest_solid_id], ids)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 1)
+        self.assertAlmostEqual(manager.current_part.volume, 8.)
+        self.assertEqual([path.read_bytes() for path in (first, second)], original_files)
+
+    def test_viewport_drop_keeps_snapshot_history_and_blocks_when_rolling_back(self):
+        owner, manager = self.owner, self.owner.action_manager
+        source = self.snapshot('insert_legacy', 3)
+        manager.current_part = Box(1, 1, 1)
+        manager.plotter = Mock(actors={})
+        manager.display_result = lambda part, **_: setattr(manager, 'current_part', part)
+        owner.timeline_preview = object()
+        self.assertEqual(self.drop_paths(owner.plotter, source), (False, False))
+        self.assertEqual(self.drop_paths(owner.document_tabs, source), (False, False))
+        self.assertEqual(len(manager.undo_stack), 0)
+        owner.timeline_preview = None
+        self.assertEqual(self.drop_paths(owner.plotter, source), (True, True))
+        self.assertEqual(manager.timeline.cursor, 1)
+        self.assertEqual(len(manager.current_part.solids()), 2)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 1)
+        self.assertAlmostEqual(manager.current_part.volume, 1.)
 
     def test_application_button_and_close_reflow_the_workspace(self):
         owner = self.owner

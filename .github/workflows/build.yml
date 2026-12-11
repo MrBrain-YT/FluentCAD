@@ -71,6 +71,10 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24 +extension GLX' python -m unittest discover -s tests -v
+      - name: Проверить встраивание окна слайсера на Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 2
+        run: python scripts/check_native_slicer_window.py
       - name: Подготовить значок Windows
         if: runner.os == 'Windows'
         run: python scripts/build_app_icon.py build/fluentcad.ico
@@ -80,6 +84,7 @@ jobs:
           --name FluentCAD --paths app
           --add-data "app/UI/images/splash.png:UI/images"
           --add-data "app/UI/images/fluentcad.svg:UI/images"
+          --add-data "app/UI/images/slicer:UI/images/slicer"
           --add-data "example:example"
           ${{ runner.os == 'Windows' && '--icon build/fluentcad.ico' || '' }}
           --collect-all build123d --collect-all OCP --collect-all pyvista

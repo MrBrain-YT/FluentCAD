@@ -111,6 +111,19 @@ def apply_theme(window, dark, high_contrast=False):
             background: {c['hover']}; border-color: {c['tool_border']};
         }}
         QToolButton#workspaceName::menu-indicator {{ right: 7px; subcontrol-position: right center; }}
+        QToolButton#printingSlicerButton {{
+            color: {c['text']}; background: transparent; border: 1px solid transparent;
+            border-radius: 4px; padding: 3px 6px; min-width: 39px;
+        }}
+        QToolButton#printingSlicerButton:hover, QToolButton#printingSlicerButton:focus {{
+            background: {c['hover']}; border-color: {c['border']};
+        }}
+        QToolButton#printingSlicerButton:checked {{
+            background: {c['tool_selection']}; border-color: {c['tool_border']};
+            border-bottom: 2px solid {c['tool_border']};
+        }}
+        QLabel#printingTransferStatus {{ background: {c['panel']}; border-top: 1px solid {c['border']}; }}
+        QFrame#printingWorkspace {{ background: {c['window']}; }}
         QScrollArea#ribbonScroll {{ background: {c['panel']}; }}
         QFrame#ribbon {{ background: {c['panel']}; border-bottom: 1px solid {c['border']}; }}
         QToolButton[ribbon="true"] {{ border: 1px solid transparent; border-radius: 3px; padding: 3px; background: transparent; }}
@@ -253,6 +266,8 @@ def apply_theme(window, dark, high_contrast=False):
             border-radius: 2px; min-width: 17px; min-height: 20px; padding: 1px;
         }}
         QFrame#projectDataPanel {{ background: {c['panel']}; border-right: 1px solid {c['border']}; }}
+        QFrame#projectDataResizeGrip {{ background: transparent; }}
+        QFrame#projectDataResizeGrip:hover {{ background: {c['hover']}; border-right: 2px solid {c['border']}; }}
         QLabel#projectDataHeading {{ font-size: 15px; font-weight: 600; }}
         QLabel#projectDataSubheading {{ font-weight: 600; }}
         QLabel#projectDataEmpty {{ color: {c['muted']}; padding: 6px 3px; }}

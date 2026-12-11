@@ -214,6 +214,43 @@ class Documents:
         self.tabs.customContextMenuRequested.connect(self.show_tab_menu)
         self.start.refresh()
         self.refresh()
+        self.install_drop_targets()
+
+    def install_drop_targets(self):
+        from UI.main.project_drop import ProjectDropTarget
+        self.project_tab_drop = ProjectDropTarget(self.tabs, self.can_edit_for_project_drop, self.open_dropped_projects)
+        plotter = getattr(self.owner, 'plotter', None)
+        if isinstance(plotter, QtWidgets.QWidget):
+            self.project_view_drop = ProjectDropTarget(plotter, self.can_insert_projects, self.insert_dropped_projects)
+
+    def open_dropped_projects(self, paths):
+        if not self.can_edit_for_project_drop():
+            return
+        for path in paths:
+            if not self.open_file(path=path):
+                break
+
+    def can_edit_for_project_drop(self):
+        manager = self.owner.action_manager
+        return (self.can_switch() and not (manager.pending_sketch or manager.sketch_editing
+                or manager.selecting_sketch_plane or getattr(self.owner, 'timeline_preview', None) is not None))
+
+    def can_insert_projects(self):
+        printing = getattr(self.owner, 'printing_workspace', None)
+        return self.can_edit_for_project_drop() and (printing is None or printing.isHidden())
+
+    def insert_dropped_projects(self, paths):
+        if not self.can_insert_projects():
+            self.owner.report_status('Finish or cancel the open operation and return to the end of the Timeline first.')
+            return False
+        from UI.model.project_insert import import_saved_projects
+        try:
+            count = import_saved_projects(self.owner.action_manager, paths)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.owner.report_status(str(exc))
+            return False
+        self.owner.report_status(f'Inserted {count} solid bodies from the dropped projects.')
+        return True
 
     @property
     def current(self):

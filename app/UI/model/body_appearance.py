@@ -58,7 +58,7 @@ def validate_body_appearances(value):
     return result
 
 
-def _resolved_entries(entries, bodies, names):
+def _resolved_entries(entries, bodies, names, *, descriptions=None):
     # Fast path for graph-backed bodies, including duplicates and missing bodies.
     current_names = {}
     for index, name in enumerate(names):
@@ -72,25 +72,26 @@ def _resolved_entries(entries, bodies, names):
                 yield index, entry
         else:
             try:
-                yield resolve_solid_body_reference(reference, bodies, names), entry
+                yield resolve_solid_body_reference(reference, bodies, names, descriptions=descriptions), entry
             except ValueError:
                 # Missing or ambiguous references must not recolor a different
                 # solid. Keep them so suppression/Undo can bring the body back.
                 continue
 
 
-def resolve_body_styles(entries, bodies, names):
+def resolve_body_styles(entries, bodies, names, *, descriptions=None):
     styles = {}
     # A stable graph identity wins per property over an older geometric
     # fallback. Keep unrelated properties on legacy documents.
-    for index, entry in sorted(_resolved_entries(entries, bodies, names),
+    for index, entry in sorted(_resolved_entries(entries, bodies, names, descriptions=descriptions),
                                key=lambda match: isinstance(match[1]['body'], str)):
         styles.setdefault(index, {}).update((key, entry[key]) for key in ('color', 'opacity') if key in entry)
     return styles
 
 
-def resolve_body_appearances(entries, bodies, names):
-    return {index: style['color'] for index, style in resolve_body_styles(entries, bodies, names).items()
+def resolve_body_appearances(entries, bodies, names, *, descriptions=None):
+    return {index: style['color'] for index, style in resolve_body_styles(
+        entries, bodies, names, descriptions=descriptions).items()
             if 'color' in style}
 
 

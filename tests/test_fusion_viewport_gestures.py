@@ -43,6 +43,41 @@ class FusionViewportGesturesTest(unittest.TestCase):
             self.send(viewport, QtCore.QEvent.MouseMove, point, modifiers, button)
         self.send(viewport, QtCore.QEvent.MouseButtonRelease, points[-1], modifiers, button)
 
+    def test_marquee_composites_one_translucent_window_with_crisp_border(self):
+        viewport = self.viewport()
+        viewport.show()
+        manager = SimpleNamespace(scene_selection_enabled=lambda: True, clear_scene_hover=Mock(),
+                                  selection_shape='window', sketch_point_drag_at=lambda _: False,
+                                  select_scene_rectangle=Mock())
+        gesture = SceneSelectionGesture(viewport, manager)
+        self.send(viewport, QtCore.QEvent.MouseButtonPress, (40, 35))
+        self.send(viewport, QtCore.QEvent.MouseMove, (210, 160))
+        marquee = gesture.marquee
+        self.assertTrue(marquee.isVisible())
+        self.assertTrue(marquee.isWindow())
+        self.assertTrue(marquee.windowFlags() & QtCore.Qt.WindowTransparentForInput)
+        self.assertTrue(marquee.testAttribute(QtCore.Qt.WA_TranslucentBackground))
+
+        # Grow, then shrink. Interior pixels must retain the original alpha;
+        # the previous boundary lies inside/outside the new separate surface.
+        for point in ((340, 250), (190, 130), (310, 220)):
+            self.send(viewport, QtCore.QEvent.MouseMove, point)
+            self.app.processEvents()
+            region = QtCore.QRect(QtCore.QPoint(40, 35), QtCore.QPoint(*point))
+            self.assertEqual(marquee.geometry().size(), region.size())
+            self.assertEqual(marquee.pos(), viewport.mapToGlobal(region.topLeft()))
+            pixels = marquee.grab().toImage()
+            dpr = pixels.devicePixelRatio()
+            interior = pixels.pixelColor(round(85 * dpr), round(60 * dpr))
+            self.assertEqual(interior.alpha(), marquee.FILL.alpha())
+            self.assertGreater(interior.blue(), interior.red())
+            border = pixels.pixelColor(round(85 * dpr), 0)
+            self.assertEqual(border, marquee.BORDER)
+
+        self.send(viewport, QtCore.QEvent.MouseButtonRelease, (310, 220))
+        self.assertTrue(marquee.isHidden())
+        manager.select_scene_rectangle.assert_called_once()
+
     def test_shift_adds_ctrl_toggles_and_lasso_uses_direction_not_end_x(self):
         viewport = self.viewport()
         manager = SimpleNamespace(scene_selection_enabled=lambda: True, clear_scene_hover=Mock(),

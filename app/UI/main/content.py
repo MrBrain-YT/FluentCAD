@@ -307,8 +307,14 @@ class LayoutManager:
         self.shortcut_registry[name] = shortcut, default
         return shortcut
 
-    def open_preferences(self):
-        PreferencesDialog(self).exec()
+    def open_preferences(self, section=None):
+        dialog = PreferencesDialog(self, section if isinstance(section, str) else None)
+        dialog.exec()
+        printing = getattr(self, 'printing_workspace', None)
+        if printing is not None and printing.isVisible():
+            printing.refresh_environment()
+            printing.ensure_running()
+        dialog.deleteLater()
 
     def apply_preferences(self, settings, keys, *, persist=True):
         self.preferences = dict(settings)
@@ -520,6 +526,10 @@ class LayoutManager:
         inputs = getattr(self, 'panel_inputs', None)
         if (prompt := getattr(inputs, 'active_dialog', None)) is not None:
             prompt.reject()
+            return
+        printing = getattr(self, 'printing_workspace', None)
+        if printing is not None and not printing.isHidden():
+            self.leave_printing_workspace()
             return
         tabs = getattr(self, 'tool_tabs', None)
         ribbon = tabs.currentWidget() if tabs is not None else None
@@ -2488,6 +2498,7 @@ class LayoutManager:
         self.workspace_switcher.setMenu(workspace_menu)
         ribbon_row.addWidget(self.workspace_switcher, 0, QtCore.Qt.AlignVCenter)
         ribbon_row.addWidget(self.tool_tabs, 1)
+        self.workspace_ribbon_row = ribbon_row
         self.finish_sketch_button = self.create_finish_sketch_button()
         self.tool_tabs.setCornerWidget(self.finish_sketch_button, QtCore.Qt.TopRightCorner)
         for key, title, ribbon in (('solid', 'Solid', self.create_solid_tab()),
@@ -2510,18 +2521,81 @@ class LayoutManager:
         self.render_container = QtWidgets.QFrame()
         self.modeling_layout.addWidget(self.render_container, 1)
         self.add_timeline()
+        self.printing_workspace = None
+        self._printing_shortcuts = ()
 
     def refresh_workspace_menu(self):
         menu = self.workspace_switcher.menu()
         menu.clear()
+        printing = self.printing_workspace is not None and not self.printing_workspace.isHidden()
+        if printing:
+            menu.addAction('Design', self.leave_printing_workspace)
         current = self.tool_tabs.currentWidget()
         for key, title in (('solid', 'Solid'), ('sketch', 'Sketch')):
             widget = self.tool_tabs_widgets[key]
             if not self.tool_tabs.isTabVisible(self.tool_tabs.indexOf(widget)):
                 continue
+            if printing:
+                continue
             action = menu.addAction(title, lambda _checked=False, tab=widget: self.tool_tabs.setCurrentWidget(tab))
             action.setCheckable(True)
             action.setChecked(widget is current)
+        menu.addSeparator()
+        action = menu.addAction('3D Printing', self.enter_printing_workspace)
+        action.setCheckable(True)
+        action.setChecked(printing)
+        manager = self.action_manager
+        action.setEnabled(not (manager.sketch_editing or manager.selecting_sketch_plane
+                               or manager.interaction_locked or getattr(self, 'timeline_preview', None) is not None))
+
+    def enter_printing_workspace(self):
+        manager = self.action_manager
+        if (manager.sketch_editing or manager.selecting_sketch_plane or manager.interaction_locked
+                or getattr(self, 'timeline_preview', None) is not None):
+            self.report_status('Finish the open command and return to the end of the Timeline first.')
+            return False
+        if self.printing_workspace is None:
+            from UI.main.printing_workspace import PrintingWorkspace
+            self.printing_workspace = PrintingWorkspace(self)
+            self.printing_workspace.hide()
+            self.modeling_layout.addWidget(self.printing_workspace, 1)
+            self.workspace_ribbon_row.addWidget(self.printing_workspace.toolbar, 1)
+        if self.printing_workspace.isHidden():
+            # Window-scoped CAD commands must not edit a hidden model.
+            available = {'Cancel', 'Open Project', 'Save Project', 'Save Project As', 'New Project',
+                         'Close document tab', 'Previous document', 'Next document', 'Toggle Data Panel', 'Full Screen'}
+            self._printing_shortcuts = tuple((shortcut, shortcut.isEnabled()) for name, (shortcut, _) in
+                                             getattr(self, 'shortcut_registry', {}).items() if name not in available)
+            for shortcut, _ in self._printing_shortcuts:
+                shortcut.setEnabled(False)
+        self.render_container.hide()
+        self.timeline_strip.hide()
+        self.tool_tabs.hide()
+        self.workspace_switcher.setText('3D PRINTING')
+        self.workspace_switcher.setAccessibleName('3D Printing workspace')
+        self.workspace_ribbon_row.setContentsMargins(10, 4, 8, 4)
+        self.printing_workspace.toolbar.show()
+        self.printing_workspace.show()
+        self.printing_workspace.activate()
+        return True
+
+    def leave_printing_workspace(self):
+        if self.printing_workspace is not None:
+            self.printing_workspace.hide()
+            self.printing_workspace.toolbar.hide()
+            self.workspace_ribbon_row.setContentsMargins(6, 0, 0, 0)
+        for shortcut, enabled in self._printing_shortcuts:
+            shortcut.setEnabled(enabled)
+        self._printing_shortcuts = ()
+        self.workspace_switcher.setText('DESIGN')
+        self.workspace_switcher.setAccessibleName('Design workspace')
+        self.tool_tabs.show()
+        self.timeline_strip.show()
+        self.render_container.show()
+
+    def send_project_to_printing_workspace(self, path):
+        if self.enter_printing_workspace():
+            self.printing_workspace.send_paths((path,))
 
     def set_data_panel_visible(self, visible):
         if visible:
@@ -2781,6 +2855,7 @@ class LayoutManager:
             lambda _index: self.history_playback_timer.setInterval(self.history_speed.currentData()))
         self.history_playback_timer.timeout.connect(self.advance_history_playback)
         self.timeline_scroll_rail = TimelineScrollRail(self.timeline_widget, strip)
+        self.timeline_strip = strip
         getattr(self, 'modeling_layout', self.main_layout).addWidget(strip)
 
     def update_timeline_controls(self):

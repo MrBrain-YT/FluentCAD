@@ -22,11 +22,11 @@ def validate_body_reference(value):
     return value
 
 
-def resolve_body_reference(reference, bodies):
+def resolve_body_reference(reference, bodies, *, descriptions=None):
     reference = validate_body_reference(reference)
     matches = []
-    for index, body in enumerate(bodies):
-        actual = describe_body(body)
+    records = descriptions if descriptions is not None else map(describe_body, bodies)
+    for index, actual in enumerate(records):
         if (actual['faces'] != reference['faces'] or actual['edges'] != reference['edges']
                 or not np.allclose(actual['center'], reference['center'], rtol=1e-7, atol=1e-7)
                 or not np.allclose(actual['size'], reference['size'], rtol=1e-7, atol=1e-7)
@@ -43,14 +43,14 @@ def solid_body_reference(bodies, names, index):
     return name if name and names.count(name) == 1 else describe_body(bodies[index])
 
 
-def resolve_solid_body_reference(reference, bodies, names):
+def resolve_solid_body_reference(reference, bodies, names, *, descriptions=None):
     if isinstance(reference, str):
         matches = [index for index, name in enumerate(names) if name == reference]
         if len(matches) == 1 and matches[0] < len(bodies):
             return matches[0]
     else:
         try:
-            return resolve_body_reference(reference, bodies)
+            return resolve_body_reference(reference, bodies, descriptions=descriptions)
         except ValueError as exc:
             raise ValueError('A selected body is missing or ambiguous.') from exc
     raise ValueError('A selected body is missing or ambiguous.')
