@@ -105,6 +105,7 @@ class ActionManager():
         self.history_dimension_labels = {}
         self.history_dimension_lines = {}
         self.history_dimension_text = {}
+        self.history_dimension_editor_index = None
         self.history_dimension_projection = None
         self.history_constraint_labels = {}
         self.history_constraint_sources = {}
@@ -1769,10 +1770,10 @@ class ActionManager():
             self.sketch_modifier = SketchConstraintSession(self, mode)
         self.sketch_modifier.preselect(self._selected_sketch_points(), self._selected_sketch_segment_actors())
 
-    def start_sketch_dimension(self, mode, edit_value):
+    def start_sketch_dimension(self, mode, edit_value=None, *, inline=None):
         from UI.model.sketch_dimension_session import SketchDimensionSession
         self._prepare_named_sketch()
-        self.sketch_modifier = SketchDimensionSession(self, mode, edit_value)
+        self.sketch_modifier = SketchDimensionSession(self, mode, edit_value, inline=inline)
         self.sketch_modifier.preselect(self._selected_sketch_points(), self._selected_sketch_segment_actors())
 
     def start_sketch_modifier(self, command, distance):
@@ -2488,6 +2489,8 @@ class ActionManager():
                     self.history_edit_actors.extend(actors)
                     self.history_dimension_labels[index] = label
                     self.history_dimension_lines[index], self.history_dimension_text[index] = actors
+                    if index == self.history_dimension_editor_index:
+                        actors[1].SetVisibility(False)
                     self._style_history_annotation(index, selected=('constraint', index) in selected_targets)
                     continue
             refs = constraint.get('entities', [])

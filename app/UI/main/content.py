@@ -64,6 +64,7 @@ from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_select
 from UI.main.feature_pattern_dialog import FeaturePatternDialog
 from UI.main.sketch_guide import SKETCH_SHORTCUTS, SPLINE_TOOLS, drawing_hint, finishable_drawing
 from UI.main.sketch_precision_editor import SketchPrecisionEditor, SketchSnapHint
+from UI.main.sketch_dimension_editor import SketchDimensionEditor
 from UI.main.extrude_dialog import ExtrudeDialog, RevolveDialog, PrimitiveDialog, TransformDialog, SolidFeatureDialog
 from UI.main.combine_dialog import CombineDialog
 from UI.main.split_body_dialog import SplitBodyDialog
@@ -504,6 +505,8 @@ class LayoutManager:
         self.update_tool_state()
 
     def confirm_sketch_input(self):
+        if (editor := getattr(self, 'sketch_dimension_editor', None)) is not None and editor.commit():
+            return
         if not self.sketch_precision.confirm():
             self.finish_sketch_interaction()
 
@@ -533,6 +536,8 @@ class LayoutManager:
         self.update_tool_state()
 
     def cancel_selection(self, *, skip_marking=False):
+        if (editor := getattr(self, 'sketch_dimension_editor', None)) is not None and editor.cancel():
+            return
         marking = getattr(self, 'marking_gesture', None)
         if not skip_marking and marking is not None and marking.cancel():
             return
@@ -3014,6 +3019,7 @@ class LayoutManager:
         self.plotter.customContextMenuRequested.connect(self.show_scene_context_menu)
         self.add_viewport_navigation()
         self.sketch_precision = SketchPrecisionEditor(self.plotter, self.finish_sketch_interaction, self.cancel_selection)
+        self.sketch_dimension_editor = SketchDimensionEditor(self.plotter)
         self.sketch_snap_hint = SketchSnapHint(self.plotter)
         self.operation_panel = OperationPanel(self.viewport)
         panel_layout = QtWidgets.QVBoxLayout(self.operation_panel)
@@ -3149,23 +3155,53 @@ class LayoutManager:
         if (not manager.sketch_editing or manager.history_edit_id is None or manager.sketch_modifier is not None
                 or manager.active_tool is not None or not (manager.history_dimension_labels or manager.history_constraint_labels)):
             return False
-        from UI.model.sketch_dimension_session import SketchDimensionSession
-        from UI.main.sketch_dimension_dialog import edit_sketch_dimension
-        session = SketchDimensionSession(manager, 'auto', lambda dimension, preview: edit_sketch_dimension(
-            self.window, dimension, preview, self.panel_inputs.exec_dialog, unit=manager.document_units))
-        interactor = self.plotter.iren.interactor
-        previous = interactor.GetEventPosition()
+        from UI.model.sketch_dimension_session import dimension_label_at
         x, y = self.scene_selection._display_point(position)
-        interactor.SetEventPosition(round(x), round(y))
-        try:
-            index = session.label_at_cursor()
-            constraint = manager.history_constraint_at() if index is None else None
-        finally:
-            interactor.SetEventPosition(*previous)
+        cursor = round(x), round(y)
+        index = dimension_label_at(manager, cursor=cursor)
+        constraint = manager.history_constraint_at(cursor, include_dimensions=False) if index is None else None
         if index is None:
             return self.inspect_sketch_constraint(constraint) if constraint is not None else False
-        session.edit_existing(index)
-        return True
+        return self.edit_scene_dimension(index=index)
+
+    def start_inline_dimension_input(self, dimension, preview, finish, anchor, *, name=False):
+        return self.sketch_dimension_editor.begin(
+            dimension, preview, finish, anchor, unit=self.action_manager.document_units,
+            name=name, restore_focus=True)
+
+    def edit_scene_dimension(self, *, index=None, dimension=None, name=False):
+        from UI.model.sketch_dimension_session import SketchDimensionSession
+        manager = self.action_manager
+        if manager.history_edit_id is None or manager.sketch_modifier is not None or manager.active_tool is not None:
+            return False
+        session = SketchDimensionSession(manager, 'auto', inline=self.start_inline_dimension_input, standalone=True)
+        manager.sketch_modifier = session
+        try:
+            if index is not None:
+                return session.edit_existing(index, name=name)
+            return session._edit(dimension)
+        except (ValueError, RuntimeError) as exc:
+            manager.sketch_modifier = None
+            manager.status_callback(str(exc))
+            return False
+
+    def dimension_selected_sketch_entity(self, mode, entity_index):
+        from UI.model.sketch_constraints import segment_reference
+        from UI.model.sketch_dimensions import dimension_from_selection
+        manager = self.action_manager
+        graph, feature_id = manager.history_edit_graph, manager.history_edit_id
+        parameters = next(feature.parameters for feature in graph.features if feature.id == feature_id)
+        state = graph.results[feature_id].constraint_status
+        offset = next((segment for index, segment in manager.history_selected_segments if index == entity_index), 0)
+        ref = segment_reference(parameters['entities'], entity_index, offset)
+        dimension = dimension_from_selection(mode, [ref], state) if ref is not None else None
+        if dimension is None:
+            raise ValueError('Select geometry supported by this dimension.')
+        for index, entry in enumerate(parameters.get('constraints', [])):
+            if entry['kind'] == dimension['kind'] and (entry['entities'] == dimension['entities']
+                    or mode == 'distance' and entry['entities'] == dimension['entities'][::-1]):
+                return self.edit_scene_dimension(index=index)
+        return self.edit_scene_dimension(dimension=dimension)
 
     def inspect_sketch_constraint(self, index):
         manager = self.action_manager
@@ -3667,6 +3703,10 @@ class LayoutManager:
                     feature = next(item for item in manager.history_edit_graph.features
                                    if item.id == manager.history_edit_id)
                     driven = feature.parameters['constraints'][index].get('driven', False)
+                    menu.addAction('Edit dimension', lambda: self.edit_scene_dimension(index=index))
+                    if driven:
+                        menu.addAction('Name reference parameter',
+                                       lambda: self.edit_scene_dimension(index=index, name=True))
                     menu.addAction('Toggle Driving' if driven else 'Toggle Driven',
                                    lambda: manager.toggle_history_dimension_mode(index))
                 return
@@ -3744,26 +3784,9 @@ class LayoutManager:
                     raise ValueError('Select a single line segment.')
                 manager.history_edit_graph = add_sketch_constraint(manager.history_edit_graph, manager.history_edit_id,
                     {'kind': action, 'entities': [entity['points']]})
-            elif action in ('radius', 'diameter') and selection[0] == 'entity':
-                from UI.model.sketch_drag import add_sketch_constraint
-                from UI.model.parametric_sketch import circle_radius_name
-                from UI.model.constraints import arc_center_radius
-                feature = next(item for item in manager.history_edit_graph.features if item.id == manager.history_edit_id)
-                entity = feature.parameters['entities'][selection[1]]
-                state = manager.history_edit_graph.results[manager.history_edit_id].constraint_status
-                if entity['type'] == 'circle':
-                    radius = state.radii[circle_radius_name(selection[1])]
-                    entities, kind = [[entity['center'], circle_radius_name(selection[1])]], action
-                elif entity['type'] == 'arc':
-                    _, radius = arc_center_radius(*(state.points[name] for name in entity['points']))
-                    entities, kind = [entity['points']], 'arc_' + action
-                else:
-                    raise ValueError('Select a circle or circular arc.')
-                default = radius * (2 if action == 'diameter' else 1)
-                value, ok = self.panel_inputs.getText(self.window, 'Dimension', 'Value or parameter expression:', text=str(default))
-                if not ok: return
-                manager.history_edit_graph = add_sketch_constraint(manager.history_edit_graph, manager.history_edit_id,
-                    {'kind': kind, 'entities': entities, 'value': value})
+            elif action in ('length', 'radius', 'diameter') and selection[0] == 'entity':
+                self.dimension_selected_sketch_entity('distance' if action == 'length' else action, selection[1])
+                return
             elif action == 'conic_rho' and selection[0] == 'entity':
                 from UI.model.expressions import evaluate_expression
                 from UI.model.feature_graph import resolve_parameters
@@ -3833,16 +3856,6 @@ class LayoutManager:
                 from UI.main.scene_sketch_commands import SceneSketchCommands
                 SceneSketchCommands(manager, self.window, self.panel_inputs).create_constraint()
                 return
-            elif action == 'length' and selection[0] == 'entity':
-                from UI.model.sketch_drag import add_sketch_constraint
-                feature = next(item for item in manager.history_edit_graph.features if item.id == manager.history_edit_id)
-                points = feature.parameters['entities'][selection[1]]['points']
-                state = manager.history_edit_graph.results[manager.history_edit_id].constraint_status
-                length = float(np.linalg.norm(state.points[points[1]] - state.points[points[0]]))
-                value, ok = self.panel_inputs.getText(self.window, 'Length', 'Value or parameter expression:', text=str(length))
-                if not ok: return
-                manager.history_edit_graph = add_sketch_constraint(manager.history_edit_graph, manager.history_edit_id,
-                    {'kind': 'distance', 'entities': list(points), 'value': value})
             elif action == 'delete' and selection[0] == 'entity':
                 graph = FeatureGraph.from_data(manager.history_edit_graph.to_data())
                 feature = next(item for item in graph.features if item.id == manager.history_edit_id)
@@ -4824,15 +4837,11 @@ class LayoutManager:
         ], {'trim', 'extend', 'offset', 'offset_copy'})
 
         def start_dimension(mode):
-            from UI.main.sketch_dimension_dialog import edit_sketch_dimension
             self.disable_active_tool()
             try:
-                self.action_manager.start_sketch_dimension(
-                    mode, lambda dimension, preview: edit_sketch_dimension(
-                        self.window, dimension, preview, self.panel_inputs.exec_dialog,
-                        unit=self.action_manager.document_units))
+                self.action_manager.start_sketch_dimension(mode, inline=self.start_inline_dimension_input)
             except (ValueError, RuntimeError) as exc:
-                QtWidgets.QMessageBox.warning(self.window, 'Sketch Dimension', str(exc))
+                self.action_manager.status_callback(str(exc))
 
         self.ribbon_group(top_layout, 'dimension', 'Dimension', [
             ('dimension', 'Sketch Dimension', lambda: start_dimension('auto')),

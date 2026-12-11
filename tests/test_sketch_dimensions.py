@@ -11,12 +11,13 @@ import pyvista as pv
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
-from PySide6 import QtCore, QtWidgets
-from UI.main.sketch_dimension_dialog import edit_sketch_dimension
+from PySide6 import QtCore, QtTest, QtWidgets
+from UI.main.sketch_dimension_editor import SketchDimensionEditor
+from UI.main.content import LayoutManager
 from UI.model.ActionManager import ActionManager
 from UI.model.constraints import arc_center_radius
 from UI.model.feature_graph import Feature, FeatureGraph
-from UI.model.sketch_dimensions import dimension_annotation, dimension_from_selection, place_dimension, update_sketch_dimension
+from UI.model.sketch_dimensions import DIMENSION_NAMES, dimension_annotation, dimension_from_selection, place_dimension, update_sketch_dimension
 
 
 class SketchDimensionsTest(unittest.TestCase):
@@ -527,34 +528,135 @@ class SketchDimensionsTest(unittest.TestCase):
         for name, coordinate in expected.items():
             np.testing.assert_array_equal(points[name], coordinate)
 
-    def test_dialog_shows_validation_and_commits_latest_preview(self):
+    def _dimension_canvas(self, plotter):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        values = []
-        state = []
+        self.app = app
+        window = QtWidgets.QWidget()
+        self.addCleanup(window.close)
+        window.resize(*plotter.window_size)
+        window.renderer, window.ren_win = plotter.renderer, plotter.ren_win
+        window.setFocusPolicy(QtCore.Qt.StrongFocus)
+        window.show()
+        window.activateWindow()
+        app.processEvents()
+        return window
 
-        def preview(text):
-            values.append(text)
-            if text == 'bad':
-                raise ValueError('Invalid dimension.')
-            return text
+    def test_every_dimension_uses_a_nonmodal_editor_on_the_annotation(self):
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
+        self.addCleanup(plotter.close)
+        window = self._dimension_canvas(plotter)
+        editor = SketchDimensionEditor(window)
+        plotter.show(auto_close=False)
+        plotter.renderer.SetWorldPoint(0., 0., 0., 1.)
+        plotter.renderer.WorldToDisplay()
+        x, y, _ = plotter.renderer.GetDisplayPoint()
+        for kind in DIMENSION_NAMES:
+            with self.subTest(kind=kind):
+                finish = []
+                editor.begin({'kind': kind, 'value': 12}, lambda value, **_: value,
+                             finish.append, lambda: [0., 0., 0.])
+                self.assertIsNone(self.app.activeModalWidget())
+                self.assertIs(editor.parentWidget(), window)
+                center = editor.field.mapTo(window, editor.field.rect().center())
+                self.assertAlmostEqual(center.x(), x, delta=2)
+                self.assertAlmostEqual(center.y(), window.height() - y, delta=2)
+                self.assertEqual(editor.field.selectedText(), '12')
+                QtTest.QTest.keyClick(editor.field, QtCore.Qt.Key_Return)
+                self.assertEqual(finish, ['12'])
+                self.assertFalse(editor.active)
 
-        def change():
-            dialog = app.activeModalWidget()
-            field = dialog.findChild(QtWidgets.QLineEdit)
-            buttons = dialog.findChild(QtWidgets.QDialogButtonBox)
-            ok = buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
-            timer = dialog.findChild(QtCore.QTimer)
-            field.setText('bad')
-            timer.timeout.emit()
-            state.append(ok.isEnabled())
-            field.setText('9')
-            timer.timeout.emit()
-            state.append(ok.isEnabled())
-            field.setText('10')
-            ok.click()
+    def test_new_dimension_placement_accepts_localized_value_and_reference_name(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'o': [0, 0]}, 'entities': [{'type': 'circle', 'center': 'o', 'radius': 2.}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
+        self.addCleanup(plotter.close)
+        window = self._dimension_canvas(plotter)
+        manager = ActionManager(plotter)
+        manager.start_history_sketch(sketch.id, draft_graph=graph)
+        manager.document_units = 'cm'
+        plotter.show(auto_close=False)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.plotter, owner.action_manager = window, manager
+        owner.sketch_dimension_editor = editor = SketchDimensionEditor(window)
+        manager.set_history_selection([('entity', 0)])
+        manager.start_sketch_dimension('diameter', inline=owner.start_inline_dimension_input)
+        layer = manager.sketch_modifier
+        draft = manager.history_edit_graph
+        self.assertIsNotNone(layer.pending)
+        renderer = plotter.renderer
+        renderer.SetWorldPoint(3., 1., 0., 1.)
+        renderer.WorldToDisplay()
+        x, y, _ = renderer.GetDisplayPoint()
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+        layer.hover()
+        manager._on_click()
+        self.assertTrue(editor.active)
+        self.assertEqual(editor.field.text(), '0.4')
+        self.assertIs(manager.history_edit_graph, draft)
+        editor.field.setText('0,6')
+        QtTest.QTest.keyClick(editor.field, QtCore.Qt.Key_Return)
+        self.assertAlmostEqual(manager.history_edit_graph.results[sketch.id].constraint_status.radii['@circle:0'], 3.)
+        manager.stop_sketch_modifier()
+        self.assertTrue(manager.toggle_history_dimension_mode(0))
+        self.assertTrue(owner.edit_scene_dimension(index=0, name=True))
+        editor.field.setText('actual_diameter')
+        QtTest.QTest.keyClick(editor.field, QtCore.Qt.Key_Return)
+        self.assertEqual(manager.history_edit_graph.features[1].parameters['constraints'][0]['parameter_name'],
+                         'actual_diameter')
+        self.assertTrue(manager.history_edit_graph.features[1].parameters['constraints'][0]['driven'])
 
-        QtCore.QTimer.singleShot(0, change)
-        result = edit_sketch_dimension(None, {'kind': 'radius', 'value': 2.0}, preview)
-        self.assertEqual(state, [False, True])
-        self.assertEqual(values, ['2.0', 'bad', '9', '10'])
-        self.assertEqual(result, '10')
+    def test_double_click_dimension_edits_model_and_escape_rolls_preview_back(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'o': [0, 0]},
+            'entities': [{'type': 'circle', 'center': 'o', 'radius': 2.}],
+            'constraints': [{'kind': 'diameter', 'entities': [['o', '@circle:0']],
+                             'value': 4., 'placement': [3., 1.]}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch], {'width': 3.})
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
+        self.addCleanup(plotter.close)
+        window = self._dimension_canvas(plotter)
+        manager = ActionManager(plotter)
+        manager.start_history_sketch(sketch.id, draft_graph=graph)
+        plotter.show(auto_close=False)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.plotter, owner.action_manager = window, manager
+        owner.sketch_dimension_editor = editor = SketchDimensionEditor(window)
+        owner.scene_selection = SimpleNamespace(_display_point=lambda p: (p.x(), p.y()))
+
+        def start():
+            world, _ = manager.history_dimension_labels[0]
+            plotter.renderer.SetWorldPoint(*world, 1.)
+            plotter.renderer.WorldToDisplay()
+            x, y, _ = plotter.renderer.GetDisplayPoint()
+            self.assertTrue(owner.edit_dimension_at(QtCore.QPointF(x, y)))
+            self.assertTrue(editor.active)
+            self.assertFalse(manager.history_dimension_text[0].GetVisibility())
+            self.assertIsNone(self.app.activeModalWidget())
+
+        start()
+        editor.field.setText('bad')
+        QtTest.QTest.keyClick(editor.field, QtCore.Qt.Key_Return)
+        self.assertTrue(editor.active)
+        self.assertFalse(editor.error.isHidden())
+        editor.field.setText('2 * width')
+        editor.timer.timeout.emit()
+        self.assertIs(manager.history_edit_graph, graph)
+        QtTest.QTest.keyClick(editor.field, QtCore.Qt.Key_Escape)
+        self.assertIsNone(manager.sketch_modifier)
+        self.assertIs(manager.history_edit_graph, graph)
+        self.assertTrue(manager.history_dimension_text[0].GetVisibility())
+
+        start()
+        editor.field.setText('2 * width')
+        QtTest.QTest.keyClick(editor.field, QtCore.Qt.Key_Return)
+        self.assertFalse(editor.active)
+        self.assertIsNone(manager.sketch_modifier)
+        self.assertEqual(manager.history_edit_graph.features[1].parameters['constraints'][0]['value'], '2 * width')
+        self.assertAlmostEqual(manager.history_edit_graph.results[sketch.id].constraint_status.radii['@circle:0'], 3.)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.history_edit_graph.results[sketch.id].constraint_status.radii['@circle:0'], 2.)

@@ -69,10 +69,14 @@ class SceneCommandsTest(unittest.TestCase):
     def test_context_radius_targets_selected_circle(self):
         _, manager, original, sketch = self.commands()
         manager.history_selection = ('entity', 0)
-        owner = SimpleNamespace(action_manager=manager, window=None,
-                                panel_inputs=SimpleNamespace(getText=Mock(return_value=('3', True))))
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.action_manager = manager
+        owner.edit_scene_dimension = Mock()
         LayoutManager.edit_sketch_selection(owner, 'radius')
-        self.assertAlmostEqual(manager.history_edit_graph.results[sketch.id].constraint_status.radii['@circle:0'], 3.)
+        owner.edit_scene_dimension.assert_called_once_with(dimension={
+            'kind': 'radius', 'entities': [['c', '@circle:0']], 'value': 2.,
+        })
+        self.assertIs(manager.history_edit_graph, original)
         self.assertNotIn('constraints', original.features[1].parameters)
 
     def test_context_edits_ellipse_parameters_transactionally(self):

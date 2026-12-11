@@ -258,10 +258,13 @@ class DimensionProjection:
 class SketchDimensionSession:
     command = 'dimension'
 
-    def __init__(self, manager, mode, edit_value):
+    def __init__(self, manager, mode, edit_value=None, *, inline=None, standalone=False):
         self.manager = manager
         self.mode = mode
         self.edit_value = edit_value
+        self.inline = inline
+        self.standalone = standalone
+        self.cancel_inline = None
         self.first = None
         self.first_edge = None
         self.pending = None
@@ -293,6 +296,8 @@ class SketchDimensionSession:
         self.preview_key = None
 
     def close(self):
+        if self.cancel_inline is not None:
+            self.cancel_inline()
         self.clear_preview()
 
     def _curve(self, entities, segment):
@@ -432,11 +437,11 @@ class SketchDimensionSession:
             manager.status_callback(str(exc))
         return False
 
-    def edit_existing(self, index):
+    def edit_existing(self, index, *, name=False):
         _, parameters = self._sketch()
-        return self._edit(parameters['constraints'][index], index)
+        return self._edit(parameters['constraints'][index], index, name=name)
 
-    def _edit(self, dimension, index=None):
+    def _edit(self, dimension, index=None, *, name=False):
         manager = self.manager
         self.clear_preview(render=False)
         self.first = self.first_edge = self.pending = None
@@ -451,6 +456,8 @@ class SketchDimensionSession:
 
         def preview(text, *, driven=None, parameter_name=None):
             nonlocal last
+            if manager.history_edit_id != feature_id or manager.history_edit_graph is not graph:
+                raise ValueError('The sketch changed while the dimension was being edited.')
             key = text, driven, parameter_name
             if last is not None and last[0] == key:
                 return last[1]
@@ -460,13 +467,48 @@ class SketchDimensionSession:
             last = key, candidate
             return candidate
 
-        try:
-            candidate = self.edit_value(dimension, preview)
+        def finish(candidate):
+            self.editing = False
+            self.cancel_inline = None
+            if self.inline is not None:
+                manager.history_dimension_editor_index = None
+            if self.standalone and manager.sketch_modifier is self:
+                manager.sketch_modifier = None
+            if manager.history_edit_id != feature_id or manager.history_edit_graph is not graph:
+                return False
             if candidate is not None:
+                if self.inline is not None and candidate.to_data() != graph.to_data():
+                    manager.record_sketch_constraint_change(candidate)
                 manager.history_edit_graph = candidate
                 manager.history_selection = None
-            return candidate is not None
-        finally:
-            self.editing = False
             manager.render_history_sketch()
-            manager.status_callback(self.prompt())
+            manager.status_callback('Dimension updated.' if candidate is not None else
+                                    self.prompt() if not self.standalone else 'Dimension edit cancelled.')
+            return candidate is not None
+
+        if self.inline is not None:
+            parameters = next(feature.parameters for feature in graph.features if feature.id == feature_id)
+            display_index = index if index is not None else len(parameters.get('constraints', []))
+            annotation = dimension_annotation(dimension, state, graph.values_for(feature_id),
+                                              getattr(manager, 'document_units', 'mm'))
+            initial_anchor = manager.get_global_pos_in_sketch(annotation[0])
+            manager.history_dimension_editor_index = display_index
+            if (text_actor := manager.history_dimension_text.get(display_index)) is not None:
+                text_actor.SetVisibility(False)
+
+            def anchor():
+                return manager.history_dimension_labels.get(display_index, (initial_anchor, None))[0]
+
+            try:
+                self.cancel_inline = self.inline(dimension, preview, finish, anchor, name=name)
+            except Exception:
+                finish(None)
+                raise
+            return True
+
+        try:
+            candidate = self.edit_value(dimension, preview)
+        except Exception:
+            finish(None)
+            raise
+        return finish(candidate)

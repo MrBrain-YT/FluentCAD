@@ -173,6 +173,14 @@ def apply_theme(window, dark, high_contrast=False):
         QFrame#sceneValueEditor {{
             background: {c['panel']}; border: 1px solid {c['border']};
         }}
+        QLineEdit#sketchDimensionValue {{
+            background: {c['field']}; color: {c['text']}; border: 1px solid {c['tool_border']};
+            border-radius: 2px; padding: 2px 6px;
+        }}
+        QLineEdit#sketchDimensionValue[invalid="true"] {{ border-color: {c['error']}; }}
+        QFrame#sketchDimensionEditor QLabel[role="error"] {{
+            color: {c['error']}; background: {c['panel']}; border: 1px solid {c['border']}; padding: 2px;
+        }}
         QFrame#sketchPrecisionEditor {{
             background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 6px;
         }}
