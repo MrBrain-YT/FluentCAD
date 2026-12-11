@@ -57,6 +57,7 @@ from UI.main.mass_dialog import MassDialog
 from UI.main.surface_controller import SurfaceController
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
+from UI.main.closed_stitch_dialog import ClosedStitchDialog
 from UI.main.point_patch_dialog import PointPatchDialog
 from UI.main.unstitch_surface_dialog import UnstitchSurfaceDialog
 from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDialog
@@ -105,6 +106,7 @@ from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direc
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
+from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND,
                                    SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, TRIM_SURFACE_KIND,
@@ -1143,6 +1145,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == CLOSED_STITCH_KIND:
+            return None if from_preview else lambda: self.open_closed_stitch(edit_id=feature.id)
         if feature.kind == POINT_PATCH_KIND:
             return None if from_preview else lambda: self.open_point_patch(edit_id=feature.id)
         if feature.kind == OPEN_SHELL_STITCH_KIND:
@@ -1848,6 +1852,8 @@ class LayoutManager:
         if feature.kind == 'rigid_joint_aligned':
             from UI.main.rigid_joint_dialog import edit_rigid_joint
             return edit_rigid_joint(self, feature.id)
+        if feature.kind == CLOSED_STITCH_KIND:
+            return self.open_closed_stitch(edit_id=feature.id)
         if feature.kind == POINT_PATCH_KIND:
             return self.open_point_patch(edit_id=feature.id)
         if feature.kind == OPEN_SHELL_STITCH_KIND:
@@ -2860,6 +2866,69 @@ class LayoutManager:
             dialog.deleteLater()
             preview(None, None)
         self.report_status(translate('Point Patch updated. The rectangular boundary and the construction point were kept.'))
+        return True
+
+    def open_closed_stitch(self, *, surface_id=None, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None or graph.latest_solid is not manager.current_part:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        features = graph.features
+        limit = len(features)
+        base_id = graph.latest_solid_id
+        selected = ()
+        editing = None
+        if edit_id is not None:
+            editing = next((item for item in features if item.id == edit_id and item.kind == CLOSED_STITCH_KIND), None)
+            if editing is None or edit_id not in graph.results:
+                return False
+            surface_id = editing.input_id
+            selected = closed_stitch_surface_ids(surface_id, editing.parameters)[1:]
+            base_id = editing.parameters['base_id']
+            limit = next(i for i, item in enumerate(features) if item.id == edit_id)
+        try:
+            rectangular_surface_edges(graph.results.get(surface_id))
+        except ValueError:
+            self.report_status(translate('Choose the first rectangular surface in the Browser.'))
+            return False
+        available = []
+        for index, identity, name, result in graph.surface_body_steps():
+            if identity == surface_id or index > limit:
+                continue
+            try:
+                rectangular_surface_edges(result)
+            except ValueError:
+                continue
+            available.append((f'{name} · {translate("Timeline")} {index}', identity))
+        if len(available) < 5:
+            self.report_status(translate('Closed Stitch requires exactly six distinct rectangular surface bodies.'))
+            return False
+
+        def candidate(ids):
+            params = {'base_id': base_id, 'surface_ids': ids}
+            if editing is not None:
+                changed = Feature(editing.id, editing.name, CLOSED_STITCH_KIND, params, surface_id, editing.suppressed)
+                return graph.replacing(changed)
+            step = Feature.create(translate('Stitch Six Rectangles into a Solid'), CLOSED_STITCH_KIND, params, surface_id)
+            return graph.inserting(limit, [step])
+
+        dialog = ClosedStitchDialog(candidate, graph.feature_name(surface_id), available, selected,
+                                    self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+        self.report_status(translate('Watertight stitched solid updated. All original surfaces were kept.'))
         return True
 
     def open_planar_stitch(self, *, surface_id=None, edit_id=None):
@@ -4702,6 +4771,8 @@ class LayoutManager:
             self.operation_panel.visibility_changed.connect(self.sketch_palette.reposition)
 
     def run_browser_command(self, command):
+        if command.startswith('component_properties:'):
+            return self.show_component_properties(command.removeprefix('component_properties:'))
         if command.startswith('duplicate_component:'):
             from UI.main.component_commands import duplicate_component
             return duplicate_component(self, command.removeprefix('duplicate_component:'))
@@ -4718,6 +4789,8 @@ class LayoutManager:
             return self.open_point_patch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_point_patch:'):
             return self.open_point_patch(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_closed_stitch:'):
+            return self.open_closed_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_sew:'):
             return self.open_shell_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_sew:'):
@@ -5909,8 +5982,36 @@ class LayoutManager:
             fields.extend((f"{translate('Physical Material')}: {material['name']}",
                            f"{translate('Density')}: {density:.6g} kg/m³",
                            f"{translate('Mass')}: {mass:.6g} kg"))
+        return self._show_properties(translate('Body Properties'), fields)
+
+    def show_component_properties(self, occurrence_id):
+        from UI.model.measurement import measure_component
+
+        if not self._direct_model_allowed():
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        try:
+            data = measure_component(self.action_manager, occurrence_id)
+        except ValueError as exc:
+            self.report_status(translate(str(exc)))
+            return False
+        unit = self.action_manager.document_units
+        scale = LENGTH_UNITS[unit]
+        fields = [data['name'], f"{translate('Solid bodies')}: {data['count']}"]
+        if data['count']:
+            fields.append(f"{translate('Total solid volume')}: {data['volume'] / scale**3:.4f} {unit}³")
+            fields.append(translate('Separate solid volumes are added; overlaps are counted for each body.'))
+            if data['mass'] is not None:
+                fields.append(f"{translate('Mass')}: {data['mass']:.6g} kg")
+            else:
+                fields.append(translate('Mass is unavailable until every body has a physical material.'))
+        else:
+            fields.append(translate('This component has no assigned solid bodies.'))
+        return self._show_properties(translate('Component Properties'), fields)
+
+    def _show_properties(self, title, fields):
         popup = QtWidgets.QMessageBox(self.window)
-        popup.setWindowTitle(translate('Body Properties'))
+        popup.setWindowTitle(title)
         popup.setTextFormat(QtCore.Qt.PlainText)
         popup.setText('\n'.join(fields))
         popup.setStandardButtons(QtWidgets.QMessageBox.Ok)

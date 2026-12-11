@@ -35,6 +35,7 @@ class ParametricSketch:
     pattern_construction_edges: frozenset = frozenset()
     inline_spatial_edges: tuple = ()
     inline_spatial_points: tuple = ()
+    suppressed_pattern_instances: frozenset = frozenset()
 
     @cached_property
     def projectable_curves(self):
@@ -580,6 +581,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
         mirror_edges, mirror_points, mirror_construction = reflected.edges, reflected.points, reflected.construction
         boundary_edges += tuple((name, edge) for name, edge in mirror_edges if name not in mirror_construction)
     pattern_edges, pattern_points, pattern_construction = (), (), frozenset()
+    suppressed_pattern_instances = frozenset()
     if patterns is not None:
         from UI.model.sketch_pattern import rebuild_sketch_patterns
         derived = {name: (edge, name in mirror_construction) for name, edge in
@@ -588,6 +590,8 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
         points.update(mirror_points)
         pattern = rebuild_sketch_patterns(patterns, plane, entities, tools, normal, derived, points, number)
         pattern_edges, pattern_points, pattern_construction = pattern.edges, pattern.points, pattern.construction
+        suppressed_pattern_instances = frozenset(
+            f"pattern:{entry['id']}:{address}" for entry in patterns for address in entry.get('suppressed_instances', ()))
         boundary_edges += tuple((name, edge) for name, edge in pattern_edges if name not in pattern_construction)
     profiles = build_profiles(tools, normal, linked_edges=(edge for _, edge in (*boundary_edges, *corner_edges)))
     from UI.model.profile_identity import profile_keys
@@ -596,4 +600,5 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                             links, linked_points, detached, detached_points, tuple(entities),
                             spatial_edges, frozenset(off_plane), offset_edges, corner_edges,
                             mirror_edges, mirror_points, mirror_construction,
-                            pattern_edges, pattern_points, pattern_construction)
+                            pattern_edges, pattern_points, pattern_construction,
+                            suppressed_pattern_instances=suppressed_pattern_instances)

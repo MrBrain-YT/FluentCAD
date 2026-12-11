@@ -6,8 +6,9 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.joint_origin import live_joint_frame
 from UI.model.rigid_joint import (JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM,
-                                  REVOLUTE_DRIVE_ANGLE, REVOLUTE_JOINT_KIND, RIGID_JOINT_KIND,
-                                  drive_revolute_joint, edit_rigid_joint_target, prepare_revolute_joint, prepare_rigid_joint)
+                                  REVOLUTE_DRIVE_ANGLE, REVOLUTE_JOINT_KIND, REVOLUTE_LIMITS, RIGID_JOINT_KIND,
+                                  drive_revolute_joint, edit_rigid_joint_target, prepare_revolute_joint,
+                                  prepare_rigid_joint, validate_revolute_limits)
 
 
 _PREVIEW_ACTOR = 'rigid_joint_adjustment_preview'
@@ -31,7 +32,8 @@ class RigidJointDialog(QtWidgets.QDialog):
             'Full orientation requires two body-attached circular or planar center origins. '
             'Independent joints must use separate stationary bases.' if not revolute else
             'Choose two already coincident, coaxial circular-edge centers with Body-Attached X. '
-            'The only motion is rotation about stationary +Z; zero preserves the modeled pose.')
+            'The only motion is rotation about stationary +Z; zero preserves the modeled pose. '
+            'Limits include their endpoints. Go to Rest proposes a pose. Without motion settings, angles wrap to ±180°.')
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
         form = QtWidgets.QFormLayout()
@@ -82,6 +84,7 @@ class RigidJointDialog(QtWidgets.QDialog):
             form.addRow(f'Stationary {axis} offset', control)
         self._initial_offset = tuple(control.value() for control in self.offsets)
         self._saved_angle = original.get(REVOLUTE_DRIVE_ANGLE if revolute else JOINT_TARGET_ANGLE, 0.)
+        self._requested_rest = None
         self.angle = QtWidgets.QDoubleSpinBox()
         self.angle.setDecimals(9)
         self.angle.setRange(-360., 360.)
@@ -90,6 +93,32 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.angle.setKeyboardTracking(False)
         self._initial_angle = self.angle.value()
         form.addRow('Drive angle around stationary Z' if revolute else 'Angle around stationary Z', self.angle)
+        self.limit_fields = {}
+        self.rest_button = None
+        self._saved_limits = original.get(REVOLUTE_LIMITS, {})
+        if revolute:
+            for identifier, label in (('minimum', 'Minimum'), ('maximum', 'Maximum'), ('rest', 'Rest')):
+                enabled = QtWidgets.QCheckBox(label)
+                enabled.setChecked(identifier in self._saved_limits)
+                spin = QtWidgets.QDoubleSpinBox()
+                spin.setDecimals(9)
+                spin.setRange(-360., 360.)
+                spin.setSuffix('°')
+                spin.setKeyboardTracking(False)
+                spin.setValue(self._saved_limits.get(identifier, self._saved_angle if identifier == 'rest' else
+                                                      (-180. if identifier == 'minimum' else 180.)))
+                spin.setEnabled(enabled.isChecked())
+                row = QtWidgets.QWidget()
+                arrangement = QtWidgets.QHBoxLayout(row)
+                arrangement.setContentsMargins(0, 0, 0, 0)
+                arrangement.addWidget(enabled)
+                arrangement.addWidget(spin, 1)
+                form.addRow(row)
+                self.limit_fields[identifier] = enabled, spin, spin.value()
+            self.rest_button = QtWidgets.QPushButton('Go to Rest')
+            self.rest_button.setEnabled(False)
+            form.addRow(self.rest_button)
+
         layout.addLayout(form)
         self.message = QtWidgets.QLabel('')
         self.message.setWordWrap(True)
@@ -111,6 +140,13 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.stationary.currentIndexChanged.connect(self._selection_changed)
         for control in (*self.offsets, self.angle):
             control.valueChanged.connect(self._setting_changed)
+        for checked, spin, _ in self.limit_fields.values():
+            checked.toggled.connect(spin.setEnabled)
+            checked.toggled.connect(self._limit_toggled)
+            spin.valueChanged.connect(self._setting_changed)
+        if self.rest_button is not None:
+            self.rest_button.clicked.connect(self._go_rest)
+
         self.refresh()
 
     @QtCore.Slot(int)
@@ -119,14 +155,38 @@ class RigidJointDialog(QtWidgets.QDialog):
 
     @QtCore.Slot(float)
     def _setting_changed(self, _value):
+        if self.sender() is self.angle:
+            self._requested_rest = None
         self.refresh()
+
+    @QtCore.Slot(bool)
+    def _limit_toggled(self, _checked):
+        self.refresh()
+
+    def motion_values(self):
+        return {key: self._saved_limits.get(key, initial) if spin.value() == initial else spin.value()
+                for key, (checked, spin, initial) in self.limit_fields.items() if checked.isChecked()}
+
+    @QtCore.Slot()
+    def _go_rest(self):
+        try:
+            rest = validate_revolute_limits(self.motion_values()).get('rest')
+        except ValueError:
+            return
+        if rest is not None:
+            with QtCore.QSignalBlocker(self.angle):
+                self.angle.setValue(rest)
+            self._requested_rest = rest
+            self.refresh()
 
     def target_values(self):
         limit = MAX_JOINT_GAP_MM
         offset = tuple(saved if spin.value() == initial else max(-limit, min(limit, spin.value() * self.factor))
                        for saved, initial, spin in zip(self._saved_offset, self._initial_offset, self.offsets, strict=True))
         angle = 0.
-        if self.revolute or self.mode.currentData() == 'full':
+        if self.revolute and self._requested_rest is not None:
+            angle = self._requested_rest
+        elif self.revolute or self.mode.currentData() == 'full':
             angle = self._saved_angle if self.angle.value() == self._initial_angle else self.angle.value()
         return offset, angle
 
@@ -135,6 +195,8 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.candidate = self.preview_feature = None
         self.confirm.setEnabled(False)
         self.preview.setEnabled(False)
+        if self.rest_button is not None:
+            self.rest_button.setEnabled(False)
         mode = 'revolute' if self.revolute else self.mode.currentData()
         self.angle.setEnabled(mode in ('full', 'revolute'))
         moving, stationary = self.moving.currentData(), self.stationary.currentData()
@@ -143,13 +205,16 @@ class RigidJointDialog(QtWidgets.QDialog):
             return
         try:
             offset, angle = self.target_values()
+            limits = validate_revolute_limits(self.motion_values()) if self.revolute else None
+            if self.rest_button is not None:
+                self.rest_button.setEnabled('rest' in limits)
             if self.editing:
-                graph = (drive_revolute_joint(self.graph, self.editing.id, angle) if self.revolute
+                graph = (drive_revolute_joint(self.graph, self.editing.id, angle, limits=limits) if self.revolute
                          else edit_rigid_joint_target(self.graph, self.editing.id, offset, angle))
                 feature = next(item for item in graph.features if item.id == self.editing.id)
             else:
                 if self.revolute:
-                    source, args = prepare_revolute_joint(self.graph, moving, stationary, angle=angle)
+                    source, args = prepare_revolute_joint(self.graph, moving, stationary, angle=angle, limits=limits)
                     feature = Feature.create('Revolute Joint', REVOLUTE_JOINT_KIND, args, source)
                 else:
                     source, args = prepare_rigid_joint(self.graph, moving, stationary, mode=mode, offset=offset, angle=angle)

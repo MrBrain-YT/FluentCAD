@@ -201,6 +201,15 @@ class SketchToolSettings:
                     return (*[field.value() for field in panel.numbers], *[box.isChecked() for box in symmetric],
                             *[mode.currentData() for mode in distributions])
 
+                from UI.main.sketch_pattern_instances import RectangularPatternInstances
+                instances = RectangularPatternInstances(settings, panel.refresh)
+                panel.form.addRow(instances)
+                for field in panel.numbers:
+                    field.valueChanged.connect(instances.sync)
+                for checkbox in symmetric:
+                    checkbox.toggled.connect(instances.sync)
+                for mode in distributions:
+                    mode.currentIndexChanged.connect(instances.sync)
                 reference = 'Direction'
             else:
                 panel.number('Count', 4, 2, 100, integer=True)
@@ -211,5 +220,8 @@ class SketchToolSettings:
                     return tuple(field.value() for field in panel.numbers)
 
             panel.action_button(f'Select {reference}', 'choose_reference')
-            start = partial(manager.start_sketch_pattern, command, settings)
+            if command == 'rectangular':
+                start = partial(manager.start_sketch_pattern, command, settings, suppressed=instances.suppressed)
+            else:
+                start = partial(manager.start_sketch_pattern, command, settings)
         return panel, start

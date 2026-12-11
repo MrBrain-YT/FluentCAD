@@ -1,4 +1,5 @@
 """Native VTK component selection remains distinct from solid face/body picks."""
+from dataclasses import replace
 import os
 from pathlib import Path
 import sys
@@ -14,10 +15,11 @@ from PySide6 import QtCore, QtTest, QtWidgets
 
 from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
-from UI.main.scene_context_menu import scene_alternatives
+from UI.main.scene_context_menu import build_scene_context_menu, scene_alternatives
 from UI.model.ActionManager import ActionManager
 from UI.model.component_graph import new_component_parameters
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.measurement import measure_component
 from UI.model.multi_view_scene import MultiViewScene
 from UI.model.snapshot import load_snapshot, save_snapshot
 
@@ -336,6 +338,92 @@ class ComponentPriorityTest(unittest.TestCase):
         actor = self.manager.plotter.actors['main_part']
         self.assertTrue(self.manager.solid_body_face_ids(0) <= self.faces_of(actor))
         self.assertTrue(self.manager.solid_body_face_ids(1) <= self.faces_of(actor))
+
+    def test_component_properties_sum_overlapping_solids_only_and_require_every_density(self):
+        manager = self.manager
+        a, b, *tail = self.graph.features
+        b = replace(b, parameters={**b.parameters, 'position': [-16, 0, 0]})
+        graph = FeatureGraph([a, b, *tail])
+        manager.install_parametric_graph(graph)
+        solid_a, solid_b = graph.latest_solid.solids()[:2]
+        self.assertGreater((solid_a & solid_b).volume, 0)
+        data = measure_component(manager, self.a)
+        self.assertEqual(data['count'], 2)
+        self.assertAlmostEqual(data['volume'], 160.)
+        self.assertIsNone(data['mass'])
+        graph = graph.edit_body_material([0], {'name': 'Light', 'density_kg_m3': 1000})
+        manager.install_parametric_graph(graph)
+        self.assertIsNone(measure_component(manager, self.a)['mass'])
+        graph = graph.edit_body_material([1], {'name': 'Dense', 'density_kg_m3': 2500})
+        manager.install_parametric_graph(graph)
+        self.assertAlmostEqual(measure_component(manager, self.a)['mass'], 0.00028)
+        self.assertAlmostEqual(measure_component(manager, self.b)['volume'], 80.)
+
+    def test_component_properties_reject_ambiguous_ownership_and_label_empty(self):
+        manager = self.manager
+        names = self.graph.body_names[self.graph.latest_solid_id]
+        self.graph.body_names[self.graph.latest_solid_id] = (names[0], names[0], *names[2:])
+        with self.assertRaisesRegex(ValueError, 'ownership is ambiguous'):
+            measure_component(manager, self.a)
+        with self.assertRaisesRegex(ValueError, 'occurrence is unavailable'):
+            measure_component(manager, 'missing')
+        empty = Feature.create('Empty component', 'component_create', new_component_parameters('Empty component'))
+        graph = FeatureGraph([*self.graph.features, empty])
+        manager.install_parametric_graph(graph)
+        self.assertEqual(measure_component(manager, empty.parameters['occurrence_id']),
+                         {'name': 'Empty component', 'count': 0, 'volume': 0., 'mass': None})
+
+    def test_component_properties_browser_hidden_and_viewport_native_menus(self):
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.action_manager = self.manager
+        owner.model_browser = browser = self.browser
+        owner.panel_inputs = Mock(active_dialog=None)
+        owner.report_status = Mock()
+        browser.command_requested.connect(owner.run_browser_command)
+        owner.plotter = QtWidgets.QWidget(owner.window)
+        owner.plotter.iren = self.scene.iren
+        owner.scene_selection = Mock()
+        owner.scene_selection._display_point.return_value = self.project(self.positions[0])
+        owner.scene_context_commands = {}
+        owner.command_actions = {'fit': Mock()}
+        owner.repeatable_command = Mock(return_value=None)
+        owner.set_navigation_mode = Mock()
+        owner.show_command_search = Mock()
+
+        def run_and_read(action):
+            dialogs = []
+            def read():
+                popup = self.app.activeModalWidget()
+                if isinstance(popup, QtWidgets.QMessageBox):
+                    dialogs.append((popup.windowTitle(), popup.text()))
+                    popup.accept()
+            QtCore.QTimer.singleShot(40, read)
+            action.trigger()
+            self.assertEqual(len(dialogs), 1)
+            title, body = dialogs[0]
+            self.assertEqual(title, 'Component Properties')
+            self.assertIn('Assembly A', body)
+            self.assertIn('Solid bodies: 2', body)
+            self.assertIn('Total solid volume: 160.0000 mm³', body)
+            self.assertIn('overlaps are counted for each body', body)
+            self.assertIn('every body has a physical material', body)
+
+        key = ('component', self.a)
+        browser.set_object_visibility({key: False})
+        self.assertEqual(browser.hidden_bodies, {0, 1})
+        menu = browser._component_placement_menu(browser.object_rows[key])
+        self.assertTrue(menu is not None)
+        run_and_read(next(action for action in menu.actions() if action.text() == 'Component Properties'))
+        self.assertEqual(browser.hidden_bodies, {0, 1})
+        browser.set_object_visibility({key: True})
+        menu = build_scene_context_menu(owner, QtCore.QPoint()).context
+        self.assertEqual(self.keys(), {key})
+        run_and_read(next(action for action in menu.actions() if action.text() == 'Component Properties'))
+        self.assertIs(self.manager.parametric_graph, self.graph)
+        self.assertFalse(self.manager.graph_undo)
+        owner.report_status.assert_not_called()
 
     def test_filters_dialog_can_select_and_save_component_priority(self):
         owner = LayoutManager.__new__(LayoutManager)

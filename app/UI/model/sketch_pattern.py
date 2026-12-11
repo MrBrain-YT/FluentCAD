@@ -1,4 +1,5 @@
 """Associative planar sketch patterns with stable identities for each instance."""
+import json
 import math
 
 import build123d as cad
@@ -24,16 +25,64 @@ def _rectangular_axis(count, distance, symmetric, mode):
     return indices, step
 
 
-def build_sketch_pattern(plane, identifier, kind, edges, points, reference, values):
+def rectangular_pattern_layout(values):
+    if len(values) not in (4, 8):
+        raise ValueError('Invalid rectangular pattern settings.')
+    nx, ny, dx, dy = values[:4]
+    if type(nx) is not int or type(ny) is not int or min(nx, ny) < 1 or not 2 <= nx * ny <= 100:
+        raise ValueError('Use 2 to 100 pattern instances, including the original.')
+    sx, sy, mx, my = values[4:] or RECTANGULAR_DEFAULTS
+    x_indices, step_x = _rectangular_axis(nx, dx, sx, mx)
+    y_indices, step_y = _rectangular_axis(ny, dy, sy, my)
+    return x_indices, y_indices, step_x, step_y
+
+
+def rectangular_copy_ids(values):
+    x_indices, y_indices, _, _ = rectangular_pattern_layout(values)
+    return tuple(f'{i}:{j}' for i in x_indices for j in y_indices if i or j)
+
+
+def _validate_suppressed_instances(suppressed, addresses):
+    if (not isinstance(suppressed, (list, tuple)) or len(suppressed) > 99
+            or any(not isinstance(item, str) or len(item) > 7 for item in suppressed)):
+        raise ValueError('Invalid suppressed pattern instance list.')
+    excluded = frozenset(suppressed)
+    if (len(suppressed) != len(excluded) or not excluded.issubset(addresses)):
+        raise ValueError('Suppress only unique copy positions in the current pattern. The original cannot be suppressed.')
+    if len(excluded) == len(addresses):
+        raise ValueError('Keep at least one pattern copy enabled.')
+    return excluded
+
+
+def suppressed_pattern_edge(name, prefixes):
+    if not prefixes or not isinstance(name, str):
+        return False
+    if name.startswith('derived:'):
+        name = name[len('derived:'):]
+    parts = name.split(':')
+    return len(parts) == 6 and parts[0] == 'pattern' and ':'.join(parts[:4]) in prefixes
+
+
+def has_suppressed_pattern_boundary(key, prefixes):
+    if not prefixes:
+        return False
+    try:
+        boundary = json.loads(key)[0]
+        for token in boundary:
+            source = json.loads(token)
+            if (isinstance(source, list) and len(source) == 2 and source[0] == 'linked'
+                    and suppressed_pattern_edge(source[1], prefixes)):
+                return True
+    except (TypeError, ValueError, KeyError, IndexError):
+        pass
+    return False
+
+
+def build_sketch_pattern(plane, identifier, kind, edges, points, reference, values, *, suppressed=()):
     if kind == 'rectangular':
-        if len(values) not in (4, 8):
-            raise ValueError('Invalid rectangular pattern settings.')
-        nx, ny, dx, dy = values[:4]
-        if not 2 <= nx * ny <= 100:
-            raise ValueError('Use 2 to 100 pattern instances, including the original.')
-        sx, sy, mx, my = values[4:] or RECTANGULAR_DEFAULTS
-        x_indices, step_x = _rectangular_axis(nx, dx, sx, mx)
-        y_indices, step_y = _rectangular_axis(ny, dy, sy, my)
+        x_indices, y_indices, step_x, step_y = rectangular_pattern_layout(values)
+        addresses = {f'{i}:{j}' for i in x_indices for j in y_indices if i or j}
+        excluded = _validate_suppressed_instances(suppressed, addresses)
         if reference.geom_type != cad.GeomType.LINE:
             raise ValueError('Select a straight sketch segment for the pattern direction.')
         u = (reference.position_at(1) - reference.position_at(0)).normalized()
@@ -41,10 +90,12 @@ def build_sketch_pattern(plane, identifier, kind, edges, points, reference, valu
         # Preserve the legacy positive copy IDs and give new copies signed
         # indices relative to the permanently authored source at (0, 0).
         instances = [(f'{i}:{j}', u * (i * step_x) + v * (j * step_y))
-                     for i in x_indices for j in y_indices if i or j]
+                     for i in x_indices for j in y_indices if (i or j) and f'{i}:{j}' not in excluded]
         move_edge = lambda edge, delta: edge.translate(delta)
         move_point = lambda point, delta: cad.Vector(point) + delta
     elif kind == 'circular':
+        if suppressed:
+            raise ValueError('Instance suppression is supported for rectangular sketch patterns only.')
         count, angle = values
         if count < 2 or not 0 < abs(angle) <= 360:
             raise ValueError('Use at least two instances and a nonzero sweep of at most 360 degrees.')
@@ -135,8 +186,11 @@ def rebuild_sketch_patterns(entries, plane, entities, tools, normal, derived, na
             values = count(entry.get('count')), number(entry.get('angle'))
         else:
             raise ValueError('Invalid sketch pattern type.')
+        suppressed = entry.get('suppressed_instances', [])
+        if not isinstance(suppressed, list):
+            raise ValueError('Invalid suppressed pattern instance list.')
         result = build_sketch_pattern(plane, identifier, kind, [edges[ref] for ref in curves],
-                                      [points[ref] for ref in handles], reference, values)
+                                      [points[ref] for ref in handles], reference, values, suppressed=suppressed)
         for name, edge in result.edges:
             edges[name] = edge, name in result.construction
         points.update(result.points)
@@ -146,7 +200,7 @@ def rebuild_sketch_patterns(entries, plane, entities, tools, normal, derived, na
     return SketchReflection(tuple(output), tuple(output_points), frozenset(construction))
 
 
-def _graph_has_rectangular_pattern_distribution(graph):
+def _graph_has_rectangular_pattern_option(graph, predicate):
     if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
         return False
     for feature in graph['features']:
@@ -156,22 +210,30 @@ def _graph_has_rectangular_pattern_distribution(graph):
         if not isinstance(params, dict) or not isinstance(params.get('patterns'), list):
             continue
         for entry in params['patterns']:
-            if (isinstance(entry, dict) and entry.get('kind') == 'rectangular'
-                    and any(entry.get(key, default) != default
-                            for key, default in zip(RECTANGULAR_OPTIONS, RECTANGULAR_DEFAULTS))):
+            if isinstance(entry, dict) and entry.get('kind') == 'rectangular' and predicate(entry):
                 return True
     return False
 
 
-def has_rectangular_pattern_distribution_manifest(manifest):
-    """Find any non-legacy distribution, including native Undo/Redo and a recoverable draft."""
-    if _graph_has_rectangular_pattern_distribution(manifest.get('feature_graph')):
+def _has_rectangular_pattern_option_manifest(manifest, predicate):
+    if _graph_has_rectangular_pattern_option(manifest.get('feature_graph'), predicate):
         return True
     history = manifest.get('graph_history')
     if isinstance(history, dict):
         for key in ('undo', 'redo'):
             graphs = history.get(key)
-            if isinstance(graphs, list) and any(_graph_has_rectangular_pattern_distribution(graph) for graph in graphs):
+            if isinstance(graphs, list) and any(_graph_has_rectangular_pattern_option(graph, predicate) for graph in graphs):
                 return True
     draft = manifest.get('sketch_draft')
-    return isinstance(draft, dict) and _graph_has_rectangular_pattern_distribution(draft.get('graph'))
+    return isinstance(draft, dict) and _graph_has_rectangular_pattern_option(draft.get('graph'), predicate)
+
+
+def has_rectangular_pattern_distribution_manifest(manifest):
+    """Find non-legacy spacing or symmetry in the live, history, or recoverable draft graph."""
+    return _has_rectangular_pattern_option_manifest(
+        manifest, lambda entry: any(entry.get(key, default) != default
+                                    for key, default in zip(RECTANGULAR_OPTIONS, RECTANGULAR_DEFAULTS)))
+
+
+def has_sketch_pattern_suppression_manifest(manifest):
+    return _has_rectangular_pattern_option_manifest(manifest, lambda entry: bool(entry.get('suppressed_instances')))

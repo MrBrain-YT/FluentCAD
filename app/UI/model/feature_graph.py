@@ -106,6 +106,10 @@ def sketch_profile_index(sketch, selection):
         matches = [i for i, candidate in enumerate(sketch.profile_keys) if candidate == key]
         if len(matches) == 1:
             return matches[0]
+        if prefixes := getattr(sketch, 'suppressed_pattern_instances', ()):
+            from UI.model.sketch_pattern import has_suppressed_pattern_boundary
+            if has_suppressed_pattern_boundary(key, prefixes):
+                raise ValueError('This profile depends on a suppressed sketch pattern instance.')
         from UI.model.profile_identity import has_text_profile_boundary
         witness = selection.get('profile_witness')
         if witness is not None and not matches and sketch.profiles and not has_text_profile_boundary(key):
@@ -187,6 +191,8 @@ def feature_dependencies(feature):
         dependencies.add(source_face)
     if feature.kind == 'patch_interior_point' and isinstance(point := args.get('point_id'), str):
         dependencies.add(point)
+    if feature.kind == 'stitch_closed_solid' and isinstance(surfaces := args.get('surface_ids'), list):
+        dependencies.update(identity for identity in surfaces if isinstance(identity, str))
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
     if feature.kind == PLACEMENT_KIND:
@@ -530,6 +536,24 @@ class FeatureGraph:
                         blocked[feature.id] = 'The second Surface Loft sketch is suppressed or blocked.'
                         continue
                     result = loft_sketch_segments(source, results[section_id], args)
+                elif feature.kind == 'stitch_closed_solid':
+                    from UI.model.closed_surface_stitch import closed_stitch_surface_ids, stitch_closed_rectangular_solid
+                    from UI.model.solid_operations import combine_solid
+
+                    surface_ids = closed_stitch_surface_ids(feature.input_id, args)
+                    base_id = args['base_id']
+                    if (base_id is not None and (not isinstance(base_id, str) or not base_id
+                                                 or base_id == feature.id or base_id not in seen)):
+                        raise ValueError('The Closed Stitch solid baseline is missing or comes later in the Timeline.')
+                    if any(identity == feature.id or identity not in seen for identity in surface_ids):
+                        raise ValueError('All six Closed Stitch surfaces must be earlier in the Timeline.')
+                    if any(identity not in results for identity in surface_ids) or (base_id is not None and base_id not in results):
+                        blocked[feature.id] = 'A Closed Stitch source or its solid baseline is suppressed or blocked.'
+                        continue
+                    if base_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Closed Stitch no longer matches the active solid at this Timeline position.')
+                    sewn = stitch_closed_rectangular_solid([results[identity] for identity in surface_ids])
+                    result = combine_solid(sewn, 'new_body', results.get(base_id))
                 elif feature.kind == 'thicken_surface':
                     from UI.model.solid_operations import combine_solid
                     from UI.model.surface_body import cut_thickened_surface, planar_thicken, thicken_cut_target
@@ -633,6 +657,11 @@ class FeatureGraph:
                     linked = []
                     for link in links:
                         source_id = link['source_id']
+                        if link['kind'] == 'sketch_curve' and (prefixes := getattr(
+                                results.get(source_id), 'suppressed_pattern_instances', ())):
+                            from UI.model.sketch_pattern import suppressed_pattern_edge
+                            if suppressed_pattern_edge(link.get('curve'), prefixes):
+                                raise ValueError('A projection depends on a suppressed sketch pattern instance.')
                         try:
                             if source_id not in results:
                                 raise ValueError('The source is missing or suppressed.')
@@ -1376,7 +1405,8 @@ class FeatureGraph:
                 uses_body |= any(link.get('body_id') == name for link in args.get('links', ()))
             output_names = self.body_names.get(feature.id, ())
             if output_names.count(name) == 1:
-                parent_id = args.get('base_id') if feature.kind in ('extrude', 'revolve', 'sweep', 'loft') else feature.input_id
+                parent_id = (args.get('base_id') if feature.kind in ('extrude', 'revolve', 'sweep', 'loft', 'stitch_closed_solid')
+                             else feature.input_id)
                 parent_names = self.body_names.get(parent_id, ())
                 output = self.results[feature.id].solids()[output_names.index(name)]
                 uses_body |= parent_names.count(name) != 1 or not output.is_same(

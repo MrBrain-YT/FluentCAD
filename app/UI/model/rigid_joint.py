@@ -14,6 +14,8 @@ _MAX_INDEPENDENT_JOINTS = 16
 JOINT_TARGET_OFFSET = 'target_offset'
 JOINT_TARGET_ANGLE = 'target_angle'
 REVOLUTE_DRIVE_ANGLE = 'drive_angle'
+REVOLUTE_LIMITS = 'motion_limits'
+_KEEP_REVOLUTE_LIMITS = object()
 JOINT_TARGET_KEYS = frozenset((JOINT_TARGET_OFFSET, JOINT_TARGET_ANGLE))
 MAX_JOINT_GAP_MM = 1.e6
 _ZERO_OFFSET = (0., 0., 0.)
@@ -174,18 +176,51 @@ def _assembly_endpoints(args):
     return moving, stationary, component, occurrence, members
 
 
-def validate_revolute_angle(value):
+def _raw_revolute_angle(value, label):
     if type(value) not in (int, float) or not -360. <= value <= 360.:
-        raise ValueError('The revolute drive angle must be finite and within ±360 degrees.')
-    angle = remainder(float(value), 360.)
+        raise ValueError(f'The revolute {label} must be finite and within ±360 degrees.')
+    return float(value)
+
+
+def validate_revolute_angle(value):
+    angle = remainder(_raw_revolute_angle(value, 'drive angle'), 360.)
     return 180. if angle == -180. else angle
 
 
+def validate_revolute_limits(data):
+    """Validate optional independent inclusive endpoints and explicit Rest."""
+    if data is None:
+        return {}
+    if not isinstance(data, dict) or set(data) - {'minimum', 'maximum', 'rest'}:
+        raise ValueError('Invalid revolute motion settings.')
+    values = {key: _raw_revolute_angle(value, key + ' angle') for key, value in data.items()}
+    lower, upper = values.get('minimum', -360.), values.get('maximum', 360.)
+    if lower > upper:
+        raise ValueError('Revolute minimum must not exceed the maximum.')
+    if 'rest' in values and not lower <= values['rest'] <= upper:
+        raise ValueError('The revolute rest angle is outside the permitted interval.')
+    return values
+
+
+def _limited_revolute_angle(value, limits):
+    angle = _raw_revolute_angle(value, 'drive angle')
+    if 'minimum' in limits and angle < limits['minimum']:
+        raise ValueError(f'The revolute drive angle is below the minimum ({limits["minimum"]:.9g}°).')
+    if 'maximum' in limits and angle > limits['maximum']:
+        raise ValueError(f'The revolute drive angle is above the maximum ({limits["maximum"]:.9g}°).')
+    # Within a configured interval +225° is not the same drive state as
+    # -135°, even though both have the same static physical orientation.
+    return angle if limits else validate_revolute_angle(angle)
+
+
 def revolute_arguments(args):
-    if (not isinstance(args, dict)
-            or set(args) != {'moving', 'stationary', 'component', 'occurrence', 'members', REVOLUTE_DRIVE_ANGLE}):
+    if (not isinstance(args, dict) or set(args) - {REVOLUTE_LIMITS}
+            != {'moving', 'stationary', 'component', 'occurrence', 'members', REVOLUTE_DRIVE_ANGLE}):
         raise ValueError('A revolute joint only supports one drive angle; no lift or lateral offsets.')
-    validate_revolute_angle(args[REVOLUTE_DRIVE_ANGLE])
+    limits = validate_revolute_limits(args.get(REVOLUTE_LIMITS))
+    if REVOLUTE_LIMITS in args and not limits:
+        raise ValueError('Omit empty revolute motion settings.')
+    _limited_revolute_angle(args[REVOLUTE_DRIVE_ANGLE], limits)
     return (*_assembly_endpoints(args), 'revolute')
 
 
@@ -222,12 +257,15 @@ def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned', offset=_ZE
     return base, args
 
 
-def prepare_revolute_joint(graph, moving, stationary, *, angle=0.):
-    angle = validate_revolute_angle(angle)
+def prepare_revolute_joint(graph, moving, stationary, *, angle=0., limits=None):
+    limits = validate_revolute_limits(limits)
+    angle = _limited_revolute_angle(angle, limits)
     if any(feature.kind == REVOLUTE_JOINT_KIND for feature in graph.features):
         raise ValueError('Only one revolute joint is supported per assembly.')
     base, args = _prepare_pair(graph, moving, stationary, 'revolute')
     args[REVOLUTE_DRIVE_ANGLE] = angle
+    if limits:
+        args[REVOLUTE_LIMITS] = limits
     return base, args
 
 
@@ -273,11 +311,17 @@ def edit_rigid_joint_target(graph, identity, offset, angle):
     return _replace_joint_pose(graph, feature, args)
 
 
-def drive_revolute_joint(graph, identity, angle):
+def drive_revolute_joint(graph, identity, angle, *, limits=_KEEP_REVOLUTE_LIMITS):
     feature = next((item for item in graph.features if item.id == identity and item.kind == REVOLUTE_JOINT_KIND), None)
     if feature is None or feature.suppressed:
         raise ValueError('Select one active revolute joint in the Timeline.')
-    args = {**feature.parameters, REVOLUTE_DRIVE_ANGLE: validate_revolute_angle(angle)}
+    args = dict(feature.parameters)
+    limits = validate_revolute_limits(args.get(REVOLUTE_LIMITS) if limits is _KEEP_REVOLUTE_LIMITS else limits)
+    args[REVOLUTE_DRIVE_ANGLE] = _limited_revolute_angle(angle, limits)
+    if limits:
+        args[REVOLUTE_LIMITS] = limits
+    else:
+        args.pop(REVOLUTE_LIMITS, None)
     return _replace_joint_pose(graph, feature, args)
 
 

@@ -11,9 +11,10 @@ from UI.model.sketch_pattern import RECTANGULAR_DEFAULTS, RECTANGULAR_OPTIONS, b
 class SketchPatternSession(SketchMirrorSession):
     command = 'sketch_pattern'
 
-    def __init__(self, manager, kind, settings):
+    def __init__(self, manager, kind, settings, *, suppressed=None):
         self.kind = kind
         self.settings = settings
+        self.suppressed = suppressed or tuple
         self.reference = None
         label = 'Direction' if kind == 'rectangular' else 'Center'
         self.prompt = f'{kind.title()} Pattern: select curves and points, then click Select {label}.'
@@ -68,7 +69,8 @@ class SketchPatternSession(SketchMirrorSession):
         if not self.selecting_axis:
             self._show()
             return
-        key = tuple(self.selected), reference, self.reference, values
+        excluded = self.suppressed()
+        key = tuple(self.selected), reference, self.reference, values, excluded
         if key == self.preview_key:
             return
         self.clear_preview()
@@ -90,7 +92,8 @@ class SketchPatternSession(SketchMirrorSession):
                     geometry = (self.points[reference] if isinstance(reference, str)
                                 else self.plane.from_local_coords((*reference, 0)))
                     self._draw_points([geometry], '#4499c4')
-                result = build_sketch_pattern(self.plane, 'preview', self.kind, edges, points, geometry, values)
+                result = build_sketch_pattern(self.plane, 'preview', self.kind, edges, points, geometry, values,
+                                              suppressed=excluded)
                 for _, edge in result.edges:
                     self.preview.append(manager.draw_sketch_edge(edge, '#199987', 4, pickable=False))
                 self._draw_points((point for _, point in result.points), '#199987')
@@ -128,6 +131,8 @@ class SketchPatternSession(SketchMirrorSession):
         if self.kind == 'rectangular':
             entry.update({key: value for key, default, value in
                           zip(RECTANGULAR_OPTIONS, RECTANGULAR_DEFAULTS, values[4:]) if value != default})
+            if excluded := self.suppressed():
+                entry['suppressed_instances'] = list(excluded)
         feature.parameters.setdefault('patterns', []).append(entry)
         try:
             candidate = FeatureGraph(features, graph.parameters, previous=graph)

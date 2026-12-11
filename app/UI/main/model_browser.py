@@ -447,7 +447,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 except ValueError:
                     pass
                 else:
-                    entries[0:0] = [('Patch Rectangle to Interior Point…', 'point_patch'),
+                    entries[0:0] = [('Stitch Six Rectangles into a Solid…', 'closed_stitch'),
+                                    ('Patch Rectangle to Interior Point…', 'point_patch'),
                                     ('Extend Rectangular Surface…', 'extend')]
             if edit := _SURFACE_EDIT_COMMANDS.get(self.surface_operation(mesh[1])):
                 entries.insert(0, edit)
@@ -564,6 +565,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         duplicate = menu.addAction('Duplicate as New Component…',
                                    lambda: self.command_requested.emit('duplicate_component:' + role[0]))
         duplicate.setEnabled(action.isEnabled())
+        menu.addSeparator()
+        properties = menu.addAction(tool_icon('inspect_body'), 'Component Properties')
+        properties.setEnabled(self.visibility_editable())
+        properties.triggered.connect(lambda: self.command_requested.emit('component_properties:' + role[0]))
         return menu
 
     def _section_menu(self, item):

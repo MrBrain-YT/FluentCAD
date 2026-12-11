@@ -404,6 +404,19 @@ _RU = {
     'Select bodies with unique parametric identities. Ambiguous bodies cannot be transferred.':
         'Выберите тела с однозначным происхождением в истории. Неоднозначные тела нельзя перенести.',
     'Physical Material': 'Физический материал', 'Physical Material…': 'Физический материал…',
+    'Component Properties': 'Свойства компонента', 'Solid bodies': 'Твёрдые тела',
+    'Total solid volume': 'Суммарный объём тел',
+    'Separate solid volumes are added; overlaps are counted for each body.':
+        'Объёмы тел суммируются; пересечения учитываются для каждого тела.',
+    'Mass is unavailable until every body has a physical material.':
+        'Масса недоступна, пока материал не задан для каждого тела.',
+    'This component has no assigned solid bodies.': 'Этому компоненту не назначено ни одного твёрдого тела.',
+    'Component properties are unavailable at this Timeline state.':
+        'Свойства компонента недоступны в этом состоянии истории.',
+    'The selected component occurrence is unavailable.': 'Выбранный экземпляр компонента недоступен.',
+    'Component properties are unavailable because body ownership is ambiguous.':
+        'Свойства компонента недоступны: принадлежность тел неоднозначна.',
+    'A component body has no valid solid volume.': 'У одного из тел компонента нет корректного объёма.',
     'Body Properties': 'Свойства тела', 'Material name': 'Название материала',
     'Insert Mesh': 'Вставить сетку', 'Mesh Bodies': 'Сеточные тела',
     'Mesh files (*.stl *.obj *.3mf)': 'Сеточные файлы (*.stl *.obj *.3mf)', 'Mesh source units': 'Единицы исходной сетки',
@@ -529,6 +542,22 @@ _RU = {
     'Stitch Two Faces into an Open Shell': 'Сшить две грани в открытую оболочку',
     'Stitch Two Faces into an Open Shell…': 'Сшить две грани в открытую оболочку…',
     'Edit Open Shell Stitch…': 'Изменить сшивку открытой оболочки…',
+    'Stitch Six Rectangles into a Solid': 'Сшить шесть прямоугольников в твёрдое тело',
+    'Stitch Six Rectangles into a Solid…': 'Сшить шесть прямоугольников в твёрдое тело…',
+    'Choose exactly five additional rectangular surfaces.': 'Выберите ровно пять дополнительных прямоугольных поверхностей.',
+    'Choose the first rectangular surface in the Browser.': 'Выберите первую прямоугольную поверхность в браузере.',
+    'Closed Stitch requires exactly six distinct rectangular surface bodies.':
+        'Для замкнутой сшивки нужны ровно шесть разных прямоугольных поверхностей.',
+    'Choose five more rectangular surfaces. All twelve edges must meet '
+    'exactly to enclose a rectangular volume. A separate solid is created '
+    'only if the shell is watertight; all original surfaces are kept.':
+        'Выберите ещё пять прямоугольных поверхностей. Все двенадцать рёбер должны точно совпадать попарно '
+        'и замыкать прямоугольный объём. Отдельное твёрдое тело создаётся только из замкнутой оболочки. '
+        'Исходные поверхности сохраняются.',
+    'Every boundary edge must meet exactly one complete coincident edge without a gap.':
+        'У каждого граничного ребра должна быть одна полностью совпадающая пара без зазора.',
+    'Watertight stitched solid updated. All original surfaces were kept.':
+        'Обновлено замкнутое сшитое твёрдое тело. Все исходные поверхности сохранены.',
     'Unstitch Faces as Copies': 'Разделить грани на отдельные копии',
     'Unstitch Faces as Copies…': 'Разделить грани на отдельные копии…',
     'Open shell': 'Открытая оболочка',

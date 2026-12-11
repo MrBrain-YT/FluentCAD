@@ -207,6 +207,8 @@ def build_scene_context_menu(owner, position):
     elif kind == 'profile':
         for key in ('extrude', 'revolve', 'sweep', 'loft', 'inspect'):
             command(key)
+    if kind == 'component':
+        add('Component Properties', lambda: owner.show_component_properties(target[1]), 'inspect_body')
     keys = manager.project_selection.keys() if kind is not None else set()
     body_keys = {key for key in keys if key[0] == 'body'}
     if len(body_keys) == 1:

@@ -1926,10 +1926,10 @@ class ActionManager():
         self._prepare_named_sketch()
         self._start_sketch_transform(SketchScaleSession(self, factor))
 
-    def start_sketch_pattern(self, kind, settings):
+    def start_sketch_pattern(self, kind, settings, *, suppressed=None):
         from UI.model.sketch_pattern_session import SketchPatternSession
         self._prepare_named_sketch()
-        self._start_sketch_transform(SketchPatternSession(self, kind, settings))
+        self._start_sketch_transform(SketchPatternSession(self, kind, settings, suppressed=suppressed))
 
     def _start_sketch_transform(self, session):
         selected = [item for item in self.history_selection_items if item[0] in ('point', 'entity')]
