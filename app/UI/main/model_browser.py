@@ -390,7 +390,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._hovered_annotation = None
         self.query = ''
         self.unfiltered_expansion = None
-        self.hidden_bodies = set()
+        self._manually_hidden_bodies = set()
+        self.hidden_components = set()
+        self._component_hidden_bodies = set()
         self.hidden_body_refs = []
         self.hidden_body_ids = []
         self.body_labels = []
@@ -432,7 +434,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             surface = graph.results.get(mesh[1]) if graph is not None else None
             face = getattr(surface, 'face', None)
             if isinstance(surface, SewnSurfaceBody):
-                entries = [('Inspect Open Shell…', 'inspect_shell')]
+                entries = [('Unstitch Faces as Copies…', 'unstitch'), ('Inspect Open Shell…', 'inspect_shell')]
             elif face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
             elif face is not None:
@@ -701,11 +703,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     continue
                 item.setCheckState(0, state)
                 if key[0] == 'component':
-                    for child in self._visibility_children(item):
-                        if child.checkState(0) != state:
-                            child.setCheckState(0, state)
-                            bodies_changed |= self._set_geometry_visibility(child, visible, apply_body=False)
-                    self._sync_group_visibility(item)
+                    self._set_component_visibility(item, visible)
+                    bodies_changed = True
                 elif self._set_geometry_visibility(item, visible, apply_body=False):
                     bodies_changed = True
                 parent = item.parent()
@@ -867,8 +866,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if manager is not self.manager:
             manager.project_selection.changed = self.sync_scene_selection
         self.manager = manager
+        old_mask = self._component_hidden_bodies
         with QtCore.QSignalBlocker(self):
             self._refresh_geometry(manager)
+        if old_mask != self._component_hidden_bodies:
+            self.body_visibility_changed.emit()
         self.filter_objects(self.query)
         self.sync_scene_selection()
         self.tree_changed.emit()
@@ -1304,6 +1306,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             row = self._add_item(components_group, definition.name, 'folder')
             row.setData(0, self.COMPONENT_ROLE, (occurrence.identity, definition.identity))
             self._register_object(row, ('component', occurrence.identity))
+            self._sync_component_eye(row)
             row.setExpanded(occurrence.identity in expanded or occurrence.identity not in previous_components)
             component_rows[definition.identity] = row
         for name in ('Origin', 'Bodies', 'Sketches', 'Construction planes', 'Joint Origins'):
@@ -1323,6 +1326,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             item.setCheckState(0, QtCore.Qt.Checked if manager.object_visibility.intent(actor) else QtCore.Qt.Unchecked)
         if manager.current_part is not None:
             actor = manager.plotter.actors.get('main_part')
+            old_mask = self._component_hidden_bodies
+            self._resolve_component_mask()
             if actor is not self._body_actor:
                 self._body_actor = actor
                 self._body_mesh = actor.mapper.dataset if actor is not None else None
@@ -1331,6 +1336,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     self._apply_body_visibility()
                 else:
                     self._update_body_coloring()
+            elif old_mask != self._component_hidden_bodies:
+                self._apply_body_visibility()
             bodies = list(manager.current_part.solids())
             ids = self._current_body_ids() if self.body_labels or owners else ()
             labels = self._resolved_body_labels(bodies, ids) if self.body_labels else {}
@@ -1343,13 +1350,15 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 self._register_object(item, ('body', index))
                 self._set_appearance_row(item, self._rendered_body_colors.get(index), self._rendered_body_opacities.get(index))
                 item.setData(0, QtCore.Qt.UserRole, ('body', index))
-                item.setCheckState(0, QtCore.Qt.Unchecked if index in self.hidden_bodies else QtCore.Qt.Checked)
+                item.setCheckState(0, QtCore.Qt.Unchecked if index in self._manually_hidden_bodies else QtCore.Qt.Checked)
+                self._sync_body_gate_hint(item, index)
         else:
             self._body_actor = self._body_mesh = None
             self._colored_actor = self._body_topology = self._body_id_cache = self._body_description_cache = None
             self._rendered_body_colors = {}
             self._rendered_body_opacities = {}
-            self.hidden_bodies.clear()
+            self._manually_hidden_bodies.clear()
+            self._component_hidden_bodies = set()
         graph = manager.parametric_graph
         if graph is not None:
             for feature in graph.features:
@@ -1403,8 +1412,6 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._actor_checkbox(item, plane.get('name'))
         for name in ('Bodies', 'Components', 'Sketches', 'Construction planes', 'Joint Origins'):
             groups[name].setHidden(not groups[name].childCount())
-        for row in component_rows.values():
-            self._sync_group_visibility(row)
         self._populate_sketch_annotations()
         for group in groups.values():
             self._sync_group_visibility(group)
@@ -1430,6 +1437,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                    if isinstance(feature_id, str) and any(manager.object_visibility.intent(actor) for actor in self._sketch_actors(manager, feature_id))]
         settings = {'hidden_bodies': [], 'hidden_body_refs': list(self.hidden_body_refs), 'hidden_body_ids': list(self.hidden_body_ids),
                     'visible_planes': planes, 'visible_sketch': visible[0] if visible else None}
+        if self.hidden_components:
+            settings['hidden_components'] = sorted(self.hidden_components)
         if len(visible) > 1:
             settings['visible_sketches'] = visible
         if self.body_labels:
@@ -1445,7 +1454,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         return settings
 
     def reset_visibility(self):
-        self.hidden_bodies.clear()
+        self._manually_hidden_bodies.clear()
+        self.hidden_components.clear()
+        self._component_hidden_bodies = set()
         self.hidden_body_refs.clear()
         self.hidden_body_ids.clear()
         self.body_labels.clear()
@@ -1488,7 +1499,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         return cached[2]
 
     def _resolve_hidden_bodies(self):
-        self.hidden_bodies = set()
+        self._manually_hidden_bodies = set()
         if self.manager.current_part is None:
             return
         bodies = list(self.manager.current_part.solids())
@@ -1496,7 +1507,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         names = self._current_body_ids()
         for name in self.hidden_body_ids:
             matches = [i for i, candidate in enumerate(names) if candidate == name]
-            if len(matches) == 1: self.hidden_bodies.add(matches[0])
+            if len(matches) == 1: self._manually_hidden_bodies.add(matches[0])
             else: unresolved += 1
         remaining = []
         descriptions = self._body_descriptions(bodies) if self.hidden_body_refs else None
@@ -1506,7 +1517,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             except ValueError:
                 unresolved += 1
             else:
-                self.hidden_bodies.add(index)
+                self._manually_hidden_bodies.add(index)
                 name = names[index]
                 if name is not None and names.count(name) == 1:
                     if name not in self.hidden_body_ids:
@@ -1522,6 +1533,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         bodies = list(manager.current_part.solids()) if manager.current_part is not None else []
         self.hidden_body_refs = list(settings.get('hidden_body_refs', []))
         self.hidden_body_ids = list(settings.get('hidden_body_ids', []))
+        self.hidden_components = set(settings.get('hidden_components', ()))
         self.body_labels = list(settings.get('body_labels', []))
         self.origin_labels = dict(settings.get('origin_labels', {}))
         if not self.hidden_body_refs and not self.hidden_body_ids:
@@ -1598,7 +1610,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             return self._set_geometry_visibility(row, visible, apply_body=False)
 
         with QtCore.QSignalBlocker(self):
-            if item.parent() is self.document or item.data(0, self.COMPONENT_ROLE) is not None:
+            if item.data(0, self.COMPONENT_ROLE) is not None:
+                self._set_component_visibility(item, visible)
+                bodies_changed = True
+            elif item.parent() is self.document:
                 for child in self._visibility_children(item):
                     if child.checkState(0) != target_state:
                         child.setCheckState(0, target_state)
@@ -1629,6 +1644,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         return [group.child(i) for i in range(group.childCount()) if group.child(i).data(0, QtCore.Qt.UserRole)]
 
     def _sync_group_visibility(self, group):
+        if group.data(0, self.COMPONENT_ROLE) is not None:
+            self._sync_component_eye(group)
+            return
         states = {item.checkState(0) for item in self._visibility_children(group)}
         if len(states) > 1:
             group.setCheckState(0, QtCore.Qt.PartiallyChecked)
@@ -1676,7 +1694,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             names = self._current_body_ids()
             name = names[data[1]]
             if visible:
-                self.hidden_bodies.discard(data[1])
+                self._manually_hidden_bodies.discard(data[1])
                 if name is not None:
                     self.hidden_body_ids = [candidate for candidate in self.hidden_body_ids if candidate != name]
                 self.hidden_body_refs = [ref for ref in self.hidden_body_refs
@@ -1693,7 +1711,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         item.setCheckState(0, QtCore.Qt.Checked)
                         return
                     self.hidden_body_refs.append(reference)
-                self.hidden_bodies.add(data[1])
+                self._manually_hidden_bodies.add(data[1])
             if apply_body:
                 self._apply_body_visibility()
             return True
@@ -1773,8 +1791,38 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 if kind == 'body':
                     self._set_appearance_row(item, colors.get(index), opacities.get(index))
 
+    @property
+    def hidden_bodies(self):
+        """Effective hidden indices for rendering, picking and display overlays."""
+        return self._manually_hidden_bodies | self._component_hidden_bodies
+
+    def _resolve_component_mask(self):
+        members = self.manager.project_selection.component_index()[1] if self.hidden_components else {}
+        self._component_hidden_bodies = set().union(*(members.get(key, ()) for key in self.hidden_components))
+
+    def _sync_component_eye(self, item):
+        identity = item.data(0, self.COMPONENT_ROLE)[0]
+        item.setCheckState(0, QtCore.Qt.Unchecked if identity in self.hidden_components else QtCore.Qt.Checked)
+        item.setToolTip(0, 'Component visibility does not change the visibility settings of its bodies.')
+
+    def _sync_body_gate_hint(self, item, index):
+        item.setToolTip(0, 'Hidden by its component. This eye controls the individual body setting.'
+                        if index in self._component_hidden_bodies else '')
+
+    def _set_component_visibility(self, item, visible):
+        identity = item.data(0, self.COMPONENT_ROLE)[0]
+        if visible:
+            self.hidden_components.discard(identity)
+        else:
+            self.hidden_components.add(identity)
+        self._resolve_component_mask()
+        for (kind, index), row in self.object_rows.items():
+            if kind == 'body':
+                self._sync_body_gate_hint(row, index)
+
     def _apply_body_visibility(self):
         import numpy as np
+        self._resolve_component_mask()
         if self._body_actor is None or self._body_mesh is None:
             return
         if not self.hidden_bodies:

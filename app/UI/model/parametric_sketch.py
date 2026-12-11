@@ -373,6 +373,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
             raise ValueError('Sketch point must contain two coordinates.')
         return np.asarray(tuple(plane.from_local_coords((number(value[0]), number(value[1]), 0))), dtype=float)
     tools, axis_segments = [], []
+    blend_sources = set()
     for index, entity in enumerate(entities):
         if not isinstance(entity, dict):
             raise ValueError('Invalid sketch entity.')
@@ -390,6 +391,11 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                     continue
                 reference = {'kind': 'sketch_line', 'points': values[i:i + 2]}
                 axis_segments.append((reference, (start, end)))
+        elif kind == 'line_blend':
+            from UI.model.sketch_blend import blend_controls, blend_support_indices
+            supports = entity.get('supports')
+            blend_sources.update(blend_support_indices(entities[:len(tools)], supports))
+            tool = SimpleNamespace(type='spline', points=blend_controls(supports, point))
         elif kind == 'spline':
             values = entity.get('points')
             if not isinstance(values, list) or len(values) != 4:
@@ -559,6 +565,8 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
     if corners is not None:
         from UI.model.sketch_corners import rebuild_sketch_corners
         corner_edges, corner_sources = rebuild_sketch_corners(corners, plane, entities, tools, normal, number)
+        if any(getattr(tools[index], 'corner_limits', {}) for index in blend_sources):
+            raise ValueError('A Blend source cannot be trimmed by a sketch corner.')
     offset_edges = ()
     if offsets is not None:
         from UI.model.sketch_offset import rebuild_sketch_offsets

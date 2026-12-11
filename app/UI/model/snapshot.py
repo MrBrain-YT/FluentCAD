@@ -15,6 +15,7 @@ from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_COMPSOLID, TopAbs_SOLID
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 from UI.model.timeline import validate_timeline
 from UI.model.feature_graph import FeatureGraph
+from UI.model.sketch_blend import has_sketch_line_blend_manifest
 from UI.model.document_units import validate_units
 from UI.model.surface_body import has_surface_manifest
 from UI.model.document_view import validate_document_view
@@ -23,6 +24,7 @@ from UI.model.component_graph import RIGID_JOINT_KIND, has_component_manifest
 from UI.model.component_placement import PLACEMENT_KIND
 from UI.model.joint_center_basis import validate_body_x
 from UI.model.joint_direction import valid_direction_spec
+from UI.model.rigid_joint import JOINT_TARGET_ANGLE, JOINT_TARGET_KEYS, JOINT_TARGET_OFFSET, validate_joint_target
 from UI.model.joint_origin import (JOINT_ADJUSTMENT_KEYS, JOINT_BETWEEN_FACES, JOINT_BODY_X, JOINT_CENTER_KINDS,
                                    JOINT_DIRECTION, JOINT_EDGE_INTERSECTION, JOINT_ORIGIN, JOINT_ORIGIN_KINDS,
                                    validate_joint_adjustments)
@@ -71,7 +73,7 @@ def _joint_frame_capabilities(manifest):
     draft = manifest.get('sketch_draft')
     if isinstance(draft, dict):
         graphs.append(draft.get('graph'))
-    adjustments = direction = body_lock = multiple_rigid = False
+    adjustments = direction = body_lock = multiple_rigid = target_adjustment = False
     for graph in graphs:
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
             continue
@@ -79,6 +81,11 @@ def _joint_frame_capabilities(manifest):
         for feature in graph['features']:
             if isinstance(feature, dict) and feature.get('kind') == RIGID_JOINT_KIND:
                 joint_count += 1
+                args = feature.get('parameters')
+                if isinstance(args, dict) and JOINT_TARGET_KEYS.intersection(args):
+                    validate_joint_target(args.get('mode', 'aligned'), args.get(JOINT_TARGET_OFFSET, (0., 0., 0.)),
+                                          args.get(JOINT_TARGET_ANGLE, 0.))
+                    target_adjustment = True
             if not isinstance(feature, dict) or feature.get('kind') not in JOINT_ORIGIN_KINDS:
                 continue
             parameters = feature.get('parameters')
@@ -96,7 +103,7 @@ def _joint_frame_capabilities(manifest):
                 validate_body_x(parameters[JOINT_BODY_X])
                 body_lock = True
         multiple_rigid = multiple_rigid or joint_count > 1
-    return adjustments, direction, body_lock, multiple_rigid
+    return adjustments, direction, body_lock, multiple_rigid, target_adjustment
 
 
 def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature_graph=None, graph_history=None,
@@ -158,7 +165,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 8
     if has_component_manifest(manifest, (JOINT_EDGE_INTERSECTION,)):
         manifest['version'] = 9
-    has_joint_adjustments, has_joint_direction, has_body_lock, has_multiple_rigid = _joint_frame_capabilities(manifest)
+    caps = _joint_frame_capabilities(manifest)
+    has_joint_adjustments, has_joint_direction, has_body_lock, has_multiple_rigid, has_target_adjustment = caps
     if has_joint_adjustments:
         manifest['version'] = 10
     if has_component_manifest(manifest, JOINT_CENTER_KINDS):
@@ -169,6 +177,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 13
     if has_multiple_rigid:
         manifest['version'] = 14
+    if has_target_adjustment or has_sketch_line_blend_manifest(manifest):
+        manifest['version'] = 15
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -266,7 +276,7 @@ def validate_visibility(value):
         return {'hidden_bodies': [], 'visible_planes': [], 'visible_sketch': None, 'hidden_body_refs': []}
     required = {'hidden_bodies', 'visible_planes', 'visible_sketch'}
     optional = {'visible_sketches', 'hidden_body_refs', 'hidden_body_ids', 'body_labels', 'origin_labels',
-                'visible_datum_planes', 'visible_origin_planes'}
+                'visible_datum_planes', 'visible_origin_planes', 'hidden_components'}
     if not isinstance(value, dict) or not required <= set(value) or set(value) - required - optional:
         raise ValueError('Invalid visibility settings.')
     for key in ('hidden_bodies', 'visible_planes'):
@@ -281,7 +291,7 @@ def validate_visibility(value):
         raise ValueError('Invalid visibility settings.')
     result = {'hidden_bodies': sorted(set(value['hidden_bodies'])),
               'visible_planes': sorted(set(value['visible_planes'])), 'visible_sketch': sketch}
-    for key in ('visible_sketches', 'visible_datum_planes'):
+    for key in ('visible_sketches', 'visible_datum_planes', 'hidden_components'):
         if key in value:
             ids = value[key]
             if (not isinstance(ids, list) or len(ids) > 1000
@@ -342,7 +352,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 16)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -363,7 +373,8 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid Between Faces Joint Origin data version in snapshot.')
             if version < 10 and (version == 9) != has_component_manifest(manifest, (JOINT_EDGE_INTERSECTION,)):
                 raise ValueError('Invalid Edge Intersection Joint Origin data version in snapshot.')
-            has_joint_adjustments, has_joint_direction, has_body_lock, has_multiple_rigid = _joint_frame_capabilities(manifest)
+            caps = _joint_frame_capabilities(manifest)
+            has_joint_adjustments, has_joint_direction, has_body_lock, has_multiple_rigid, has_target_adjustment = caps
             if version < 11 and (version == 10) != has_joint_adjustments:
                 raise ValueError('Invalid local Joint Origin adjustments data version in snapshot.')
             if version < 12 and (version == 11) != has_component_manifest(manifest, JOINT_CENTER_KINDS):
@@ -372,8 +383,11 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid Joint Origin X Direction data version in snapshot.')
             if version < 14 and (version == 13) != (has_body_lock or has_component_manifest(manifest, (RIGID_JOINT_KIND,))):
                 raise ValueError('Invalid aligned Rigid Joint data version in snapshot.')
-            if (version == 14) != has_multiple_rigid:
+            if version < 15 and (version == 14) != has_multiple_rigid:
                 raise ValueError('Invalid multiple independent rigid joints data version in snapshot.')
+            has_blend = has_sketch_line_blend_manifest(manifest)
+            if (version == 15) != (has_target_adjustment or has_blend):
+                raise ValueError('Invalid rigid-joint target adjustment data version or sketch Blend data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

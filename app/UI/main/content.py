@@ -57,6 +57,7 @@ from UI.main.mass_dialog import MassDialog
 from UI.main.surface_controller import SurfaceController
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
+from UI.main.unstitch_surface_dialog import UnstitchSurfaceDialog
 from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDialog
 from UI.main.trim_surface_dialog import TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import LoftSurfaceDialog, SweepSurfaceDialog
@@ -105,13 +106,14 @@ from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, REVOLVE_SURFACE_KIND,
-                                   SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, TRIM_SURFACE_KIND, UNTRIM_KIND,
-                                   SewnSurfaceBody, SurfaceBody, boundary_patch_references,
+                                   SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, TRIM_SURFACE_KIND,
+                                   UNSTITCH_SURFACE_KIND, UNTRIM_KIND, SewnSurfaceBody, SurfaceBody,
+                                   boundary_patch_references,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
                                    planar_stitch_second_id,
                                    resolve_planar_extend_edge, resolve_surface_segment,
                                    surface_loft_orientation, surface_loft_section, surface_revolution_segment,
-                                   surface_sweep_path, trim_surface_profile)
+                                   surface_sweep_path, trim_surface_profile, unstitch_surface_face)
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
@@ -1162,6 +1164,9 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
         if feature.kind == THICKEN_KIND:
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
+        if feature.kind == 'rigid_joint_aligned':
+            from UI.main.rigid_joint_dialog import edit_rigid_joint
+            return None if from_preview else lambda: edit_rigid_joint(self, feature.id)
         if feature.kind == 'loft':
             return lambda: self.edit_loft(feature.id)
         if SplitFaceDialog.can_edit(graph, feature):
@@ -1824,12 +1829,15 @@ class LayoutManager:
                 and feature.kind not in ('extrude', 'revolve', 'sweep', 'loft', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
                                          'frozen_body', 'delete_body', 'remove_construction_plane',
-                                         UNTRIM_KIND, PATCH_KIND))
+                                         UNSTITCH_SURFACE_KIND, UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'rigid_joint_aligned':
+            from UI.main.rigid_joint_dialog import edit_rigid_joint
+            return edit_rigid_joint(self, feature.id)
         if feature.kind == OPEN_SHELL_STITCH_KIND:
             return self.open_shell_stitch(edit_id=feature.id)
         if feature.kind == PLANAR_STITCH_KIND:
@@ -2832,6 +2840,65 @@ class LayoutManager:
         message = ('Exact open shell updated. Both original surfaces were kept.' if kind == OPEN_SHELL_STITCH_KIND
                    else 'Exact stitched planar copy updated. Both originals were kept.')
         self.report_status(translate(message))
+        return True
+
+    def open_unstitch_surface(self, surface_id):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        result = graph.results.get(surface_id) if graph is not None else None
+        if not isinstance(result, SewnSurfaceBody) or len(result.source_ids) != 2:
+            return False
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        features = graph.features
+        labels = {feature.id: f'{feature.name} · {translate("Timeline")} {i}'
+                  for i, feature in enumerate(features, 1)}
+        if any(identity not in labels for identity in result.source_ids):
+            return False
+
+        def candidate(identities):
+            if not identities or not set(identities).issubset(result.source_ids):
+                raise ValueError('Select at least one sewn face.')
+            steps = [Feature.create(translate('Unstitch Face {index}').format(index=i + 1), UNSTITCH_SURFACE_KIND,
+                                    {'source_face_id': identity}, surface_id)
+                     for i, identity in enumerate(result.source_ids) if identity in identities]
+            return graph.inserting(len(features), steps)
+
+        previews = ('unstitch-first-face-preview', 'unstitch-second-face-preview')
+        colors = ('#f4a62a', '#eb76ad')
+
+        def highlight(index, enabled):
+            if not enabled:
+                self.plotter.remove_actor(previews[index], render=False)
+            else:
+                preview_face = unstitch_surface_face(result, {'source_face_id': result.source_ids[index]}).face
+                mesh = b123d_to_pro_mesh(preview_face)
+                actor = self.plotter.add_mesh(mesh, name=previews[index], color=colors[index], opacity=.8,
+                                              lighting=False, pickable=False, reset_camera=False, render=False)
+                mapper = actor.GetMapper()
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-6., -6.)
+            self.plotter.render()
+
+        options = [(translate('Face {index}: {source}').format(index=i, source=labels[identity]), identity)
+                   for i, identity in enumerate(result.source_ids, 1)]
+        dialog = UnstitchSurfaceDialog(candidate, labels[surface_id], options, highlight, self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+            for name in previews:
+                self.plotter.remove_actor(name, render=False)
+            self.plotter.render()
+        self.report_status(translate('Selected faces were extracted as separate exact surfaces. The shell was kept.'))
         return True
 
     def inspect_open_shell(self, surface_id):
@@ -4562,6 +4629,8 @@ class LayoutManager:
             return self.open_shell_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_sew:'):
             return self.open_shell_stitch(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_unstitch:'):
+            return self.open_unstitch_surface(command.split(':', 1)[1])
         if command.startswith('surface_body_inspect_shell:'):
             return self.inspect_open_shell(command.split(':', 1)[1])
         if command.startswith('surface_body_stitch:'):
@@ -4774,6 +4843,8 @@ class LayoutManager:
         # Do not leave a highlight over newly hidden geometry. The Browser can
         # keep its own selected rows so one more V can show those objects.
         manager.clear_scene_selection(render=False)
+        # Keep occurrence selection even when hidden, so a second V can show it.
+        manager.project_selection.components.update(key[1] for key in values if key[0] == 'component')
         browser.set_object_visibility(values)
         if from_browser:
             with QtCore.QSignalBlocker(browser):
@@ -4786,7 +4857,7 @@ class LayoutManager:
     def show_all_geometry(self):
         self.end_isolation()
         self.set_objects_visible([key for key in self.model_browser.object_rows
-                                  if key[0] in ('body', 'sketch', 'legacy_sketch')], True)
+                                  if key[0] in ('body', 'component', 'sketch', 'legacy_sketch')], True)
 
     def isolate_objects(self, keys):
         self.end_isolation()
@@ -6584,6 +6655,7 @@ class LayoutManager:
             ('trim', 'Trim', lambda: self.sketch_tools.start('trim')),
             ('extend', 'Extend', lambda: self.sketch_tools.start('extend')),
             ('break', 'Break', lambda: self.sketch_tools.start('break')),
+            ('blend', 'Blend Curve', lambda: self.sketch_tools.start('blend')),
             ('offset', 'Offset', lambda: self.sketch_tools.start('offset')),
             ('offset_copy', 'Offset copy', lambda: self.sketch_tools.start('offset_copy')),
             ('fillet_all', 'Fillet', lambda: self.sketch_tools.start('fillet')),

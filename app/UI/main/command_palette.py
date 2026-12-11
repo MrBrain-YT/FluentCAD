@@ -10,7 +10,7 @@ ALIASES = {
     'hole': 'отверстие сверление', 'thread': 'резьба', 'fillet_all': 'скругление всех рёбер',
     'fillet_selected': 'скругление галтель',
     'chamfer_selected': 'фаска bevel', 'chamfer_all': 'фаска', 'move': 'перемещение копировать', 'trim': 'обрезать',
-    'extend': 'продлить', 'offset': 'смещение', 'scale': 'масштаб', 'mirror': 'отразить зеркало',
+    'extend': 'продлить', 'blend': 'плавный касательный переход', 'offset': 'смещение', 'scale': 'масштаб', 'mirror': 'отразить зеркало',
     'line': 'линия отрезок', 'rectangle': 'прямоугольник', 'circle': 'окружность круг',
     'appearance': 'color colour paint material оформление внешний вид окраска цвет',
     'inspect': 'измерить измерение расстояние measure',

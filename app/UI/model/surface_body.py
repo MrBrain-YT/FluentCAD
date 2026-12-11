@@ -22,6 +22,7 @@ TRIM_SURFACE_KIND = 'trim_planar_surface'
 EXTEND_SURFACE_KIND = 'extend_planar_surface'
 PLANAR_STITCH_KIND = 'stitch_planar_surfaces'
 OPEN_SHELL_STITCH_KIND = 'stitch_open_shell'
+UNSTITCH_SURFACE_KIND = 'unstitch_surface_face'
 PATCH_KIND = 'patch_surface'
 BOUNDARY_PATCH_KIND = 'patch_boundary_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
@@ -29,7 +30,7 @@ REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
 SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND,
-                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, PATCH_KIND,
+                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, UNSTITCH_SURFACE_KIND, PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
                           SWEEP_SURFACE_KIND, LOFT_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
@@ -48,6 +49,8 @@ class SewnSurfaceBody:
     """A single exact manifold open shell, not a planar face or a solid."""
     shell: cad.Shell
     free_edges: tuple
+    source_faces: tuple
+    source_ids: tuple = ()
     operation: str = OPEN_SHELL_STITCH_KIND
 
 
@@ -657,7 +660,7 @@ def stitch_planar_surfaces(first, second):
     return SurfaceBody(face, PLANAR_STITCH_KIND)
 
 
-def sew_open_shell(first, second):
+def sew_open_shell(first, second, *, source_ids=()):
     """Sew two noncoplanar exact planar faces across one verified full outer edge."""
     a, b = _checked_planar_stitch_faces(first, second)
     normal = a.normal_at()
@@ -715,7 +718,9 @@ def sew_open_shell(first, second):
             raise ValueError('Sewing could not preserve both exact trimmed source faces.')
     if matched[0].normal_at().dot(normal) < 0.:
         shell = cad.Shell(TopoDS.Shell_s(shell.wrapped.Reversed()))
-    a_edges, b_edges = (list(face.edges()) for face in shell.faces())
+    oriented_faces = list(shell.faces())
+    by_source = tuple(next(face for face in oriented_faces if face.is_same(item)) for item in matched)
+    a_edges, b_edges = (list(face.edges()) for face in oriented_faces)
     shared, free = [], []
     for edge in shell.edges():
         owners = sum(any(edge.is_same(candidate) for candidate in group) for group in (a_edges, b_edges))
@@ -728,7 +733,31 @@ def sew_open_shell(first, second):
     if (len(shared) != 1 or not _equal_straight_edges(seam, shared[0])
             or len(free) != sewing.NbFreeEdges() or len(free) != len(a.edges()) + len(b.edges()) - 2):
         raise ValueError('The sewn shell has an unexpected shared or free edge.')
-    return SewnSurfaceBody(shell, tuple(free))
+    return SewnSurfaceBody(shell, tuple(free), by_source, tuple(source_ids))
+
+
+def unstitch_surface_face(body, selection):
+    """Copy the actual sewn occurrence identified by its persistent input ID."""
+    identity = selection.get('source_face_id')
+    if (set(selection) != {'source_face_id'} or not isinstance(identity, str) or not identity
+            or not isinstance(body, SewnSurfaceBody) or len(body.source_faces) != 2
+            or len(body.source_ids) != 2 or body.source_ids.count(identity) != 1):
+        raise ValueError('The selected face does not belong to this exact sewn two-face shell anymore.')
+    original = body.source_faces[body.source_ids.index(identity)]
+    if sum(face.is_same(original) for face in body.shell.faces()) != 1:
+        raise ValueError('Could not identify the exact sewn face to extract.')
+    copied = BRepBuilderAPI_Copy(original.wrapped, True, False)
+    if not copied.IsDone():
+        raise ValueError('Could not copy the exact sewn face.')
+    face = cad.Face(TopoDS.Face_s(copied.Shape()))
+    if (face.is_same(original) or face.geom_type != original.geom_type or not face.is_valid
+            or not face.outer_wire().is_closed or len(face.edges()) != len(original.edges())
+            or len(face.inner_wires()) != len(original.inner_wires())
+            or any(not wire.is_closed for wire in face.inner_wires())
+            or not math.isclose(face.area, original.area, rel_tol=1.e-9, abs_tol=1.e-9)
+            or face.normal_at().dot(original.normal_at()) < 1. - 1.e-9):
+        raise ValueError('Unstitch could not preserve the exact independent face and its boundaries.')
+    return SurfaceBody(face, UNSTITCH_SURFACE_KIND)
 
 
 def planar_internal_trims(surface):

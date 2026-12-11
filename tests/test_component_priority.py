@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock
 
@@ -9,7 +10,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 import pyvista as pv
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtTest, QtWidgets
 
 from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
@@ -17,6 +18,8 @@ from UI.main.scene_context_menu import scene_alternatives
 from UI.model.ActionManager import ActionManager
 from UI.model.component_graph import new_component_parameters
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.multi_view_scene import MultiViewScene
+from UI.model.snapshot import load_snapshot, save_snapshot
 
 
 class ComponentPriorityTest(unittest.TestCase):
@@ -129,8 +132,8 @@ class ComponentPriorityTest(unittest.TestCase):
         self.assertNotIn(self.a, actors)
         self.assertEqual(self.keys(), {('component', self.a)})
         self.browser.set_object_visibility({('component', self.a): True})
-        self.assertEqual(self.faces_of(actors[self.a]),
-                         self.manager.solid_body_face_ids(0) | self.manager.solid_body_face_ids(1))
+        self.assertEqual(self.faces_of(actors[self.a]), self.manager.solid_body_face_ids(1))
+        self.browser.set_object_visibility({('body', 0): True})
         transfer = Feature.create('Move body to Assembly B', 'component_assign', {
             'body_ids': [self.names[0]], 'destination': self.second.id,
         }, self.graph.latest_solid_id)
@@ -176,6 +179,114 @@ class ComponentPriorityTest(unittest.TestCase):
         self.assertIsNone(self.manager._pick_scene_target())
         self.interactor.SetEventPosition(*self.project(self.positions[2]))
         self.assertEqual(self.manager._pick_scene_target(), ('component', self.b))
+
+    def test_component_eye_gates_all_render_panes_and_round_trips_body_intent(self):
+        browser, manager = self.browser, self.manager
+        key = ('component', self.a)
+        actor = manager.plotter.actors['main_part']
+        unaffected = manager.solid_body_face_ids(2) | manager.solid_body_face_ids(3)
+        self.browser.set_object_visibility({('body', 0): False})
+        initial = unaffected | manager.solid_body_face_ids(1)
+        self.assertEqual(self.faces_of(actor), initial)
+        views = MultiViewScene(self.scene)
+        self.addCleanup(views.close)
+        views.set_layout('quad')
+
+        def faces_all(expected):
+            views.sync()
+            self.assertEqual(self.faces_of(actor), expected)
+            self.assertEqual(len(views.secondary), 3)
+            for pane in views.secondary.values():
+                self.assertEqual(self.faces_of(pane.mirror.actor('main_part')), expected)
+
+        browser.resize(400, 670)
+        browser.show()
+        browser.document.setExpanded(True)
+        browser.groups['Components'].setExpanded(True)
+        browser.scrollToItem(browser.object_rows[key])
+        self.app.processEvents()
+        eye = browser.eye_rect(browser.indexFromItem(browser.object_rows[key]))
+        self.assertFalse(eye.isEmpty())
+        QtTest.QTest.mouseClick(browser.viewport(), QtCore.Qt.LeftButton, pos=eye.center())
+        self.assertEqual(browser.hidden_bodies, {0, 1})
+        self.assertEqual(browser.object_rows[('body', 1)].checkState(0), QtCore.Qt.Checked)
+        self.assertEqual(browser.object_rows[('component', self.b)].checkState(0), QtCore.Qt.Checked)
+        self.assertIs(manager.parametric_graph, self.graph)
+        self.assertFalse(manager.graph_undo)  # Same display-only behavior as body eye.
+        faces_all(unaffected)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'assembly.fcad'
+            save_snapshot(path, manager.current_part, [], [], feature_graph=manager.parametric_graph,
+                          visibility=browser.export_visibility())
+            _, _, _, restored, state = load_snapshot(path, include_feature_graph=True, include_visibility=True)
+        self.assertEqual(state['hidden_components'], [self.a])
+        self.assertEqual(state['hidden_body_ids'], [self.names[0]])
+        browser.reset_visibility()
+        manager.install_parametric_graph(restored, reset_history=True)
+        actor = manager.plotter.actors['main_part']
+        browser.restore_visibility(manager, state)
+        faces_all(unaffected)
+        browser.set_object_visibility({key: True})
+        faces_all(initial)
+        self.assertEqual(browser.hidden_bodies, {0})
+
+    def test_canvas_v_keeps_non_topology_occurrence_to_show_again(self):
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.action_manager = self.manager
+        owner.panel_inputs = Mock(active_dialog=None)
+        owner.documents = Mock()
+        owner.model_browser = self.browser
+        owner.shortcuts, owner.shortcut_registry, owner.settings = [], {}, Mock()
+        owner.settings.value.side_effect = lambda _, default, **kwargs: default
+        center = owner.plotter = QtWidgets.QWidget()
+        center.setFocusPolicy(QtCore.Qt.StrongFocus)
+        owner.window.setCentralWidget(center)
+        owner.register_visibility_shortcut()
+        owner.window.show()
+        owner.window.activateWindow()
+        center.setFocus()
+        self.app.processEvents()
+        self.click(0)
+        key = ('component', self.a)
+        self.assertEqual(self.keys(), {key})
+        QtTest.QTest.keyClick(center, QtCore.Qt.Key_V)
+        self.assertEqual(self.browser.hidden_bodies, {0, 1})
+        self.assertEqual(self.keys(), {key})
+        self.assertEqual(self.browser.selected_object_keys(), [key])
+        self.assertFalse(self.manager.project_selection.component_actors)
+        QtTest.QTest.keyClick(center, QtCore.Qt.Key_V)
+        self.assertFalse(self.browser.hidden_bodies)
+        self.assertFalse(self.manager.selected_face_ids)
+        self.assertIn(self.a, self.manager.project_selection.component_actors)
+
+    def test_hidden_occurrence_follows_live_ownership_not_old_body_indices(self):
+        manager, browser = self.manager, self.browser
+        browser.set_object_visibility({('component', self.a): False})
+        transferred = Feature.create('Transfer to visible component', 'component_assign', {
+            'body_ids': [self.names[0]], 'destination': self.second.id,
+        }, self.graph.latest_solid_id)
+        updated = self.graph.inserting(len(self.graph.features), [transferred])
+        manager.install_parametric_graph(updated)
+        self.assertEqual(browser.hidden_bodies, {1})
+        self.click(0)
+        self.assertEqual(self.keys(), {('component', self.b)})
+        manager.undo_solid()
+        self.assertEqual(browser.hidden_bodies, {0, 1})
+        self.assertEqual(browser.hidden_components, {self.a})
+
+    def test_component_gate_does_not_hide_bodies_with_ambiguous_lineage(self):
+        source = self.graph.latest_solid_id
+        self.graph.body_names[source] = (self.names[0], self.names[0], *self.names[2:])
+        self.manager.project_selection._component_cache = None
+        self.browser.refresh(self.manager)
+        self.browser.set_object_visibility({('component', self.a): False})
+        self.assertFalse(self.browser.hidden_bodies)
+        actor = self.manager.plotter.actors['main_part']
+        self.assertTrue(self.manager.solid_body_face_ids(0) <= self.faces_of(actor))
+        self.assertTrue(self.manager.solid_body_face_ids(1) <= self.faces_of(actor))
 
     def test_filters_dialog_can_select_and_save_component_priority(self):
         owner = LayoutManager.__new__(LayoutManager)

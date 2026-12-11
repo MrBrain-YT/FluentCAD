@@ -1,22 +1,30 @@
-"""Choose the moving and stationary frames for the aligned rigid-joint milestone."""
+"""Create or edit a rigid connection's exact stationary-frame target."""
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.joint_origin import live_joint_frame
-from UI.model.rigid_joint import RIGID_JOINT_KIND, prepare_rigid_joint
+from UI.model.rigid_joint import (JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM, RIGID_JOINT_KIND,
+                                  edit_rigid_joint_target, prepare_rigid_joint)
+
+
+_PREVIEW_ACTOR = 'rigid_joint_adjustment_preview'
 
 
 class RigidJointDialog(QtWidgets.QDialog):
-    def __init__(self, graph, parent=None):
+    def __init__(self, graph, parent=None, *, editing=None, manager=None):
         super().__init__(parent)
-        self.graph = graph
-        self.candidate = None
-        self.setWindowTitle('Rigid Joint')
+        self.graph, self.editing, self.manager = graph, editing, manager
+        self.candidate = self.preview_feature = None
+        self._preview_visible = False
+        self.setWindowTitle('Edit Rigid Joint' if editing else 'Rigid Joint')
         layout = QtWidgets.QVBoxLayout(self)
         explanation = QtWidgets.QLabel(
-            'Each joint places one independent component against a separate stationary base. Full orientation '
-            'requires two circle or planar face center origins with Body-Attached X enabled. No shared bodies, shared owners or motion chains.')
+            'Offsets use the stationary origin’s X, Y and Z before the relative angle. '
+            'Positive angle turns the moving frame around the stationary +Z. '
+            'Full orientation requires two body-attached circular or planar center origins. '
+            'Independent joints must use separate stationary bases.')
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
         form = QtWidgets.QFormLayout()
@@ -35,10 +43,46 @@ class RigidJointDialog(QtWidgets.QDialog):
                 self.stationary.addItem(item, feature.id)
         form.addRow('Moving component origin', self.moving)
         form.addRow('Stationary origin', self.stationary)
+        original = editing.parameters if editing else {}
+        if editing:
+            self.mode.setCurrentIndex(self.mode.findData(original.get('mode', 'aligned')))
+            self.moving.setCurrentIndex(self.moving.findData(original['moving']))
+            self.stationary.setCurrentIndex(self.stationary.findData(original['stationary']))
+            for control in (self.mode, self.moving, self.stationary):
+                control.setEnabled(False)
+        units = manager.document_units if manager is not None else 'mm'
+        self.factor = LENGTH_UNITS[units]
+        self._saved_offset = tuple(original.get(JOINT_TARGET_OFFSET, (0., 0., 0.)))
+        self.offsets = []
+        for axis, value in zip('XYZ', self._saved_offset, strict=True):
+            control = QtWidgets.QDoubleSpinBox()
+            limit = MAX_JOINT_GAP_MM / self.factor
+            control.setDecimals(9)
+            control.setRange(-limit, limit)
+            control.setValue(value / self.factor)
+            control.setSuffix(' ' + units)
+            control.setKeyboardTracking(False)
+            self.offsets.append(control)
+            form.addRow(f'Stationary {axis} offset', control)
+        self._initial_offset = tuple(control.value() for control in self.offsets)
+        self._saved_angle = original.get(JOINT_TARGET_ANGLE, 0.)
+        self.angle = QtWidgets.QDoubleSpinBox()
+        self.angle.setDecimals(9)
+        self.angle.setRange(-360., 360.)
+        self.angle.setValue(self._saved_angle)
+        self.angle.setSuffix('°')
+        self.angle.setKeyboardTracking(False)
+        self._initial_angle = self.angle.value()
+        form.addRow('Angle around stationary Z', self.angle)
         layout.addLayout(form)
         self.message = QtWidgets.QLabel('')
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
+        self.preview = QtWidgets.QPushButton('Preview Placement')
+        self.preview.setCheckable(True)
+        self.preview.setToolTip('Show only the moving component at the proposed pose, without changing the model.')
+        self.preview.toggled.connect(self._preview_toggled)
+        layout.addWidget(self.preview)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.confirm = self.buttons.button(QtWidgets.QDialogButtonBox.Ok)
         self.confirm.setEnabled(False)
@@ -48,32 +92,119 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.mode.currentIndexChanged.connect(self._selection_changed)
         self.moving.currentIndexChanged.connect(self._selection_changed)
         self.stationary.currentIndexChanged.connect(self._selection_changed)
+        for control in (*self.offsets, self.angle):
+            control.valueChanged.connect(self._setting_changed)
         self.refresh()
 
     @QtCore.Slot(int)
     def _selection_changed(self, _index):
         self.refresh()
 
+    @QtCore.Slot(float)
+    def _setting_changed(self, _value):
+        self.refresh()
+
+    def target_values(self):
+        limit = MAX_JOINT_GAP_MM
+        offset = tuple(saved if spin.value() == initial else max(-limit, min(limit, spin.value() * self.factor))
+                       for saved, initial, spin in zip(self._saved_offset, self._initial_offset, self.offsets, strict=True))
+        angle = 0.
+        if self.mode.currentData() == 'full':
+            angle = self._saved_angle if self.angle.value() == self._initial_angle else self.angle.value()
+        return offset, angle
+
     def refresh(self):
-        self.candidate = None
+        self._clear_preview()
+        self.candidate = self.preview_feature = None
         self.confirm.setEnabled(False)
+        self.preview.setEnabled(False)
+        mode = self.mode.currentData()
+        self.angle.setEnabled(mode == 'full')
         moving, stationary = self.moving.currentData(), self.stationary.currentData()
         if moving is None or stationary is None:
             self.message.setText('Choose one origin on the moving component and a different stationary origin.')
             return
         try:
-            mode = self.mode.currentData()
-            source, args = prepare_rigid_joint(self.graph, moving, stationary, mode=mode)
-            title = 'Rigid Joint (Full Frame)' if mode == 'full' else 'Rigid Joint (Aligned Frames)'
-            feature = Feature.create(title, RIGID_JOINT_KIND, args, source)
-            graph = self.graph.inserting(len(self.graph.features), (feature,))
+            offset, angle = self.target_values()
+            if self.editing:
+                graph = edit_rigid_joint_target(self.graph, self.editing.id, offset, angle)
+                feature = next(item for item in graph.features if item.id == self.editing.id)
+            else:
+                source, args = prepare_rigid_joint(self.graph, moving, stationary, mode=mode, offset=offset, angle=angle)
+                title = 'Rigid Joint (Full Frame)' if mode == 'full' else 'Rigid Joint (Aligned Frames)'
+                feature = Feature.create(title, RIGID_JOINT_KIND, args, source)
+                graph = self.graph.inserting(len(self.graph.features), (feature,))
             if feature.id not in graph.results:
-                raise ValueError(graph.blocked.get(feature.id, 'The joint could not align the two origins.'))
-            self.candidate = graph
+                raise ValueError(graph.blocked.get(feature.id, 'The joint target could not be solved.'))
+            self.candidate, self.preview_feature = graph, feature
             self.confirm.setEnabled(True)
-            self.message.setText('Ready to join. The pose will be recalculated when either origin is edited.')
+            self.preview.setEnabled(self.manager is not None)
+            self.message.setText('Ready. The pose will be recalculated when either origin is edited.')
+            if self.preview.isChecked() and self.preview.isEnabled():
+                self._show_preview()
         except (ValueError, RuntimeError) as exc:
             self.message.setText(str(exc))
+
+    @QtCore.Slot(bool)
+    def _preview_toggled(self, checked):
+        if checked:
+            self._show_preview()
+        else:
+            self._clear_preview()
+
+    def _show_preview(self):
+        if self.manager is None or self.candidate is None:
+            return
+        if self.manager.parametric_graph is not self.graph:
+            self.message.setText('The model changed. Reopen the command to preview this joint.')
+            return
+        # Mesh isolated B-rep copies, not the live shared TShapes or renderer's
+        # canonical picking mesh. Source and candidate history are untouched.
+        import build123d as cad
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+        from OCP.TopoDS import TopoDS
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+
+        try:
+            graph = self.candidate
+            members = self.preview_feature.parameters['members']
+            names = graph.body_names[graph.latest_solid_id]
+            bodies = [cad.Solid(TopoDS.Solid_s(BRepBuilderAPI_Copy(body.wrapped, True, False).Shape()))
+                      for body, name in zip(graph.latest_solid.solids(), names, strict=True) if name in members]
+            mesh = b123d_to_pro_mesh(cad.Compound(bodies), tol=0.04, ang=0.22)
+            plotter = self.manager.plotter
+            plotter.add_mesh(mesh, name=_PREVIEW_ACTOR, color='#25b9bb', opacity=.55,
+                             pickable=False, reset_camera=False, render=False)
+            self._preview_visible = True
+            plotter.render()
+        except (ValueError, RuntimeError) as exc:
+            self._clear_preview()
+            self.message.setText(f'Preview unavailable: {exc}')
+
+    def _clear_preview(self):
+        if self._preview_visible:
+            self.manager.plotter.remove_actor(_PREVIEW_ACTOR, reset_camera=False, render=False)
+            self._preview_visible = False
+            self.manager.plotter.render()
+
+    def done(self, result):
+        self._clear_preview()
+        super().done(result)
+
+
+def _run_dialog(owner, graph, editing=None):
+    manager = owner.action_manager
+    dialog = RigidJointDialog(graph, owner.window, editing=editing, manager=manager)
+    try:
+        change = dialog.exec() == QtWidgets.QDialog.Accepted and manager.parametric_graph is graph
+    finally:
+        dialog._clear_preview()
+    if not change or dialog.candidate is None:
+        return False
+    if dialog.candidate is not graph:
+        manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
+        owner.report_status('Rigid Joint updated.' if editing else 'Rigid Joint added.')
+    return True
 
 
 def create_rigid_joint(owner):
@@ -84,10 +215,16 @@ def create_rigid_joint(owner):
         return False
     if graph.latest_solid is not manager.current_part:
         return False
-    dialog = RigidJointDialog(graph, owner.window)
-    if (dialog.exec() != QtWidgets.QDialog.Accepted or manager.parametric_graph is not graph
-            or dialog.candidate is None):
+    return _run_dialog(owner, graph)
+
+
+def edit_rigid_joint(owner, feature_id):
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if not owner._direct_model_allowed() or graph is None or graph.latest_solid is not manager.current_part:
         return False
-    manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
-    owner.report_status('Rigid Joint added. Origin edits will update the moving component.')
-    return True
+    feature = next((entry for entry in graph.features if entry.id == feature_id and entry.kind == RIGID_JOINT_KIND), None)
+    if feature is None or feature_id not in graph.results:
+        owner.report_status('Select an active rigid joint in the Timeline.')
+        return False
+    return _run_dialog(owner, graph, feature)

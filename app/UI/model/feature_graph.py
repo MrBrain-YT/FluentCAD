@@ -183,6 +183,8 @@ def feature_dependencies(feature):
         dependencies.update((args.get('seed_id'), args.get('before_id')))
     if feature.kind in ('stitch_planar_surfaces', 'stitch_open_shell') and isinstance(second := args.get('second_surface_id'), str):
         dependencies.add(second)
+    if feature.kind == 'unstitch_surface_face' and isinstance(source_face := args.get('source_face_id'), str):
+        dependencies.add(source_face)
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
     if feature.kind == PLACEMENT_KIND:
@@ -454,8 +456,11 @@ class FeatureGraph:
                     if second_id not in results:
                         blocked[feature.id] = 'The second Stitch surface is suppressed or blocked.'
                         continue
-                    stitch = sew_open_shell if feature.kind == 'stitch_open_shell' else stitch_planar_surfaces
-                    result = stitch(source, results[second_id])
+                    result = (sew_open_shell(source, results[second_id], source_ids=(feature.input_id, second_id))
+                              if feature.kind == 'stitch_open_shell' else stitch_planar_surfaces(source, results[second_id]))
+                elif feature.kind == 'unstitch_surface_face':
+                    from UI.model.surface_body import unstitch_surface_face
+                    result = unstitch_surface_face(source, args)
                 elif feature.kind == 'trim_planar_surface':
                     from UI.model.surface_body import trim_planar_surface, trim_surface_profile
                     sketch_id, _ = trim_surface_profile(args)

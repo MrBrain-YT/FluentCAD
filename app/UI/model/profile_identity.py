@@ -27,6 +27,10 @@ def profile_keys(profiles, entities, tools, normal, linked_edges=(), corner_edge
                 candidates.append((identity, edge, kind))
             has_text = True
             continue
+        if kind == 'line_blend':
+            for segment, edge in indexed_sketch_edges(tool, normal):
+                candidates.append((sketch_curve_name(entity, segment), edge, kind))
+            continue
         if kind not in ('line', 'circle', 'arc', 'ellipse', 'slot', 'spline', 'fit_spline', 'nurbs', 'periodic_nurbs'):
             continue
         references = entity.get('points', [entity.get('center')])

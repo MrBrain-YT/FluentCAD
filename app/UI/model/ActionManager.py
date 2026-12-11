@@ -1883,6 +1883,12 @@ class ActionManager():
         self.sketch_modifier = SketchBreakSession(self)
         self.status_callback('Break: hover over a straight segment or arc and click where to split.')
 
+    def start_sketch_blend(self):
+        from UI.model.sketch_blend_session import SketchBlendSession
+        self._prepare_named_sketch()
+        self.sketch_modifier = SketchBlendSession(self)
+        self.status_callback('Blend Curve (G1): hover near an end of the first straight line, then click.')
+
     def start_sketch_modifier(self, command, distance):
         from UI.model.sketch_modify_session import SketchModifySession
         self._prepare_named_sketch()
@@ -2532,7 +2538,8 @@ class ActionManager():
         for entity_index, tool in enumerate(sketch.tools):
             if tool.type == 'text':
                 self.history_text_entities.add(entity_index)
-            editable = tool.type in CURVE_TYPES or tool.type in ('line', 'curve', 'circle')
+            editable = entities[entity_index]['type'] != 'line_blend' and (
+                tool.type in CURVE_TYPES or tool.type in ('line', 'curve', 'circle'))
             for segment, edge in indexed_sketch_edges(tool, self.active_normal):
                 selected = entity_index in selected_entities or (entity_index, segment) in selected_segments
                 reference = segment_reference(entities, entity_index, segment, ellipses=True)
@@ -2555,7 +2562,7 @@ class ActionManager():
                 self.history_edit_actors.append(actor)
                 self.history_entity_actors[actor] = entity_index
                 self.history_segment_actors[actor] = (entity_index, segment, edge, editable)
-            if tool.type in ('spline','fit_spline','nurbs','periodic_nurbs') and len(tool.points) >= 2:
+            if entities[entity_index]['type'] != 'line_blend' and tool.type in ('spline','fit_spline','nurbs','periodic_nurbs') and len(tool.points) >= 2:
                 controls = [np.asarray(point, dtype=float) for point in tool.points]
                 if tool.type == 'periodic_nurbs': controls.append(controls[0])
                 vertices, cells = [], []

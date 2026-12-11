@@ -8,6 +8,8 @@ from UI.model.profiles import indexed_sketch_edges
 
 def sketch_curve_name(entity, segment):
     kind = entity['type']
+    if kind == 'line_blend':
+        return json.dumps([kind, sorted(entity['supports']), segment], separators=(',', ':'))
     refs = entity.get('points', [entity.get('center')])
     identity = [kind, refs[segment:segment + 2]] if kind == 'line' else [kind, refs, segment]
     return json.dumps(identity, separators=(',', ':'), sort_keys=True)

@@ -509,6 +509,18 @@ _RU = {
     'Stitch Two Faces into an Open Shell': 'Сшить две грани в открытую оболочку',
     'Stitch Two Faces into an Open Shell…': 'Сшить две грани в открытую оболочку…',
     'Edit Open Shell Stitch…': 'Изменить сшивку открытой оболочки…',
+    'Unstitch Faces as Copies': 'Разделить грани на отдельные копии',
+    'Unstitch Faces as Copies…': 'Разделить грани на отдельные копии…',
+    'Open shell': 'Открытая оболочка',
+    'Select at least one sewn face.': 'Выберите хотя бы одну грань оболочки.',
+    'Face {index}: {source}': 'Грань {index}: {source}',
+    'Unstitch Face {index}': 'Отделённая грань {index}',
+    'Choose one or both faces. Each selected face becomes a separate exact '
+    'surface. The sewn shell and its originals are kept.':
+        'Выберите одну или обе грани. Каждая выбранная грань станет отдельной точной поверхностью. '
+        'Сшитая оболочка и её исходники сохраняются.',
+    'Selected faces were extracted as separate exact surfaces. The shell was kept.':
+        'Выбранные грани стали отдельными точными поверхностями. Оболочка сохранена.',
     'Inspect Open Shell': 'Проверить открытую оболочку',
     'Inspect Open Shell…': 'Проверить открытую оболочку…',
     '{faces} faces, one shared seam, {edges} open boundary edges.':

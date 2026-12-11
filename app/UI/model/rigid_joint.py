@@ -1,6 +1,9 @@
 """Independent associative rigid joints over one audited pre-assembly aggregate."""
 
-from math import isfinite
+from dataclasses import replace
+from math import cos, isfinite, radians, remainder, sin
+
+import build123d as cad
 
 from UI.model.component_graph import RIGID_JOINT_KIND, component_projection
 from UI.model.component_placement import _component, _members, _preceding_solid
@@ -8,6 +11,49 @@ from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, resolve_origi
 from UI.model.transforms import move_copy_bodies, place_bodies
 
 _MAX_INDEPENDENT_JOINTS = 16
+JOINT_TARGET_OFFSET = 'target_offset'
+JOINT_TARGET_ANGLE = 'target_angle'
+JOINT_TARGET_KEYS = frozenset((JOINT_TARGET_OFFSET, JOINT_TARGET_ANGLE))
+MAX_JOINT_GAP_MM = 1.e6
+_ZERO_OFFSET = (0., 0., 0.)
+
+
+def validate_joint_target(mode, offset, angle):
+    if mode not in ('aligned', 'full'):
+        raise ValueError('Invalid rigid joint mode.')
+    if (not isinstance(offset, (tuple, list)) or len(offset) != 3
+            or any(type(value) not in (float, int) or not -MAX_JOINT_GAP_MM <= value <= MAX_JOINT_GAP_MM
+                   for value in offset)):
+        raise ValueError('Use three finite stationary-frame offsets within ±1,000,000 mm.')
+    if type(angle) not in (float, int) or not -360. <= angle <= 360.:
+        raise ValueError('The relative joint angle must be within ±360 degrees.')
+    angle = remainder(float(angle), 360.)
+    if mode == 'aligned' and angle != 0.:
+        raise ValueError('A relative angle requires Full Frame mode; Aligned mode translates only.')
+    return tuple(float(value) for value in offset), (180. if angle == -180. else angle)
+
+
+def _write_joint_target(args, mode, offset, angle):
+    offset, angle = validate_joint_target(mode, offset, angle)
+    for key in JOINT_TARGET_KEYS:
+        args.pop(key, None)
+    if offset != _ZERO_OFFSET:
+        args[JOINT_TARGET_OFFSET] = list(offset)
+    if angle != 0.:
+        args[JOINT_TARGET_ANGLE] = angle
+
+
+def _target_frame(stationary, offset, angle):
+    if offset == _ZERO_OFFSET and angle == 0.:
+        return stationary
+    x, y, z = offset
+    point = stationary.origin + stationary.x_dir * x + stationary.y_dir * y + stationary.z_dir * z
+    if not all(isfinite(value) for value in point):
+        raise ValueError('The stationary-frame joint target is not finite.')
+    twist = radians(angle)
+    turn = stationary.x_dir * cos(twist) + stationary.y_dir * sin(twist)
+    return cad.Plane(point, x_dir=turn, z_dir=stationary.z_dir)
+
 
 
 def dependencies(args):
@@ -106,11 +152,10 @@ def _identity(value, limit=128):
 
 
 def joint_arguments(args):
-    if set(args) - {'mode'} != {'moving', 'stationary', 'component', 'occurrence', 'members'}:
+    if set(args) - {'mode'} - JOINT_TARGET_KEYS != {'moving', 'stationary', 'component', 'occurrence', 'members'}:
         raise ValueError('Invalid rigid joint.')
     mode = args.get('mode', 'aligned')
-    if mode not in ('aligned', 'full'):
-        raise ValueError('Invalid rigid joint mode.')
+    validate_joint_target(mode, args.get(JOINT_TARGET_OFFSET, _ZERO_OFFSET), args.get(JOINT_TARGET_ANGLE, 0.))
     moving, stationary, component, occurrence, members = (
         args['moving'], args['stationary'], args['component'], args['occurrence'], args['members'])
     if (not all(_identity(value) for value in (moving, stationary, component, occurrence))
@@ -133,7 +178,7 @@ def _validate_frames(mode, moving, stationary, first_pose, second_pose):
         raise ValueError('Invalid rigid joint mode.')
 
 
-def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned'):
+def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned', offset=_ZERO_OFFSET, angle=0.):
     start = graph.latest_solid_id
     if start is None:
         raise ValueError('Open a parametric model with two Joint Origins.')
@@ -164,7 +209,26 @@ def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned'):
             'occurrence': moving_occ, 'members': members}
     if mode == 'full':
         args['mode'] = 'full'
+    _write_joint_target(args, mode, offset, angle)
     return base, args
+
+
+def edit_rigid_joint_target(graph, identity, offset, angle):
+    """Replace only the joint target; preserve references, replay, and sibling results."""
+    feature = next((entry for entry in graph.features if entry.id == identity and entry.kind == RIGID_JOINT_KIND), None)
+    if feature is None or feature.suppressed:
+        raise ValueError('Select one active rigid joint in the Timeline.')
+    args = dict(feature.parameters)
+    _write_joint_target(args, args.get('mode', 'aligned'), offset, angle)
+    if args == feature.parameters:
+        return graph
+    candidate = graph.replacing(replace(feature, parameters=args))
+    if identity not in candidate.results:
+        raise ValueError(candidate.blocked.get(identity, 'The joint adjustment could not be solved.'))
+    for entry in candidate.features:
+        if entry.id in graph.results and entry.id not in candidate.results:
+            raise ValueError(f'{entry.name} would become unavailable: {candidate.blocked.get(entry.id, "rebuild failed")}')
+    return candidate
 
 
 def build_rigid_joint(feature, prefix, results, body_names, seen):
@@ -186,12 +250,15 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
             raise ValueError('Component ownership changed. No bodies were moved.')
         _check_independence(peers, members, moving_occ, stationary_occ, stationary_bodies, results)
         _validate_frames(mode, first, second, first_pose, second_pose)
-        displacement = second_pose.origin - first_pose.origin
+        offset, angle = validate_joint_target(mode, feature.parameters.get(JOINT_TARGET_OFFSET, _ZERO_OFFSET),
+                                              feature.parameters.get(JOINT_TARGET_ANGLE, 0.))
+        desired = _target_frame(second_pose, offset, angle)
+        displacement = desired.origin - first_pose.origin
         if not all(isfinite(value) and abs(value) <= 1.e6 for value in displacement):
             raise ValueError('The required translation is outside the supported range.')
         indices = [index for index, identity in enumerate(names) if identity in members]
-        if mode == 'full' and not _aligned(first_pose, second_pose):
-            placement = second_pose.location * first_pose.location.inverse()
+        if mode == 'full' and not _aligned(first_pose, desired):
+            placement = desired.location * first_pose.location.inverse()
             if not all(isfinite(value) for value in placement.position):
                 raise ValueError('The required rigid pose is not finite.')
             updated = place_bodies(original, indices, placement)
@@ -209,10 +276,10 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
         _, _, adjusted, fixed = _origins(moving, stationary, (*prefix, feature),
                                              {**results, feature.id: updated},
                                              {**body_names, feature.id: names}, feature.id)
-        if (not _aligned(adjusted, fixed) or not _aligned(second_pose, fixed)
-                or (adjusted.origin - fixed.origin).length > 1.e-7
+        if (not _aligned(adjusted, desired) or not _aligned(second_pose, fixed)
+                or (adjusted.origin - desired.origin).length > 1.e-7
                 or (fixed.origin - second_pose.origin).length > 1.e-7):
-            raise ValueError('The recomputed frames do not coincide after the exact rigid placement.')
+            raise ValueError('The recomputed frames do not satisfy the exact rigid-joint target.')
         return updated, None
     except (ValueError, RuntimeError) as exc:
         return None, str(exc)
