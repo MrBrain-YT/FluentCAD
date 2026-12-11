@@ -48,7 +48,8 @@ class ProjectListDragTests(unittest.TestCase):
             ole.assert_not_called()
         self.assertEqual(self.overlay.count(), 0)
         self.assertEqual(self.drops.count(), 1)
-        paths, = self.drops.at(0)
+        paths, point = self.drops.at(0)
+        self.assertEqual(point, QtCore.QPoint(800, 100))
         self.assertEqual(tuple(Path(path) for path in paths), (self.file,))
 
     def test_drop_outside_and_lost_capture_cancel_without_sending(self):

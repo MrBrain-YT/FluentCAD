@@ -6,7 +6,9 @@ import sys
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.slicer_host import NativeSlicerHost
-from UI.main.slicer_transfer_format import TransferFormatDialog, transfer_policy
+from UI.main.slicer_transfer_format import (
+    TRANSFER_SETTING, TransferDropPanel, TransferFormatDialog, transfer_policy,
+)
 from UI.main.slicer_icons import slicer_icon
 from UI.main.slicer_shutdown import SlicerShutdown
 from UI.main.slicer_preferences import BackgroundTask, configured_slicers, scan_slicers
@@ -86,6 +88,10 @@ class PrintingWorkspace(QtWidgets.QFrame):
             self.slicer_buttons[key] = button
             controls.addWidget(button, 0, QtCore.Qt.AlignVCenter)
         controls.addStretch(1)
+        self.transfer_drop = TransferDropPanel(self.text, self.slicer_ribbon)
+        self.transfer_drop.paths_dropped.connect(self.send_paths)
+        self.transfer_drop.choose_requested.connect(self.choose_paths)
+        controls.addWidget(self.transfer_drop, 0, QtCore.Qt.AlignVCenter)
         self.toolbar.addTab(self.slicer_ribbon, 'SLISER')
         self.more = QtWidgets.QToolButton()
         self.more.setText('⋯')
@@ -94,7 +100,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.more.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         actions = QtWidgets.QMenu(self.more)
         self.send_active = actions.addAction(self.text('Send current model'), self.send_current)
-        actions.addAction(self.text('Choose .fcad…'), self.choose_paths)
+        actions.addAction(self.text('Choose .fcad…'), lambda: self.choose_paths())
         self.show_exports = actions.addAction(self.text('Show exported files'), self.reveal_exports)
         self.copy_exports = actions.addAction(self.text('Copy exported file paths'), self.copy_export_paths)
         self.resend = actions.addAction(self.text('Send last export again'), self.resend_exports)
@@ -153,7 +159,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
             if hasattr(listing, 'internal_paths_dropped'):
                 listing.internal_drop_available = self.native_drop_available
                 listing.internal_drop_target = self.native_drop_target
-                listing.internal_paths_dropped.connect(self.send_paths)
+                listing.internal_paths_dropped.connect(self.send_internal_paths)
         self.update_empty()
 
     def text(self, value):
@@ -222,13 +228,23 @@ class PrintingWorkspace(QtWidgets.QFrame):
         def finish(result):
             self._transfer_dialog = None
             mode = dialog.selected_format()
+            remember = dialog.remember.isChecked()
             dialog.deleteLater()
             if result == QtWidgets.QDialog.Accepted and self.isVisible():
+                if remember:
+                    self.remember_format(mode)
                 transfer(mode)
 
         def show_dialog():
             if self.isVisible():
-                dialog.open()
+                dialog.adjustSize()
+                gap = 12
+                x = max(gap, self.width() - dialog.width() - gap)
+                point = self.mapToGlobal(QtCore.QPoint(x, gap))
+                screen = self.screen().availableGeometry()
+                dialog.move(max(screen.left(), min(point.x(), screen.right() - dialog.width() + 1)),
+                            max(screen.top(), min(point.y(), screen.bottom() - dialog.height() + 1)))
+                dialog.show()  # A non-modal tool; never dim or disable the slicer.
             else:
                 dialog.reject()
 
@@ -240,6 +256,8 @@ class PrintingWorkspace(QtWidgets.QFrame):
     def select_vendor(self, vendor):
         if vendor not in catalog.SLICERS:
             return
+        if vendor != self.vendor and self._transfer_dialog is not None:
+            self._transfer_dialog.reject()
         self._auto_fallback = False
         self.vendor = vendor
         self.owner.settings.setValue('printing/slicer', vendor)
@@ -247,7 +265,25 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.ensure_running()
         self.drain_queue()
 
+    def sync_transfer_policy(self):
+        asking = transfer_policy(self.owner.settings) == 'ask'
+        self.transfer_drop.setVisible(asking)
+        if not asking:
+            self.transfer_drop.remember.setChecked(False)
+            if self._transfer_dialog is not None:
+                self._transfer_dialog.reject()
+
+    def remember_format(self, mode):
+        self.owner.settings.setValue(TRANSFER_SETTING, mode)
+        self.sync_transfer_policy()
+
+    def hideEvent(self, event):
+        if self._transfer_dialog is not None:
+            self._transfer_dialog.reject()
+        super().hideEvent(event)
+
     def update_empty(self):
+        self.sync_transfer_policy()
         slicer = catalog.SLICERS[self.vendor].label
         self.slicer_buttons[self.vendor].setChecked(True)
         self.empty_title.setText(slicer)
@@ -400,15 +436,24 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self._launched.discard(path)
         return False
 
-    def choose_paths(self):
+    def choose_paths(self, mode=None, remember=False):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, self.text('Choose .fcad…'), '', 'FluentCAD (*.fcad)')
-        self.send_paths(paths)
+        self.send_paths(paths, mode, remember)
 
-    def send_paths(self, paths):
+    def send_internal_paths(self, paths, global_position):
+        mode = self.transfer_drop.format_at(global_position)
+        self.send_paths(paths, mode, bool(mode and self.transfer_drop.remember.isChecked()))
+
+    def send_paths(self, paths, mode=None, remember=False):
         paths = project_paths(paths)
         if not paths:
             return False
-        return self.request_transfer_format(lambda mode: self.queue_paths(paths, mode))
+        if mode in ('step', 'color'):
+            if remember:
+                self.remember_format(mode)
+            self.queue_paths(paths, mode)
+            return True
+        return self.request_transfer_format(lambda choice: self.queue_paths(paths, choice))
 
     def queue_paths(self, paths, mode):
         self.pending_paths = tuple(dict.fromkeys((*self.pending_paths, *paths)))
@@ -563,7 +608,8 @@ class PrintingWorkspace(QtWidgets.QFrame):
     def native_drop_target(self, global_position):
         if not self.native_drop_available():
             return False
-        return self.viewport.rect().contains(self.viewport.mapFromGlobal(global_position))
+        return bool(self.transfer_drop.format_at(global_position)
+                    or self.viewport.rect().contains(self.viewport.mapFromGlobal(global_position)))
 
     def capture_drag(self, enabled):
         if enabled and not self.isVisible():

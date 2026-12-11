@@ -1,5 +1,5 @@
 """Saved transfer policy and a one-time format picker for the slicer."""
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 
 TRANSFER_FORMATS = (
@@ -16,9 +16,79 @@ def transfer_policy(settings):
     return value if value in dict(TRANSFER_POLICIES) else 'ask'
 
 
+def project_urls(event):
+    return tuple(url.toLocalFile() for url in event.mimeData().urls()
+                 if url.isLocalFile() and url.path().casefold().endswith('.fcad'))
+
+
+class FormatDropButton(QtWidgets.QPushButton):
+    files_dropped = QtCore.Signal(object)
+
+    def __init__(self, label, parent=None):
+        super().__init__(label, parent)
+        self.setAcceptDrops(True)
+        self.setMinimumHeight(25)
+
+    def dragEnterEvent(self, event):
+        if project_urls(event):
+            self.setDown(True)
+            event.setDropAction(QtCore.Qt.CopyAction)
+            event.accept()
+
+    def dragLeaveEvent(self, event):
+        self.setDown(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        self.setDown(False)
+        if paths := project_urls(event):
+            event.setDropAction(QtCore.Qt.CopyAction)
+            event.accept()
+            self.files_dropped.emit(paths)
+
+
+class TransferDropPanel(QtWidgets.QWidget):
+    """Two direct drop targets outside the native slicer viewport."""
+
+    paths_dropped = QtCore.Signal(object, str, bool)
+    choose_requested = QtCore.Signal(str, bool)
+
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        self.setObjectName('transferDropPanel')
+        self.setAccessibleName(text('Transfer format'))
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(2, 0, 2, 0)
+        layout.setSpacing(1)
+        cards = QtWidgets.QHBoxLayout()
+        cards.setSpacing(5)
+        layout.addLayout(cards)
+        self.remember = QtWidgets.QCheckBox(text('Do not show this window again'), self)
+        self.remember.setToolTip(text('Remember the next format you choose.'))
+        layout.addWidget(self.remember, 0, QtCore.Qt.AlignRight)
+        self.targets = {}
+        for mode, title, details in TRANSFER_FORMATS:
+            button = FormatDropButton(text(title), self)
+            button.setToolTip(text(details))
+            button.setAccessibleDescription(text('Drop a .fcad file here or click to choose one.'))
+            self.targets[mode] = button
+            cards.addWidget(button, 1)
+            button.files_dropped.connect(
+                lambda paths, mode=mode: self.paths_dropped.emit(paths, mode, self.remember.isChecked()))
+            button.clicked.connect(
+                lambda _checked=False, mode=mode: self.choose_requested.emit(mode, self.remember.isChecked()))
+
+    def format_at(self, global_position):
+        if self.isVisible():
+            for mode, target in self.targets.items():
+                if target.isVisible() and target.rect().contains(target.mapFromGlobal(global_position)):
+                    return mode
+        return None
+
+
 class TransferFormatDialog(QtWidgets.QDialog):
     def __init__(self, parent, text):
-        super().__init__(parent)
+        super().__init__(parent, QtCore.Qt.Tool | QtCore.Qt.WindowCloseButtonHint)
         self.setObjectName('transferFormatDialog')
         self.setWindowTitle(text('Transfer format'))
 
@@ -30,6 +100,8 @@ class TransferFormatDialog(QtWidgets.QDialog):
         layout.addWidget(label)
         self.formats = QtWidgets.QButtonGroup(self)
         self.format_buttons = {}
+        cards = QtWidgets.QHBoxLayout()
+        layout.addLayout(cards)
         for mode, title, details in TRANSFER_FORMATS:
             button = QtWidgets.QRadioButton(text(title), self)
             button.setProperty('transferFormat', mode)
@@ -37,12 +109,12 @@ class TransferFormatDialog(QtWidgets.QDialog):
             button.setAccessibleDescription(text(details))
             self.formats.addButton(button)
             self.format_buttons[mode] = button
-            layout.addWidget(button)
+            cards.addWidget(button, 1)
         self.format_buttons['step'].setChecked(True)
 
-        hint = QtWidgets.QLabel(text('Change the default in Preferences → 3D Printing.'))
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+        self.remember = QtWidgets.QCheckBox(text('Do not show this window again'), self)
+        self.remember.setToolTip(text('Remember the next format you choose.'))
+        layout.addWidget(self.remember, 0, QtCore.Qt.AlignRight)
         buttons = QtWidgets.QDialogButtonBox()
         self.send = buttons.addButton(text('Send model'), QtWidgets.QDialogButtonBox.AcceptRole)
         self.cancel = buttons.addButton(text('Cancel'), QtWidgets.QDialogButtonBox.RejectRole)

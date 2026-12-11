@@ -195,6 +195,8 @@ class SlicerPreferencesPage(QtWidgets.QWidget):
 
     def apply_transfer_policy(self):
         self.owner.settings.setValue(TRANSFER_SETTING, self.transfer_policy.currentData())
+        if workspace := getattr(self.owner, 'printing_workspace', None):
+            workspace.sync_transfer_policy()
 
     def text(self, value):
         language = getattr(self.owner, 'shell_language', None)
