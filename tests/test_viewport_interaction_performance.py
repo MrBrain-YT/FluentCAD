@@ -1,6 +1,7 @@
 """Preserve viewport results while skipping redundant work between frames."""
 import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 import numpy as np
-from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 import vtk
 
 from UI.main.mouse_navigation import MouseNavigation
@@ -65,6 +66,16 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
         np.testing.assert_allclose(batched.camera.GetFocalPoint(), immediate.camera.GetFocalPoint(), atol=1e-12)
 
     def test_event_loop_draws_pending_navigation_without_releasing_the_button(self):
+        # Pumping the loop dispatches events for the whole QApplication. Run
+        # this real timer check apart from the suite's other Qt/VTK windows.
+        result = subprocess.run(
+            [sys.executable, '-X', 'faulthandler', str(Path(__file__).resolve()),
+             'ViewportInteractionPerformanceTests._check_navigation_timer'],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def _check_navigation_timer(self):
         viewport = self.viewport()
         navigation = MouseNavigation(viewport, SimpleNamespace(sketch_editing=False))
         middle, none = QtCore.Qt.MiddleButton, QtCore.Qt.NoButton
@@ -73,7 +84,15 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
             self.send(viewport, QtCore.QEvent.MouseMove, 90 + i, 90, none, middle)
         self.assertTrue(navigation._frame_timer.isActive())
         viewport.render.assert_not_called()
-        QtTest.QTest.qWait(45)
+        # Wait only as long as needed for a real timer event, with a bound
+        # for overloaded runners. Never release the mouse to force a draw.
+        loop = QtCore.QEventLoop()
+        viewport.render.side_effect = loop.quit
+        watchdog = QtCore.QTimer()
+        watchdog.setSingleShot(True)
+        watchdog.timeout.connect(loop.quit)
+        watchdog.start(1000)
+        loop.exec()
         viewport.render.assert_called_once()
         self.assertIsNotNone(navigation.previous)
 
@@ -141,3 +160,7 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
         plotter.render.assert_not_called()
         manager.set_grid_visible(False)
         plotter.remove_actor.assert_called_once_with('sketch_grid', render=True)
+
+
+if __name__ == '__main__':
+    unittest.main()
