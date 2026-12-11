@@ -1,5 +1,8 @@
 """Rebuild construction geometry from scene selections."""
+import math
+
 import build123d as cad
+from OCP.BRepAdaptor import BRepAdaptor_Surface
 
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.operation_geometry import extrusion_target, revolution_axis
@@ -53,6 +56,33 @@ def axis_from_selection(ref, results, names):
     return cad.Axis(origin, direction)
 
 
+def tangent_plane(face, angle):
+    """Exact cylinder tangency, with zero degrees at the middle of the trimmed face."""
+    if not isinstance(face, cad.Face) or face.geom_type != cad.GeomType.CYLINDER:
+        raise ValueError('Select one cylindrical face for the tangent plane.')
+    if not math.isfinite(angle) or abs(angle) > 360.:
+        raise ValueError('The tangent plane angle must be between −360° and 360°.')
+    surface = BRepAdaptor_Surface(face.wrapped, True)
+    cylinder = surface.Cylinder()
+    position = cylinder.Position()
+    direction = cad.Vector(position.Direction().Coord())
+    center = cad.Vector(position.Location().Coord())
+    radial_x = cad.Vector(position.XDirection().Coord())
+    radial_y = cad.Vector(position.YDirection().Coord())
+    u0, u1 = surface.FirstUParameter(), surface.LastUParameter()
+    v0, v1 = surface.FirstVParameter(), surface.LastVParameter()
+    radius = cylinder.Radius()
+    if (not all(math.isfinite(x) for x in (u0, u1, v0, v1, radius))
+            or radius <= 1e-8 or v1 - v0 <= 1e-8 or u1 - u0 <= 1e-8):
+        raise ValueError('The selected cylindrical face is degenerate.')
+    phase = (u0 + u1) / 2 + math.radians(angle)
+    normal = (radial_x * math.cos(phase) + radial_y * math.sin(phase)).normalized()
+    origin = center + direction * ((v0 + v1) / 2) + normal * radius
+    if face.distance_to(cad.Vertex(*origin)) > max(1e-7, radius * 1e-9):
+        raise ValueError('This angle touches outside the selected cylindrical face.')
+    return cad.Plane(origin, x_dir=direction, z_dir=normal)
+
+
 def build_construction(kind, args, results, names, number):
     refs = args.get('references', ())
     method = args.get('method')
@@ -83,6 +113,18 @@ def build_construction(kind, args, results, names, number):
         plane = plane_from_selection(refs[0], results, names)
         return cad.Plane(plane.origin + plane.z_dir * number(args.get('offset', 0)),
                          x_dir=plane.x_dir, z_dir=plane.z_dir)
+    if method == 'tangent':
+        if kind != 'datum_plane' or len(refs) != 1 or not isinstance(refs[0], dict) or refs[0].get('kind') != 'face':
+            raise ValueError('Select one cylindrical face for the tangent plane.')
+        ref = refs[0].get('reference')
+        if not isinstance(ref, dict) or ref.get('kind') != 'face':
+            raise ValueError('The tangent plane requires an associative face reference.')
+        source_id = ref.get('feature_id')
+        shape = results.get(source_id)
+        if shape is None or not hasattr(shape, 'faces'):
+            raise ValueError('The selected cylindrical face is unavailable.')
+        index = resolve_reference(ref, shape, source_id, body_names=names.get(source_id))
+        return tangent_plane(list(shape.faces())[index], number(args.get('angle', 0)))
     if method == 'angle':
         axis = axis_from_selection(refs[0], results, names)
         if len(refs) == 2:

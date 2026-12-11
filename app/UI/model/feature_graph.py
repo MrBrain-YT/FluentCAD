@@ -22,6 +22,7 @@ from UI.model.align_faces import referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.timeline_timing import record_feature_timing
 from UI.model.component_graph import assign_result, validate_component_registry
+from UI.model.component_placement import PLACEMENT_KIND, build_component_translation, placement_dependencies
 from UI.model.geometry_references import resolve_reference
 from UI.model.body_visibility import describe_body, resolve_body_targets, resolve_body_reference, resolve_solid_body_reference
 from UI.model.operation_geometry import affected_bodies, extrusion_target, revolution_axis, revolution_limit, thin_sketch_chains
@@ -179,6 +180,8 @@ def feature_dependencies(feature):
         dependencies.update((args.get('seed_id'), args.get('before_id')))
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
+    if feature.kind == PLACEMENT_KIND:
+        dependencies.update(placement_dependencies(args))
     if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
         dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
     for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral', 'mirror_plane', 'direction_x', 'direction_y'):
@@ -349,7 +352,7 @@ class FeatureGraph:
             if not numeric.is_integer() or numeric < 1 or numeric > 100:
                 raise ValueError('Pattern count must be a whole number from 1 to 100.')
             return int(numeric)
-        for feature in features[start:]:
+        for index, feature in enumerate(features[start:], start):
             started = perf_counter_ns() if timings is not None else 0
             if not feature.id or feature.id in seen:
                 raise RebuildError('Duplicate or empty feature identifier.', feature.id)
@@ -383,6 +386,11 @@ class FeatureGraph:
                     result = component_registry[feature.id]
                 elif feature.kind == 'component_assign':
                     result, issue = assign_result(feature, body_names, results, seen)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
+                elif feature.kind == PLACEMENT_KIND:
+                    result, issue = build_component_translation(feature, features[:index], results, body_names, seen)
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
@@ -1252,5 +1260,8 @@ class FeatureGraph:
         index = next((i for i, feature in enumerate(features) if feature.id == feature_id), None)
         if index is None or type(position) is not int or not 0 <= position < len(features):
             raise ValueError('Invalid feature or position.')
+        if position != index and any(item.kind == PLACEMENT_KIND
+                                     for item in features[min(index, position):max(index, position) + 1]):
+            raise ValueError('Cannot reorder across a component placement.')
         features.insert(position, features.pop(index))
         self._commit(features, self.parameters)

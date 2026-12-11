@@ -45,6 +45,8 @@ def insert_timeline_move(graph, step, translation):
     features = graph.features
     if type(step) is not int or not 0 < step < len(features):
         raise ValueError('Choose a rolled-back marker before the end of the Timeline.')
+    if any(feature.kind == 'component_translate' for feature in features[step:]):
+        raise ValueError('Cannot insert a solid operation before a component placement.')
     translation = tuple(float(value) for value in translation)
     if len(translation) != 3 or not all(isfinite(value) for value in translation):
         raise ValueError('Enter three finite offsets.')

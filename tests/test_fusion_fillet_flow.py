@@ -1436,6 +1436,66 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertEqual(centers(manager.current_part), expected)
 
+    def test_tangent_plane_from_real_cylinder_selection_edit_and_undo(self):
+        from dataclasses import replace
+        from build123d import GeomType
+
+        owner, manager = self.owner, self.owner.action_manager
+        cylinder = Feature.create('Cylinder', 'primitive', {'type': 'cylinder', 'dimensions': [4, 10]})
+        manager.install_parametric_graph(FeatureGraph([cylinder]), reset_history=True)
+        part = manager.current_part
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (30, 0, 0), (0, 0, 0), (0, 0, 1)
+        camera.parallel_projection = True
+        camera.parallel_scale = 10
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        renderer.SetWorldPoint(4., 0., 0., 1.)
+        renderer.WorldToDisplay()
+        x, y = renderer.GetDisplayPoint()[:2]
+        scene.iren.interactor.SetEventPosition(round(x), round(y))
+        face_index, _ = manager._get_face_under_mouse()
+        self.assertGreaterEqual(face_index, 0)
+        self.assertEqual(part.faces()[face_index].geom_type, GeomType.CYLINDER)
+        manager.scene_priority = 'face'
+        manager._on_click()
+        self.assertEqual(manager.selected_face_id, face_index)
+        owner.panel_inputs = Mock()
+        owner.panel_inputs.getDouble.return_value = (90., False)
+        owner.command_actions['plane_tangent'].trigger()
+        self.assertEqual(len(manager.parametric_graph.features), 1)
+        owner.panel_inputs.getDouble.return_value = (90., True)
+        owner.command_actions['plane_tangent'].trigger()
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual(feature.name, 'Tangent Plane')
+        self.assertEqual(feature.parameters['method'], 'tangent')
+        self.assertTrue(feature.parameters['references'][0]['reference']['body_frame'])
+        self.assertIn(feature.id, manager.visible_datum_planes)
+        self.assertAlmostEqual(manager.current_part.volume, part.volume)
+        self.assertEqual(len(manager.graph_undo), 1)
+        reference = FeatureGraph.from_data(graph.to_data())
+        target = reference.results[feature.id]
+        self.assertAlmostEqual(math.hypot(target.origin.X, target.origin.Y), 4.)
+        self.assertAlmostEqual(target.x_dir.Z, 1.)
+        updated = reference.replacing(replace(cylinder, parameters={'type': 'cylinder', 'dimensions': [7, 10]}))
+        changed = updated.results[feature.id]
+        self.assertAlmostEqual(math.hypot(changed.origin.X, changed.origin.Y), 7.)
+        self.assertEqual([item.id for item in reference.deletion_order(cylinder.id)], [cylinder.id, feature.id])
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        editor.fields['angle',][0].setText('0')
+        editor.accept()
+        new_normal = manager.parametric_graph.results[feature.id].z_dir
+        self.assertAlmostEqual(target.z_dir.dot(new_normal), 0., places=8)
+        self.assertTrue(manager.undo_solid())
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.parametric_graph.features), 1)
+        self.assertTrue(manager.redo_solid())
+        self.assertIn(feature.id, manager.parametric_graph.results)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

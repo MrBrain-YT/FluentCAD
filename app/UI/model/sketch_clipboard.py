@@ -30,7 +30,7 @@ LINE_REFERENCES = {
     'midpoint': (1,), 'point_on_line': (1,), 'symmetric': (2,), 'symmetric_line': (0, 1, 2),
     'symmetric_circle': (2,), 'tangent_line_circle': (0,), 'tangent_line_arc': (0,),
     'line_angle': (0,), 'angle': (0, 1), 'point_line_distance': (0,),
-    'parallel_line_distance': (0, 1),
+    'parallel_line_distance': (0, 1), 'axis_diameter': (0,),
 }
 ARC_REFERENCES = {
     'point_on_arc': (1,), 'tangent_line_arc': (1,), 'tangent_arc_arc': (0, 1),

@@ -487,13 +487,23 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _show_object_menu(self, position):
         item = self.itemAt(position)
-        menu = (self._section_menu(item) or self._named_view_menu(item)
+        menu = (self._component_placement_menu(item) or self._section_menu(item) or self._named_view_menu(item)
                 or self._selection_set_menu(item) or self._object_menu(item))
         if menu is not None:
             try:
                 menu.exec(self.viewport().mapToGlobal(position))
             finally:
                 menu.deleteLater()
+
+    def _component_placement_menu(self, item):
+        role = item.data(0, self.COMPONENT_ROLE) if item is not None else None
+        if role is None:
+            return None
+        menu = QtWidgets.QMenu(self)
+        action = menu.addAction('Translate Component…',
+                                lambda: self.command_requested.emit('translate_component:' + role[0]))
+        action.setEnabled(self.visibility_editable() and item.childCount() > 0)
+        return menu
 
     def _section_menu(self, item):
         if item is None:

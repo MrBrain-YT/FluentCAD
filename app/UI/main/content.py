@@ -484,7 +484,12 @@ class LayoutManager:
         manager.selection_through = settings['select_through']
         manager.project_selection.color = '#ffe078' if settings['outline_style'] == 'High contrast' else '#63acff'
         manager.selection_color = manager.project_selection.color
-        self.selection_summary.decimals = settings['decimals']
+        dimension_precision = settings['decimals'], settings.get('angular_decimals', 3)
+        self.selection_summary.decimals = dimension_precision[0]
+        precision_changed = getattr(manager, 'dimension_precision', None) != dimension_precision
+        manager.dimension_precision = dimension_precision
+        if precision_changed and manager.history_edit_id is not None:
+            manager.render_history_sketch()
         navigation = self.mouse_navigation
         navigation.middle_orbits = settings['middle_orbits']
         navigation.invert_zoom = settings['invert_zoom']
@@ -2602,6 +2607,9 @@ class LayoutManager:
         if graph is None:
             self.report_status('Use a parametric model for associative construction geometry.')
             return
+        if method == 'tangent':
+            self.create_tangent_plane(graph)
+            return
         from UI.model.construction_geometry import selected_construction_references
         try:
             points, planes, axes = selected_construction_references(manager)
@@ -2630,6 +2638,39 @@ class LayoutManager:
             self.add_construction_feature(feature)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
+
+    def create_tangent_plane(self, graph):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
+            return
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        title = 'Tangent Plane'
+        try:
+            from build123d import GeomType
+            from UI.model.geometry_references import make_reference
+
+            source_id = graph.latest_solid_id
+            shape = graph.results.get(source_id)
+            selected = set(manager.selected_face_ids) | {manager.selected_face_id}
+            selected.discard(-1)
+            if shape is None or shape is not manager.current_part or len(selected) != 1:
+                raise ValueError('Select one cylindrical face for the tangent plane.')
+            index, = selected
+            faces = list(shape.faces())
+            if not 0 <= index < len(faces) or faces[index].geom_type != GeomType.CYLINDER:
+                raise ValueError('Select one cylindrical face for the tangent plane.')
+            ref = make_reference(source_id, shape, 'face', index, graph.body_names.get(source_id), body_frame=True)
+            angle, ok = self.panel_inputs.getDouble(self.window, translate(title),
+                                                    translate('Angle from the middle of the cylindrical face (°)'),
+                                                    0., -360., 360., 3)
+            if not ok:
+                return
+            if graph is not manager.parametric_graph:
+                raise ValueError('The model changed while creating the tangent plane.')
+            params = {'method': 'tangent', 'references': [{'kind': 'face', 'reference': ref}], 'angle': angle}
+            self.add_construction_feature(Feature.create(title, 'datum_plane', params))
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
 
     def add_construction_feature(self, feature):
         manager = self.action_manager
@@ -3461,6 +3502,9 @@ class LayoutManager:
             self.operation_panel.visibility_changed.connect(self.sketch_palette.reposition)
 
     def run_browser_command(self, command):
+        if command.startswith('translate_component:'):
+            from UI.main.component_commands import translate_component
+            return translate_component(self, command.removeprefix('translate_component:'))
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit:'):
@@ -4416,7 +4460,9 @@ class LayoutManager:
             self.report_status('Finish the active operation and show a solid or a sketch profile before using Measure.')
             return False
         language = getattr(getattr(self, 'shell_language', None), 'text', None)
-        display = {'precision': self.settings.value('measure/precision', 3, type=int),
+        length_precision, angle_precision = getattr(manager, 'dimension_precision', (3, 3))
+        display = {'precision': self.settings.value('measure/precision', length_precision, type=int),
+                   'angle_precision': angle_precision,
                    'secondary_unit': self.settings.value('measure/secondary_unit', '', type=str),
                    'xyz_delta': self.settings.value('measure/xyz_delta', True, type=bool),
                    'show_snaps': self.settings.value('measure/show_snaps', False, type=bool)}
@@ -4918,6 +4964,7 @@ class LayoutManager:
             ("plane_three_points", "Plane Through Three Points", lambda: self.create_construction('three_points')),
             ("plane_midplane", "Midplane", lambda: self.create_construction('midplane')),
             ("plane_angle", "Plane at Angle", lambda: self.create_construction('angle')),
+            ("plane_tangent", "Tangent Plane", lambda: self.create_construction('tangent')),
             ("axis_two_points", "Axis Through Two Points", lambda: self.create_construction('two_points')),
             ("axis_geometry", "Construction Axis", lambda: self.create_construction('axis_from_geometry')),
             ("datum_point", "Construction Point", lambda: self.create_construction('point')),
@@ -5394,6 +5441,7 @@ class LayoutManager:
             ('dimension_angle', 'Angle', lambda: start_dimension('angle')),
             ('dimension_radius', 'Radius', lambda: start_dimension('radius')),
             ('dimension_diameter', 'Diameter', lambda: start_dimension('diameter')),
+            ('dimension_axis_diameter', 'Centerline Diameter', lambda: start_dimension('axis_diameter')),
         ], {'dimension'})
 
         def start_link(command, kind):

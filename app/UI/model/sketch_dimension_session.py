@@ -13,11 +13,12 @@ from UI.model.sketch_constraints import segment_reference
 
 PREVIEW = '#ae6217'
 CURVE_KINDS = {'auto': ('line', 'arc', 'circle'), 'angle': ('line',),
-               'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc')}
+               'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc'), 'axis_diameter': ('line',)}
 LINEAR_TARGETS = (('line',), ('point', 'point'))
 RADIAL_TARGETS = (('circle',), ('arc',))
 COMPLETE_TARGETS = {'auto': (*LINEAR_TARGETS, *RADIAL_TARGETS, ('line', 'line'), ('point', 'line'), ('line', 'point'), ('circle', 'circle')), 'angle': (('line', 'line'),),
-                    'radius': RADIAL_TARGETS, 'diameter': RADIAL_TARGETS}
+                    'radius': RADIAL_TARGETS, 'diameter': RADIAL_TARGETS,
+                    'axis_diameter': (('axis', 'point'), ('point', 'axis'))}
 PLACE_PROMPT = 'Move the pointer to place the dimension, then click to enter its value.'
 
 
@@ -299,7 +300,8 @@ class PlacedDimensionDrag:
         try:
             position = self._local(cursor) + self.pointer_offset
             draft = {**self.dimension, 'placement': list(map(float, position))}
-            annotation = dimension_annotation(draft, self.state, self.variables, manager.document_units)
+            annotation = dimension_annotation(draft, self.state, self.variables, manager.document_units,
+                                              precision=getattr(manager, 'dimension_precision', None))
         except (ValueError, RuntimeError):
             return False
         if self.placement is not None and np.array_equal(position, self.placement):
@@ -352,6 +354,11 @@ class SketchDimensionSession:
         self.editing = False
 
     def prompt(self):
+        if self.mode == 'axis_diameter':
+            if self.first is not None:
+                return ('Select the named sketch point.' if self.first[0] == 'axis'
+                        else 'Select a centerline.')
+            return 'Select a centerline and a named sketch point.'
         if self.mode == 'angle':
             return 'Select the first line for the angle.' if self.first is None else 'Select the second line for the angle.'
         if self.mode in ('radius', 'diameter'):
@@ -381,6 +388,10 @@ class SketchDimensionSession:
         index, offset, edge, _ = segment
         reference = segment_reference(entities, index, offset)
         if reference is not None and reference[0] in CURVE_KINDS.get(self.mode, ('line',)):
+            if self.mode == 'axis_diameter':
+                if not entities[index].get('centerline') or entities[index].get('construction'):
+                    return None, None
+                reference = 'axis', reference[1]
             return reference, edge
         return None, None
 
@@ -393,13 +404,13 @@ class SketchDimensionSession:
         entities = params.get('entities', [])
         targets = dict(self._curve(entities, manager.history_segment_actors[actor]) for actor in actors)
         targets.pop(None, None)
-        if self.mode == 'auto' or self.mode in LINEAR:
+        if self.mode in ('auto', 'axis_diameter') or self.mode in LINEAR:
             handles = {name for _, refs in targets for name in refs}
             targets.update((('point', (name,)), None) for name in points if name in state.points and name not in handles)
         kinds = tuple(kind for kind, _ in targets)
         if kinds in COMPLETE_TARGETS.get(self.mode, LINEAR_TARGETS):
             self.pending = dimension_from_selection(self.mode, list(targets), state)
-        elif kinds == ('point',) or self.mode == 'angle' and kinds == ('line',):
+        elif kinds in (('point',), ('axis',)) or self.mode == 'angle' and kinds == ('line',):
             self.first, self.first_edge = next(iter(targets.items()))
             self._highlight(self.first, self.first_edge, state)
         if self.pending is not None:
@@ -413,11 +424,11 @@ class SketchDimensionSession:
 
     def _selection(self, entities):
         manager = self.manager
-        if self.mode == 'auto' or self.mode in LINEAR:
+        if self.mode in ('auto', 'axis_diameter') or self.mode in LINEAR:
             point = manager._history_handle_at_cursor(named_only=True)
             if point is not None:
                 return ('point', (point,)), None
-            if self.first is not None and self.mode != 'auto':
+            if self.first is not None and self.mode not in ('auto', 'axis_diameter'):
                 return None, None
         picker = manager._pick_actor(manager.history_segment_actors, tolerance=.006)
         segment = manager.history_segment_actors.get(picker.GetActor()) if picker is not None else None
@@ -525,7 +536,7 @@ class SketchDimensionSession:
             selected = [reference] if self.first is None else [self.first, reference]
             dimension = dimension_from_selection(self.mode, selected, state)
             if dimension is None:
-                if self.first is None and (self.mode == 'angle' or reference[0] == 'point'):
+                if self.first is None and (self.mode == 'angle' or reference[0] in ('point', 'axis')):
                     self.first, self.first_edge = reference, edge
                     self.preview_key = None
                     self.hover()

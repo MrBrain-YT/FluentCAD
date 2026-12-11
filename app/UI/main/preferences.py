@@ -41,7 +41,8 @@ PREFERENCES = {
     ),
     'modeling': (
         ('units', 'New project length units', 'mm', tuple(LENGTH_UNITS)),
-        ('decimals', 'Displayed decimal places', 3, (0, 8)),
+        ('decimals', 'Length precision (decimal places)', 3, (0, 8)),
+        ('angular_decimals', 'Angle precision (decimal places)', 3, (0, 8)),
         ('grid', 'Sketch grid', True, None),
         ('grid_step', 'Sketch grid step (mm)', 1., (.001, 100000.)),
         ('snap_grid', 'Snap to grid', True, None),

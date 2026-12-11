@@ -1,6 +1,6 @@
 """Commands that create flat-aligned components and transfer B-rep ownership."""
 
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from UI.model.component_graph import component_projection, new_component_parameters
 from UI.model.feature_graph import Feature, FeatureGraph
@@ -80,5 +80,84 @@ def move_bodies_to_component(owner, key=None):
         owner.report_status(f'Moved {len(body_ids)} body/bodies to {label}. Geometry stays in place.')
     except (ValueError, RuntimeError) as exc:
         QtWidgets.QMessageBox.warning(owner.window, 'Move to Component', str(exc))
+        return False
+    return True
+
+
+class TranslateComponentDialog(QtWidgets.QDialog):
+    def __init__(self, name, units, world_origin, parent=None):
+        super().__init__(parent)
+        from UI.model.document_units import LENGTH_UNITS
+        self.factor = LENGTH_UNITS[units]
+        self.setWindowTitle('Translate Component')
+        layout = QtWidgets.QVBoxLayout(self)
+        position = ', '.join(f'{value / self.factor:.8g}' for value in world_origin)
+        label = QtWidgets.QLabel(f'{name}\nCurrent root XYZ: ({position}) {units}')
+        label.setTextFormat(QtCore.Qt.PlainText)
+        layout.addWidget(label)
+        help_text = QtWidgets.QLabel('Enter relative offsets along the root axes. Only owned solid bodies move.')
+        help_text.setWordWrap(True)
+        layout.addWidget(help_text)
+        form = QtWidgets.QFormLayout()
+        self.fields = []
+        for axis in 'XYZ':
+            field = QtWidgets.QDoubleSpinBox()
+            field.setDecimals(6)
+            field.setRange(-1e6 / self.factor, 1e6 / self.factor)
+            field.setSuffix(' ' + units)
+            field.setSingleStep(1)
+            form.addRow(axis, field)
+            self.fields.append(field)
+        layout.addLayout(form)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        for field in self.fields:
+            field.valueChanged.connect(self.refresh)
+        self.refresh()
+        layout.addWidget(self.buttons)
+
+    def offsets(self):
+        return tuple(field.value() * self.factor for field in self.fields)
+
+    def refresh(self):
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(any(abs(value) > 1.e-8 for value in self.offsets()))
+
+
+def translate_component(owner, occurrence):
+    from UI.model.component_placement import PLACEMENT_KIND, placement_pose, prepare_placement
+
+    if not owner._direct_model_allowed():
+        owner.report_status('Finish the active operation before translating a component.')
+        return False
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if graph is None or manager.current_part is None or manager.current_part is not graph.latest_solid:
+        owner.report_status('Open an active solid component first.')
+        return False
+    records, _ = component_projection(graph)
+    creation_id = next((identity for identity, result in records.items() if result.occurrence.identity == occurrence), None)
+    if creation_id is None:
+        return False
+    try:
+        source, _ = prepare_placement(graph, creation_id, (1., 0., 0.))
+        _, origin = placement_pose(graph.features, graph.results, source, occurrence)
+    except ValueError as exc:
+        owner.report_status(str(exc))
+        return False
+    dialog = TranslateComponentDialog(records[creation_id].definition.name, manager.document_units,
+                                      origin, owner.window)
+    if dialog.exec() != QtWidgets.QDialog.Accepted or manager.parametric_graph is not graph:
+        return False
+    try:
+        source, args = prepare_placement(graph, creation_id, dialog.offsets())
+        feature = Feature.create('Translate Component', PLACEMENT_KIND, args, source)
+        candidate = graph.inserting(len(graph.features), (feature,))
+        if feature.id not in candidate.results:
+            raise ValueError(candidate.blocked.get(feature.id, 'The component placement is unavailable.'))
+        manager.install_parametric_graph(candidate, preserve_camera=True)
+        owner.report_status(f'Translated {records[creation_id].definition.name} along root axes.')
+    except (ValueError, RuntimeError) as exc:
+        QtWidgets.QMessageBox.warning(owner.window, 'Translate Component', str(exc))
         return False
     return True

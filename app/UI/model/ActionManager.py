@@ -62,6 +62,7 @@ class ActionManager():
         
     def init_parameters(self):
         self.document_units = 'mm'
+        self.dimension_precision = (3, 3)
         self.scene_filters = {'profile', 'plane', 'curve', 'point', 'vertex', 'edge', 'face', 'constraint'}
         self.selection_through = True
         self.selection_shape = 'window'
@@ -2545,7 +2546,8 @@ class ActionManager():
                 if not self.sketch_display['dimensions']:
                     continue
                 try:
-                    annotation = dimension_annotation(constraint, state, variables, self.document_units)
+                    annotation = dimension_annotation(constraint, state, variables, self.document_units,
+                                                      precision=self.dimension_precision)
                 except ValueError:
                     pass
                 else:

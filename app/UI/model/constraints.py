@@ -11,7 +11,7 @@ from UI.model.expressions import evaluate_expression
 
 
 AXIAL_DIMENSIONS = {'horizontal_distance': 0, 'vertical_distance': 1}
-PERPENDICULAR_DIMENSIONS = {'point_line_distance', 'parallel_line_distance'}
+PERPENDICULAR_DIMENSIONS = {'point_line_distance', 'parallel_line_distance', 'axis_diameter'}
 DRIVING_DIMENSIONS = {*AXIAL_DIMENSIONS, *PERPENDICULAR_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
                       'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length', 'radial_gap'}
 
@@ -88,7 +88,7 @@ def perpendicular_dimension_geometry(kind, entities, point):
         raise ValueError('A perpendicular dimension requires a nonzero reference line.')
     tangent = delta / length
     normal = np.array([-tangent[1], tangent[0]])
-    end = point(subject) if kind == 'point_line_distance' else (point(subject[0]) + point(subject[1])) / 2
+    end = (point(subject[0]) + point(subject[1])) / 2 if kind == 'parallel_line_distance' else point(subject)
     return a, tangent, normal, end
 
 
@@ -150,9 +150,10 @@ def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor
                 b += change / 2
         elif kind in PERPENDICULAR_DIMENSIONS:
             base, subject = entities
-            moving = {subject} if kind == 'point_line_distance' else set(subject)
+            moving = set(subject) if kind == 'parallel_line_distance' else {subject}
             origin, _, normal, end = perpendicular_dimension_geometry(kind, entities, point)
-            delta = normal * (target(constraint) - np.dot(end - origin, normal))
+            size = target(constraint) / (2 if kind == 'axis_diameter' else 1)
+            delta = normal * (size - np.dot(end - origin, normal))
             if not (moving & (fixed | set(base))):
                 for name in sorted(moving):
                     point(name)[:] += delta
@@ -682,7 +683,12 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
             elif kind == 'distance': result.append(np.linalg.norm(p(e[0]) - p(e[1])) - target(c))
             elif kind in PERPENDICULAR_DIMENSIONS:
                 origin, _, normal, end = perpendicular_dimension_geometry(kind, e, p)
-                result.append(np.dot(end - origin, normal) - target(c))
+                diameter = kind == 'axis_diameter'
+                desired = target(c)
+                if diameter and desired <= 1e-7:
+                    raise ValueError('Enter a positive centerline diameter.')
+                value = np.dot(end - origin, normal) * (2 if diameter else 1)
+                result.append(value - desired)
             elif kind in ('slot_width', 'slot_length'):
                 *_, radius, length = slot_dimensions([p(name) for name in e])
                 actual = 2 * radius + (length if kind == 'slot_length' else 0)

@@ -125,23 +125,23 @@ def component_projection(graph, end=None):
     return creations, owner_by_body
 
 
-def has_component_features(graph_data):
+def has_component_features(graph_data, kinds=('component_create', 'component_assign')):
     return (isinstance(graph_data, dict) and isinstance(graph_data.get('features'), list)
-            and any(isinstance(feature, dict) and feature.get('kind') in ('component_create', 'component_assign')
+            and any(isinstance(feature, dict) and feature.get('kind') in kinds
                     for feature in graph_data['features']))
 
 
-def has_component_manifest(manifest):
-    if has_component_features(manifest.get('feature_graph')):
+def has_component_manifest(manifest, kinds=('component_create', 'component_assign')):
+    if has_component_features(manifest.get('feature_graph'), kinds):
         return True
     history = manifest.get('graph_history')
     if isinstance(history, dict):
         for key in ('undo', 'redo'):
             values = history.get(key)
-            if isinstance(values, list) and any(has_component_features(value) for value in values):
+            if isinstance(values, list) and any(has_component_features(value, kinds) for value in values):
                 return True
     draft = manifest.get('sketch_draft')
-    return isinstance(draft, dict) and has_component_features(draft.get('graph'))
+    return isinstance(draft, dict) and has_component_features(draft.get('graph'), kinds)
 
 
 def same_model_after_component_edit(previous, data):

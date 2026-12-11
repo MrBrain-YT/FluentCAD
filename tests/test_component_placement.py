@@ -1,0 +1,245 @@
+"""Exact component translation rejects stale occurrence ancestry and ownership."""
+
+from dataclasses import replace
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+
+import numpy as np
+from PIL import Image
+import pyvista as pv
+from PySide6 import QtCore, QtWidgets
+from vtkmodules.vtkRenderingCore import vtkCellPicker
+
+from UI.main.component_commands import TranslateComponentDialog
+from UI.main.content import LayoutManager
+from UI.main.model_browser import ModelBrowser
+from UI.model.ActionManager import ActionManager
+from UI.model.body_visibility import solid_body_reference
+from UI.model.component_graph import new_component_parameters
+from UI.model.canvas_image import CanvasImage
+from UI.model.document_mesh import MeshBody, TriangleGeometry
+from UI.model.component_placement import PLACEMENT_KIND, placement_pose, prepare_placement
+from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.snapshot import _write_shape, load_snapshot, save_snapshot
+from UI.model.surface_body import SurfaceBody, planar_face_reference
+from UI.model.timeline_move import insert_timeline_move
+
+
+def fixture():
+    previous = None
+    primitives = []
+    for index, x in enumerate((-28, 0, 28)):
+        item = Feature.create(f'Body {index}', 'primitive',
+                              {'type': 'box', 'position': [x, 0, 0],
+                               'dimensions': [8 + index, 8, 11]}, previous)
+        previous = item.id
+        primitives.append(item)
+    graph = FeatureGraph(primitives)
+    names = graph.body_names[previous]
+    component = Feature.create('Create part', 'component_create', new_component_parameters('Fixture'))
+    ownership = Feature.create('Ownership', 'component_assign',
+                               {'destination': component.id, 'body_ids': [names[0], names[2]]}, previous)
+    return graph.inserting(len(graph.features), (component, ownership)), component, ownership
+
+
+def placed(graph, component, offset):
+    source, args = prepare_placement(graph, component.id, offset)
+    feature = Feature.create('Translate Component', PLACEMENT_KIND, args, source)
+    return graph.inserting(len(graph.features), (feature,)), feature
+
+
+class ComponentPlacementTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def test_real_dialog_moves_exact_aggregate_body_ids_picks_and_undo(self):
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.report_status = Mock()
+        scene = pv.Plotter(off_screen=True, window_size=(640, 420))
+        self.addCleanup(scene.close)
+        manager = owner.action_manager = ActionManager(scene)
+        baseline, component, _ = fixture()
+        manager.install_parametric_graph(baseline)
+        browser = owner.model_browser = ModelBrowser()
+        owner.window.setCentralWidget(browser)
+        browser.command_requested.connect(owner.run_browser_command)
+        manager.timeline_callback = lambda: browser.refresh(manager)
+        browser.refresh(manager)
+        original = list(baseline.latest_solid.solids())
+        names = baseline.body_names[baseline.latest_solid_id]
+        translation = (5, 23, 3)
+        errors = []
+
+        def accept():
+            dialog = self.app.activeModalWidget()
+            try:
+                self.assertIsInstance(dialog, TranslateComponentDialog)
+                for field, value in zip(dialog.fields, translation, strict=True):
+                    field.setValue(value)
+                dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            except Exception as exc:
+                errors.append(exc)
+                dialog.reject()
+
+        row = browser.groups['Components'].child(0)
+        menu = browser._component_placement_menu(row)
+        action = next(action for action in menu.actions() if action.text() == 'Translate Component…')
+        with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+            QtCore.QTimer.singleShot(0, accept)
+            action.trigger()
+            if errors:
+                raise errors[0]
+            warning.assert_not_called()
+        moved = manager.parametric_graph
+        self.assertNotEqual(moved.latest_solid_id, baseline.latest_solid_id)
+        self.assertEqual(moved.body_names[moved.latest_solid_id], names)
+        result = list(manager.current_part.solids())
+        self.assertAlmostEqual(manager.current_part.volume, baseline.latest_solid.volume)
+        self.assertTrue(result[1].is_same(original[1]))
+        self.assertEqual(_write_shape(result[1]), _write_shape(original[1]))
+        for index, body in enumerate(result):
+            vector = translation if index in (0, 2) else (0, 0, 0)
+            np.testing.assert_allclose(tuple(body.center()), np.array(tuple(original[index].center())) + vector,
+                                       atol=1.e-8)
+        scene.camera.position = (0, 13, 120)
+        scene.camera.focal_point = (0, 13, 0)
+        scene.camera.up = (0, 1, 0)
+        scene.camera.parallel_projection = True
+        scene.camera.parallel_scale = 31
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        actor = scene.actors['main_part']
+        owners = manager._cached_solid_topology()[1]
+        face_ids = actor.GetMapper().GetInputDataObject(0, 0).GetCellData().GetArray('face_id')
+        picker = vtkCellPicker()
+        picker.SetTolerance(.000001)
+        picker.PickFromListOn()
+        picker.AddPickList(actor)
+
+        def pick(point):
+            scene.renderer.SetWorldPoint(*point, 1)
+            scene.renderer.WorldToDisplay()
+            x, y, _ = scene.renderer.GetDisplayPoint()
+            if picker.Pick(x, y, 0, scene.renderer):
+                return names[owners[face_ids.GetValue(picker.GetCellId())]]
+
+        for index, body in enumerate(result):
+            self.assertEqual(pick(tuple(body.center())), names[index])
+        self.assertIsNone(pick(tuple(original[0].center())))
+        self.assertIsNone(pick(tuple(original[2].center())))
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual([tuple(body.center()) for body in manager.current_part.solids()],
+                         [tuple(body.center()) for body in original])
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual([tuple(body.center()) for body in manager.current_part.solids()],
+                         [tuple(body.center()) for body in result])
+
+    def test_stale_pose_ownership_history_and_unsupported_ancestry(self):
+        graph, component, ownership = fixture()
+        occurrence = graph.results[component.id].occurrence.identity
+        first, event = placed(graph, component, (0, 18, 0))
+        second, next_event = placed(first, component, (2, 0, 0))
+        self.assertEqual(next_event.parameters['prior'], event.id)
+        self.assertEqual(placement_pose(second.features, second.results, second.latest_solid_id, occurrence),
+                         (next_event.id, (2., 18., 0.)))
+
+        # A later, successful solid-producing branch consumes the exact old
+        # input. Earlier placement still exists, but it is not on this branch.
+        source = graph.latest_solid_id
+        names = graph.body_names[source]
+        root = solid_body_reference(list(graph.latest_solid.solids()), names, 1)
+        alternate = Feature.create('Alternative', 'move', {'translation': [0, -6, 0], 'body_targets': [root]}, source)
+        branch = first.inserting(len(first.features), (alternate,))
+        self.assertIn(event.id, branch.results)
+        self.assertEqual(placement_pose(branch.features, branch.results, alternate.id, occurrence), (None, (0., 0., 0.)))
+        _, fields = prepare_placement(branch, component.id, (0., 5., 0.))
+        stale = Feature.create('Stale origin', PLACEMENT_KIND, {**fields, 'prior': event.id}, alternate.id)
+        rejected = branch.inserting(len(branch.features), (stale,))
+        self.assertIn('no longer on this aggregate branch', rejected.blocked[stale.id])
+        self.assertIs(rejected.latest_solid, branch.latest_solid)
+        wrong_source = Feature.create('Stale source', PLACEMENT_KIND, fields, source)
+        rejected = branch.inserting(len(branch.features), (wrong_source,))
+        self.assertIn('current solid aggregate', rejected.blocked[wrong_source.id])
+        correct, last = placed(branch, component, (0., 5., 0.))
+        self.assertEqual(placement_pose(correct.features, correct.results, last.id, occurrence), (last.id, (0., 5., 0.)))
+
+        altered = replace(ownership, parameters={**ownership.parameters, 'body_ids': [names[0]]})
+        ownership_changed = first.replacing(altered)
+        self.assertIn('ownership changed', ownership_changed.blocked[event.id])
+        self.assertIs(ownership_changed.latest_solid, graph.latest_solid)
+        with self.assertRaisesRegex(ValueError, 'reorder'):
+            first.reorder(event.id, len(first.features) - 2)
+        with self.assertRaisesRegex(ValueError, 'before a component placement'):
+            insert_timeline_move(first, 3, (0, 2, 0))
+
+        scale = Feature.create('Unaudited ancestry', 'scale', {'factor': 2}, source)
+        unsupported = graph.inserting(len(graph.features), (scale,))
+        with self.assertRaisesRegex(ValueError, 'does not yet support scale'):
+            prepare_placement(unsupported, component.id, (2., 0., 0.))
+
+    def test_v6_roundtrip_including_redo_only_and_rejected_downgrade(self):
+        graph, component, _ = fixture()
+        moved, step = placed(graph, component, (3, 4, 5))
+        with tempfile.TemporaryDirectory() as directory:
+            name = Path(directory) / 'Placed.fcad'
+            save_snapshot(name, moved.latest_solid, [], [], feature_graph=moved)
+            with ZipFile(name) as archive:
+                manifest = json.loads(archive.read('manifest.json'))
+                self.assertEqual(manifest['version'], 6)
+                broken = Path(directory) / 'Wrong-Version.fcad'
+                with ZipFile(broken, 'w') as altered:
+                    for key in archive.namelist():
+                        altered.writestr(key, json.dumps({**manifest, 'version': 4}) if key == 'manifest.json'
+                                         else archive.read(key))
+            with self.assertRaisesRegex(ValueError, 'placement data version'):
+                load_snapshot(broken, include_feature_graph=True)
+            exact, _, _, loaded = load_snapshot(name, include_feature_graph=True)
+            self.assertEqual(loaded.body_names[step.id], moved.body_names[step.id])
+            self.assertEqual([tuple(item.center()) for item in exact.solids()],
+                             [tuple(item.center()) for item in moved.latest_solid.solids()])
+            save_snapshot(name, graph.latest_solid, [], [], feature_graph=graph,
+                          graph_history={'undo': [], 'redo': [moved.to_data()]})
+            with ZipFile(name) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 6)
+            _, _, _, base, history = load_snapshot(name, include_feature_graph=True, include_graph_history=True)
+            self.assertEqual(base.latest_solid_id, graph.latest_solid_id)
+            self.assertEqual(FeatureGraph.from_data(history['redo'][0]).latest_solid_id, step.id)
+
+    def test_v6_preserves_exact_surface_mesh_and_canvas(self):
+        graph, component, _ = fixture()
+        moved, step = placed(graph, component, (3, 4, 5))
+        solid = moved.latest_solid
+        face_index = next(index for index, face in enumerate(solid.faces()) if face.normal_at().Z > .9)
+        source, reference = planar_face_reference(moved, face_index)
+        skin = Feature.create('Surface', 'offset_surface', {'face': reference, 'distance': 2}, source)
+        project = moved.inserting(len(moved.features), (skin,))
+        mesh = MeshBody('b' * 32, 'Scan', TriangleGeometry(
+            np.asarray([(0, 1, 2), (3, 1, 2), (0, 4, 2)], dtype='<f8').tobytes(),
+            np.asarray([(0, 1, 2)], dtype='<u4').tobytes()))
+        with tempfile.TemporaryDirectory() as directory:
+            raster = Path(directory) / 'reference.png'
+            Image.new('RGB', (12, 8)).save(raster)
+            canvas = CanvasImage.from_path(raster)
+            name = Path(directory) / 'Mixed.fcad'
+            save_snapshot(name, project.latest_solid, [], [], feature_graph=project, meshes=(mesh,), canvas_image=canvas)
+            with ZipFile(name) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 6)
+            shape, _, _, result, meshes, image = load_snapshot(
+                name, include_feature_graph=True, include_meshes=True, include_canvas_image=True)
+            self.assertEqual(result.latest_solid_id, step.id)
+            self.assertAlmostEqual(shape.volume, solid.volume)
+            self.assertIsInstance(result.results[skin.id], SurfaceBody)
+            self.assertEqual((meshes, image), ((mesh,), canvas))

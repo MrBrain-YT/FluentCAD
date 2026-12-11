@@ -395,6 +395,12 @@ def _dimension(g, key):
         start = (8.5, 23.5) if mode == 'diameter' else (16, 16)
         g.arrow(start, (23.5, 8.5), both=mode == 'diameter')
         g.dot(16, 16)
+    elif mode == 'axis_diameter':
+        g.line((16, 4), (16, 28), color=TEAL, dashed=True)
+        g.line((5, 10), (5, 25))
+        g.line((27, 10), (27, 25))
+        g.arrow((6, 18), (26, 18), both=True)
+        g.dot(27, 9, INK)
     elif mode == 'vertical':
         g.line((14, 6), (27, 6))
         g.line((14, 26), (27, 26))
@@ -621,6 +627,10 @@ def _utility(g, key):
         for x, dx in ((4, 5), (28, -5)):
             for y, dy in ((4, 5), (28, -5)):
                 g.line((x + dx, y), (x, y), (x, y + dy))
+    elif key == 'plane_tangent':
+        g.oval(15, 17, 8, color=INK)
+        g.polygon((22, 4), (28, 9), (28, 28), (22, 23), fill=LIGHT, color=TEAL)
+        g.dot(23, 17, ACCENT)
     elif key in ('plane', 'plane_visibility'):
         _plane(g)
         if key == 'plane_visibility':

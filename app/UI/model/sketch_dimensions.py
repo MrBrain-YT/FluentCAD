@@ -14,7 +14,7 @@ from UI.model.document_units import LENGTH_UNITS
 
 DIMENSION_NAMES = {
     'distance': 'Distance', 'point_line_distance': 'Point to line distance',
-    'parallel_line_distance': 'Parallel line distance', 'horizontal_distance': 'Horizontal distance',
+    'parallel_line_distance': 'Parallel line distance', 'axis_diameter': 'Centerline diameter', 'horizontal_distance': 'Horizontal distance',
     'vertical_distance': 'Vertical distance', 'angle': 'Angle', 'line_angle': 'Angle',
     'radius': 'Radius', 'diameter': 'Diameter', 'radial_gap': 'Radial gap',
     'arc_radius': 'Radius', 'arc_diameter': 'Diameter',
@@ -34,6 +34,12 @@ def dimension_from_selection(mode, selected, state):
     if not selected:
         return None
     geometry, refs = selected[0]
+    if mode == 'axis_diameter':
+        if len(selected) != 2 or {kind for kind, _ in selected} != {'axis', 'point'}:
+            return None
+        axis = next(refs for kind, refs in selected if kind == 'axis')
+        point = next(refs[0] for kind, refs in selected if kind == 'point')
+        return _perpendicular_dimension(mode, state, axis, point)
     if mode == 'auto':
         if len(selected) == 2 and all(kind == 'circle' for kind, _ in selected):
             circles = [list(refs) for _, refs in selected]
@@ -98,7 +104,8 @@ def _perpendicular_dimension(kind, state, base, subject):
         return None  # Coincidence belongs to its own sketch constraint.
     if value < 0:
         base.reverse()
-    return {'kind': kind, 'entities': [base, subject], 'value': abs(value)}
+    return {'kind': kind, 'entities': [base, subject],
+            'value': abs(value) * (2 if kind == 'axis_diameter' else 1)}
 
 
 def _cross(u, v):
@@ -129,7 +136,8 @@ def measure_dimension(dimension, state):
         return float(np.linalg.norm(delta) if kind == 'distance' else delta[int(kind == 'vertical_distance')])
     if kind in PERPENDICULAR_DIMENSIONS:
         a, _, normal, b = perpendicular_dimension_geometry(kind, refs, state.points.__getitem__)
-        return float(np.dot(b - a, normal))
+        value = float(np.dot(b - a, normal))
+        return 2 * abs(value) if kind == 'axis_diameter' else value
     if kind in SCALE:
         _, radius = _radial_geometry(kind, refs[0], state)
         return radius * SCALE[kind]
@@ -223,7 +231,7 @@ def _angular_placement(origin, start, turn, radius, anchor, *, lines=()):
     return anchor, [guides[0], arc, guides[1], (point, anchor)]
 
 
-def dimension_annotation(constraint, state, variables, unit='mm'):
+def dimension_annotation(constraint, state, variables, unit='mm', *, precision=None):
     """Return label anchor, leader polylines and display value in sketch coordinates."""
     kind, refs = constraint['kind'], constraint['entities']
     placement = constraint.get('placement')
@@ -235,7 +243,11 @@ def dimension_annotation(constraint, state, variables, unit='mm'):
             origin, tangent, direction, b = perpendicular_dimension_geometry(
                 kind, refs, state.points.__getitem__)
             a = b - direction * np.dot(b - origin, direction)
-            if anchor is not None:
+            if kind == 'axis_diameter':
+                center = a
+                a = 2 * center - b
+                extension_end = b
+            elif anchor is not None:
                 # Extensions start on actual finite geometry when possible.
                 def nearest_on_line(line):
                     start, end = (state.points[name] for name in line)
@@ -279,7 +291,9 @@ def dimension_annotation(constraint, state, variables, unit='mm'):
         paths = [(a, p), (p + min(0., along) * direction, p, q,
                           q + max(0., along - length) * direction),
                  (extension_end if kind in PERPENDICULAR_DIMENSIONS else b, q)]
-        prefix, suffix = '', ''
+        if kind == 'axis_diameter':
+            paths.append((center, (p + q) / 2))
+        prefix, suffix = ('⌀' if kind == 'axis_diameter' else ''), ''
     elif kind == 'radial_gap':
         (a, r), (b, radius) = (_radial_geometry('radius', circle, state) for circle in refs)
         center = (a + b) / 2
@@ -342,7 +356,16 @@ def dimension_annotation(constraint, state, variables, unit='mm'):
         value /= LENGTH_UNITS[unit]
         if unit != 'mm':
             suffix = f' {unit}'
-    label = f'{prefix}{value:.7g}{suffix}'
+    if precision is None:
+        formatted = f'{value:.7g}'
+    else:
+        places = precision[int(kind in ANGULAR_DIMENSIONS)]
+        if abs(value) < .5 * 10 ** -places:
+            value = 0.
+        formatted = f'{value:.{places}f}'
+        if places:
+            formatted = formatted.rstrip('0').rstrip('.')
+    label = f'{prefix}{formatted}{suffix}'
     if driven:
         name = constraint.get('parameter_name')
         label = f'({name} = {label})' if name else f'({label})'

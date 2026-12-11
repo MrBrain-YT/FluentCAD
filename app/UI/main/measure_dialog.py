@@ -50,8 +50,9 @@ class MeasureDialog(QtWidgets.QDialog):
         self.precision = QtWidgets.QSpinBox()
         self.precision.setRange(0, 8)
         precision = options.get('precision')
+        self.angle_precision = options.get('angle_precision', 3)
         self.precision.setValue(precision if type(precision) is int else 3)
-        form.addRow(self._text('Precision'), self.precision)
+        form.addRow(self._text('Length precision'), self.precision)
         self.secondary = QtWidgets.QComboBox()
         self.secondary.addItem(self._text('None'), None)
         for unit in LENGTH_UNITS:
@@ -206,7 +207,8 @@ class MeasureDialog(QtWidgets.QDialog):
             button.setText(self._text(target.kind.title()) if target is not None else self._text('Select'))
 
     def _value_text(self, quantity):
-        primary = format_geometry_quantity(quantity, self.manager.document_units, self.precision.value())
+        precision = self.angle_precision if quantity.unit == 'angle' else self.precision.value()
+        primary = format_geometry_quantity(quantity, self.manager.document_units, precision)
         secondary = self.secondary.currentData()
         if secondary is not None and secondary != self.manager.document_units and quantity.unit != 'angle':
             value = format_geometry_quantity(quantity, secondary, self.precision.value())

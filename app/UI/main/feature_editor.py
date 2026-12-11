@@ -57,6 +57,8 @@ class FeatureEditor(QtWidgets.QDialog):
         for key, value in feature.parameters.items():
             if key in ('type', 'base_id') or feature.kind == 'hole' and key in ('drill_point', 'tip_angle'):
                 continue
+            if feature.kind == 'datum_plane' and feature.parameters.get('method') == 'tangent' and key == 'method':
+                continue
             if feature.kind == 'hole' and key == 'position_references':
                 for index, record in enumerate(value):
                     self.add_field(form, ('position_references', index, 'distance'),
