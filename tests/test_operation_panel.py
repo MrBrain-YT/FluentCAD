@@ -338,10 +338,9 @@ class OperationPanelTest(unittest.TestCase):
         owner.action_manager.start_sketch_constraint = Mock()
         ribbon = owner.create_scetch_tab()
         self.addCleanup(ribbon.close)
-        actions = {action.text(): action for action in ribbon.findChildren(QtGui.QAction)}
-        for kind, title in SCENE_CONSTRAINTS.items():
+        for kind in SCENE_CONSTRAINTS:
             with self.subTest(kind=kind):
-                actions[title].trigger()
+                owner.command_actions['constraint_' + kind].trigger()
                 owner.action_manager.start_sketch_constraint.assert_called_with(kind)
 
     def test_sketch_guide_tracks_drawing_steps_and_escape_stops_the_tool_first(self):

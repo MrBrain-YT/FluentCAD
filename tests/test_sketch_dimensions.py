@@ -280,24 +280,88 @@ class SketchDimensionsTest(unittest.TestCase):
                 self.assertEqual(dimension_annotation(saved, restored.results[sketch.id].constraint_status,
                                                       {})[-1], f'{expected - 5}°')
 
-    def test_rendered_dimension_number_and_background_share_cursor_center(self):
+    def test_rendered_dimension_uses_neutral_ink_and_centered_readout(self):
         from UI.model.sketch_dimension_session import DimensionActors
         plotter = pv.Plotter(off_screen=True, window_size=(300, 240))
         self.addCleanup(plotter.close)
         manager = SimpleNamespace(plotter=plotter, get_global_pos_in_sketch=lambda p: [*p, 0.])
         plotter.set_background('#354454')
-        actors = DimensionActors(manager, ([.3, .2], [([0., 0.], [.3, .2])], '12'), '#ae6217')
+        actors = DimensionActors(manager, ([.3, .2], [([0., 0.], [.3, .2])], '12'))
         plotter.view_xy()
         plotter.enable_parallel_projection()
         plotter.show(auto_close=False)
+        actors.actors[0].SetVisibility(False)  # isolate text and its own background prop
+        plotter.render()
         pixels = plotter.screenshot()
         x, y = actors.label_anchor.GetComputedDisplayValue(plotter.renderer)
-        rows, columns = np.where(np.all(pixels[..., :3] > 160, axis=2))
+        rows, columns = np.indices(pixels.shape[:2])
+        local = (abs(columns - x) <= 23) & (abs((pixels.shape[0] - 1 - rows) - y) <= 15)
+        ink = np.all(pixels[..., :3] > 170, axis=2) & local
+        rows, columns = np.where(ink)
         self.assertGreater(len(rows), 8)
-        self.assertAlmostEqual((columns.min() + columns.max()) / 2, x, delta=3)
-        self.assertAlmostEqual(pixels.shape[0] - 1 - (rows.min() + rows.max()) / 2, y, delta=3)
-        region = pixels[rows.min() - 3:rows.max() + 4, columns.min() - 5:columns.max() + 6]
-        self.assertGreater(np.count_nonzero(np.all(region[..., :3] == [174, 98, 23], axis=2)), 20)
+        self.assertAlmostEqual((columns.min() + columns.max()) / 2, x, delta=4)
+        self.assertAlmostEqual(pixels.shape[0] - 1 - (rows.min() + rows.max()) / 2, y, delta=4)
+        text = actors.actors[1].GetTextProperty()
+        np.testing.assert_allclose(text.GetBackgroundColor(), plotter.renderer.GetBackground())
+        self.assertLess(text.GetBackgroundOpacity(), 1.)
+        self.assertEqual(actors.actors[0].GetProperty().GetLineWidth(), 1.)
+
+    def test_vertical_dimension_has_arrows_and_rotated_hit_target(self):
+        from UI.model.sketch_dimension_session import DimensionActors, dimension_label_at
+        plotter = pv.Plotter(off_screen=True, window_size=(400, 300))
+        self.addCleanup(plotter.close)
+        plotter.set_background('#f7f7f7')
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        manager = SimpleNamespace(plotter=plotter, get_global_pos_in_sketch=lambda p: [*p, 0.])
+        annotation = (
+            [1., 2.], [([0, 0], [1, 0]), ([1, 0], [1, 0], [1, 4], [1, 4]), ([0, 4], [1, 4])],
+            '12.30',
+        )
+        actors = DimensionActors(manager, annotation, kind='vertical_distance')
+        manager.history_dimension_labels = {0: actors.label}
+        manager.history_dimension_text = {0: actors.actors[1]}
+        plotter.show(auto_close=False)
+        text = actors.actors[1].GetTextProperty()
+        self.assertAlmostEqual(abs(text.GetOrientation()), 90.)
+        self.assertLess(max(text.GetColor()), .25)
+        self.assertEqual(len(actors.mesh.faces), 8)  # two triangular arrowheads
+        self.assertEqual(actors.mesh.n_verts, 0)  # no stray dots on leader endpoints
+        x, y = actors.label_anchor.GetComputedDisplayValue(plotter.renderer)
+        self.assertEqual(dimension_label_at(manager, cursor=(x, y + 22)), 0)
+        self.assertIsNone(dimension_label_at(manager, cursor=(x + 22, y)))
+
+    def test_dimension_arrow_reprojects_in_place_after_zoom(self):
+        from UI.model.sketch_dimension_session import DimensionProjection
+        plotter = pv.Plotter(off_screen=True, window_size=(400, 300))
+        self.addCleanup(plotter.close)
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        manager = SimpleNamespace(plotter=plotter, get_global_pos_in_sketch=lambda p: [*p, 0.],
+                                  history_selection_items=[], hover_target=None,
+                                  _style_history_annotation=lambda *_args, **_kwargs: None)
+        layer = DimensionProjection(manager)
+        self.addCleanup(layer.close)
+        annotation = (
+            [1., 2.], [([0, 0], [1, 0]), ([1, 0], [1, 0], [1, 4], [1, 4]), ([0, 4], [1, 4])], '4',
+        )
+        actors, _ = layer.add(0, annotation, 'vertical_distance')
+        dimension = layer.dimensions[0][0]
+        plotter.show(auto_close=False)
+        for scale in (4., 1.):
+            plotter.camera.parallel_scale = scale
+            plotter.render()
+            _, i, j, k = dimension.mesh.faces[:4]
+            pts = dimension.mesh.points
+            renderer = plotter.renderer
+
+            def project(world):
+                renderer.SetWorldPoint(*world, 1.)
+                renderer.WorldToDisplay()
+                return np.array(renderer.GetDisplayPoint()[:2])
+            tip, base = project(pts[i]), project((pts[j] + pts[k]) / 2)
+            self.assertAlmostEqual(np.linalg.norm(tip - base), 7., delta=.3)
+            self.assertEqual(dimension.actors, actors)
 
     def test_line_point_and_arc_dimension_types(self):
         plane = Feature.create('Plane', 'datum_plane', {})

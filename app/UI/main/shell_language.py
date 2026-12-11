@@ -123,6 +123,8 @@ _RU = {
     'Toggle Driven': 'Сделать справочным', 'Toggle Driving': 'Сделать управляющим',
     'Polygon': 'Многоугольник',
     'Delete Coincident': 'Удалить совпадение',
+    'Horizontal/Vertical': 'Горизонталь / вертикаль', 'Fix/UnFix': 'Закрепить / открепить',
+    'MidPoint': 'Середина', 'Advanced constraints': 'Дополнительные ограничения',
     'Show Dimensions': 'Показать размеры', 'Show Constraints': 'Показать ограничения',
     'Show Construction Geometry': 'Показать вспомогательные линии',
     'Show Projected Geometry': 'Показать проекции', 'Grid and snapping': 'Сетка и привязки',

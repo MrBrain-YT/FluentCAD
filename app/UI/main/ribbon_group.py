@@ -10,6 +10,34 @@ SHORT_TITLES = {
 }
 
 
+CONSTRAINT_RIBBON_HELP = {
+    'horizontal_vertical': 'Align a segment or two points to the nearer sketch axis.',
+    'coincident': 'Join two points, or make a point lie on a sketch curve.',
+    'tangent': 'Make two curves touch with the same tangent direction.',
+    'equal': 'Keep the lengths or radii of the selected objects equal.',
+    'parallel': 'Keep two lines parallel without fixing their spacing.',
+    'perpendicular': 'Keep the selected sketch geometry at a right angle.',
+    'fixed': 'Lock the position and size of selected geometry, or unlock it.',
+    'midpoint': 'Keep a point at the exact middle of a segment.',
+    'concentric': 'Make selected curves share a center.',
+    'collinear': 'Keep two segments on the same straight line.',
+    'symmetric': 'Keep two sketch objects mirrored across a common axis.',
+    'curvature': 'Make connected curves share a tangent and curvature.',
+    'polygon': 'Keep the sides and angles of a closed polygon equal.',
+}
+
+
+def add_ribbon_menu_sections(menu, commands):
+    advanced = [action for action in commands if action.property('advancedConstraint')]
+    if advanced:
+        for action in advanced:
+            menu.removeAction(action)
+        menu.addSeparator()
+        submenu = menu.addMenu('Advanced constraints')
+        submenu.addActions(advanced)
+        submenu.setToolTipsVisible(True)
+
+
 def highlight_ribbon_control(control, action):
     control.setProperty('currentTool', action is not None)
     if control.property('groupLabel'):
@@ -49,7 +77,8 @@ class RibbonCommandMenu(QtWidgets.QMenu):
 
     def __init__(self, group, parent=None):
         super().__init__(parent if parent is not None else group)
-        self.setObjectName('ribbonCommandMenu')
+        self.setObjectName('constraintCommandMenu' if group.constraint_panel else 'ribbonCommandMenu')
+        self.constraint_panel = group.constraint_panel
         self.setToolTipsVisible(True)
         self._pin_actions = group.pin_actions
         self._options = QtWidgets.QMenu(self)
@@ -60,10 +89,55 @@ class RibbonCommandMenu(QtWidgets.QMenu):
         self._press = None
         self.aboutToHide.connect(self._reset)
         self.hovered.connect(self.update)
+        self._help = None
+        if self.constraint_panel:
+            self.hovered.connect(self._hide_constraint_help)
+
+    def _hide_constraint_help(self, *_):
+        if self._help is not None:
+            self._help.hide()
+
+    def event(self, event):
+        if getattr(self, 'constraint_panel', False):
+            if event.type() == QtCore.QEvent.ToolTip:
+                action = self.actionAt(event.pos())
+                if (action is not None and not action.property('advancedConstraint')
+                        and action.property('toolKey') and action.isEnabled()
+                        and not self.options_rect(action).contains(event.pos())):
+                    self._show_constraint_help(action)
+                else:
+                    self._hide_constraint_help()
+                return True
+            if event.type() == QtCore.QEvent.Leave:
+                self._hide_constraint_help()
+        return super().event(event)
+
+    def _show_constraint_help(self, action):
+        if self._help is None:
+            self._help = QtWidgets.QLabel(self, QtCore.Qt.ToolTip)
+            self._help.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+            self._help.setTextFormat(QtCore.Qt.PlainText)
+            self._help.setWordWrap(True)
+            self._help.setFixedWidth(278)
+            self._help.setStyleSheet('background: #474747; color: white; border-radius: 9px; padding: 12px;')
+        self._help.setText(action.toolTip())
+        self._help.adjustSize()
+        row = self.actionGeometry(action)
+        here = self.mapToGlobal(row.topRight()) + QtCore.QPoint(6, 0)
+        screen = QtGui.QGuiApplication.screenAt(here) or self.screen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            if here.x() + self._help.width() > available.right():
+                here.setX(self.mapToGlobal(row.topLeft()).x() - self._help.width() - 6)
+            here.setX(max(available.left(), here.x()))
+            here.setY(max(available.top(), min(here.y(), available.bottom() - self._help.height())))
+        self._help.move(here)
+        self._help.show()
 
     def _reset(self):
         self._press = None
         self._options.close()
+        self._hide_constraint_help()
 
     def _set_pin(self, checked):
         key = self._pin_here.data()
@@ -91,7 +165,8 @@ class RibbonCommandMenu(QtWidgets.QMenu):
             painter.setBrush(palette.color(QtGui.QPalette.Base))
             painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 3, 3)
         else:
-            painter.setPen(palette.color(QtGui.QPalette.HighlightedText))
+            role = QtGui.QPalette.WindowText if self.constraint_panel else QtGui.QPalette.HighlightedText
+            painter.setPen(palette.color(role))
         painter.drawText(rect, QtCore.Qt.AlignCenter, '⋯')
         painter.end()
 
@@ -100,6 +175,7 @@ class RibbonCommandMenu(QtWidgets.QMenu):
         if rect.isEmpty():
             return False
         key = action.property('toolKey')
+        self._hide_constraint_help()
         self._pin_here.setData(key)
         self._pin_here.setChecked(self._pin_actions[key].isChecked())
         self._options.popup(self.mapToGlobal(rect.bottomRight() + QtCore.QPoint(1, 1)))
@@ -188,8 +264,9 @@ class RibbonButton(QtWidgets.QToolButton):
 
 
 class RibbonGroup(QtWidgets.QFrame):
-    def __init__(self, title, settings, settings_key):
+    def __init__(self, title, settings, settings_key, *, constraint_panel=False):
         super().__init__()
+        self.constraint_panel = constraint_panel
         self.settings = settings
         self.settings_key = settings_key
         self.buttons = {}
@@ -212,6 +289,11 @@ class RibbonGroup(QtWidgets.QFrame):
         self.label.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
         self.label.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         self.label.setMenu(self.menu)
+        if self.constraint_panel:
+            self.label.setObjectName('constraintRibbonCaption')
+            self.label.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            self.menu.aboutToShow.connect(lambda: self._caption_popup_state(True))
+            self.menu.aboutToHide.connect(lambda: self._caption_popup_state(False))
 
         self.row = QtWidgets.QHBoxLayout()
         self.row.setSpacing(2)
@@ -220,7 +302,16 @@ class RibbonGroup(QtWidgets.QFrame):
         layout.setSpacing(0)
         layout.addLayout(self.row)
         layout.addStretch(1)
-        layout.addWidget(self.label, alignment=QtCore.Qt.AlignHCenter)
+        if self.constraint_panel:
+            layout.addWidget(self.label)
+        else:
+            layout.addWidget(self.label, alignment=QtCore.Qt.AlignHCenter)
+
+    def _caption_popup_state(self, opened):
+        self.label.setProperty('popupOpen', opened)
+        self.label.style().unpolish(self.label)
+        self.label.style().polish(self.label)
+        self.label.update()
 
     def ordered_buttons(self):
         return [self.row.itemAt(index).widget() for index in range(self.row.count())]
@@ -269,6 +360,7 @@ class RibbonGroup(QtWidgets.QFrame):
     def populate(self, defaults):
         self.commands = {action.property('toolKey'): action for action in self.menu.actions()}
         pinned = self._saved_pins(defaults)
+        add_ribbon_menu_sections(self.menu, self.commands.values())
         self.menu.addSeparator()
         pin_menu = self.menu.addMenu('Pin commands')
         pin_menu.menuAction().setProperty('toolbarCustomization', True)
@@ -315,7 +407,10 @@ class RibbonGroup(QtWidgets.QFrame):
         button.setIcon(command.icon())
         button.clicked.connect(command.trigger)
         button.setProperty('ribbon', True)
-        button.setToolTip(f'{command.toolTip()}\nDrag to reorder')
+        if self.constraint_panel:
+            button.setProperty('constraintRibbon', True)
+        button.setToolTip(f'{command.text()}\n{command.toolTip()}' if self.constraint_panel else
+                          f'{command.toolTip()}\nDrag to reorder')
         button.setAccessibleName(command.text())
         button.setText(SHORT_TITLES.get(key, command.text()))
         self._configure_button(button)
@@ -333,8 +428,8 @@ class RibbonGroup(QtWidgets.QFrame):
         self.updateGeometry()
 
     def _configure_button(self, button):
-        size = self.pin_icon_size
-        minimum_width = max(36, size + 8)
+        size = min(self.pin_icon_size, 28) if self.constraint_panel and not self.pin_labels else self.pin_icon_size
+        minimum_width = max(33 if self.constraint_panel else 36, size + (5 if self.constraint_panel else 8))
         if self.pin_labels:
             minimum_width = max(minimum_width, button.fontMetrics().horizontalAdvance(button.text()) + 10)
         button.setIconSize(QtCore.QSize(size, size))

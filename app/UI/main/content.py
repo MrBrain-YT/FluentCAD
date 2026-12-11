@@ -15,6 +15,7 @@ from UI.main.panel_inputs import PanelInputs
 from UI.main.operation_panel import OperationPanel
 from UI.main.sketch_tool_settings import SketchToolSettings
 from UI.main.ribbon_group import RibbonGroup, highlight_ribbon_control
+from UI.main.ribbon_group import CONSTRAINT_RIBBON_HELP
 from UI.main.navigation_cube import NavigationCube
 from UI.main.camera_transition import CameraTransition
 from UI.main.timeline_preview import TimelinePreview
@@ -117,6 +118,7 @@ class LayoutManager:
         self.action_manager.sketch_activity_callback = self.update_tool_state
         self.add_workspace()
         self.add_3d_viewport()
+        self.action_manager.sketch_annotations_callback = self.model_browser.set_sketch_annotations
         self.action_manager.sketch_pointer_callback = self.sketch_precision.cursor_changed
         self.action_manager.sketch_snap_hint_callback = self.sketch_snap_hint.show_snap
         self.panel_inputs = PanelInputs(self)
@@ -3896,8 +3898,16 @@ class LayoutManager:
     def ribbon_group(self, layout, key, label, commands, visible):
         sketch = bool(layout.parentWidget().property('sketchRibbon'))
         workspace = 'sketch' if sketch else 'solid'
-        group = RibbonGroup(label, getattr(self, 'settings', None), f'toolbar/{workspace}/{key}')
+        group = RibbonGroup(label, getattr(self, 'settings', None), f'toolbar/{workspace}/{key}',
+                            constraint_panel=sketch and key == 'constraints')
         self.add_menu_commands(group.menu, commands, sketch=sketch, ribbon=True)
+        if group.constraint_panel:
+            for action in group.menu.actions():
+                key = action.property('toolKey').removeprefix('constraint_')
+                if key in CONSTRAINT_RIBBON_HELP:
+                    action.setToolTip(CONSTRAINT_RIBBON_HELP[key])
+                else:
+                    action.setProperty('advancedConstraint', True)
         group.populate(visible)
         layout.addWidget(group)
         separator = QtWidgets.QFrame()
@@ -4900,13 +4910,16 @@ class LayoutManager:
             except Exception as exc: QtWidgets.QMessageBox.warning(self.window, 'Constraints', str(exc))
 
         from UI.model.scene_constraint_rules import SCENE_CONSTRAINTS
+        order = [*CONSTRAINT_RIBBON_HELP, *(mode for mode in SCENE_CONSTRAINTS if mode not in CONSTRAINT_RIBBON_HELP)]
+        titles = {'horizontal_vertical': 'Horizontal/Vertical', 'fixed': 'Fix/UnFix', 'midpoint': 'MidPoint'}
         self.ribbon_group(top_layout, 'constraints', 'Constraints', [
-            ('constraint_' + mode, title, lambda _checked=False, mode=mode: start_constraint(mode))
-            for mode, title in SCENE_CONSTRAINTS.items()
+            ('constraint_' + mode, titles.get(mode, SCENE_CONSTRAINTS[mode]),
+             lambda _checked=False, mode=mode: start_constraint(mode))
+            for mode in order
         ] + [
             ('constraint', 'More constraints…', open_constraints),
             ('constraint_remove', 'Remove constraint…', remove_constraint),
-        ], {'constraint_coincident', 'constraint_horizontal_vertical', 'constraint_perpendicular', 'constraint_fixed'})
+        ], {'constraint_' + mode for mode in CONSTRAINT_RIBBON_HELP})
         nurbs_parameters = QtWidgets.QToolButton()
         nurbs_parameters.setProperty('ribbon', True)
         nurbs_parameters.setText('NURBS parameters')

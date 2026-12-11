@@ -69,11 +69,13 @@ class SketchSceneConstraintsTest(unittest.TestCase):
                     self.assertEqual(manager.history_constraint_at((center.x(), center.y())), index)
                 # The icons really render at their pickable tile positions.
                 manager.plotter.set_background('white')
+                manager.history_constraint_badges.style(index)
                 manager.plotter.render()
                 image = manager.plotter.screenshot()
                 x, y, width, height = map(round, bounds.getRect())
                 tile = image[image.shape[0] - y - height:image.shape[0] - y, x:x + width]
-                self.assertGreater(np.count_nonzero(np.all(tile[:, :, :3] < 130, axis=2)), 20)
+                self.assertGreater(np.count_nonzero(np.all(tile[:, :, :3] < 170, axis=2)), 3)
+                self.assertGreater(np.median(tile[:, :, :3]), 210)
 
                 restored = FeatureGraph.from_data(graph.to_data())
                 self.assertEqual(restored.features[1].parameters['constraints'], constraints)

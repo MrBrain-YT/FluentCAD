@@ -1,7 +1,7 @@
 """Preserve the panel menus while fitting as many pinned commands as possible."""
 from PySide6 import QtCore, QtWidgets
 
-from UI.main.ribbon_group import RibbonCaption, RibbonCommandMenu, RibbonGroup, highlight_ribbon_control
+from UI.main.ribbon_group import RibbonCaption, RibbonCommandMenu, RibbonGroup, add_ribbon_menu_sections, highlight_ribbon_control
 
 
 class RibbonOverflow(QtCore.QObject):
@@ -36,6 +36,7 @@ class RibbonOverflow(QtCore.QObject):
             for command in group.commands.values():
                 panel.addAction(command)
                 command.toggled.connect(self._highlight_more)
+            add_ribbon_menu_sections(panel, group.commands.values())
             panel.addSeparator()
             pinning = panel.addMenu('Pin commands')
             pinning.menuAction().setProperty('toolbarCustomization', True)

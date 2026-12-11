@@ -399,62 +399,72 @@ def _dimension(g, key):
 
 
 def _constraint(g, key):
+    # The Sketch constraints family uses thin red marks over graphite
+    # construction strokes, distinct from the filled modelling tools.
     mode = key.removeprefix('constraint_')
-    if mode in ('coincident', 'concentric', 'tangent', 'tangent_internal'):
-        if mode == 'coincident':
-            g.line((6, 24), (16, 15), (26, 24))
-            g.oval(16, 15, 4, color=TEAL)
-            g.dot(16, 15)
-        elif mode == 'tangent':
-            g.oval(13, 14, 8, fill=LIGHT)
-            g.line((4, 22), (28, 22), color=TEAL)
-            g.dot(13, 22, ACCENT)
+    red, gray, soft = '#b33e42', '#5f6267', '#df9b9d'
+
+    def red_line(*points, width=1.35):
+        g.line(*points, color=red, width=width)
+
+    def gray_line(*points, dashed=False):
+        g.line(*points, color=gray, width=1.15, dashed=dashed)
+
+    if mode == 'horizontal_vertical':
+        gray_line((5, 23), (28, 23))
+        red_line((9, 3), (9, 18))
+        red_line((14, 3), (14, 18))
+        for y in (22, 26, 30):
+            red_line((6, y), (11, y - 5), width=1.05)
+    elif mode == 'coincident':
+        gray_line((7, 4), (7, 25), (29, 25))
+        red_line((7, 4), (7, 25))
+        g.dot(7, 25, red)
+    elif mode in ('tangent', 'tangent_internal'):
+        g.oval(13, 19, 9.5, color=red, width=1.45)
+        if mode == 'tangent':
+            gray_line((3, 5), (28, 26))
         else:
-            g.oval(16, 16, 11)
-            x = 16 if mode == 'concentric' else 21
-            g.oval(x, 16, 6, color=TEAL)
-            g.dot(16 if mode == 'concentric' else 27, 16, ACCENT)
-    elif mode == 'horizontal_vertical':
-        g.line((7, 24), (25, 24))
-        g.line((7, 24), (7, 6), color=TEAL)
-        g.dot(7, 24, ACCENT)
-    elif mode in ('horizontal', 'vertical', 'parallel', 'collinear', 'equal', 'midpoint'):
-        vertical = mode == 'vertical'
-        a, b = ((16, 6), (16, 26)) if vertical else ((5, 16), (27, 16))
-        if mode == 'parallel':
-            g.line((6, 16), (20, 6))
-            g.line((12, 25), (26, 15), color=TEAL)
-        elif mode == 'equal':
-            g.line((6, 11), (26, 11))
-            g.line((6, 21), (26, 21), color=TEAL)
-        elif mode == 'collinear':
-            g.line((5, 16), (12, 16))
-            g.line((12, 16), (20, 16), color=VIOLET, dashed=True)
-            g.line((20, 16), (27, 16), color=TEAL)
-        else:
-            g.line(a, b)
-            g.dot(*a)
-            g.dot(*b)
-            if mode == 'midpoint':
-                g.dot(16, 16, ACCENT)
-    elif mode == 'symmetric':
-        g.line((16, 4), (16, 28), color=VIOLET, dashed=True)
-        g.arrow((7, 18), (25, 18), TEAL, both=True)
-        g.dot(7, 13)
-        g.dot(25, 13)
+            g.oval(14, 21, 5, color=gray, width=1.2)
+    elif mode == 'equal':
+        red_line((6, 11), (27, 11), width=3.)
+        gray_line((6, 21), (27, 21))
+    elif mode == 'parallel':
+        red_line((4, 22), (21, 5))
+        gray_line((11, 27), (28, 10))
+    elif mode == 'perpendicular':
+        red_line((5, 24), (25, 4))
+        gray_line((9, 11), (27, 29))
     elif mode == 'fixed':
-        g.arc(10, 5, 12, 15, 0, 180)
-        g.rect(8, 13, 16, 13, fill=LIGHT, radius=2)
-        g.dot(16, 19, TEAL)
-    elif mode == 'polygon':
-        g.polygon((8, 24), (5, 13), (13, 5), (23, 8), (28, 17), (20, 26), fill=LIGHT, color=TEAL)
+        g.arc(9, 3, 14, 16, 0, 180, red)
+        g.rect(7, 13, 18, 15, fill=soft, color=red, radius=2)
+        red_line((16, 18), (16, 23))
+    elif mode == 'midpoint':
+        red_line((16, 5), (28, 26), (4, 26), (16, 5))
+    elif mode == 'concentric':
+        g.oval(16, 16, 12, color=gray, width=1.2)
+        g.oval(16, 16, 7.5, color=red, width=1.35)
+        g.dot(16, 16, red)
+    elif mode == 'collinear':
+        gray_line((4, 27), (28, 4), dashed=True)
+        red_line((6, 24), (14, 16), width=2.)
+        red_line((18, 12), (26, 4), width=2.)
+    elif mode == 'symmetric':
+        gray_line((16, 3), (16, 29), dashed=True)
+        red_line((11, 8), (6, 8), (6, 24), (11, 24))
+        red_line((21, 8), (26, 8), (26, 24), (21, 24))
     elif mode == 'curvature':
-        g.curve((4, 25), (9, 25), (13, 17), (16, 16))
-        g.curve((16, 16), (19, 15), (22, 7), (28, 7), color=TEAL)
-        g.dot(16, 16, ACCENT)
+        g.curve((3, 8), (10, 4), (20, 17), (28, 25), color=red, width=1.45)
+        g.curve((6, 15), (15, 11), (20, 18), (23, 28), color=gray, width=1.15)
+    elif mode == 'polygon':
+        red_line((8, 24), (5, 13), (13, 5), (23, 8), (28, 17), (20, 26), (8, 24))
+    elif mode == 'vertical':
+        red_line((16, 5), (16, 27))
+    elif mode == 'horizontal':
+        red_line((5, 16), (27, 16))
     else:
-        g.line((7, 6), (7, 24), (27, 24))
-        g.line((7, 16), (15, 16), (15, 24), color=TEAL)
+        red_line((7, 7), (7, 25), (26, 25))
+        gray_line((7, 15), (15, 15), (15, 25))
 
 
 def _link(g, key):

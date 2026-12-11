@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from PySide6 import QtCore, QtGui, QtWidgets
 from UI.main.body_coloring import BodyTopology, configure_body_coloring, set_body_coloring_enabled
-from UI.main.icons import tool_icon
+from UI.main.icons import chrome_icon, tool_icon
 from UI.main.workspace_controls import set_chrome_glyph
 from UI.model.appearance_palette import validate_appearance_palette
 from UI.model.object_visibility import OBJECT_CATEGORIES
@@ -213,6 +213,19 @@ class VisibilityDelegate(QtWidgets.QStyledItemDelegate):
                                                     option, option.widget)
 
     def paint(self, painter, option, index):
+        if index.data(ModelBrowser.SKETCH_ANNOTATION_ROLE) is not None:
+            state = QtWidgets.QStyle
+            if option.state & (state.State_Selected | state.State_MouseOver):
+                item = QtWidgets.QStyleOptionViewItem(option)
+                light = item.palette.color(QtGui.QPalette.Window).lightness() > 130
+                selected = bool(option.state & state.State_Selected)
+                fill = ('#d4d4d4' if selected else '#e7e7e7') if light else ('#43515f' if selected else '#354454')
+                painter.fillRect(option.rect, QtGui.QColor(fill))
+                item.state &= ~(state.State_Selected | state.State_MouseOver)
+                super().paint(painter, item, index)
+            else:
+                super().paint(painter, option, index)
+            return
         super().paint(painter, option, index)
         tree = self.parent()
         if tree.revealed_index == index:
@@ -295,6 +308,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     SECTION_ROLE = QtCore.Qt.UserRole + 5
     MASS_ROLE = QtCore.Qt.UserRole + 6
     SURFACE_ROLE = QtCore.Qt.UserRole + 7
+    SKETCH_ANNOTATION_ROLE = QtCore.Qt.UserRole + 8
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -335,6 +349,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.document.setExpanded(True)
         self.manager = None
         self.object_rows = {}
+        self.sketch_annotation_rows = {}
+        self._annotation_feature = None
+        self._annotation_signature = None
+        self._annotation_groups = {}
+        self._draft_sketch = None
+        self._annotation_expanded = {}
+        self._hovered_annotation = None
         self.query = ''
         self.unfiltered_expansion = None
         self.hidden_bodies = set()
@@ -723,6 +744,116 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.sync_scene_selection()
         self.tree_changed.emit()
 
+    @staticmethod
+    def _sketch_annotation_row(kind):
+        from UI.model.sketch_dimensions import DIMENSION_NAMES
+        if kind in DIMENSION_NAMES:
+            icon = {
+                'angle': 'dimension_angle', 'line_angle': 'dimension_angle', 'arc_sweep': 'dimension_angle',
+                'horizontal_distance': 'dimension_horizontal', 'vertical_distance': 'dimension_vertical',
+                'radius': 'dimension_radius', 'arc_radius': 'dimension_radius',
+                'diameter': 'dimension_diameter', 'arc_diameter': 'dimension_diameter',
+            }.get(kind, 'dimension_distance')
+            return 'Dimensions', DIMENSION_NAMES[kind].title(), icon
+        family = next((name for name in ('fixed', 'parallel', 'perpendicular', 'tangent', 'curvature',
+                                         'equal', 'concentric', 'symmetric', 'point_on')
+                       if kind == name or kind.startswith(name + '_')), kind)
+        family = 'coincident' if family == 'point_on' else family
+        title = {'fixed': 'Fix', 'symmetric': 'Symmetry'}.get(family, family.replace('_', ' ').title())
+        return 'Constraints', title, 'constraint_' + family
+
+    def _remember_annotation_expansion(self):
+        for name, group in self._annotation_groups.items():
+            self._annotation_expanded[name] = group.isExpanded()
+
+    def _forget_annotation_tree(self):
+        self._remember_annotation_expansion()
+        self.sketch_annotation_rows.clear()
+        self._hovered_annotation = None
+        for group in self._annotation_groups.values():
+            group.parent().removeChild(group)
+        self._annotation_groups.clear()
+        if self._draft_sketch is not None:
+            self.groups['Sketches'].removeChild(self._draft_sketch)
+            self._draft_sketch = None
+
+    def set_sketch_annotations(self, feature):
+        # Only the entries that affect Browser rows are in the signature.
+        # Pointer movement and a solver rebuild with identical rows do not
+        # churn the tree, reset scroll position, or drop keyboard focus.
+        signature = None if feature is None else (
+            feature.id, feature.name,
+            tuple((entry.get('kind', 'constraint'), entry.get('driven', False), entry.get('parameter_name'))
+                  for entry in feature.parameters.get('constraints', ())),
+        )
+        self._annotation_feature = feature
+        if signature == self._annotation_signature:
+            return
+        old_id = self._annotation_signature[0] if self._annotation_signature is not None else None
+        self._annotation_signature = signature
+        with QtCore.QSignalBlocker(self):
+            self._forget_annotation_tree()
+            if feature is None or old_id != feature.id:
+                self._annotation_expanded.clear()
+            self._populate_sketch_annotations()
+        self.filter_objects(self.query)
+        self.sync_scene_selection()
+        self.tree_changed.emit()
+
+    def _populate_sketch_annotations(self):
+        feature = self._annotation_feature
+        if feature is None:
+            return
+        parent = self.object_rows.get(('sketch', feature.id))
+        sketches = self.groups['Sketches']
+        if parent is None:
+            parent = self._draft_sketch = self._add_item(sketches, feature.name, 'sketch')
+        sketches.setHidden(False)
+        sketches.setExpanded(True)
+        parent.setExpanded(True)
+        for group_name in ('Constraints', 'Dimensions'):
+            group = self._add_item(parent, group_name, 'folder')
+            group.setFlags(group.flags() & ~QtCore.Qt.ItemIsSelectable)
+            group.setExpanded(self._annotation_expanded.get(group_name, True))
+            self._annotation_groups[group_name] = group
+        for index, entry in enumerate(feature.parameters.get('constraints', ())):
+            group_name, title, icon = self._sketch_annotation_row(entry.get('kind', 'constraint'))
+            row = self._add_item(self._annotation_groups[group_name], title, icon)
+            row.setIcon(0, chrome_icon(icon, self.palette()))
+            row.setData(0, self.SKETCH_ANNOTATION_ROLE, index)
+            details = [title]
+            if entry.get('parameter_name'):
+                details.append(str(entry['parameter_name']))
+            if entry.get('driven'):
+                details.append('Reference dimension')
+            row.setToolTip(0, ' · '.join(details))
+            self.sketch_annotation_rows[index] = row
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QtCore.QEvent.PaletteChange and (feature := getattr(self, '_annotation_feature', None)):
+            constraints = feature.parameters.get('constraints', ())
+            for index, row in self.sketch_annotation_rows.items():
+                if index < len(constraints):
+                    _, _, icon = self._sketch_annotation_row(constraints[index].get('kind', 'constraint'))
+                    row.setIcon(0, chrome_icon(icon, self.palette()))
+
+    def _hover_sketch_annotation(self, index):
+        if index == self._hovered_annotation:
+            return
+        self._hovered_annotation = index
+        if self.manager is not None:
+            self.manager.preview_browser_sketch_annotation(index)
+
+    def _selected_sketch_annotations(self):
+        return [index for row in self.selectedItems()
+                if (index := row.data(0, self.SKETCH_ANNOTATION_ROLE)) is not None]
+
+    def _delete_sketch_annotations(self):
+        if self.manager is None or not self._selected_sketch_annotations():
+            return False
+        return self.manager.delete_history_constraints(self._selected_sketch_annotations())
+
     def _register_object(self, item, key):
         item.setData(0, self.OBJECT_ROLE, key)
         self.object_rows[key] = item
@@ -764,6 +895,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if self.body_target_picker is not None:
             self.body_target_picker(keys)
             return
+        if self.manager is not None and getattr(self.manager, 'history_edit_id', None) is not None:
+            indices = self._selected_sketch_annotations()
+            if indices:
+                self.manager.set_history_selection([('constraint', index) for index in indices])
+                return
+            if any(kind == 'constraint' for kind, _ in self.manager.history_selection_items):
+                self.manager.set_history_selection([])
         if (keys or not self.selectedItems()) and self.manager is not None:
             self.manager.project_selection.select(keys)
             visibility = self.manager.object_visibility
@@ -780,9 +918,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def sync_scene_selection(self, *, preserve=()):
         if self.body_target_picker is not None:
             return
+        if self.manager is None:
+            return
         keys = self.manager.project_selection.keys() | set(preserve)
         self.scene_selection_changed.emit()
         rows = [item for key, item in self.object_rows.items() if key in keys]
+        rows.extend(self.sketch_annotation_rows[index] for kind, index in getattr(self.manager, 'history_selection_items', ())
+                    if kind == 'constraint' and index in self.sketch_annotation_rows)
         if set(rows) == set(self.selectedItems()) and all(
                 self.document.isExpanded() and item.parent().isExpanded() for item in rows):
             return
@@ -790,10 +932,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         with QtCore.QSignalBlocker(self):
             self.clearSelection()
             for item in rows:
-                for parent in (self.document, item.parent()):
+                parent = item.parent()
+                while parent is not None:
                     if not parent.isExpanded():
                         parent.setExpanded(True)
                         expanded = True
+                    parent = parent.parent()
                 item.setSelected(True)
             current = self.currentItem()
             first = current if current in rows else next(iter(rows), None)
@@ -842,6 +986,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def viewportEvent(self, event):
         if event.type() == QtCore.QEvent.Leave:
             self._hover_eye(None)
+            self._hover_sketch_annotation(None)
         elif event.type() == QtCore.QEvent.ToolTip:
             index = self.indexAt(event.pos())
             if self.eye_rect(index).contains(event.pos()):
@@ -856,6 +1001,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         pos = event.position().toPoint()
         index = self.indexAt(pos)
         self._hover_eye(index if self.eye_rect(index).contains(pos) else None)
+        self._hover_sketch_annotation(index.data(self.SKETCH_ANNOTATION_ROLE))
         if not self.eating_eye_release:
             super().mouseMoveEvent(event)
 
@@ -900,6 +1046,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event):
+        if event.key() == QtCore.Qt.Key_Delete and self._delete_sketch_annotations():
+            event.accept()
+            return
         if event.key() == QtCore.Qt.Key_Space and (item := self.currentItem()) is not None:
             if item.data(0, QtCore.Qt.CheckStateRole) is not None:
                 if self.visibility_editable():
@@ -912,6 +1061,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def _refresh_geometry(self, manager):
         groups = self.groups
         self.object_rows.clear()
+        self._forget_annotation_tree()
         for name in ('Origin', 'Bodies', 'Sketches', 'Construction planes'):
             item = groups[name]
             previously_empty = not item.childCount()
@@ -984,6 +1134,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._actor_checkbox(item, plane.get('name'))
         for name in ('Bodies', 'Sketches', 'Construction planes'):
             groups[name].setHidden(not groups[name].childCount())
+        self._populate_sketch_annotations()
         for group in groups.values():
             self._sync_group_visibility(group)
 

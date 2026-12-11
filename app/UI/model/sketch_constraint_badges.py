@@ -11,27 +11,33 @@ def _ring(x, y, radius):
                   y + radius * math.sin(i * math.pi / 10)) for i in range(21))
 
 
-# Glyph geometry fits an 18-pixel tile. Symbols, not localized words or
-# font-dependent Unicode, remain legible on a compact sketch canvas.
+# Fine gray glyphs in the drawing; the larger transparent tile is the hit area.
 SYMBOLS = {
     'polygon': (((5, 6), (4, 10), (7, 14), (11, 14), (14, 10), (13, 6), (9, 4), (5, 6)),),
-    'horizontal': (((4, 9), (14, 9)),),
-    'vertical': (((9, 4), (9, 14)),),
-    'coincident': (_ring(9, 9, 4), ((8, 9), (10, 9))),
-    'parallel': (((4, 7), (11, 14)), ((7, 4), (14, 11))),
-    'perpendicular': (((4, 4), (4, 14), (14, 14)), ((4, 10), (8, 10), (8, 14))),
+    'horizontal': (((3, 9), (15, 9)), ((6, 8), (11, 8))),
+    'vertical': (((9, 3), (9, 15)), ((8, 6), (8, 11))),
+    'coincident': (((5, 14), (5, 5), (14, 5)), ((4, 5), (6, 5))),
+    'parallel': (((4, 6), (11, 13)), ((7, 4), (14, 11))),
+    'perpendicular': (((4, 6), (13, 6)), ((8, 6), (8, 14))),
     'equal': (((4, 7), (14, 7)), ((4, 11), (14, 11))),
     'fixed': (((5, 9), (5, 4), (13, 4), (13, 9), (5, 9)),
               ((7, 9), (7, 12), (9, 14), (11, 12), (11, 9))),
-    'midpoint': (((4, 7), (14, 7)), ((6, 12), (9, 8), (12, 12), (6, 12))),
-    'concentric': (_ring(9, 9, 5), _ring(9, 9, 2)),
-    'collinear': (((4, 9), (7, 9)), ((10, 9), (14, 9))),
-    'symmetric': (((9, 4), (9, 14)), ((6, 6), (4, 9), (6, 12)), ((12, 6), (14, 9), (12, 12))),
-    'tangent': (_ring(9, 11, 3.5), ((4, 7), (14, 7))),
-    'curvature': (((4, 13), (6, 13), (8, 11), (10, 7), (12, 5), (14, 5)),),
+    'midpoint': (((4, 5), (9, 14), (14, 5), (4, 5)),),
+    'concentric': (_ring(9, 9, 5), _ring(9, 9, 2.5)),
+    'collinear': (((4, 5), (8, 9)), ((10, 11), (14, 15))),
+    'symmetric': (((9, 4), (9, 6)), ((9, 8), (9, 10)), ((9, 12), (9, 14)),
+                  ((7, 5), (4, 5), (4, 13), (7, 13)), ((11, 5), (14, 5), (14, 13), (11, 13))),
+    'tangent': (_ring(8, 10, 4), ((3, 6), (13, 6))),
+    'curvature': (((4, 13), (6, 13), (8, 11), (10, 7), (12, 5), (14, 5)), ((5, 11), (9, 9), (13, 7))),
     'point_on': (((4, 9), (14, 9)), _ring(9, 9, 2)),
     'generic': (((4, 9), (9, 14), (14, 9), (9, 4), (4, 9)),),
 }
+
+BADGE_SIZE = 15
+
+
+def _light_canvas(renderer):
+    return sum(a * b for a, b in zip(renderer.GetBackground(), (.2126, .7152, .0722))) > .55
 
 
 def _glyph(kind):
@@ -81,12 +87,13 @@ class ConstraintBadges:
         anchor = vtk.vtkCoordinate()
         anchor.SetCoordinateSystemToWorld()
         anchor.SetValue(*world)
-        offset = round(10 * scale), round((6 + slot * 21) * scale)
-        tile = _actor((((0, 0), (18, 0), (18, 18), (0, 18)),), scale, anchor, offset, fill=True)
-        tile.GetProperty().SetOpacity(.95)
-        glyph = _actor(SYMBOLS[_glyph(kind)], scale, anchor, offset)
-        glyph.GetProperty().SetColor(.94, .97, .99)
-        glyph.GetProperty().SetLineWidth(max(1., 1.4 * scale))
+        offset = round(6 * scale), round((5 + slot * 17) * scale)
+        tile = _actor((((0, 0), (BADGE_SIZE, 0), (BADGE_SIZE, BADGE_SIZE), (0, BADGE_SIZE)),),
+                      scale, anchor, offset, fill=True)
+        strokes = tuple(tuple((x * BADGE_SIZE / 18, y * BADGE_SIZE / 18) for x, y in path)
+                              for path in SYMBOLS[_glyph(kind)])
+        glyph = _actor(strokes, scale, anchor, offset)
+        glyph.GetProperty().SetLineWidth(max(1., 1.15 * scale))
         self.labels[index] = glyph, anchor, slot
         self.backgrounds[index] = tile, scale
         self.style(index, selected=selected)
@@ -100,8 +107,21 @@ class ConstraintBadges:
     def style(self, index, *, selected=False, hover=False):
         if index not in self.backgrounds:
             return
-        color = (.12, .43, .76) if selected else (.18, .34, .50) if hover else (.16, .21, .27)
-        self.backgrounds[index][0].GetProperty().SetColor(*color)
+        light = _light_canvas(self.plotter.renderer)
+        tile = self.backgrounds[index][0].GetProperty()
+        glyph = self.labels[index][0].GetProperty()
+        if selected:
+            tile.SetColor(.68, .84, .93) if light else tile.SetColor(.18, .35, .50)
+            tile.SetOpacity(.9)
+            glyph.SetColor(.18, .27, .33) if light else glyph.SetColor(.92, .97, 1.)
+        elif hover:
+            tile.SetColor(.84, .88, .91) if light else tile.SetColor(.30, .39, .48)
+            tile.SetOpacity(.9)
+            glyph.SetColor(.22, .26, .29) if light else glyph.SetColor(.95, .97, 1.)
+        else:
+            tile.SetColor(.90, .90, .90) if light else tile.SetColor(.22, .27, .32)
+            tile.SetOpacity(.44)
+            glyph.SetColor(.36, .37, .39) if light else glyph.SetColor(.74, .77, .81)
 
     def bounds(self, index):
         renderer = self.plotter.renderer
@@ -111,7 +131,7 @@ class ConstraintBadges:
         if not 0 <= renderer.GetDisplayPoint()[2] <= 1:
             return None
         px, py = actor.GetPositionCoordinate().GetComputedDoubleDisplayValue(renderer)
-        side = 18 * self.backgrounds[index][1]
+        side = BADGE_SIZE * self.backgrounds[index][1]
         return QtCore.QRectF(px, py, side, side)
 
     def hit(self, cursor):

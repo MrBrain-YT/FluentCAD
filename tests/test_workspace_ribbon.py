@@ -503,13 +503,33 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner.configure_ribbon_pins()
         self.assertEqual(extrude.toolButtonStyle(), QtCore.Qt.ToolButtonIconOnly)
 
-    def test_constraint_defaults_show_frequent_commands(self):
+    def test_constraint_ribbon_uses_reference_order_and_compact_command_menu(self):
         owner = self.workspace(1600)
         sketch = owner.tool_tabs_widgets['sketch']
-        constraints = next(group for group in sketch.findChildren(RibbonGroup)
-                           if group.label.property('groupTitle') == 'Constraints')
-        self.assertEqual(set(constraints.buttons), {'constraint_coincident', 'constraint_horizontal_vertical',
-                                                   'constraint_fixed', 'constraint_perpendicular'})
+        group = next(group for group in sketch.findChildren(RibbonGroup)
+                     if group.label.property('groupTitle') == 'Constraints')
+        expected = ['horizontal_vertical', 'coincident', 'tangent', 'equal', 'parallel', 'perpendicular',
+                    'fixed', 'midpoint', 'concentric', 'collinear', 'symmetric', 'curvature', 'polygon']
+        keys = ['constraint_' + mode for mode in expected]
+        self.assertEqual(list(group.buttons), keys)
+        self.assertEqual(group.menu.objectName(), 'constraintCommandMenu')
+        rows = [action for action in group.menu.actions() if action.property('toolKey')]
+        self.assertEqual([action.property('toolKey') for action in rows], keys)
+        self.assertEqual(rows[0].text(), 'Horizontal/Vertical')
+        self.assertIn('common axis', group.commands['constraint_symmetric'].toolTip())
+        self.assertEqual(group.label.objectName(), 'constraintRibbonCaption')
+        group.menu.popup(group.label.mapToGlobal(group.label.rect().bottomLeft()))
+        self.addCleanup(group.menu.hide)
+        self.settle_ribbon()
+        self.assertTrue(group.label.property('popupOpen'))
+        self.assertLessEqual(group.menu.actionGeometry(rows[0]).height(), 26)
+        group.menu._show_constraint_help(group.commands['constraint_symmetric'])
+        self.assertTrue(group.menu._help.isVisible())
+        self.assertIn('common axis', group.menu._help.text())
+        group.menu.hide()
+        self.settle_ribbon()
+        self.assertFalse(group.label.property('popupOpen'))
+        self.assertFalse(group.menu._help.isVisible())
 
 
 if __name__ == '__main__':

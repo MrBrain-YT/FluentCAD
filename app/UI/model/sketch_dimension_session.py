@@ -1,15 +1,16 @@
 """Viewport picking and annotations for sketch dimensions."""
+import math
+
 import numpy as np
 import pyvista as pv
 from vtkmodules.vtkRenderingCore import vtkTextActor
 
 from UI.model.sketch_dimensions import (
-    LINEAR, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension, update_sketch_dimension,
+    ANGULAR_DIMENSIONS, LINEAR, SCALE, SLOT_DIMENSIONS, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension, update_sketch_dimension,
 )
 from UI.model.sketch_constraints import segment_reference
 
 
-COLOR = '#7649a8'
 PREVIEW = '#ae6217'
 CURVE_KINDS = {'auto': ('line', 'arc', 'circle'), 'angle': ('line',),
                'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc')}
@@ -24,34 +25,130 @@ def _pixel_ratio(plotter):
     return max(1., float(getattr(plotter, 'devicePixelRatioF', lambda: 1.)()))
 
 
-def _dimension_geometry(manager, annotation):
-    anchor, paths, label = annotation
-    vertices, cells = [], []
+def _display_point(manager, point):
+    renderer = manager.plotter.renderer
+    renderer.SetWorldPoint(*manager.get_global_pos_in_sketch(point), 1.)
+    renderer.WorldToDisplay()
+    return np.asarray(renderer.GetDisplayPoint()[:2])
+
+
+def _length_in_pixels(manager, start, end, pixels, limit):
+    """Use a screen-sized detail without letting two tips overlap."""
+    length = np.linalg.norm(np.subtract(end, start))
+    if length <= 1e-9:
+        return 0.
+    displayed = np.linalg.norm(_display_point(manager, end) - _display_point(manager, start))
+    return length * min(limit, pixels * _pixel_ratio(manager.plotter) / displayed) if displayed > 1e-8 else 0.
+
+
+def _arrowhead(manager, tip, along, limit=.22):
+    length = _length_in_pixels(manager, tip, along, 7., limit)
+    if not length:
+        return None
+    ray = np.subtract(along, tip)
+    axis = ray * (length / np.linalg.norm(ray))
+    normal = np.array([-axis[1], axis[0]]) * .29
+    return tip, tip + axis - normal, tip + axis + normal
+
+
+def _dimension_geometry(manager, annotation, kind):
+    anchor, raw_paths, label = annotation
+    paths = [tuple(np.asarray(point, dtype=float) for point in path) for path in raw_paths]
+    vertices, cells, faces, arrows = [], [], [], []
+    angle = 0.
+    if kind in LINEAR or kind in SLOT_DIMENSIONS:
+        first, last = paths[1][1:3]
+        arrows = [_arrowhead(manager, first, last), _arrowhead(manager, last, first)]
+        projected = _display_point(manager, last) - _display_point(manager, first)
+        if np.linalg.norm(projected) > 1e-8:
+            angle = math.degrees(math.atan2(projected[1], projected[0]))
+            # Mirror text that would otherwise read backwards (including
+            # sketches viewed from their opposite side).
+            angle = (angle + 90.) % 180. - 90.
+        for index in (0, 2):
+            start, end = paths[index]
+            extra = _length_in_pixels(manager, start, end, 3., .35)
+            if extra:
+                ray = end - start
+                paths[index] = start, end + ray * (extra / np.linalg.norm(ray))
+    elif kind in ANGULAR_DIMENSIONS:
+        arc = paths[1]
+        # A quarter of the arc provides a robust tangent direction even
+        # when the individual tessellated arc segments are subpixel.
+        arrows = [_arrowhead(manager, arc[0], arc[8], .75),
+                  _arrowhead(manager, arc[-1], arc[-9], .75)]
+    elif kind in SCALE:
+        start, rim, end = paths[0]
+        if np.linalg.norm(end - rim) > 1e-9:
+            arrows = [_arrowhead(manager, rim, end)]
+        else:
+            arrows = [_arrowhead(manager, rim, start)]
+        if SCALE[kind] == 2:
+            arrows.append(_arrowhead(manager, start, rim))
     for path in paths:
         # Keep a zero-length leader/extension from rendering as a square dot.
         if len(path) == 2 and np.dot(delta := np.subtract(path[1], path[0]), delta) < 1e-18:
             continue
         cells.extend([len(path), *range(len(vertices), len(vertices) + len(path))])
         vertices.extend(manager.get_global_pos_in_sketch(point) for point in path)
+    for arrow in arrows:
+        if arrow is not None:
+            faces.extend([3, *range(len(vertices), len(vertices) + 3)])
+            vertices.extend(manager.get_global_pos_in_sketch(point) for point in arrow)
     if not vertices:
         vertices.append(manager.get_global_pos_in_sketch(anchor))
-    return (np.asarray(vertices), np.asarray(cells, dtype=np.int64),
-            manager.get_global_pos_in_sketch(anchor), label)
+    return (np.asarray(vertices), np.asarray(cells, dtype=np.int64), np.asarray(faces, dtype=np.int64),
+            manager.get_global_pos_in_sketch(anchor), label, angle)
+
+
+def dimension_palette(plotter, text=None):
+    """Keep the ink neutral and visible on both light and dark canvases."""
+    renderer = plotter.renderer
+    background = np.asarray(renderer.GetBackground())
+    if renderer.GetGradientBackground():
+        blend = .5
+        if text is not None:
+            _, y = text.GetPositionCoordinate().GetComputedDoubleDisplayValue(renderer)
+            height = renderer.GetSize()[1]
+            if height > 0:
+                blend = float(np.clip((y - renderer.GetOrigin()[1]) / height, 0., 1.))
+        background = (1. - blend) * background + blend * np.asarray(renderer.GetBackground2())
+    luminance = np.dot(background, (.2126, .7152, .0722))
+    ink = pv.Color('#222529' if luminance > .53 else '#e6ecf2').float_rgb
+    return ink, background
+
+
+def style_dimension(plotter, lines, text, *, color=None, highlight=False):
+    ink, canvas = dimension_palette(plotter, text)
+    emphasis = pv.Color(color).float_rgb if color is not None else ink
+    lines.GetProperty().SetColor(*emphasis)
+    lines.GetProperty().SetLineWidth(3 if highlight else 1)
+    if text is not None:
+        style = text.GetTextProperty()
+        style.SetColor(*ink)
+        # Match the canvas instead of drawing a colored pill. The small
+        # background knockout preserves readability over the fine leader.
+        style.SetBackgroundColor(*canvas)
+        style.SetBackgroundOpacity(.94)
 
 
 class DimensionActors:
     """One line mapper and one independent label mapper for the whole gesture."""
 
-    def __init__(self, manager, annotation, color):
-        vertices, self.cells, world, label = _dimension_geometry(manager, annotation)
-        self.mesh = pv.PolyData(vertices)
-        self.mesh.lines = self.cells
+    def __init__(self, manager, annotation, color=None, *, kind=None):
+        self.kind, self.color = kind, color
+        vertices, self.cells, self.faces, world, label, angle = _dimension_geometry(manager, annotation, kind)
+        # Supplying connectivity at construction prevents PyVista from
+        # implicitly adding a point glyph at every leader and arrow vertex.
+        self.mesh = pv.PolyData(vertices, lines=self.cells, faces=self.faces)
+        if self.mesh.n_verts:
+            self.mesh.verts = np.empty(0, dtype=np.int64)
         self.label = world, label
         plotter = manager.plotter
-        lines = plotter.add_mesh(self.mesh, color=color, line_width=2, pickable=False,
+        lines = plotter.add_mesh(self.mesh, line_width=1, pickable=False, lighting=False,
                                  reset_camera=False, render=False)
-        # One native 2D prop paints both text and background with the same
-        # justification. LabelPlacementMapper offsets the two independently.
+        # One native 2D prop keeps the text and the unobtrusive canvas knockout
+        # together when centering or rotating around the placement point.
         text = vtkTextActor()
         text.GetProperty().SetDisplayLocationToForeground()
         text.PickableOff()
@@ -64,26 +161,30 @@ class DimensionActors:
         style.SetFontSize(11)
         style.SetJustificationToCentered()
         style.SetVerticalJustificationToCentered()
-        style.SetColor(1., 1., 1.)
-        style.SetBackgroundColor(*pv.Color(color).float_rgb)
-        style.SetBackgroundOpacity(1.)
+        style.SetOrientation(angle)
         text.SetInput(f' {label} ')
+        style_dimension(plotter, lines, text, color=color)
         plotter.renderer.add_actor(text, reset_camera=False, render=False)
         self.actors = lines, text
 
     def update(self, manager, annotation):
-        vertices, cells, world, label = _dimension_geometry(manager, annotation)
-        # The actor stays in the renderer; updating its input never submits a
-        # blank intermediate frame. Replace connectivity only if the leaders
-        # change shape (e.g. at the end of an angular arc).
+        vertices, cells, faces, world, label, angle = _dimension_geometry(manager, annotation, self.kind)
+        # Keep actors alive throughout placement, with no intermediate blank frame.
         if not np.array_equal(vertices, self.mesh.points):
             self.mesh.points = vertices
         if not np.array_equal(cells, self.cells):
             self.mesh.lines = self.cells = cells
+        if not np.array_equal(faces, self.faces):
+            self.mesh.faces = self.faces = faces
+        text = self.actors[1]
         if not np.array_equal(world, self.label[0]):
             self.label_anchor.SetValue(*world)
+            if manager.plotter.renderer.GetGradientBackground():
+                style_dimension(manager.plotter, self.actors[0], text, color=self.color)
         if label != self.label[1]:
-            self.actors[1].SetInput(f' {label} ')
+            text.SetInput(f' {label} ')
+        if angle != text.GetTextProperty().GetOrientation():
+            text.GetTextProperty().SetOrientation(angle)
         self.label = world, label
 
 
@@ -94,11 +195,16 @@ def dimension_label_at(manager, *, cursor=None, labels=None):
     nearest = None
     best = float('inf')
     ratio = _pixel_ratio(manager.plotter)
+    text = getattr(manager, 'history_dimension_text', {})
     for index, (world, label) in (manager.history_dimension_labels if labels is None else labels).items():
         renderer.SetWorldPoint(*world, 1.)
         renderer.WorldToDisplay()
         px, py, pz = renderer.GetDisplayPoint()
         dx, dy = x - px, y - py
+        if (actor := text.get(index)) is not None:
+            theta = math.radians(actor.GetTextProperty().GetOrientation())
+            c, s = math.cos(theta), math.sin(theta)
+            dx, dy = c * dx + s * dy, -s * dx + c * dy
         if 0 <= pz <= 1 and abs(dx) <= max(13., 5.5 * len(label) + 4.) * ratio and abs(dy) <= 14 * ratio:
             distance = dx * dx + dy * dy
             if distance < best:
@@ -106,9 +212,47 @@ def dimension_label_at(manager, *, cursor=None, labels=None):
     return nearest
 
 
-def draw_dimension(manager, annotation, color=COLOR):
-    dimension = DimensionActors(manager, annotation, color)
-    return dimension.actors, dimension.label
+class DimensionProjection:
+    """Refresh screen-sized details in place when the sketch view changes."""
+
+    def __init__(self, manager):
+        self.manager = manager
+        self.renderer = manager.plotter.renderer
+        self.dimensions = {}
+        self.stamp = None
+        self.observer = self.renderer.AddObserver('StartEvent', self._before_render)
+
+    def add(self, index, annotation, kind):
+        dimension = DimensionActors(self.manager, annotation, kind=kind)
+        self.dimensions[index] = dimension, annotation
+        self.stamp = self._stamp()
+        return dimension.actors, dimension.label
+
+    def _stamp(self):
+        renderer = self.renderer
+        camera = renderer.GetActiveCamera()
+        pose = ((camera.GetParallelScale(),) if camera.GetParallelProjection() else
+                (camera.GetPosition(), camera.GetViewAngle()))
+        return (renderer.GetSize(), camera.GetParallelProjection(), pose,
+                tuple(round(value, 10) for value in camera.GetDirectionOfProjection()),
+                tuple(round(value, 10) for value in camera.GetViewUp()), _pixel_ratio(self.manager.plotter), renderer.GetBackground(),
+                renderer.GetBackground2(), renderer.GetGradientBackground())
+
+    def _before_render(self, *_):
+        stamp = self._stamp()
+        if stamp == self.stamp:
+            return
+        self.stamp = stamp
+        selected = self.manager.history_selection_items
+        hover = self.manager.hover_target
+        for index, (dimension, annotation) in self.dimensions.items():
+            dimension.update(self.manager, annotation)
+            target = ('constraint', index)
+            self.manager._style_history_annotation(index, selected=target in selected, hover=target == hover)
+
+    def close(self):
+        self.renderer.RemoveObserver(self.observer)
+        self.dimensions.clear()
 
 
 class SketchDimensionSession:
@@ -224,7 +368,7 @@ class SketchDimensionSession:
         annotation = dimension_annotation(dimension, state, {}, getattr(self.manager, 'document_units', 'mm'))
         if self.dimension_actors is None:
             self.clear_preview(render=False)
-            self.dimension_actors = DimensionActors(self.manager, annotation, PREVIEW)
+            self.dimension_actors = DimensionActors(self.manager, annotation, kind=dimension['kind'])
             self.preview.extend(self.dimension_actors.actors)
             self.manager.status_callback(PLACE_PROMPT)
         else:

@@ -105,10 +105,12 @@ class ActionManager():
         self.history_dimension_labels = {}
         self.history_dimension_lines = {}
         self.history_dimension_text = {}
+        self.history_dimension_projection = None
         self.history_constraint_labels = {}
         self.history_constraint_sources = {}
         self.history_fixed_curves = set()
         self.history_solved_curves = set()
+        self._sketch_light = False
         self.history_free_curves = set()
         from UI.model.sketch_constraint_badges import ConstraintBadges
         self.history_constraint_badges = ConstraintBadges(self.plotter)
@@ -128,6 +130,7 @@ class ActionManager():
         self.legacy_migration_redo = None
         self.timeline_callback = lambda: None
         self.sketch_activity_callback = lambda: None
+        self.sketch_annotations_callback = lambda _feature: None
         self.project_selection = ProjectSelection(self, SELECTION_COLOR)
         self.sketch_editing = False
         self.pending_sketch = False
@@ -1726,6 +1729,9 @@ class ActionManager():
 
     def clear_history_sketch_actors(self):
         self.clear_scene_hover(render=False)
+        if self.history_dimension_projection is not None:
+            self.history_dimension_projection.close()
+            self.history_dimension_projection = None
         for actor in self.history_edit_actors:
             self.plotter.remove_actor(actor, render=False)
         self.history_edit_actors = []
@@ -2012,6 +2018,7 @@ class ActionManager():
         self.history_selected_segments = list(segments)
         selected = set(self.history_selection_items)
         active_segments = set(self._history_segment_selection())
+        related = self._selected_history_annotation_sources()
         for index in (*self.history_constraint_labels, *self.history_dimension_lines):
             self._style_history_annotation(index, selected=('constraint', index) in selected)
         sketch = self.history_edit_graph.results[self.history_edit_id]
@@ -2019,7 +2026,7 @@ class ActionManager():
         for actor, (index, segment, _, _) in self.history_segment_actors.items():
             if index < 0:
                 continue
-            active = (index, segment) in active_segments
+            active = (index, segment) in active_segments or actor in related
             key = index, segment
             color = self._history_curve_color(tools[index], active, key in self.history_fixed_curves,
                                               key in self.history_solved_curves)
@@ -2027,7 +2034,8 @@ class ActionManager():
             actor.GetProperty().SetLineWidth(3 if active else 2)
         for name, actor in self.history_point_actors.items():
             if isinstance(name, str):
-                color = self._history_point_color(name, sketch.constraint_status, ('point', name) in selected)
+                color = self._history_point_color(name, sketch.constraint_status,
+                                                  ('point', name) in selected or actor in related)
                 actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
         for actor, (link_id, color) in self.history_link_actors.items():
             if ('link', link_id) in selected:
@@ -2076,8 +2084,12 @@ class ActionManager():
     def _selected_sketch_points(self):
         return [ref for kind, ref in self.history_selection_items if kind == 'point']
 
-    @staticmethod
-    def _history_curve_color(tool, selected, fixed=False, solved=False):
+    def _light_sketch_canvas(self):
+        renderer = getattr(self.plotter, 'renderer', None)
+        color = renderer.GetBackground() if isinstance(renderer, vtk.vtkRenderer) else (.95, .95, .95)
+        return sum(a * b for a, b in zip(color, (.2126, .7152, .0722))) > .55
+
+    def _history_curve_color(self, tool, selected, fixed=False, solved=False):
         if selected:
             return SELECTION_COLOR
         if fixed:
@@ -2086,7 +2098,9 @@ class ActionManager():
             return '#43889d'
         if getattr(tool, 'is_centerline', False):
             return '#c48243'
-        return '#d0dbe7' if solved else 'blue'
+        if solved:
+            return '#242424' if self._sketch_light else '#d0dbe7'
+        return '#155291' if self._sketch_light else '#5597f3'
 
     def find_underconstrained_sketch_geometry(self):
         if not self.scene_selection_enabled() or not self.sketch_editing or self.sketch_modifier is not None:
@@ -2148,18 +2162,32 @@ class ActionManager():
     def _history_point_color(name, state, selected):
         if selected:
             return SELECTION_COLOR
-        return '#1785ae' if state is None or name in state.movable_points else '#41a06b'
+        return '#4177a5' if state is None or name in state.movable_points else '#555b60'
+
+    def preview_browser_sketch_annotation(self, index):
+        if self.history_edit_id is None or self.sketch_modifier is not None or self.interaction_locked:
+            return
+        if index is None:
+            if self.hover_target is not None and self.hover_target[0] == 'constraint':
+                self.clear_scene_hover()
+            return
+        self.clear_scene_hover(render=False)
+        self.hover_target = 'constraint', index
+        self.hover_actor = self._draw_history_hover('constraint', index)
+        self.plotter.render()
+
+    def _selected_history_annotation_sources(self):
+        return {actor for kind, index in self.history_selection_items if kind == 'constraint'
+                for actor in self.history_constraint_sources.get(index, ())}
 
     def _style_history_annotation(self, index, *, selected=False, hover=False):
         if index in self.history_constraint_labels:
             self.history_constraint_badges.style(index, selected=selected, hover=hover)
         if (actor := self.history_dimension_lines.get(index)) is not None:
-            from UI.model.sketch_dimension_session import COLOR
-            color = SELECTION_COLOR if selected else HOVER_COLOR if hover else COLOR
-            actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
-            actor.GetProperty().SetLineWidth(3 if selected or hover else 2)
-            if (label := self.history_dimension_text.get(index)) is not None:
-                label.GetTextProperty().SetBackgroundColor(*pv.Color(color).float_rgb)
+            from UI.model.sketch_dimension_session import style_dimension
+            color = SELECTION_COLOR if selected else HOVER_COLOR if hover else None
+            style_dimension(self.plotter, actor, self.history_dimension_text.get(index),
+                            color=color, highlight=selected or hover)
 
     def _history_dimension_at(self, cursor=None):
         if 'constraint' in self.scene_filters and self.history_dimension_labels:
@@ -2302,10 +2330,11 @@ class ActionManager():
         from UI.model.curve_spans import CURVE_TYPES
         from UI.model.feature_graph import resolve_parameters
         from UI.model.sketch_dimensions import DIMENSION_NAMES, dimension_annotation
-        from UI.model.sketch_dimension_session import draw_dimension
+        from UI.model.sketch_dimension_session import DimensionProjection
         from UI.model.sketch_constraints import segment_reference
 
         self.clear_history_sketch_actors()
+        self._sketch_light = self._light_sketch_canvas()
         graph = self.history_edit_graph if graph is None else graph
         sketch = graph.results[self.history_edit_id]
         feature = next(item for item in graph.features if item.id == self.history_edit_id)
@@ -2413,7 +2442,8 @@ class ActionManager():
         state = sketch.constraint_status
         for name, point in (state.points.items() if state is not None else ()):
             world = self.get_global_pos_in_sketch(point)
-            actor = self.plotter.add_points(world, color=self._history_point_color(name, state, ('point', name) in selected_targets), point_size=12, pickable=True,
+            actor = self.plotter.add_points(world, color=self._history_point_color(name, state, ('point', name) in selected_targets),
+                                            point_size=7, pickable=True, render_points_as_spheres=True,
                                             reset_camera=False, render=False)
             self.history_edit_actors.append(actor)
             actor.SetVisibility(self.sketch_display['points'])
@@ -2452,7 +2482,9 @@ class ActionManager():
                 except ValueError:
                     pass
                 else:
-                    actors, label = draw_dimension(self, annotation)
+                    if self.history_dimension_projection is None:
+                        self.history_dimension_projection = DimensionProjection(self)
+                    actors, label = self.history_dimension_projection.add(index, annotation, constraint['kind'])
                     self.history_edit_actors.extend(actors)
                     self.history_dimension_labels[index] = label
                     self.history_dimension_lines[index], self.history_dimension_text[index] = actors
@@ -2482,12 +2514,22 @@ class ActionManager():
             self.history_constraint_badges.add(index, world, label, slot, ('constraint', index) in selected_targets)
         if self.sketch_display['profiles']:
             for profile in sketch.profiles:
-                actor = self.plotter.add_mesh(b123d_to_pro_mesh(profile), color='#579bcb', opacity=.15,
+                actor = self.plotter.add_mesh(b123d_to_pro_mesh(profile),
+                                              color='#c9a67d' if self._sketch_light else '#579bcb', opacity=.15,
                                               pickable=False, reset_camera=False, render=False)
                 actor.SetPosition(*(-np.asarray(self.active_normal) * .0002))
                 self.history_edit_actors.append(actor)
         if sketch.off_plane_edge_names:
             self.refresh_camera_clipping()
+        # Geometry participating in an annotation is highlighted, but not
+        # itself added to the selection that Delete would act on.
+        related = self._selected_history_annotation_sources()
+        for actor in related:
+            prop = actor.GetProperty()
+            prop.SetColor(*pv.Color(SELECTION_COLOR).float_rgb)
+            if actor in self.history_segment_actors:
+                prop.SetLineWidth(3)
+        self.sketch_annotations_callback(feature)
         self.plotter.render()
 
     def _begin_history_drag(self, extend=False, toggle=True):
@@ -2721,6 +2763,7 @@ class ActionManager():
         self.sketch_editing = False
         self.pending_sketch = False
         self.history_edit_id = self.history_edit_graph = None
+        self.sketch_annotations_callback(None)
         self._constraint_changes.clear()
         self._constraint_redos.clear()
         self._history_snap_cache = None
@@ -2753,6 +2796,7 @@ class ActionManager():
         self.activated_sketch_id = None
         self.sketch_editing = self.pending_sketch = False
         self.history_edit_id = self.history_edit_graph = self.history_drag_name = self.history_drag_start = None
+        self.sketch_annotations_callback(None)
         self._constraint_changes.clear()
         self._constraint_redos.clear()
         self._history_snap_cache = None
@@ -3283,7 +3327,8 @@ class ActionManager():
         radius = min(250, max(10, int(np.ceil(self.plotter.camera.parallel_scale * 2 / step))))
         u, v = self.get_local_pos_in_sketch(self.plotter.camera.focal_point)
         u_center, v_center = round(u / step), round(v / step)
-        stamp = (radius, u_center, v_center, step, tuple(self.active_center), tuple(self.u_axis), tuple(self.v_axis))
+        light = self._light_sketch_canvas()
+        stamp = (radius, u_center, v_center, step, tuple(self.active_center), tuple(self.u_axis), tuple(self.v_axis), light)
         owned_actor = actor is not None and actor is self._sketch_grid_actor
         if owned_actor and stamp == self._sketch_grid_stamp:
             return
@@ -3300,12 +3345,18 @@ class ActionManager():
         cells = np.empty((len(points) // 2, 3), dtype=np.int64)
         cells[:, 0] = 2
         cells[:, 1:] = np.arange(len(points), dtype=np.int64).reshape(-1, 2)
-        grid = pv.PolyData(points)
-        grid.lines = cells.ravel()
+        grid = pv.PolyData(points, lines=cells.ravel())
+        # One cached actor for guides and axes. The world plane and snap
+        # spacing do not change; only their contrast in the sketch changes.
+        ink = np.empty((len(cells), 4), dtype=np.uint8)
+        ink[:] = (96, 100, 104, 49) if light else (154, 172, 190, 60)
+        ink[0::2][np.isclose(u_values, 0.)] = (87, 147, 80, 148)
+        ink[1::2][np.isclose(v_values, 0.)] = (194, 89, 84, 156)
+        grid.cell_data['sketch_grid_rgba'] = ink
         if owned_actor:
             actor.mapper.dataset = grid
         else:
-            actor = self.plotter.add_mesh(grid, color='#555555', opacity=.45, name='sketch_grid',
+            actor = self.plotter.add_mesh(grid, scalars='sketch_grid_rgba', rgb=True, name='sketch_grid',
                                           pickable=False, reset_camera=False, render=False)
         self._sketch_grid_actor, self._sketch_grid_stamp = actor, stamp
         if render:

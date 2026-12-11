@@ -57,6 +57,8 @@ def apply_theme(window, dark, high_contrast=False):
     if high_contrast:
         c = {**c, 'text': '#ffffff', 'muted': '#ebf1f5', 'border': '#a0b7cb', 'tool_border': '#ffdf74'}
     palette = theme_palette(c)
+    constraint_hover = c['hover'] if dark else '#dcdcdc'
+    constraint_caption = '#1676a5' if dark else '#1099cf'
     QtWidgets.QApplication.setPalette(palette)
     window.setStyleSheet(f'''
         #applicationBar {{ background: {c['window']}; border-bottom: 1px solid {c['border']}; }}
@@ -139,6 +141,14 @@ def apply_theme(window, dark, high_contrast=False):
             color: {c['text']}; background: {c['tool_selection']}; border: 1px solid {c['tool_border']};
             border-bottom: 2px solid {c['tool_border']}; border-radius: 4px;
         }}
+        QToolButton#constraintRibbonCaption[groupLabel="true"] {{
+            border: 0; border-radius: 0; padding: 1px 5px;
+        }}
+        QToolButton#constraintRibbonCaption[groupLabel="true"][popupOpen="true"],
+        QToolButton#constraintRibbonCaption[groupLabel="true"][currentTool="true"] {{
+            color: #ffffff; background: {constraint_caption}; border: 0;
+        }}
+        QToolButton[constraintRibbon="true"] {{ border-radius: 1px; padding: 1px; }}
         QFrame#ribbonDropIndicator {{ background: {c['tool_border']}; border-radius: 1px; }}
         QToolButton#finishSketch {{ color: {c['finish_text']}; background: {c['finish_background']};
             border: 1px solid {c['tool_border']}; padding: 3px 8px; border-radius: 3px; margin-right: 5px;
@@ -153,6 +163,13 @@ def apply_theme(window, dark, high_contrast=False):
         QMenu::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
             background: {c['selection']}; color: #ffffff;
         }}
+        QMenu#constraintCommandMenu {{
+            background: {c['field']}; padding: 1px; border: 1px solid {c['border']};
+            menu-scrollable: 1;
+        }}
+        QMenu#constraintCommandMenu::item {{ padding: 2px 25px 2px 4px; min-height: 16px; }}
+        QMenu#constraintCommandMenu::item:selected {{ background: {constraint_hover}; color: {c['text']}; }}
+        QMenu#constraintCommandMenu::separator {{ height: 1px; margin: 2px 3px; background: {c['border']}; }}
         QFrame#sceneValueEditor {{
             background: {c['panel']}; border: 1px solid {c['border']};
         }}
