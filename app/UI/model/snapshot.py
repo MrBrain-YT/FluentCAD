@@ -21,8 +21,9 @@ from UI.model.document_view import validate_document_view
 from UI.model.canvas_image import CanvasImage
 from UI.model.component_graph import has_component_manifest
 from UI.model.component_placement import PLACEMENT_KIND
-from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION, JOINT_ADJUSTMENT_KEYS, JOINT_ORIGIN,
-                                   JOINT_ORIGIN_KINDS, validate_joint_adjustments)
+from UI.model.joint_origin import (JOINT_ADJUSTMENT_KEYS, JOINT_BETWEEN_FACES, JOINT_CENTER_KINDS,
+                                   JOINT_EDGE_INTERSECTION, JOINT_ORIGIN, JOINT_ORIGIN_KINDS,
+                                   validate_joint_adjustments)
 from UI.model.document_mesh import (MAX_MESHES, MAX_MESH_BYTES, MeshBody, TriangleGeometry, mesh_document,
                                     mesh_entry, mesh_manifest)
 
@@ -143,6 +144,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 9
     if _has_joint_adjustments(manifest):
         manifest['version'] = 10
+    if has_component_manifest(manifest, JOINT_CENTER_KINDS):
+        manifest['version'] = 11
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -316,7 +319,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -337,8 +340,11 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid Between Faces Joint Origin data version in snapshot.')
             if version < 10 and (version == 9) != has_component_manifest(manifest, (JOINT_EDGE_INTERSECTION,)):
                 raise ValueError('Invalid Edge Intersection Joint Origin data version in snapshot.')
-            if (version == 10) != _has_joint_adjustments(manifest):
+            has_joint_adjustments = _has_joint_adjustments(manifest)
+            if version < 11 and (version == 10) != has_joint_adjustments:
                 raise ValueError('Invalid local Joint Origin adjustments data version in snapshot.')
+            if (version == 11) != has_component_manifest(manifest, JOINT_CENTER_KINDS):
+                raise ValueError('Invalid Circular or Planar Face Center Joint Origin data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

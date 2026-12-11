@@ -180,6 +180,13 @@ _RU = {
     'Select one open straight edge or circular arc for the path.': 'Выберите одно прямое ребро или незамкнутую дугу.',
     'Relative position must be between 0 and 1.': 'Относительная позиция должна быть от 0 до 1.',
     'Distance must lie within the selected path.': 'Расстояние должно быть в пределах выбранной траектории.',
+    'Point Through Two Edges': 'Точка пересечения двух рёбер',
+    'Ctrl-click two straight model edges that meet.': 'Выберите два пересекающихся прямых ребра модели с помощью Ctrl.',
+    'Each edge needs a unique stable body identity.': 'Каждое ребро должно однозначно принадлежать стабильному телу.',
+    'The edges are parallel or coincident.': 'Рёбра параллельны или лежат на одной прямой.',
+    'The edges are skew and do not meet.': 'Рёбра скрещиваются и не имеют общей точки.',
+    'Only the extensions intersect; choose edges that meet on their finite lengths.':
+        'Пересекаются только продолжения рёбер. Выберите рёбра с общей точкой в их пределах.',
     'Point Through Three Planes': 'Точка через три плоскости',
     'Ctrl-click three reference planes or planar model faces.': 'Выберите три опорные плоскости или плоские грани с помощью Ctrl.',
     'The three planes do not meet at one stable intersection point.':
@@ -395,6 +402,24 @@ _RU = {
     'Extrude Surface': 'Выдавить поверхность',
     'Revolve Surface': 'Поверхность вращения',
     'Sweep Surface': 'Поверхность по траектории',
+    'Loft Surface': 'Поверхность по сечениям',
+    'Edit Loft Surface…': 'Изменить поверхность по сечениям…',
+    'Select a straight segment, then Shift-click a second one from another saved sketch.':
+        'Выберите отрезок, затем щёлкните с Shift по второму отрезку из другого сохранённого эскиза.',
+    'Create one ruled surface between two straight sections on distinct parallel sketch planes. '
+    'The endpoints are matched without twisting.':
+        'Создаётся одна линейчатая поверхность между отрезками в разных параллельных плоскостях. '
+        'Концы сопоставляются без скручивания.',
+    'To replace the second section, preselect another straight segment before opening Edit.':
+        'Чтобы заменить второе сечение, выберите другой отрезок перед открытием редактора.',
+    'First section': 'Первое сечение', 'Second section': 'Второе сечение',
+    'Current section': 'Текущее сечение', 'Replacement section': 'Новое сечение',
+    'Surface Loft currently needs two distinct parallel sketch planes.':
+        'Для поверхности по сечениям нужны две разные параллельные плоскости.',
+    'The section endpoints are ambiguously paired. Avoid perpendicular sections.':
+        'Концы сечений нельзя сопоставить однозначно. Не выбирайте перпендикулярные отрезки.',
+    'Exact ruled Loft updated. Both source sketches were kept.':
+        'Точная линейчатая поверхность обновлена. Оба исходных эскиза сохранены.',
     'Edit Sweep Surface…': 'Изменить поверхность по траектории…',
     'Select an open sketch segment, then Shift-click a straight path from another saved sketch.':
         'Выберите открытый сегмент, затем щёлкните с Shift по прямой траектории в другом сохранённом эскизе.',

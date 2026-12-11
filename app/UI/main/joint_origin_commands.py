@@ -5,9 +5,10 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
-from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION, JOINT_ORIGIN, JOINT_PLANE_METHOD, MAX_JOINT_OFFSET_MM,
-                                   live_joint_frame, prepare_joint_between_faces, prepare_joint_edge_intersection,
-                                   prepare_joint_offset, prepare_joint_origin)
+from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_CIRCLE_CENTER, JOINT_EDGE_INTERSECTION,
+                                   JOINT_FACE_CENTER, JOINT_ORIGIN, JOINT_PLANE_METHOD, MAX_JOINT_OFFSET_MM,
+                                   live_joint_frame, prepare_joint_between_faces, prepare_joint_circle_center,
+                                   prepare_joint_edge_intersection, prepare_joint_face_center, prepare_joint_offset, prepare_joint_origin)
 
 
 def create_joint_origin(owner):
@@ -83,6 +84,56 @@ def create_joint_edge_intersection(owner):
         if not 1 <= len(title) <= 80 or not title.isprintable():
             raise ValueError('Enter a printable Joint Origin name up to 80 characters.')
         return _install(owner, graph, Feature.create(title, JOINT_EDGE_INTERSECTION, args, source))
+    except (ValueError, RuntimeError) as exc:
+        QtWidgets.QMessageBox.warning(owner.window, label, str(exc))
+        return False
+
+
+def create_joint_circle_center(owner):
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if not owner._direct_model_allowed() or graph is None or manager.current_part is None:
+        owner.report_status('Select one full circular edge on an active parametric solid.')
+        return False
+    if graph.latest_solid is not manager.current_part or len(manager.selected_edge_indices) != 1:
+        owner.report_status('Select exactly one full circular edge first.')
+        return False
+    label = 'Joint Origin at Circular Center'
+    try:
+        edge_index, = manager.selected_edge_indices
+        source, args = prepare_joint_circle_center(graph, edge_index)
+        title, ok = owner.panel_inputs.getText(owner.window, label, 'Name (Z follows the circle axis)', text=label)
+        if not ok or graph is not manager.parametric_graph:
+            return False
+        title = title.strip()
+        if not 1 <= len(title) <= 80 or not title.isprintable():
+            raise ValueError('Enter a printable Joint Origin name up to 80 characters.')
+        return _install(owner, graph, Feature.create(title, JOINT_CIRCLE_CENTER, args, source))
+    except (ValueError, RuntimeError) as exc:
+        QtWidgets.QMessageBox.warning(owner.window, label, str(exc))
+        return False
+
+
+def create_joint_face_center(owner):
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if not owner._direct_model_allowed() or graph is None or manager.current_part is None:
+        owner.report_status('Select one planar face on an active parametric solid.')
+        return False
+    if graph.latest_solid is not manager.current_part or len(manager.selected_face_ids) != 1:
+        owner.report_status('Select exactly one planar face first.')
+        return False
+    label = 'Joint Origin at Planar Face Center'
+    try:
+        face_index, = manager.selected_face_ids
+        source, args = prepare_joint_face_center(graph, face_index)
+        title, ok = owner.panel_inputs.getText(owner.window, label, 'Name (Z follows the face normal)', text=label)
+        if not ok or graph is not manager.parametric_graph:
+            return False
+        title = title.strip()
+        if not 1 <= len(title) <= 80 or not title.isprintable():
+            raise ValueError('Enter a printable Joint Origin name up to 80 characters.')
+        return _install(owner, graph, Feature.create(title, JOINT_FACE_CENTER, args, source))
     except (ValueError, RuntimeError) as exc:
         QtWidgets.QMessageBox.warning(owner.window, label, str(exc))
         return False

@@ -2095,6 +2095,57 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertEqual(tuple(manager.parametric_graph.results[point.id]), (5., -4., 3.))
 
+    def test_point_through_two_real_finite_edges_construct_rebuild_and_undo(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.owner.action_manager
+        stock = manager.parametric_graph.features[0]
+        part = manager.current_part
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (0, 0, 65), (0, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 12
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        interactor = scene.iren.interactor
+        manager.scene_priority = 'edge'
+        indices = []
+        for edge_center, inside in (((0., 4., 3.), (0., 3.9, 3.)), ((5., 0., 3.), (4.9, 0., 3.))):
+            index = next(i for i, edge in enumerate(part.edges())
+                         if math.dist(tuple(edge.center()), edge_center) < 1e-7)
+            renderer.SetWorldPoint(*inside, 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            interactor.SetEventPosition(round(x), round(y))
+            interactor.SetControlKey(bool(indices))
+            self.assertEqual(manager._edge_at_cursor(straight_only=True), index)
+            manager._on_click()
+            indices.append(index)
+            self.assertEqual(manager.selected_edge_indices, set(indices))
+            if len(indices) == 1:
+                owner.command_actions['point_two_edges'].trigger()
+                self.assertEqual(len(manager.parametric_graph.features), 1)
+                self.assertIn('Ctrl-click two', owner.report_status.call_args.args[0])
+        interactor.SetControlKey(0)
+        owner.command_actions['point_two_edges'].trigger()
+        graph = manager.parametric_graph
+        point = graph.features[-1]
+        self.assertEqual(point.name, 'Point Through Two Edges')
+        self.assertEqual(point.kind, 'datum_point')
+        self.assertTrue(all(ref['body_frame'] for ref in point.parameters['references']))
+        self.assertEqual(tuple(graph.results[point.id]), (5., 4., 3.))
+        self.assertIn(point.id, manager.visible_datum_planes)
+        self.assertEqual(len(manager.graph_undo), 1)
+        reopened = FeatureGraph.from_data(graph.to_data())
+        updated = reopened.replacing(replace(stock, parameters={**stock.parameters, 'dimensions': [12, 10, 8]}))
+        self.assertEqual(tuple(updated.results[point.id]), (6., 5., 4.))
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(point.id, manager.parametric_graph.results)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(tuple(manager.parametric_graph.results[point.id]), (5., 4., 3.))
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

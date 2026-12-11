@@ -465,6 +465,17 @@ class FeatureGraph:
                         blocked[feature.id] = 'The Surface Sweep path sketch is suppressed or blocked.'
                         continue
                     result = sweep_sketch_segment(source, results[guide_id], args)
+                elif feature.kind == 'loft_surface':
+                    from UI.model.surface_body import loft_sketch_segments, surface_loft_section
+                    section_id, _ = surface_loft_section(args)
+                    prior_kinds = {item.id: item.kind for item in features[:index]}
+                    if (section_id == feature.input_id or prior_kinds.get(feature.input_id) != 'planar_sketch'
+                            or prior_kinds.get(section_id) != 'planar_sketch'):
+                        raise ValueError('Surface Loft needs two sections from different prior planar sketches.')
+                    if section_id not in results:
+                        blocked[feature.id] = 'The second Surface Loft sketch is suppressed or blocked.'
+                        continue
+                    result = loft_sketch_segments(source, results[section_id], args)
                 elif feature.kind == 'thicken_surface':
                     from UI.model.solid_operations import combine_solid
                     from UI.model.surface_body import cut_thickened_surface, planar_thicken, thicken_cut_target

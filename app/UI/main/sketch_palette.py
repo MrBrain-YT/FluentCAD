@@ -97,6 +97,11 @@ class SketchPalette(QtWidgets.QFrame):
         auto.clicked.connect(lambda: owner.start_sketch_autoconstrain())
         form.addWidget(auto, alignment=QtCore.Qt.AlignLeft)
 
+        datum = QtWidgets.QPushButton('AutoConstrain From Datum…')
+        datum.setToolTip('Review driving dimensions from one selected point to the other selected points')
+        datum.clicked.connect(lambda: owner.start_sketch_autoconstrain_from_datum())
+        form.addWidget(datum, alignment=QtCore.Qt.AlignLeft)
+
         self.grid_title = QtWidgets.QToolButton()
         self.grid_title.setObjectName('sketchPaletteDisclosure')
         self.grid_title.setText('Grid and snapping')

@@ -6,6 +6,8 @@ import math
 import build123d as cad
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace
+from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL
 from OCP.TopoDS import TopoDS
 
 from UI.model.geometry_references import make_reference, resolve_reference
@@ -18,8 +20,9 @@ PATCH_KIND = 'patch_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
 REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
+LOFT_SURFACE_KIND = 'loft_surface'
 SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, PATCH_KIND, EXTRUDE_SURFACE_KIND,
-                          REVOLVE_SURFACE_KIND, SWEEP_SURFACE_KIND))
+                          REVOLVE_SURFACE_KIND, SWEEP_SURFACE_KIND, LOFT_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
 
@@ -201,6 +204,91 @@ def sweep_sketch_segment(sketch, guide, selection):
             or not math.isclose(face.area, area, rel_tol=1.e-8, abs_tol=1.e-9)):
         raise ValueError('Could not build one exact swept surface along the straight path.')
     return SurfaceBody(face, SWEEP_SURFACE_KIND)
+
+
+def surface_loft_section(selection):
+    second = selection.get('sections')
+    if (set(selection) != {'segment_key', 'sections', 'reverse_second'}
+            or type(selection['reverse_second']) is not bool or not isinstance(second, list)
+            or len(second) != 1 or not isinstance(second[0], dict)
+            or set(second[0]) != {'sketch_id', 'segment_key'}
+            or any(not isinstance(item, str) or not item for item in second[0].values())):
+        raise ValueError('Surface Loft needs one named straight section from each of two saved sketches.')
+    return second[0]['sketch_id'], second[0]['segment_key']
+
+
+def _surface_loft_edges(sketch, key, second, second_key):
+    a, b = resolve_surface_segment(sketch, key), resolve_surface_segment(second, second_key)
+    if any(edge.geom_type != cad.GeomType.LINE for edge in (a, b)):
+        raise ValueError('Surface Loft currently requires two open straight segments.')
+    normal = sketch.plane.z_dir
+    separation = abs((b.center() - a.center()).dot(normal))
+    if (normal.cross(second.plane.z_dir).length > 1.e-10
+            or not 1.e-6 <= separation <= _MAX_OFFSET_MM):
+        raise ValueError('Surface Loft currently needs two distinct parallel sketch planes.')
+    dot = (a.position_at(1) - a.position_at(0)).normalized().dot(
+        (b.position_at(1) - b.position_at(0)).normalized())
+    if abs(dot) <= 1.e-3:
+        raise ValueError('The section endpoints are ambiguously paired. Avoid perpendicular sections.')
+    return a, b, dot < 0.
+
+
+def surface_loft_orientation(sketch, key, second, second_key):
+    return _surface_loft_edges(sketch, key, second, second_key)[2]
+
+
+def loft_sketch_segments(sketch, second, selection):
+    _second_id, second_key = surface_loft_section(selection)
+    a, b, reverse = _surface_loft_edges(sketch, selection['segment_key'], second, second_key)
+    if reverse != selection['reverse_second']:
+        raise ValueError('The stored Loft endpoint correspondence no longer avoids a twist. Reselect a section.')
+    if reverse:
+        b = b.reversed()
+    builder = BRepOffsetAPI_ThruSections(False, True, 1.e-8)
+    # A ruled surface on distinct parallel planes is injective when its
+    # corresponding section directions share a positive dot product.
+    # OCC must not pick a different correspondence or close either wire.
+    builder.CheckCompatibility(False)
+    builder.SetMutableInput(False)
+    for edge in (a, b):
+        copied = BRepBuilderAPI_Copy(edge.wrapped, True, False)
+        if not copied.IsDone():
+            raise ValueError('Could not copy the exact Loft section.')
+        builder.AddWire(cad.Wire([cad.Edge(TopoDS.Edge_s(copied.Shape()))]).wrapped)
+    builder.Build()
+    if not builder.IsDone():
+        raise ValueError('Could not build an exact open ruled Loft surface.')
+    shape = builder.Shape()
+    if shape.ShapeType() == TopAbs_FACE:
+        face = cad.Face(TopoDS.Face_s(shape))
+    elif shape.ShapeType() == TopAbs_SHELL and len(faces := cad.Shell(TopoDS.Shell_s(shape)).faces()) == 1:
+        face = faces[0]
+    else:
+        raise ValueError('Surface Loft did not return one open face.')
+    if (not face.is_valid or face.inner_wires() or not math.isfinite(face.area) or face.area <= 1.e-9
+            or len(face.edges()) != 4):
+        raise ValueError('Surface Loft did not return one valid ruled face.')
+    a0, a1, b0, b1 = (edge.position_at(i) for edge in (a, b) for i in (0, 1))
+    # OCC may represent a planar trapezoid as a B-spline. Canonicalize
+    # that exact straight boundary to a plane for Offset/Thicken.
+    if (face.geom_type != cad.GeomType.PLANE
+            and (a1 - a0).normalized().cross((b1 - b0).normalized()).length <= 1.e-12):
+        canonical = cad.Face(cad.Wire.make_polygon([a0, a1, b1, b0], close=True))
+        if (canonical.geom_type != cad.GeomType.PLANE or not canonical.is_valid
+                or not math.isclose(canonical.area, face.area, rel_tol=1.e-8, abs_tol=1.e-9)):
+            raise ValueError('Could not preserve the exact planar Loft boundary.')
+        if canonical.normal_at().dot(face.normal_at()) < 0.:
+            canonical = cad.Face(TopoDS.Face_s(canonical.wrapped.Reversed()))
+        face = canonical
+    ends = [(edge.position_at(0), edge.position_at(1)) for edge in face.edges()]
+    boundary = [(a0, b0), (a1, b1)]
+    boundary.extend((edge.position_at(0), edge.position_at(1)) for edge in (a, b))
+    tolerance = 1.e-6
+    for first, last in boundary:
+        if not any(((first - u).length <= tolerance and (last - v).length <= tolerance)
+                   or ((first - v).length <= tolerance and (last - u).length <= tolerance) for u, v in ends):
+            raise ValueError('The kernel changed the Loft endpoint correspondence.')
+    return SurfaceBody(face, LOFT_SURFACE_KIND)
 
 
 def planar_internal_trims(surface):

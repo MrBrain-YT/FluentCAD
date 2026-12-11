@@ -234,6 +234,21 @@ def point_through_three_planes(first, second, third):
 def build_construction(kind, args, results, names, number):
     refs = args.get('references', ())
     method = args.get('method')
+    if method == 'point_two_edges':
+        from UI.model.joint_edge_intersection import finite_edge_intersection
+
+        if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) or ref.get('kind') != 'edge' for ref in refs)):
+            raise ValueError('Select two straight model edges that meet.')
+        edges = []
+        for ref in refs:
+            source = ref.get('feature_id')
+            shape = results.get(source)
+            if shape is None or not hasattr(shape, 'edges'):
+                raise ValueError('A selected edge is unavailable.')
+            index = resolve_reference(ref, shape, source, body_names=names.get(source))
+            edges.append(list(shape.edges())[index])
+        return finite_edge_intersection(*edges)
     if method == 'point_three_planes':
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 3
                 or any(not isinstance(ref, dict) or ref.get('kind') not in ('plane', 'face') for ref in refs)):

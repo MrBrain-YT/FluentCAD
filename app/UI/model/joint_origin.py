@@ -10,13 +10,18 @@ import build123d as cad
 from UI.model.component_graph import component_projection
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.joint_between_faces import between_face_frame
+from UI.model.joint_circle_center import circle_center_frame, circle_orientation_seed
 from UI.model.joint_edge_intersection import edge_intersection_frame
+from UI.model.joint_face_center import face_center_frame, face_orientation_seed
 
 
 JOINT_ORIGIN = 'joint_origin'
 JOINT_BETWEEN_FACES = 'joint_origin_between_faces'
 JOINT_EDGE_INTERSECTION = 'joint_origin_edge_intersection'
-JOINT_ORIGIN_KINDS = (JOINT_ORIGIN, JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION)
+JOINT_CIRCLE_CENTER = 'joint_origin_circle_center'
+JOINT_FACE_CENTER = 'joint_origin_face_center'
+JOINT_CENTER_KINDS = (JOINT_CIRCLE_CENTER, JOINT_FACE_CENTER)
+JOINT_ORIGIN_KINDS = (JOINT_ORIGIN, JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION, *JOINT_CENTER_KINDS)
 JOINT_PLANE_METHOD = 'joint_origin_plane'
 JOINT_LOCAL_OFFSET = 'local_offset'
 JOINT_LOCAL_ANGLE = 'local_angle'
@@ -41,6 +46,7 @@ class JointOrigin:
     local_offset: tuple[float, float, float] = ZERO_OFFSET
     local_angle: float = 0.
     flip_normal: bool = False
+    center_normal: tuple[float, float, float] | None = None
 
 
 def validate_local_offset(value):
@@ -227,6 +233,64 @@ def _paired_origin(feature, prefix, results, body_names):
                        deepcopy(refs[1]), occurrences[1], root_axis, *adjustment)
 
 
+def _center_body(shape, names, reference):
+    body_id = reference['body_id']
+    if names.count(body_id) != 1:
+        raise ValueError('The center needs a unique owning body.')
+    return shape.solids()[names.index(body_id)]
+
+
+def _prepare_joint_center(graph, index, kind):
+    source = graph.latest_solid_id
+    if source is None:
+        raise ValueError(f'Select a supported {kind} on a parametric solid.')
+    shape = graph.latest_solid
+    names = graph.body_names.get(source, ())
+    reference = make_reference(source, shape, kind, index, names, body_frame=True)
+    if reference.get('version') != 3:
+        raise ValueError(f'Choose a {kind} with a unique stable body identity.')
+    item = (shape.edges() if kind == 'edge' else shape.faces())[index]
+    body = _center_body(shape, names, reference)
+    build_seed = circle_orientation_seed if kind == 'edge' else face_orientation_seed
+    normal, root_axis = build_seed(item, body)
+    occurrence = owner_occurrence(graph.features, graph.results, reference['body_id'])
+    return source, {'reference': reference, 'occurrence': occurrence, 'root_axis': root_axis,
+                    'circle_normal' if kind == 'edge' else 'face_normal': normal}
+
+
+def prepare_joint_circle_center(graph, edge_index):
+    return _prepare_joint_center(graph, edge_index, 'edge')
+
+
+def prepare_joint_face_center(graph, face_index):
+    return _prepare_joint_center(graph, face_index, 'face')
+
+
+def _resolve_center_frame(ref, occurrence, local_normal, root_axis, source, prefix, results, body_names, kind):
+    shape, names = results.get(source), body_names.get(source, ())
+    item = _resolve_reference(ref, occurrence, source, shape, names, prefix, results, kind)
+    build_frame = circle_center_frame if kind == 'edge' else face_center_frame
+    return build_frame(item, _center_body(shape, names, ref), local_normal, root_axis)
+
+
+def _center_origin(feature, prefix, results, body_names):
+    args, source = feature.parameters, feature.input_id
+    kind = 'edge' if feature.kind == JOINT_CIRCLE_CENTER else 'face'
+    normal_key = 'circle_normal' if kind == 'edge' else 'face_normal'
+    if set(args) - JOINT_ADJUSTMENT_KEYS != {'reference', 'occurrence', normal_key, 'root_axis'}:
+        raise ValueError('Invalid Center Joint Origin.')
+    ref, occurrence = args['reference'], args['occurrence']
+    if (not isinstance(ref, dict) or ref.get('feature_id') != source
+            or occurrence is not None and (not isinstance(occurrence, str) or len(occurrence) != 32)):
+        raise ValueError(f'Invalid {kind} or ownership reference in the Joint Origin.')
+    frame = _resolve_center_frame(ref, occurrence, args[normal_key], args['root_axis'],
+                                  source, prefix, results, body_names, kind)
+    offset, angle, flip = validate_joint_adjustments(args)
+    return JointOrigin(source, deepcopy(ref), occurrence, _adjust_frame(frame, offset, angle, flip),
+                       root_axis=args['root_axis'], local_offset=offset, local_angle=angle, flip_normal=flip,
+                       center_normal=tuple(args[normal_key]))
+
+
 def prepare_joint_origin(graph, vertex_index):
     source = graph.latest_solid_id
     if source is None:
@@ -240,6 +304,8 @@ def prepare_joint_origin(graph, vertex_index):
 
 
 def build_joint_origin(feature, prefix, results, body_names):
+    if feature.kind in JOINT_CENTER_KINDS:
+        return _center_origin(feature, prefix, results, body_names)
     if feature.kind in (JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION):
         return _paired_origin(feature, prefix, results, body_names)
     args = feature.parameters
@@ -265,6 +331,9 @@ def resolve_origin_frame(origin, target_id, prefix, results, body_names):
     if origin.opposite is not None:
         frame = _pair_frame((origin.reference, origin.opposite), (origin.occurrence, origin.opposite_occurrence),
                             origin.reference['kind'], origin.root_axis, target_id, prefix, results, body_names)
+    elif origin.center_normal is not None:
+        frame = _resolve_center_frame(origin.reference, origin.occurrence, origin.center_normal, origin.root_axis,
+                                      target_id, prefix, results, body_names, origin.reference['kind'])
     else:
         frame = _resolve_frame(origin.reference, origin.occurrence, target_id, results.get(target_id),
                                body_names.get(target_id, ()), prefix, results)

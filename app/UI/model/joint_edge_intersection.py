@@ -4,10 +4,10 @@ import build123d as cad
 import numpy as np
 
 
-def edge_intersection_frame(first, second):
+def finite_edge_intersection(first, second):
     points = []
     for edge in (first, second):
-        if edge.geom_type != cad.GeomType.LINE:
+        if not isinstance(edge, cad.Edge) or edge.geom_type != cad.GeomType.LINE:
             raise ValueError('Choose two straight edges.')
         vertices = edge.vertices()
         if len(vertices) != 2:
@@ -39,4 +39,8 @@ def edge_intersection_frame(first, second):
     second_hit = b + np.clip(t, 0., length_v) * v
     if np.linalg.norm(first_hit - second_hit) > tolerance:
         raise ValueError('The finite edges do not meet within modeling tolerance.')
-    return cad.Plane(tuple(first_hit + (second_hit - first_hit) * .5), x_dir=(1, 0, 0), z_dir=(0, 0, 1))
+    return cad.Vector(tuple(first_hit + (second_hit - first_hit) * .5))
+
+
+def edge_intersection_frame(first, second):
+    return cad.Plane(finite_edge_intersection(first, second), x_dir=(1, 0, 0), z_dir=(0, 0, 1))
