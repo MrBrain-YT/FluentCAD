@@ -91,7 +91,7 @@ class NativeSlicerHostTest(unittest.TestCase):
     def test_missing_window_times_out_without_touching_an_unrelated_instance(self):
         self.backend.find_window.return_value = 0
         monitor = QtTest.QSignalSpy(self.host.state_changed)
-        with patch('UI.main.slicer_host.time.monotonic', side_effect=(5., 18.)):
+        with patch('UI.main.slicer_host.time.monotonic', side_effect=(5., 26.)):
             self.host.watch(123)
             self.host.poll()
         self.backend.find_window.assert_called_once_with(123)
@@ -260,6 +260,74 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.assertFalse(api.maximize_separate(300, 123))
         self.assertTrue(api.maximize_separate(200, 123))
         api.show_window.assert_called_once_with(200, 3)
+
+    def test_accepts_hidden_or_minimized_main_frame_but_not_visible_splash(self):
+        class Rect(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_long) for name in ('left', 'top', 'right', 'bottom')]
+
+        api = Win32WindowApi.__new__(Win32WindowApi)
+        api.ctypes = ctypes
+        api.types = SimpleNamespace(RECT=Rect)
+        api.enum_callback = lambda callback: callback
+        handles = [800, 801]
+        api.enumerate = lambda callback, _: [callback(handle, 0) for handle in handles]
+        api.belongs_to = lambda _, pid: pid == 123
+        api.visible = lambda handle: handle == 800
+        api.iconic = lambda handle: handle == 802
+        api.parent = lambda _: None
+        api.style = lambda handle, kind: api._CAPTION | api._SYSTEM_MENU if kind == -16 and handle != 800 else 0
+
+        def rect(handle, pointer):
+            area = ctypes.cast(pointer, ctypes.POINTER(Rect)).contents
+            area.right, area.bottom = {800: (700, 500), 801: (370, 250), 802: (160, 30)}[handle]
+            return True
+
+        api.rect = rect
+        self.assertEqual(api.find_window(123), 801)
+        handles[:] = [800, 802]
+        self.assertEqual(api.find_window(123), 802)
+        self.assertEqual(api.find_window(456), 0)
+
+    def test_reveal_only_restores_a_hidden_child_in_the_visible_owning_host(self):
+        api = Win32WindowApi.__new__(Win32WindowApi)
+        api.hosted_by = Mock(return_value=True)
+        api.visible = Mock(side_effect=lambda handle: handle == 42)
+        api.iconic = Mock(return_value=False)
+        api.show_window = Mock()
+        api.reveal_embedded(42, self.window)
+        api.show_window.assert_called_once_with(456, 4)
+        api.show_window.reset_mock()
+        api.visible.return_value = False
+        api.visible.side_effect = None
+        api.reveal_embedded(42, self.window)
+        api.show_window.assert_not_called()
+        api.hosted_by.return_value = False
+        api.visible.return_value = True
+        api.reveal_embedded(42, self.window)
+        api.show_window.assert_not_called()
+
+    def test_startup_helper_requests_hidden_show_without_using_a_shell(self):
+        from UI.model import slicer_processes
+        fake = SimpleNamespace(STARTUPINFO=lambda: SimpleNamespace(dwFlags=0),
+                               STARTF_USESHOWWINDOW=1, SW_HIDE=0, DEVNULL=-3,
+                               DETACHED_PROCESS=8, CREATE_NEW_PROCESS_GROUP=512, Popen=Mock())
+        exe = Path(tempfile.gettempdir()) / 'vendor slicer.exe'
+        with patch.object(slicer_processes, 'subprocess', fake):
+            self.assertIs(slicer_processes.launch_hidden_windows(exe, ('Model A.stp',)), fake.Popen.return_value)
+        args, kwargs = fake.Popen.call_args
+        self.assertEqual(args, ([str(exe), 'Model A.stp'],))
+        self.assertEqual(kwargs['startupinfo'].dwFlags, 1)
+        self.assertEqual(kwargs['startupinfo'].wShowWindow, 0)
+        self.assertEqual(kwargs['creationflags'], 520)
+        self.assertNotIn('shell', kwargs)
+
+    def test_owned_process_exit_stops_waiting_without_attaching_a_window(self):
+        monitor = QtTest.QSignalSpy(self.host.state_changed)
+        self.host.watch(123, process_alive=lambda: False)
+        self.host.poll()
+        self.assertEqual(monitor.at(1), ['closed'])
+        self.assertFalse(self.host.active)
+        self.backend.find_window.assert_not_called()
 
     def test_native_rect_is_only_corrected_when_out_of_position(self):
         class Rect(ctypes.Structure):

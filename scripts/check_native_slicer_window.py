@@ -3,7 +3,6 @@ import ctypes
 from ctypes import wintypes as win
 import os
 from pathlib import Path
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -40,6 +39,7 @@ def main():
     from UI.main.slicer_host import NativeSlicerHost
     from UI.main.slicer_shutdown import SlicerShutdown, WindowsSlicerProcesses
     from UI.main.slicer_transfer_format import TransferDropPanel
+    from UI.model.slicer_processes import launch_hidden_windows
 
     app = QtWidgets.QApplication([])
     parent = QtWidgets.QWidget()
@@ -52,12 +52,15 @@ def main():
     exchange = TemporaryDirectory(prefix='fluentcad-slicer-smoke-')
     prompt_ready = Path(exchange.name) / 'prompt-ready'
     acknowledge = Path(exchange.name) / 'acknowledge'
-    child = subprocess.Popen([sys.executable, '-c', '''
+    frame_ready = Path(exchange.name) / 'frame-ready'
+    child = launch_hidden_windows(sys.executable, ['-c', '''
+import ctypes
+from ctypes import wintypes
 from pathlib import Path
 import sys
 from PySide6 import QtCore, QtWidgets
 
-ready, acknowledge = map(Path, sys.argv[1:])
+ready, acknowledge, frame_ready = map(Path, sys.argv[1:])
 app = QtWidgets.QApplication([])
 app.setQuitOnLastWindowClosed(False)
 buttons = QtWidgets.QMessageBox.StandardButton
@@ -92,6 +95,13 @@ window = SlicerFixture()
 window.setWindowTitle("Detached slicer test fixture")
 window.resize(365, 250)
 window.show()
+# A vendor may restore an explicitly hidden window from its own settings.
+# Reproduce that condition even if Qt made additional ShowWindow calls.
+user = ctypes.WinDLL('user32')
+show = user.ShowWindow
+show.argtypes, show.restype = (wintypes.HWND, ctypes.c_int), wintypes.BOOL
+show(int(window.winId()), 0)
+frame_ready.write_text(str(int(window.winId())), encoding='ascii')
 
 def respond():
     if acknowledge.exists() and hasattr(window, 'save_prompt'):
@@ -101,7 +111,7 @@ answer_timer = QtCore.QTimer()
 answer_timer.timeout.connect(respond)
 answer_timer.start(25)
 sys.exit(app.exec())
-''', str(prompt_ready), str(acknowledge)])
+''', str(prompt_ready), str(acknowledge), str(frame_ready)])
     registry = WindowsSlicerProcesses()
     shutdown = SlicerShutdown(parent, str, host.release, host.backend.close_detached, processes=registry)
 
@@ -116,12 +126,17 @@ sys.exit(app.exec())
         # This Qt fixture is not a vendor slicer. Reuse the known custom
         # caption geometry to verify the real Win32 input hit target.
         host.backend.caption_profile = lambda *_: (106, 30)
-        assert host.watch(child.pid, vendor='orca'), 'Windows host not available'
+        assert wait_until(lambda: frame_ready.is_file() and frame_ready.stat().st_size), 'No startup frame'
+        hidden_hwnd = int(frame_ready.read_text(encoding='ascii'))
+        assert host.backend.belongs_to(hidden_hwnd, child.pid)
+        assert not host.backend.visible(hidden_hwnd), 'Startup fixture was visible before docking'
+        assert host.watch(child.pid, vendor='orca', process_alive=lambda: child.poll() is None), 'Windows host not available'
         deadline = time.monotonic() + 10.
         while host.session is None and child.poll() is None and time.monotonic() < deadline:
             QtTest.QTest.qWait(50)
         session = host.session
-        assert session is not None, 'The fixture was not embedded'
+        assert session is not None and session.handle == hidden_hwnd, 'The hidden fixture was not embedded'
+        assert wait_until(lambda: host.backend.visible(session.handle)), 'The docked fixture was not shown'
         native_parent = host.backend.parent(session.handle)
         assert native_parent == host.host_handle == int(host.winId()), (
             f'Wrong native parent: child={session.handle}, actual={native_parent}, '

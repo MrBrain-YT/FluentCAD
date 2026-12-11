@@ -3,6 +3,21 @@
 import os
 from pathlib import Path
 import sys
+import subprocess
+
+
+def launch_hidden_windows(executable, arguments):
+    """Keep the first native show hidden; the HWND host reveals it after docking."""
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    return subprocess.Popen(
+        [str(executable), *(str(value) for value in arguments)],
+        cwd=str(Path(executable).parent), startupinfo=startup,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+        close_fds=True,
+    )
 
 
 def pid_is_running(pid):

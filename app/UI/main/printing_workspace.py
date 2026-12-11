@@ -6,6 +6,7 @@ import sys
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.slicer_host import NativeSlicerHost
+from UI.main.slicer_loading import SlicerLoadingRing
 from UI.main.slicer_transfer_format import (
     TransferDropPanel, TransferFormatDialog, transfer_policy,
 )
@@ -14,7 +15,7 @@ from UI.main.slicer_shutdown import SlicerShutdown
 from UI.main.slicer_preferences import BackgroundTask, configured_slicers, scan_slicers
 from UI.model import slicer_catalog as catalog
 from UI.model.slicer_handoff import export_slicer_transfer, project_paths
-from UI.model.slicer_processes import pid_is_running
+from UI.model.slicer_processes import launch_hidden_windows, pid_is_running
 
 
 class PrintingWorkspace(QtWidgets.QFrame):
@@ -32,6 +33,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.last_exports = ()
         self._hosts = {}
         self._waiting_models = {}
+        self._hidden_processes = {}
         self._launched = set()
         self._processes = {}
         self._active_exe = ''
@@ -123,6 +125,10 @@ class PrintingWorkspace(QtWidgets.QFrame):
         empty_layout = QtWidgets.QVBoxLayout(empty)
         empty_layout.setContentsMargins(16, 16, 16, 16)
         empty_layout.addStretch()
+        self.loading_ring = SlicerLoadingRing(empty)
+        self.loading_ring.setAccessibleName(self.text('Starting the slicer…'))
+        self.loading_ring.hide()
+        empty_layout.addWidget(self.loading_ring, 0, QtCore.Qt.AlignHCenter)
         self.empty_title = QtWidgets.QLabel()
         font = self.empty_title.font()
         font.setPointSizeF(max(11., font.pointSizeF() * 1.35))
@@ -301,6 +307,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
                 button.setProperty('slicerInstalled', installed)
                 button.setIcon(slicer_icon(key, installed, detected_exe))
         host = self._hosts.get(exe)
+        self.loading_ring.setVisible(bool(host and host.active and host.session is None))
         self.configure.setVisible(not ready and self.scan.pending is None)
         if not ready:
             label = 'Looking for installed slicers…' if self.scan.pending else 'Install or locate this slicer in Preferences.'
@@ -353,14 +360,16 @@ class PrintingWorkspace(QtWidgets.QFrame):
     def native_state_changed(self, exe, state):
         if state == 'closed':
             self._launched.discard(exe)
+            self._hidden_processes.pop(exe, None)
         if exe == self._active_exe:
             if state == 'embedded':
                 host = self._hosts[exe]
                 self.viewport.setCurrentWidget(host)
                 if self._dragging:
                     host.set_drop_capture(True)
-            elif state in ('fallback', 'closed') and not self._dragging:
-                self.viewport.setCurrentWidget(self.empty)
+            elif state in ('fallback', 'closed'):
+                if not self._dragging:
+                    self.viewport.setCurrentWidget(self.empty)
                 self.update_empty()
                 self.notice.setText(self.text('Slicer is in a separate window.' if state == 'fallback' else
                                               'The slicer window was closed.'))
@@ -399,8 +408,14 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if not exe or not Path(exe).is_file():
             self.status('Install or locate this slicer in Preferences.')
             return False
+        child = None
         try:
-            started, pid = QtCore.QProcess.startDetached(exe, [str(p) for p in models], str(Path(exe).parent))
+            if sys.platform == 'win32' and host.supported and not host.active and wait_for_window:
+                child = launch_hidden_windows(exe, models)
+                self._hidden_processes[exe] = child
+                started, pid = True, child.pid
+            else:
+                started, pid = QtCore.QProcess.startDetached(exe, [str(p) for p in models], str(Path(exe).parent))
         except (OSError, RuntimeError) as error:
             self._launch_errors[exe] = str(error)
             self.status(str(error))
@@ -418,8 +433,11 @@ class PrintingWorkspace(QtWidgets.QFrame):
             self.shutdown.record(exe, pid)
             previous = self._processes.get(exe, ())
             self._processes[exe] = {active for active in previous if pid_is_running(active)} | {pid}
-        if host.supported and not host.active:
-            host.watch(pid, vendor=vendor)
+        if host.supported and not host.active and wait_for_window:
+            if child is None:
+                host.watch(pid, vendor=vendor)
+            else:
+                host.watch(pid, vendor=vendor, process_alive=lambda: child.poll() is None)
         self.update_empty()
         if models:
             self.status('Model sent. If it did not appear, use Show exported files to import it manually.')

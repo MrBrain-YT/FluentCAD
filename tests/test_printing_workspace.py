@@ -44,6 +44,9 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.enterContext(patch('UI.main.printing_workspace.export_slicer_transfer',
                                 new=partial(export_slicer_transfer, export_root=self.directory / 'exports')))
         self.launch = self.enterContext(patch.object(QtCore.QProcess, 'startDetached', return_value=(True, 0)))
+        self.hidden_launch = self.enterContext(patch('UI.main.printing_workspace.launch_hidden_windows',
+            side_effect=lambda exe, models: SimpleNamespace(
+                pid=self.launch(exe, [str(p) for p in models], str(Path(exe).parent))[1], poll=lambda: None)))
 
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
@@ -210,6 +213,29 @@ class PrintingWorkspaceTest(unittest.TestCase):
         deliver.assert_called_once_with('orca', str(self.exe), (step,))
         self.launch.assert_called_once()
         self.assertAlmostEqual(cad.import_step(step).volume, 6.)
+
+    def test_windows_start_hides_the_new_slicer_and_spins_until_failure_or_docking(self):
+        printing = self.enter()
+        host = printing.host_for(str(self.exe))
+        host.backend = Mock()
+        printing.detected = {'orca': (self.exe,)}
+        child = Mock(pid=321)
+        child.poll.return_value = None
+        self.hidden_launch.side_effect = None
+        self.hidden_launch.return_value = child
+        with patch('UI.main.printing_workspace.sys', SimpleNamespace(platform='win32')), \
+                patch.object(printing.shutdown, 'record'), patch.object(host, 'watch', wraps=host.watch) as watch:
+            printing.ensure_running()
+        self.hidden_launch.assert_called_once_with(str(self.exe), ())
+        self.launch.assert_not_called()
+        self.assertTrue(watch.call_args.kwargs['process_alive']())
+        self.assertTrue(printing.loading_ring.isVisible())
+        self.assertTrue(printing.loading_ring.timer.isActive())
+        child.poll.return_value = 1
+        host.poll()
+        self.assertFalse(printing.loading_ring.isVisible())
+        self.assertFalse(printing.loading_ring.timer.isActive())
+        self.assertTrue(printing.restart.isEnabled())
 
     def test_project_drop_while_slicer_is_starting_waits_for_the_open_window(self):
         self.installed['orca'] = [('v2.3', self.exe)]

@@ -143,22 +143,21 @@ class Win32WindowApi:
 
         @self.enum_callback
         def visit(hwnd, _):
-            if (not self.belongs_to(hwnd, pid) or not self.visible(hwnd) or (not closing and self.iconic(hwnd))
-                    or self.parent(hwnd) or self.style(hwnd, -20) & 0x00000080):  # WS_EX_TOOLWINDOW
+            if (not self.belongs_to(hwnd, pid) or self.parent(hwnd)
+                    or self.style(hwnd, -20) & 0x00000080):  # WS_EX_TOOLWINDOW
                 return True
+            visible, minimized = self.visible(hwnd), self.iconic(hwnd)
             rect = self.types.RECT()
             if self.rect(hwnd, self.ctypes.byref(rect)):
                 width, height = rect.right - rect.left, rect.bottom - rect.top
                 style = self.style(hwnd, -16)
-                # Orca removes WS_CAPTION from its own frame but still has
-                # a resize border and minimize/maximize capabilities.
-                # Allow small real frames without accidentally taking a splash.
+                # New startup uses SW_HIDE, and the slicer may restore a
+                # minimized frame. Accept either only for a real main frame.
+                # A large unframed splash is not a slicer window.
                 main_frame = ((style & self._CAPTION) == self._CAPTION and bool(style & self._SYSTEM_MENU)
                               or bool(style & self._THICKFRAME and style & self._SYSTEM_BUTTONS))
-                if (closing and main_frame) or (not closing and (
-                    (width >= 480 and height >= 320) or (main_frame and width >= 240 and height >= 180)
-                )):
-                    candidates.append((int(main_frame), width * height, int(hwnd)))
+                if main_frame and (visible and closing or minimized or width >= 240 and height >= 180):
+                    candidates.append((int(visible and not minimized), width * height, int(hwnd)))
             return True
 
         self.enumerate(visit, 0)
@@ -167,8 +166,11 @@ class Win32WindowApi:
     def close_detached(self, pid):
         hwnd = self.find_window(pid, closing=True)
         # Recheck at delivery, and never reach other application instances.
-        return bool(hwnd and self.belongs_to(hwnd, pid) and not self.parent(hwnd)
-                    and self.post(hwnd, 0x0010, 0, 0))  # WM_CLOSE, not termination
+        if not hwnd or not self.belongs_to(hwnd, pid) or self.parent(hwnd):
+            return False
+        if not self.visible(hwnd) or self.iconic(hwnd):
+            self.show_window(hwnd, 4)
+        return bool(self.post(hwnd, 0x0010, 0, 0))  # WM_CLOSE, not termination
 
     def maximize_separate(self, hwnd, pid):
         # If docking cannot apply, restore a useful starting size only for
@@ -196,6 +198,7 @@ class Win32WindowApi:
         rect = self.types.RECT()
         if not self.rect(hwnd, self.ctypes.byref(rect)):
             return None
+        needs_show = not self.visible(hwnd) or self.iconic(hwnd)
         old_style = self.style(hwnd, -16) & 0xffffffff
         original = _NativeWindow(hwnd, pid, old_style,
                                  (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
@@ -210,10 +213,22 @@ class Win32WindowApi:
         # Keep the original state even on a resize error so release can
         # restore the window; never orphan a successfully reparented window.
         self.resize(parent, original, frame=True)
+        if needs_show:
+            # Show only after SetParent and initial positioning. No activation
+            # or top-level flash for a startup window that honored SW_HIDE.
+            self.show_window(hwnd, 4)  # SW_SHOWNOACTIVATE
         return original
 
     def hosted_by(self, parent, window):
         return self.belongs_to(window.handle, window.pid) and self.parent(window.handle) == parent
+
+    def reveal_embedded(self, parent, window):
+        # A vendor may restore its saved hidden state after the first show.
+        # Only reveal our own docked child and only in a visible FluentCAD pane.
+        if self.hosted_by(parent, window) and self.visible(parent) and (
+            not self.visible(window.handle) or self.iconic(window.handle)
+        ):
+            self.show_window(window.handle, 4)
 
     def resize(self, parent, window, *, frame=False):
         if not self.hosted_by(parent, window):
@@ -354,15 +369,19 @@ class Win32WindowApi:
             self.set_parent(hwnd, None)
             if self.parent(hwnd) == parent:
                 return False
-        self._set_style(hwnd, window.style)
+        self._set_style(hwnd, window.style & ~self._MINIMIZE)
         self.position(hwnd, None, *window.rect, self._FRAME_ONLY)
+        if not self.visible(hwnd) or self.iconic(hwnd):
+            # A startup-hidden window must be visible after undocking so its
+            # save dialog, or the fallback top-level window, remains usable.
+            self.show_window(hwnd, 4)
         return True
 
 
 class NativeSlicerHost(QtWidgets.QFrame):
     state_changed = QtCore.Signal(str)
     paths_dropped = QtCore.Signal(object)
-    _WAIT_SECONDS = 12
+    _WAIT_SECONDS = 20
 
     def __init__(self, parent=None, *, backend=None):
         super().__init__(parent)
@@ -381,6 +400,7 @@ class NativeSlicerHost(QtWidgets.QFrame):
         self.stable_polls = 0
         self.deadline = 0.
         self.position_registration = None
+        self.process_alive = None
         self.drop_capture = False
         self.vendor = ''
         self.caption_size = None
@@ -407,10 +427,11 @@ class NativeSlicerHost(QtWidgets.QFrame):
     def active(self):
         return self.session is not None or self.process_id != 0
 
-    def watch(self, pid, *, vendor=''):
+    def watch(self, pid, *, vendor='', process_alive=None):
         if not self.supported or pid <= 0 or not self.release():
             return False
         self.vendor = vendor
+        self.process_alive = process_alive
         self.process_id = pid
         self.candidate = self.stable_polls = 0
         self.deadline = time.monotonic() + self._WAIT_SECONDS
@@ -432,6 +453,10 @@ class NativeSlicerHost(QtWidgets.QFrame):
                 self.pin_window()  # Also works when the hook is unavailable.
             return
         if not self.process_id:
+            return
+        if self.process_alive is not None and not self.process_alive():
+            self.release()
+            self.state_changed.emit('closed')
             return
         handle = self.backend.find_window(self.process_id)
         if handle and handle == self.candidate:
@@ -479,6 +504,7 @@ class NativeSlicerHost(QtWidgets.QFrame):
         # native surfaces and competing with pointer updates.
         if self.session is not None and self.isVisible() and not self.drop_capture:
             self.backend.resize(self.host_handle, self.session)
+            self.backend.reveal_embedded(self.host_handle, self.session)
             self.pin_caption_cover()
 
     def pin_caption_cover(self):
@@ -585,5 +611,6 @@ class NativeSlicerHost(QtWidgets.QFrame):
         self.timer.stop()
         self.session = None
         self.process_id = 0
+        self.process_alive = None
         self.hide()
         return True
