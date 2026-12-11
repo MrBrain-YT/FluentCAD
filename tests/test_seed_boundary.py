@@ -1,0 +1,161 @@
+"""Native Qt and OCC/VTK coverage of exact seed-and-boundary selection."""
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+
+import pyvista as pv
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+
+from UI.main.content import LayoutManager
+from UI.main.scene_context_menu import build_scene_context_menu
+from UI.main.seed_boundary import select_seed_boundary
+from UI.model.ActionManager import ActionManager
+from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.seed_boundary import flood_faces, solid_region
+
+
+class FaceFloodTest(unittest.TestCase):
+    def test_large_graph_walk_does_not_scan_every_body_for_every_face(self):
+        count = 12000
+        cycle = {face: {face, (face + 1) % count} for face in range(count)}
+        self.assertEqual(flood_faces(1, cycle, {1, 6001}), set(range(1, 6001)))
+        with self.assertRaisesRegex(ValueError, 'open, leaks'):
+            flood_faces(1, cycle, {1})
+
+
+class SeedBoundaryTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        scene = self.scene = pv.Plotter(off_screen=True)
+        self.addCleanup(scene.close)
+        self.manager = ActionManager(scene)
+        a = Feature.create('Seed body', 'primitive', {'type': 'box', 'dimensions': [8, 8, 4]})
+        b = Feature.create('Unrelated body', 'primitive',
+                           {'type': 'box', 'dimensions': [4, 4, 4], 'position': [18, 0, 0]}, a.id)
+        self.graph = FeatureGraph([a, b])
+        self.manager.install_parametric_graph(self.graph, reset_history=True)
+        self.manager._cache_body_topology()
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (3, 0, 70), (3, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 15
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        self.iren = scene.iren.interactor
+        manager = self.manager
+        self.member_faces = set(manager.solid_body_face_ids(0))
+        self.top = max(self.member_faces, key=lambda f: manager._body_faces[f].center().Z)
+        self.bottom = min(self.member_faces, key=lambda f: manager._body_faces[f].center().Z)
+        self.edges = set(manager._body_face_geometry(self.top)[0])
+        owner = self.owner = LayoutManager.__new__(LayoutManager)
+        owner.action_manager = manager
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.plotter = QtWidgets.QWidget(owner.window)
+        owner.plotter.iren = scene.iren
+        owner.report_status = Mock()
+        owner.panel_inputs = Mock(active_dialog=None)
+
+    def project(self, point):
+        self.scene.renderer.SetWorldPoint(*tuple(point), 1.)
+        self.scene.renderer.WorldToDisplay()
+        return tuple(map(round, self.scene.renderer.GetDisplayPoint()[:2]))
+
+    def pick(self, point, *, ctrl=False):
+        self.iren.SetEventPosition(*self.project(point))
+        self.iren.SetControlKey(ctrl)
+        try:
+            self.manager._on_click()
+        finally:
+            self.iren.SetControlKey(False)
+
+    def test_exact_cut_nontrivial_region_and_leak_cross_body_visibility_guards(self):
+        manager = self.manager
+        visible = set(range(len(manager._body_faces)))
+        self.assertEqual(solid_region(manager, self.bottom, self.edges, visible), self.member_faces - {self.top})
+        with self.assertRaisesRegex(ValueError, 'open, leaks'):
+            solid_region(manager, self.bottom, set(sorted(self.edges)[:-1]), visible)
+        unrelated = next(iter(manager.solid_body_face_ids(1)))
+        edge = manager._body_face_geometry(unrelated)[0][0]
+        with self.assertRaisesRegex(ValueError, 'two faces of the seed body'):
+            solid_region(manager, self.bottom, self.edges | {edge}, visible)
+        with self.assertRaisesRegex(ValueError, 'must be visible'):
+            solid_region(manager, self.bottom, self.edges, visible - {self.bottom})
+        hidden_member = next(iter(self.member_faces - {self.top, self.bottom}))
+        with self.assertRaisesRegex(ValueError, 'must be visible'):
+            solid_region(manager, self.bottom, self.edges, visible - {hidden_member})
+
+    def test_native_picking_context_preview_cancel_and_confirm(self):
+        manager, owner = self.manager, self.owner
+        center = manager._body_faces[self.top].center()
+        self.pick(center)
+        for edge in sorted(self.edges):
+            self.pick(manager._body_edges[edge].position_at(.5), ctrl=True)
+        self.assertEqual(manager.selected_face_ids, {self.top})
+        self.assertEqual(manager.selected_edge_indices, self.edges)
+
+        owner.scene_selection = Mock()
+        owner.scene_selection._display_point.return_value = self.project(center)
+        owner.scene_context_commands = dict.fromkeys(('extrude', 'hole', 'shell', 'fillet_faces', 'chamfer_faces', 'move'), lambda: None)
+        owner.command_actions = {'fit': Mock(), 'seed_boundary': QtGui.QAction('Seed and Boundary…', owner.window)}
+        owner.command_actions['seed_boundary'].triggered.connect(lambda: select_seed_boundary(owner))
+        owner.command_unavailable = Mock(return_value=False)
+        owner.repeatable_command = Mock(return_value=None)
+        owner.set_navigation_mode = Mock()
+        owner.show_command_search = Mock()
+        owner.selection_sets = Mock()
+        baseline_actors = manager.highlight_renderer.GetActors().GetNumberOfItems()
+        result = QtWidgets.QDialog.Rejected
+        frames = []
+
+        def execute(dialog):
+            frames.append((dialog.windowTitle(), dialog.findChild(QtWidgets.QLabel).text(),
+                           manager.highlight_renderer.GetActors().GetNumberOfItems()))
+            wanted = (QtWidgets.QDialogButtonBox.Ok if result == QtWidgets.QDialog.Accepted
+                      else QtWidgets.QDialogButtonBox.Cancel)
+            button = dialog.findChild(QtWidgets.QDialogButtonBox).button(wanted)
+            QtCore.QTimer.singleShot(0, lambda: QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton))
+            return dialog.exec()
+
+        owner.panel_inputs.exec_dialog.side_effect = execute
+        menu = build_scene_context_menu(owner, QtCore.QPoint()).context
+        action = next(action for action in menu.actions() if action.text() == 'Seed and Boundary…')
+        action.trigger()
+        self.assertEqual(frames, [('Seed and Boundary', 'Faces inside boundary: 1', baseline_actors + 1)])
+        self.assertEqual(manager.selected_face_ids, {self.top})
+        self.assertEqual(manager.selected_edge_indices, self.edges)
+        self.assertEqual(manager.highlight_renderer.GetActors().GetNumberOfItems(), baseline_actors)
+        result = QtWidgets.QDialog.Accepted
+        action.trigger()
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(manager.selected_face_ids, {self.top})
+        self.assertFalse(manager.selected_edge_indices)
+        self.assertIs(manager.parametric_graph, self.graph)
+        self.assertFalse(manager.graph_undo)
+        owner.report_status.assert_called_once_with('Faces inside boundary: 1')
+
+    def test_confirm_replaces_mixed_input_with_region_and_reject_keeps_bad_selection(self):
+        manager, owner = self.manager, self.owner
+        short = set(sorted(self.edges)[:-1])
+        manager.selected_face_ids = {self.bottom}
+        manager.selected_edge_indices = short.copy()
+        self.assertFalse(select_seed_boundary(owner))
+        self.assertEqual(manager.selected_face_ids, {self.bottom})
+        self.assertEqual(manager.selected_edge_indices, short)
+        self.assertIn('open, leaks', owner.report_status.call_args.args[0])
+        owner.panel_inputs.exec_dialog.assert_not_called()
+        owner.panel_inputs.exec_dialog.return_value = QtWidgets.QDialog.Accepted
+        manager.selected_edge_indices = self.edges.copy()
+        self.assertTrue(select_seed_boundary(owner))
+        self.assertEqual(manager.selected_face_id, self.bottom)
+        self.assertEqual(manager.selected_face_ids, self.member_faces - {self.top})
+        self.assertFalse(manager.selected_edge_indices)
+        self.assertEqual(owner.report_status.call_args.args[0], 'Faces inside boundary: 5')

@@ -9,7 +9,11 @@ def move_display_matrix(translation, rotation, pivot):
     """Use exactly the same OCC location and Euler convention as move_copy."""
     p = tuple(pivot)
     placement = cad.Pos(*(a + b for a, b in zip(p, translation))) * cad.Rot(*rotation)
-    transform = (placement * cad.Pos(*(-value for value in p))).wrapped.Transformation()
+    return display_location_matrix(placement * cad.Pos(*(-value for value in p)))
+
+
+def display_location_matrix(placement):
+    transform = placement.wrapped.Transformation()
     matrix = vtk.vtkMatrix4x4()
     for row in range(3):
         for col in range(4):
@@ -26,9 +30,10 @@ def translation_for_new_pivot(translation, rotation, old_pivot, new_pivot):
 
 
 class MoveDisplayPreview:
-    def __init__(self, manager):
+    def __init__(self, manager, *, actor_prefix='fluent_move_preview_'):
         self.manager = manager
         self.plotter = manager.plotter
+        self.actor_prefix = actor_prefix
         self.source = None
         self.source_visibility = False
         self.key = None
@@ -45,7 +50,7 @@ class MoveDisplayPreview:
         actor.GetProperty().DeepCopy(source.GetProperty())
         actor.SetPickable(False)
         actor.SetUserMatrix(source.GetMatrix())
-        self.plotter.add_actor(actor, name='fluent_move_preview_' + key, pickable=False, reset_camera=False, render=False)
+        self.plotter.add_actor(actor, name=self.actor_prefix + key, pickable=False, reset_camera=False, render=False)
         self.actors[key] = actor
 
     def _prepare(self, source, indices, copying):
@@ -91,23 +96,35 @@ class MoveDisplayPreview:
             actor.SetVisibility(False)
         return True
 
-    def update(self, source, indices, translation, rotation, pivot, copying):
+    def prepare_display(self, source, indices, *, copying=False):
         indices = tuple(indices)
-        if self.key != (source, indices, copying) and not self._prepare(source, indices, copying):
+        return self.key == (source, indices, copying) or self._prepare(source, indices, copying)
+
+    def apply_display_matrix(self, transform):
+        """Change only the moving actor matrix; cached display cells stay owned."""
+        source = self.source
+        if source is None or 'moving' not in self.actors:
+            return False
+        world = vtk.vtkMatrix4x4()
+        vtk.vtkMatrix4x4.Multiply4x4(transform, source.GetMatrix(), world)
+        self.actors['moving'].SetUserMatrix(world)
+        self.manager.refresh_camera_clipping()
+        return True
+
+    def update(self, source, indices, translation, rotation, pivot, copying):
+        if not self.prepare_display(source, indices, copying=copying):
             return False
         stamp = tuple(translation), tuple(rotation), tuple(pivot)
         if self.last != stamp:
-            transform = move_display_matrix(translation, rotation, pivot)
-            vtk.vtkMatrix4x4.Multiply4x4(transform, source.GetMatrix(), transform)
-            self.actors['moving'].SetUserMatrix(transform)
+            self.apply_display_matrix(move_display_matrix(translation, rotation, pivot))
             self.last = stamp
-            self.manager.refresh_camera_clipping()
         return True
 
-    def close(self):
+    def close(self, *, refresh_clipping=True):
         was_active = self.source is not None
-        for key in self.actors:
-            self.plotter.remove_actor('fluent_move_preview_' + key, render=False)
+        if not getattr(self.plotter, '_closed', False):
+            for key in self.actors:
+                self.plotter.remove_actor(self.actor_prefix + key, render=False)
         self.actors.clear()
         if self.source is not None:
             self.source.SetVisibility(self.source_visibility)
@@ -115,5 +132,5 @@ class MoveDisplayPreview:
             actor.SetVisibility(visible)
         self.highlights.clear()
         self.source = self.key = self.last = None
-        if was_active:
+        if was_active and refresh_clipping:
             self.manager.refresh_camera_clipping()

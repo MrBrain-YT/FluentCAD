@@ -17,7 +17,7 @@ from UI.model.timeline import validate_timeline
 from UI.model.feature_graph import FeatureGraph
 from UI.model.sketch_blend import has_sketch_line_blend_manifest
 from UI.model.document_units import validate_units
-from UI.model.surface_body import POINT_PATCH_KIND, has_surface_manifest
+from UI.model.surface_body import POINT_PATCH_KIND, TOLERANT_OPEN_SHELL_KIND, has_surface_manifest
 from UI.model.sketch_pattern import (has_rectangular_pattern_distribution_manifest,
                                      has_sketch_pattern_suppression_manifest)
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND
@@ -48,6 +48,10 @@ def _uses_v16_data(manifest):
 def _uses_v17_data(manifest):
     return (has_component_manifest(manifest, (CLOSED_STITCH_KIND,))
             or has_sketch_pattern_suppression_manifest(manifest))
+
+
+def _uses_v18_data(manifest):
+    return has_component_manifest(manifest, (TOLERANT_OPEN_SHELL_KIND,))
 
 
 def _write_shape(shape):
@@ -198,6 +202,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 16
     if _uses_v17_data(manifest):
         manifest['version'] = 17
+    if _uses_v18_data(manifest):
+        manifest['version'] = 18
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -371,7 +377,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 18)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 19)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -409,8 +415,10 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid rigid-joint target adjustment data version or sketch Blend data version in snapshot.')
             if version < 17 and (version == 16) != _uses_v16_data(manifest):
                 raise ValueError('Invalid Revolute Joint data version, Sketch Pattern distribution or Point Patch data version in snapshot.')
-            if (version == 17) != _uses_v17_data(manifest):
+            if version < 18 and (version == 17) != _uses_v17_data(manifest):
                 raise ValueError('Invalid Sketch Pattern suppression or Closed Stitch data version in snapshot.')
+            if (version == 18) != _uses_v18_data(manifest):
+                raise ValueError('Invalid tolerant Stitch data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

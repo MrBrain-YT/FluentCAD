@@ -185,7 +185,7 @@ def feature_dependencies(feature):
         dependencies.add(args['centers'].get('sketch_id'))
     if feature.kind == 'feature_pattern':
         dependencies.update((args.get('seed_id'), args.get('before_id')))
-    if feature.kind in ('stitch_planar_surfaces', 'stitch_open_shell') and isinstance(second := args.get('second_surface_id'), str):
+    if feature.kind in ('stitch_planar_surfaces', 'stitch_open_shell', 'stitch_open_shell_with_tolerance') and isinstance(second := args.get('second_surface_id'), str):
         dependencies.add(second)
     if feature.kind == 'unstitch_surface_face' and isinstance(source_face := args.get('source_face_id'), str):
         dependencies.add(source_face)
@@ -466,6 +466,15 @@ class FeatureGraph:
                         continue
                     result = (sew_open_shell(source, results[second_id], source_ids=(feature.input_id, second_id))
                               if feature.kind == 'stitch_open_shell' else stitch_planar_surfaces(source, results[second_id]))
+                elif feature.kind == 'stitch_open_shell_with_tolerance':
+                    from UI.model.tolerant_surface_stitch import sew_open_shell_with_tolerance, tolerant_stitch_source
+                    second_id = tolerant_stitch_source(args)
+                    if second_id in (feature.id, feature.input_id) or second_id not in seen:
+                        raise ValueError('Tolerant Stitch needs a distinct second surface earlier in the Timeline.')
+                    if second_id not in results:
+                        blocked[feature.id] = 'The second Stitch surface is suppressed or blocked.'
+                        continue
+                    result = sew_open_shell_with_tolerance(source, results[second_id], feature.input_id, args, number)
                 elif feature.kind == 'unstitch_surface_face':
                     from UI.model.surface_body import unstitch_surface_face
                     result = unstitch_surface_face(source, args)

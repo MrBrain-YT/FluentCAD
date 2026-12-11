@@ -245,6 +245,23 @@ _RU = {
     'Save As Mesh…': 'Сохранить как сетку…',
     'Capture Image': 'Снимок модели', 'Capture Image…': 'Снимок модели…',
     'Resolution': 'Разрешение', 'Transparent background': 'Прозрачный фон',
+    'Seed and Boundary': 'Выделение по исходной грани и границам',
+    'Seed and Boundary…': 'По исходной грани и границам…',
+    'Select Faces': 'Выделить грани',
+    'Faces inside boundary: {count}': 'Граней внутри границ: {count}',
+    'Select one solid face and Ctrl-click its boundary edges.':
+        'Выберите одну грань тела и укажите граничные рёбра, удерживая Ctrl.',
+    'Each boundary edge must join two faces of the seed body.':
+        'Каждое граничное ребро должно соединять две грани исходного тела.',
+    'The seed body has non-manifold face adjacency.': 'У исходного тела неманифолдное соединение граней.',
+    'The boundary is open, leaks, or includes edges outside the seed region.':
+        'Граница разомкнута или содержит рёбра вне выбранного участка.',
+    'The seed must belong to exactly one solid body.': 'Исходная грань должна принадлежать ровно одному телу.',
+    'The seed face and its enclosed region must be visible.': 'Исходная грань и ограниченный участок должны быть видимы.',
+    'Some edges of the seed body have no unique selection identity.': 'Некоторые рёбра исходного тела нельзя однозначно выбрать.',
+    'The enclosed region contains faces shared by more than one body.':
+        'У ограниченного участка есть грани, общие для нескольких тел.',
+    'The visible solid changed before applying the selection.': 'Видимое тело изменилось до применения выделения.',
     'Select by Boundary': 'Выделить по объёму', 'Select by Boundary…': 'Выделить по объёму…',
     'Include intersecting or touching bodies': 'Включать пересекающиеся и касающиеся тела',
     'No visible solid bodies match this volume.': 'В этом объёме нет подходящих видимых тел.',
@@ -542,6 +559,24 @@ _RU = {
     'Stitch Two Faces into an Open Shell': 'Сшить две грани в открытую оболочку',
     'Stitch Two Faces into an Open Shell…': 'Сшить две грани в открытую оболочку…',
     'Edit Open Shell Stitch…': 'Изменить сшивку открытой оболочки…',
+    'Stitch Two Faces with Gap Tolerance': 'Сшить две грани с допуском на зазор',
+    'Stitch Two Faces with Gap Tolerance…': 'Сшить две грани с допуском на зазор…',
+    'Edit Tolerant Stitch…': 'Изменить сшивку с допуском…',
+    'Maximum gap': 'Максимальный зазор',
+    'Select second surface': 'Выберите вторую поверхность',
+    'First outer edge': 'Первое наружное ребро', 'Second outer edge': 'Второе наружное ребро',
+    'Choose two full edges of perpendicular rectangles. No geometry is moved '
+    'or filled. The open shell has a tolerant seam, not a watertight joint. '
+    'OCC topology tolerance is reported separately and may not exceed 110% of the chosen maximum gap.':
+        'Выберите два полных ребра перпендикулярных прямоугольников. Геометрия не смещается, зазор '
+        'не заполняется. Получится открытая оболочка, не герметичное соединение. Топологический допуск OCC '
+        'показывается отдельно и не может превышать 110% заданного максимального зазора.',
+    'Measured gap: {gap:.6g} mm; verified geometric seam deviation: {deviation:.6g} mm; '
+    'OCC topology tolerance: {native:.6g} mm.':
+        'Измеренный зазор: {gap:.6g} мм; проверенное отклонение геометрии шва: {deviation:.6g} мм; '
+        'топологический допуск OCC: {native:.6g} мм.',
+    'Select one complete outer edge on each surface.': 'Выберите по одному полному наружному ребру каждой поверхности.',
+    'The maximum gap must be between 0.0001 and 0.1 mm.': 'Задайте максимальный зазор от 0,0001 до 0,1 мм.',
     'Stitch Six Rectangles into a Solid': 'Сшить шесть прямоугольников в твёрдое тело',
     'Stitch Six Rectangles into a Solid…': 'Сшить шесть прямоугольников в твёрдое тело…',
     'Choose exactly five additional rectangular surfaces.': 'Выберите ровно пять дополнительных прямоугольных поверхностей.',

@@ -23,6 +23,7 @@ TRIM_SURFACE_KIND = 'trim_planar_surface'
 EXTEND_SURFACE_KIND = 'extend_planar_surface'
 PLANAR_STITCH_KIND = 'stitch_planar_surfaces'
 OPEN_SHELL_STITCH_KIND = 'stitch_open_shell'
+TOLERANT_OPEN_SHELL_KIND = 'stitch_open_shell_with_tolerance'
 UNSTITCH_SURFACE_KIND = 'unstitch_surface_face'
 PATCH_KIND = 'patch_surface'
 POINT_PATCH_KIND = 'patch_interior_point'
@@ -32,7 +33,7 @@ REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
 SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND,
-                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, UNSTITCH_SURFACE_KIND, PATCH_KIND, POINT_PATCH_KIND,
+                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, PATCH_KIND, POINT_PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
                           SWEEP_SURFACE_KIND, LOFT_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
@@ -54,6 +55,9 @@ class SewnSurfaceBody:
     source_faces: tuple
     source_ids: tuple = ()
     operation: str = OPEN_SHELL_STITCH_KIND
+    seam_gap_mm: float | None = None
+    geometric_bound_mm: float | None = None
+    kernel_tolerance_mm: float | None = None
 
 
 def planar_offset(face, distance):
@@ -742,7 +746,8 @@ def unstitch_surface_face(body, selection):
     """Copy the actual sewn occurrence identified by its persistent input ID."""
     identity = selection.get('source_face_id')
     if (set(selection) != {'source_face_id'} or not isinstance(identity, str) or not identity
-            or not isinstance(body, SewnSurfaceBody) or len(body.source_faces) != 2
+            or not isinstance(body, SewnSurfaceBody) or body.operation != OPEN_SHELL_STITCH_KIND
+            or len(body.source_faces) != 2
             or len(body.source_ids) != 2 or body.source_ids.count(identity) != 1):
         raise ValueError('The selected face does not belong to this exact sewn two-face shell anymore.')
     original = body.source_faces[body.source_ids.index(identity)]

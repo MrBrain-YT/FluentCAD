@@ -85,6 +85,26 @@ class SketchModifierPanel(QtWidgets.QWidget):
         return True
 
 
+class EditRectangularPatternPanel(SketchModifierPanel):
+    def __init__(self, done):
+        self._done = done
+        super().__init__('Edit Rectangular Pattern', 'Apply Pattern', done)
+        self.done_button.setText('Cancel')
+        self.apply_button.setToolTip('Save changes to this pattern and close the editor')
+
+    def confirm(self):
+        if self.session is None:
+            return False
+        if any(not field.hasAcceptableInput() for field in self.numbers):
+            self.set_message('Enter valid counts and distances before applying.')
+            return True
+        for field in self.numbers:
+            field.interpretText()
+        if self.session.confirm():
+            self._done()
+        return True
+
+
 class SketchToolSettings:
     def __init__(self, owner):
         self.owner = owner
@@ -106,6 +126,106 @@ class SketchToolSettings:
             QtWidgets.QMessageBox.warning(owner.window, panel.windowTitle(), str(exc))
             return
         owner.show_sketch_modifier_panel(panel)
+
+    def _rectangular_controls(self, panel, entry=None, variables=None):
+        from UI.main.sketch_pattern_instances import RectangularPatternInstances
+        from UI.model.expressions import evaluate_expression
+        from UI.model.sketch_pattern import RECTANGULAR_DEFAULTS, RECTANGULAR_OPTIONS, RECTANGULAR_VALUE_KEYS
+
+        panel.number('Count X', 2, 1, 100, integer=True)
+        panel.number('Count Y', 1, 1, 100, integer=True)
+        panel.number('Distance X', 10, -LIMIT)
+        panel.number('Distance Y', 10, -LIMIT)
+        symmetric, distributions = [], []
+        variables = variables or {}
+        original_values = None
+        if entry is not None:
+            original_values = tuple(evaluate_expression(str(entry[key]), variables) for key in RECTANGULAR_VALUE_KEYS)
+            for i, (field, key) in enumerate(zip(panel.numbers, RECTANGULAR_VALUE_KEYS)):
+                if i < 2:
+                    field.setValue(int(original_values[i]))
+                    if isinstance(entry[key], str):
+                        field.setToolTip(f'Current count expression: {entry[key]}. Changing the count replaces it.')
+                else:
+                    magnitude = max(LIMIT, abs(original_values[i]))
+                    field.setRange(-magnitude, magnitude)
+                    field.set_length_unit(self.owner.action_manager.document_units)
+                    field.load_parameter(entry[key], variables)
+        initial_display = tuple(field.value() for field in panel.numbers)
+        for axis, symmetry, distribution, enabled, mode_default in zip(
+                ('X', 'Y'), RECTANGULAR_OPTIONS[:2], RECTANGULAR_OPTIONS[2:],
+                RECTANGULAR_DEFAULTS[:2], RECTANGULAR_DEFAULTS[2:]):
+            checkbox = QtWidgets.QCheckBox(f'Symmetric {axis}')
+            checkbox.setToolTip('Use an odd count including the original at the center. A count of 1 leaves this direction unchanged.')
+            checkbox.setChecked(entry.get(symmetry, enabled) if entry is not None else enabled)
+            checkbox.toggled.connect(panel.refresh)
+            panel.form.addRow(checkbox)
+            symmetric.append(checkbox)
+            mode = QtWidgets.QComboBox()
+            mode.addItem('Spacing', 'spacing')
+            mode.addItem('Extent', 'extent')
+            mode.setToolTip('Spacing is the distance between neighbors. Extent is the total distance from the first instance to the last.')
+            mode.setCurrentIndex(mode.findData(entry.get(distribution, mode_default) if entry is not None else mode_default))
+            mode.currentIndexChanged.connect(panel.refresh)
+            panel.label_field(f'Distance mode {axis}', mode)
+            distributions.append(mode)
+
+        def unchanged(index, field, raw):
+            if field.value() != initial_display[index]:
+                return False
+            return index < 2 or field.stored_expression() == (raw if isinstance(raw, str) else None)
+
+        def settings():
+            values = [field.value() for field in panel.numbers]
+            if entry is not None:
+                for index, (field, key) in enumerate(zip(panel.numbers, RECTANGULAR_VALUE_KEYS)):
+                    if unchanged(index, field, entry[key]):
+                        values[index] = int(original_values[index]) if index < 2 else original_values[index]
+            return (*values, *[box.isChecked() for box in symmetric], *[mode.currentData() for mode in distributions])
+
+        def authored():
+            result = list(settings())
+            if entry is not None:
+                for index, (field, key) in enumerate(zip(panel.numbers, RECTANGULAR_VALUE_KEYS)):
+                    raw = entry[key]
+                    if unchanged(index, field, raw):
+                        result[index] = raw
+                    elif index >= 2 and (expression := field.stored_expression()) is not None:
+                        result[index] = expression
+            return tuple(result)
+
+        instances = RectangularPatternInstances(settings, panel.refresh)
+        if entry is not None:
+            instances.load_suppressed(entry.get('suppressed_instances', ()))
+        panel.form.addRow(instances)
+        for field in panel.numbers:
+            field.valueChanged.connect(instances.sync)
+        for checkbox in symmetric:
+            checkbox.toggled.connect(instances.sync)
+        for mode in distributions:
+            mode.currentIndexChanged.connect(instances.sync)
+        return settings, instances, authored
+
+    def edit_rectangular(self, pattern_id):
+        from UI.model.sketch_pattern import rectangular_pattern_entry
+
+        owner = self.owner
+        manager = owner.action_manager
+        owner.disable_active_tool()
+        panel = EditRectangularPatternPanel(owner.stop_sketch_modifier)
+        try:
+            graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+            if graph is None or sketch_id is None:
+                raise ValueError('Edit a sketch before editing its pattern.')
+            entry = rectangular_pattern_entry(graph, sketch_id, pattern_id)
+            settings, instances, authored = self._rectangular_controls(panel, entry, graph.values_for(sketch_id))
+            manager.edit_sketch_rectangular_pattern(pattern_id, settings, authored, instances.suppressed)
+        except (ValueError, RuntimeError) as exc:
+            panel.deleteLater()
+            owner.report_status(str(exc))
+            return False
+        owner.show_sketch_modifier_panel(panel)
+        return True
 
     def _build(self, command):
         manager = self.owner.action_manager
@@ -178,38 +298,7 @@ class SketchToolSettings:
             start = partial(manager.start_sketch_scale, factor.value)
         else:
             if command == 'rectangular':
-                panel.number('Count X', 2, 1, 100, integer=True)
-                panel.number('Count Y', 1, 1, 100, integer=True)
-                panel.number('Distance X', 10, -LIMIT)
-                panel.number('Distance Y', 10, -LIMIT)
-                symmetric, distributions = [], []
-                for axis in ('X', 'Y'):
-                    checkbox = QtWidgets.QCheckBox(f'Symmetric {axis}')
-                    checkbox.setToolTip('Use an odd count including the original at the center. A count of 1 leaves this direction unchanged.')
-                    checkbox.toggled.connect(panel.refresh)
-                    panel.form.addRow(checkbox)
-                    symmetric.append(checkbox)
-                    mode = QtWidgets.QComboBox()
-                    mode.addItem('Spacing', 'spacing')
-                    mode.addItem('Extent', 'extent')
-                    mode.setToolTip('Spacing is the distance between neighbors. Extent is the total distance from the first instance to the last.')
-                    mode.currentIndexChanged.connect(panel.refresh)
-                    panel.label_field(f'Distance mode {axis}', mode)
-                    distributions.append(mode)
-
-                def settings():
-                    return (*[field.value() for field in panel.numbers], *[box.isChecked() for box in symmetric],
-                            *[mode.currentData() for mode in distributions])
-
-                from UI.main.sketch_pattern_instances import RectangularPatternInstances
-                instances = RectangularPatternInstances(settings, panel.refresh)
-                panel.form.addRow(instances)
-                for field in panel.numbers:
-                    field.valueChanged.connect(instances.sync)
-                for checkbox in symmetric:
-                    checkbox.toggled.connect(instances.sync)
-                for mode in distributions:
-                    mode.currentIndexChanged.connect(instances.sync)
+                settings, instances, _ = self._rectangular_controls(panel)
                 reference = 'Direction'
             else:
                 panel.number('Count', 4, 2, 100, integer=True)

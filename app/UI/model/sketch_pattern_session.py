@@ -5,22 +5,56 @@ import build123d as cad
 
 from UI.model.feature_graph import FeatureGraph
 from UI.model.sketch_mirror_session import SketchMirrorSession
-from UI.model.sketch_pattern import RECTANGULAR_DEFAULTS, RECTANGULAR_OPTIONS, build_sketch_pattern
+from UI.model.sketch_pattern import (RECTANGULAR_DEFAULTS, RECTANGULAR_OPTIONS, build_sketch_pattern,
+                                     edit_rectangular_pattern, rectangular_pattern_entry)
 
 
 class SketchPatternSession(SketchMirrorSession):
     command = 'sketch_pattern'
 
-    def __init__(self, manager, kind, settings, *, suppressed=None):
+    def __init__(self, manager, kind, settings, *, suppressed=None, edit_id=None, authored=None):
         self.kind = kind
         self.settings = settings
         self.suppressed = suppressed or tuple
+        self.edit_id = edit_id
+        self.authored = authored or settings
+        self.hidden_copies = {}
         self.reference = None
         label = 'Direction' if kind == 'rectangular' else 'Center'
         self.prompt = f'{kind.title()} Pattern: select curves and points, then click Select {label}.'
         super().__init__(manager)
+        if self.edit_id is not None:
+            entry = rectangular_pattern_entry(manager.history_edit_graph, manager.history_edit_id, self.edit_id)
+            self.reference = entry['direction']
+            self.selected = ([('curve', name) for name in entry.get('curves', ())] +
+                             [('point', name) for name in entry.get('points', ())])
+            if (self.reference not in self.edges or any(name not in (self.edges if kind == 'curve' else self.points)
+                                                       for kind, name in self.selected)):
+                raise ValueError('The pattern direction or sources are not available for preview.')
+            self.selecting_axis = True
+            self._hide_saved_copies()
+
+    def _hide_saved_copies(self):
+        prefix = f'pattern:{self.edit_id}:'
+        actors = {actor: name for actor, name in self.actors.items()}
+        actors.update(self.manager.history_mirror_point_actors)
+        self.hidden_copies = {actor: actor.GetVisibility() for actor, name in actors.items() if name.startswith(prefix)}
+        for actor in self.hidden_copies:
+            actor.SetVisibility(False)
+
+    def close(self):
+        had_hidden_copies = bool(self.hidden_copies)
+        for actor, visible in self.hidden_copies.items():
+            actor.SetVisibility(visible)
+        self.hidden_copies.clear()
+        had_preview = bool(self.preview)
+        super().close()
+        if had_hidden_copies and not had_preview:
+            self.manager.plotter.render()
 
     def choose_reference(self):
+        if self.edit_id is not None:
+            return False
         if not self.selected:
             self.manager.status_callback(self.prompt)
             return False
@@ -44,6 +78,8 @@ class SketchPatternSession(SketchMirrorSession):
         return tuple(map(float, local))
 
     def apply(self):
+        if self.edit_id is not None:
+            return False
         if not self.selecting_axis:
             return super().apply()
         try:
@@ -58,6 +94,8 @@ class SketchPatternSession(SketchMirrorSession):
         return True
 
     def hover(self):
+        if self.edit_id is not None:
+            return
         if not self.selecting_axis:
             super().hover()
         elif self.kind == 'rectangular':
@@ -106,7 +144,28 @@ class SketchPatternSession(SketchMirrorSession):
         manager.status_callback(message)
         manager.plotter.render()
 
+    def _confirm_edit(self):
+        manager = self.manager
+        graph = manager.history_edit_graph
+        try:
+            candidate = edit_rectangular_pattern(graph, manager.history_edit_id, self.edit_id,
+                                                 self.authored(), self.suppressed())
+        except (ValueError, RuntimeError) as exc:
+            manager.status_callback(str(exc))
+            return False
+        if candidate is graph:
+            manager.status_callback('Pattern settings are unchanged.')
+            return True
+        self.close()
+        manager.record_sketch_constraint_change(candidate)
+        manager.history_edit_graph = candidate
+        manager.render_history_sketch()
+        manager.status_callback('Pattern updated.')
+        return True
+
     def confirm(self):
+        if self.edit_id is not None:
+            return self._confirm_edit()
         if not self.selecting_axis:
             return self.choose_reference()
         manager = self.manager

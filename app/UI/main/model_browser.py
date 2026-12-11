@@ -17,7 +17,7 @@ from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_join
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
-                                   SWEEP_SURFACE_KIND, TRIM_SURFACE_KIND, SewnSurfaceBody, rectangular_surface_edges)
+                                   SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
 
 _SURFACE_EDIT_COMMANDS = {
@@ -31,6 +31,7 @@ _SURFACE_EDIT_COMMANDS = {
     EXTEND_SURFACE_KIND: ('Edit Surface Extension…', 'edit_extend'),
     PLANAR_STITCH_KIND: ('Edit Planar Stitch…', 'edit_stitch'),
     OPEN_SHELL_STITCH_KIND: ('Edit Open Shell Stitch…', 'edit_sew'),
+    TOLERANT_OPEN_SHELL_KIND: ('Edit Tolerant Stitch…', 'edit_sew_tolerant'),
     POINT_PATCH_KIND: ('Edit Point Patch…', 'edit_point_patch'),
 }
 
@@ -438,7 +439,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             surface = graph.results.get(mesh[1]) if graph is not None else None
             face = getattr(surface, 'face', None)
             if isinstance(surface, SewnSurfaceBody):
-                entries = [('Unstitch Faces as Copies…', 'unstitch'), ('Inspect Open Shell…', 'inspect_shell')]
+                entries = [('Inspect Open Shell…', 'inspect_shell')]
+                if surface.operation == OPEN_SHELL_STITCH_KIND:
+                    entries.insert(0, ('Unstitch Faces as Copies…', 'unstitch'))
             elif face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
             elif face is not None:
@@ -447,7 +450,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 except ValueError:
                     pass
                 else:
-                    entries[0:0] = [('Stitch Six Rectangles into a Solid…', 'closed_stitch'),
+                    entries[0:0] = [('Stitch Two Faces with Gap Tolerance…', 'sew_tolerant'),
+                                    ('Stitch Six Rectangles into a Solid…', 'closed_stitch'),
                                     ('Patch Rectangle to Interior Point…', 'point_patch'),
                                     ('Extend Rectangular Surface…', 'extend')]
             if edit := _SURFACE_EDIT_COMMANDS.get(self.surface_operation(mesh[1])):

@@ -10,6 +10,7 @@ class RectangularPatternInstances(QtWidgets.QGroupBox):
         self.settings = settings
         self.refresh = refresh
         self.controls = {}
+        self._edit_choices = None
         self.checklist = QtWidgets.QScrollArea()
         self.checklist.setWidgetResizable(True)
         self.checklist.setMaximumHeight(145)
@@ -35,6 +36,11 @@ class RectangularPatternInstances(QtWidgets.QGroupBox):
         if available == tuple(self.controls):
             return available
         unchecked = {address for address, box in self.controls.items() if not box.isChecked()}
+        if self._edit_choices is not None:
+            # A temporarily smaller grid must not re-enable a saved hidden
+            # copy if the user restores the count before applying.
+            unchecked.update(self._edit_choices.difference(self.controls))
+            self._edit_choices = unchecked
         for box in self.controls.values():
             self.rows.removeWidget(box)
             box.hide()
@@ -48,6 +54,13 @@ class RectangularPatternInstances(QtWidgets.QGroupBox):
             self.rows.insertWidget(self.rows.count() - 1, box)
             self.controls[address] = box
         return available
+
+    def load_suppressed(self, addresses):
+        excluded = self._edit_choices = set(addresses)
+        for address, box in self.controls.items():
+            previous = box.blockSignals(True)
+            box.setChecked(address not in excluded)
+            box.blockSignals(previous)
 
     def suppressed(self):
         return tuple(address for address in self.sync() if not self.controls[address].isChecked())

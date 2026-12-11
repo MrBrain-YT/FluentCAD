@@ -237,3 +237,87 @@ def has_rectangular_pattern_distribution_manifest(manifest):
 
 def has_sketch_pattern_suppression_manifest(manifest):
     return _has_rectangular_pattern_option_manifest(manifest, lambda entry: bool(entry.get('suppressed_instances')))
+
+
+RECTANGULAR_VALUE_KEYS = ('count_x', 'count_y', 'spacing_x', 'spacing_y')
+
+
+def rectangular_pattern_entry(graph, sketch_id, pattern_id):
+    sketch = next((feature for feature in graph.features if feature.id == sketch_id), None)
+    if sketch is None:
+        raise ValueError('The sketch pattern is no longer available.')
+    entry = next((entry for entry in sketch.parameters.get('patterns', ())
+                  if entry['id'] == pattern_id and entry['kind'] == 'rectangular'), None)
+    if entry is None:
+        raise ValueError('Select a copy of a rectangular sketch pattern.')
+    return entry
+
+
+def rectangular_pattern_owner(name, sketch, graph, sketch_id):
+    """Resolve the exact owner's generated edge/point, never a lookalike or a circular copy."""
+    if not isinstance(name, str) or not name.startswith('pattern:'):
+        return None
+    parts = name.split(':')
+    if len(parts) != 6 or parts[4] not in ('edge', 'point'):
+        return None
+    if not any(ref == name for ref, _ in (sketch.pattern_edges if parts[4] == 'edge' else sketch.pattern_points)):
+        return None
+    try:
+        rectangular_pattern_entry(graph, sketch_id, parts[1])
+    except ValueError:
+        return None
+    return parts[1]
+
+
+def edit_rectangular_pattern(graph, sketch_id, pattern_id, authored, suppressed):
+    """Update one existing pattern in a disposable candidate; protect persistent dependents."""
+    from UI.model.feature_graph import FeatureGraph, feature_dependencies
+
+    rectangular_pattern_entry(graph, sketch_id, pattern_id)
+    feature = next(feature for feature in graph.features if feature.id == sketch_id)
+    params = feature.parameters
+    entries = params['patterns']
+    index = next(i for i, entry in enumerate(entries) if entry['id'] == pattern_id)
+    original = entries[index]
+    values = tuple(authored)
+    if len(values) != 8:
+        raise ValueError('Invalid rectangular pattern settings.')
+    updated = {**original, **dict(zip(RECTANGULAR_VALUE_KEYS, values[:4]))}
+    for key, default, value in zip(RECTANGULAR_OPTIONS, RECTANGULAR_DEFAULTS, values[4:]):
+        if key in original or value != default:
+            updated[key] = value
+    if suppressed or 'suppressed_instances' in original:
+        updated['suppressed_instances'] = list(suppressed)
+    if updated == original:
+        return graph
+    entries[index] = updated
+    candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
+    candidate.edit(sketch_id, parameters=params)
+    if (candidate.blocked.keys() - graph.blocked.keys()
+            or any(issues.keys() - graph.link_issues.get(key, {}).keys()
+                   for key, issues in candidate.link_issues.items())):
+        raise ValueError('Pattern edit would leave a dependent feature or projected link unresolved.')
+
+    before, after = graph.results[sketch_id], candidate.results[sketch_id]
+    old_keys, new_keys = set(before.profile_keys), set(after.profile_keys)
+    missing = old_keys - new_keys - {None}
+
+    def references_lost_profile(value):
+        if isinstance(value, dict):
+            key = value.get('profile_key')
+            if isinstance(key, str) and key in missing:
+                return True
+            # A legacy index has no stable identity. Keep its previous slot
+            # and profile key, and refuse an unverifiable anonymous profile.
+            if key is None and type(index := value.get('profile_index')) is int:
+                if (not 0 <= index < min(len(before.profile_keys), len(after.profile_keys))
+                        or before.profile_keys[index] is None
+                        or before.profile_keys[index] != after.profile_keys[index]):
+                    return True
+            return any(references_lost_profile(item) for item in value.values())
+        return isinstance(value, list) and any(references_lost_profile(item) for item in value)
+
+    for dependent in graph.features:
+        if sketch_id in feature_dependencies(dependent) and references_lost_profile(dependent.parameters):
+            raise ValueError('Pattern edit would replace or remove a profile required by a downstream feature.')
+    return candidate

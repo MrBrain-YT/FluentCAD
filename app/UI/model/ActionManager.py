@@ -870,15 +870,26 @@ class ActionManager():
         if target[0] == 'reference':
             linked = self.history_link_actors.get(target[1])
             if linked is None:
-                offset = self._associative_offset_at_actor(target[1])
-                if offset is None:
+                if (offset := self._associative_offset_at_actor(target[1])) is not None:
+                    target = ('offset', offset)
+                elif (pattern := self._rectangular_pattern_at_actor(target[1])) is not None:
+                    target = ('pattern', pattern)
+                else:
                     return None
-                target = ('offset', offset)
             else:
                 target = ('link', linked[0])
         if target not in self.history_selection_items or target[0] == 'offset':
             self.set_history_selection([target])
         return target
+
+    def _rectangular_pattern_at_actor(self, actor):
+        from UI.model.sketch_pattern import rectangular_pattern_owner
+
+        segment = self.history_segment_actors.get(actor)
+        name = (segment[1] if segment is not None and segment[0] < 0
+                else self.history_mirror_point_actors.get(actor))
+        return rectangular_pattern_owner(name, self.history_edit_graph.results[self.history_edit_id],
+                                         self.history_edit_graph, self.history_edit_id)
 
     def _associative_offset_at_actor(self, actor):
         from UI.model.sketch_offset import offset_curve_id
@@ -1930,6 +1941,16 @@ class ActionManager():
         from UI.model.sketch_pattern_session import SketchPatternSession
         self._prepare_named_sketch()
         self._start_sketch_transform(SketchPatternSession(self, kind, settings, suppressed=suppressed))
+
+    def edit_sketch_rectangular_pattern(self, pattern_id, settings, authored, suppressed):
+        from UI.model.sketch_pattern_session import SketchPatternSession
+
+        self._prepare_named_sketch()
+        session = SketchPatternSession(self, 'rectangular', settings, suppressed=suppressed,
+                                       edit_id=pattern_id, authored=authored)
+        self.sketch_modifier = session
+        self.set_history_selection([], render=False)
+        session.refresh_preview()
 
     def _start_sketch_transform(self, session):
         selected = [item for item in self.history_selection_items if item[0] in ('point', 'entity')]

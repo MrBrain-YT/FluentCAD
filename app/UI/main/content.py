@@ -49,6 +49,7 @@ from UI.main.shell_language import ShellLanguage
 from UI.main.selection_sets import SelectionSets
 from UI.main.select_named import select_named_command
 from UI.main.select_boundary import select_boundary_command
+from UI.main.seed_boundary import select_seed_boundary
 from UI.main.workspace_controls import ViewportNavigation, chrome_button
 from UI.main.document_recovery import DocumentRecovery
 from UI.main.interference_dialog import InterferenceDialog
@@ -57,6 +58,7 @@ from UI.main.mass_dialog import MassDialog
 from UI.main.surface_controller import SurfaceController
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
+from UI.main.tolerant_stitch_dialog import TolerantStitchDialog
 from UI.main.closed_stitch_dialog import ClosedStitchDialog
 from UI.main.point_patch_dialog import PointPatchDialog
 from UI.main.unstitch_surface_dialog import UnstitchSurfaceDialog
@@ -109,7 +111,7 @@ from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND,
-                                   SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, TRIM_SURFACE_KIND,
+                                   SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND,
                                    UNSTITCH_SURFACE_KIND, UNTRIM_KIND, SewnSurfaceBody, SurfaceBody,
                                    boundary_patch_references, interior_patch_point_id, rectangular_surface_edges,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
@@ -1145,6 +1147,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == TOLERANT_OPEN_SHELL_KIND:
+            return None if from_preview else lambda: self.open_tolerant_stitch(edit_id=feature.id)
         if feature.kind == CLOSED_STITCH_KIND:
             return None if from_preview else lambda: self.open_closed_stitch(edit_id=feature.id)
         if feature.kind == POINT_PATCH_KIND:
@@ -1545,12 +1549,25 @@ class LayoutManager:
         dialog.exec()
         return dialog.clickedButton() is convert
 
+    def timeline_animate_joint_action(self, menu, feature, graph):
+        if feature.kind != 'revolute_joint_circle' or feature.id not in graph.results:
+            return None
+        action = menu.addAction('Animate Joint…')
+        action.setObjectName('timelineAnimateJoint')
+        action.setEnabled(self._direct_model_allowed())
+        return action
+
+    def animate_revolute_joint(self, feature_id):
+        from UI.main.revolute_animation import animate_revolute_joint
+        return animate_revolute_joint(self, feature_id)
+
     def parametric_context_menu(self, index, position):
         graph = self.action_manager.parametric_graph
         feature = graph.features[index]
         menu = QtWidgets.QMenu(self.timeline_widget)
         edit_label = 'Drive Revolute Joint…' if feature.kind == 'revolute_joint_circle' else 'Edit Feature'
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
+        animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
         result = graph.results.get(feature.id)
         convert = None
@@ -1638,7 +1655,7 @@ class LayoutManager:
             primary_edit.setIcon(tool_icon(feature.kind))
         if extra_settings is not None:
             extra_settings.setText('Edit Feature Settings…')
-        edits = [action for action in (primary_edit, edit_profile) if action is not None]
+        edits = [action for action in (primary_edit, animate_joint, edit_profile) if action is not None]
         groups = [[action for action in (selection_set, create_group) if action is not None],
                   edits + [rename_action], [delete],
                   [export_dxf_action] if export_dxf_action is not None else [],
@@ -1672,6 +1689,9 @@ class LayoutManager:
             return
         try:
             if chosen == create_group:
+                return
+            if animate_joint is not None and chosen == animate_joint:
+                self.animate_revolute_joint(feature.id)
                 return
             if chosen in suppression_actions:
                 self.apply_timeline_suppression(graph, selected, suppression_actions[chosen])
@@ -1852,6 +1872,8 @@ class LayoutManager:
         if feature.kind == 'rigid_joint_aligned':
             from UI.main.rigid_joint_dialog import edit_rigid_joint
             return edit_rigid_joint(self, feature.id)
+        if feature.kind == TOLERANT_OPEN_SHELL_KIND:
+            return self.open_tolerant_stitch(edit_id=feature.id)
         if feature.kind == CLOSED_STITCH_KIND:
             return self.open_closed_stitch(edit_id=feature.id)
         if feature.kind == POINT_PATCH_KIND:
@@ -2931,6 +2953,101 @@ class LayoutManager:
         self.report_status(translate('Watertight stitched solid updated. All original surfaces were kept.'))
         return True
 
+    def open_tolerant_stitch(self, *, surface_id=None, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        features = graph.features
+        limit, editing, initial = len(features), None, {}
+        if edit_id is not None:
+            editing = next((item for item in features if item.id == edit_id and
+                            item.kind == TOLERANT_OPEN_SHELL_KIND), None)
+            if editing is None or edit_id not in graph.results:
+                return False
+            surface_id = editing.input_id
+            initial = editing.parameters.copy()
+            limit = next(i for i, item in enumerate(features) if item.id == edit_id)
+        unit = manager.document_units
+
+        def edge_choices(source, identity):
+            scale = LENGTH_UNITS[unit]
+            return [(translate('Edge {index} at ({point})').format(
+                        index=i, point=', '.join(f'{v / scale:.5g}' for v in edge.center())), edge, ref)
+                    for i, (edge, ref) in enumerate(planar_extend_edge_references(source, identity), 1)]
+
+        try:
+            first = edge_choices(graph.results.get(surface_id), surface_id)
+            if editing is not None:
+                other_id = initial['second_surface_id']
+                _, initial['first_index'] = resolve_planar_extend_edge(graph.results[surface_id], surface_id,
+                                                                      initial['first_edge'])
+                _, initial['second_index'] = resolve_planar_extend_edge(graph.results[other_id], other_id,
+                                                                       initial['second_edge'])
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+            return False
+        others = []
+        for index, identity, name, result in graph.surface_body_steps():
+            if identity == surface_id or index > limit:
+                continue
+            try:
+                choices = edge_choices(result, identity)
+            except (ValueError, RuntimeError):
+                continue
+            others.append((identity, f'{name} · {translate("Timeline")} {index}', choices))
+        if not others:
+            self.report_status(translate('Tolerant Stitch needs two rectangular surface bodies.'))
+            return False
+
+        previews = ('tolerant-stitch-edge-first', 'tolerant-stitch-edge-second')
+        def highlight(first_edge, second_edge):
+            for name, edge, color in zip(previews, (first_edge, second_edge), ('#f4a62a', '#eb76ad')):
+                self.plotter.remove_actor(name, render=False)
+                if edge is not None:
+                    actor = self.plotter.add_mesh(manager.sketch_edge_mesh(edge), name=name, color=color,
+                                                  line_width=6., reset_camera=False, pickable=False, render=False)
+                    mapper = actor.GetMapper()
+                    mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                    mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-6., -6.)
+            self.plotter.render()
+
+        def candidate(params):
+            if editing is not None:
+                step = Feature(editing.id, editing.name, TOLERANT_OPEN_SHELL_KIND, params, surface_id, editing.suppressed)
+                draft = graph.replacing(step)
+            else:
+                step = Feature.create(translate('Stitch Two Faces with Gap Tolerance'), TOLERANT_OPEN_SHELL_KIND,
+                                      params, surface_id)
+                draft = graph.inserting(limit, [step])
+            return draft, self._tolerant_stitch_report(draft.results[step.id], translate)
+
+        dialog = TolerantStitchDialog(candidate, (graph.feature_name(surface_id), first), others, initial,
+                                      unit, highlight, self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+            highlight(None, None)
+        self.report_status(dialog.report)
+        return True
+
+    @staticmethod
+    def _tolerant_stitch_report(shell, translate):
+        return translate('Measured gap: {gap:.6g} mm; verified geometric seam deviation: {deviation:.6g} mm; '
+                         'OCC topology tolerance: {native:.6g} mm.').format(
+            gap=shell.seam_gap_mm, deviation=shell.geometric_bound_mm, native=shell.kernel_tolerance_mm)
+
     def open_planar_stitch(self, *, surface_id=None, edit_id=None):
         return self._open_surface_stitch(surface_id, edit_id, PLANAR_STITCH_KIND, StitchSurfaceDialog)
 
@@ -3002,7 +3119,8 @@ class LayoutManager:
         manager = self.action_manager
         graph = manager.parametric_graph
         result = graph.results.get(surface_id) if graph is not None else None
-        if not isinstance(result, SewnSurfaceBody) or len(result.source_ids) != 2:
+        if (not isinstance(result, SewnSurfaceBody) or result.operation != OPEN_SHELL_STITCH_KIND
+                or len(result.source_ids) != 2):
             return False
         from UI.model.ModelConverter import b123d_to_pro_mesh
 
@@ -3078,6 +3196,8 @@ class LayoutManager:
                 self.plotter.render()
             details = translate('{faces} faces, one shared seam, {edges} open boundary edges.').format(
                 faces=len(shell.shell.faces()), edges=len(shell.free_edges))
+            if shell.operation == TOLERANT_OPEN_SHELL_KIND:
+                details += '\n' + self._tolerant_stitch_report(shell, translate)
             if not visible:
                 details += '\n' + translate('Show the shell to highlight its open edges.')
             QtWidgets.QMessageBox.information(self.window, translate('Inspect Open Shell'), details)
@@ -4789,6 +4909,10 @@ class LayoutManager:
             return self.open_point_patch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_point_patch:'):
             return self.open_point_patch(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_sew_tolerant:'):
+            return self.open_tolerant_stitch(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_sew_tolerant:'):
+            return self.open_tolerant_stitch(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_closed_stitch:'):
             return self.open_closed_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_sew:'):
@@ -5544,6 +5668,10 @@ class LayoutManager:
     def add_sketch_context_items(self, menu):
         manager = self.action_manager
         selection = manager.history_selection
+        if selection is not None and selection[0] == 'pattern':
+            pattern_id = selection[1]
+            menu.addAction('Edit Rectangular Pattern…', lambda: self.sketch_tools.edit_rectangular(pattern_id))
+            return
         if selection is not None and selection[0] == 'offset':
             offset_id = selection[1]
             params = next(item.parameters for item in manager.history_edit_graph.features if item.id == manager.history_edit_id)
@@ -6554,6 +6682,7 @@ class LayoutManager:
             ("invert_selection", "Invert Selection", self.invert_view_selection),
             ("selection_filters", "Selection Filters", self.edit_selection_filters),
             ("select_by_boundary", "Select by Boundary…", lambda: select_boundary_command(self)),
+            ("seed_boundary", "Seed and Boundary…", lambda: select_seed_boundary(self)),
             ("select_by_name", "Select by Name…", lambda: select_named_command(self, 'name')),
             ("select_by_size", "Select by Size…", lambda: select_named_command(self, 'size')),
             ("save_selection_set", "Save Selection Set…", lambda: self.selection_sets.save_selected()),
