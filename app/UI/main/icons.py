@@ -642,6 +642,11 @@ def _utility(g, key):
         for x, dx in ((4, 5), (28, -5)):
             for y, dy in ((4, 5), (28, -5)):
                 g.line((x + dx, y), (x, y), (x, y + dy))
+    elif key == 'point_three_planes':
+        _plane(g)
+        g.polygon((10, 6), (23, 11), (23, 26), (10, 21), fill=LIGHT, color=VIOLET)
+        g.line((6, 22), (22, 9), color=TEAL, width=2)
+        g.dot(16, 15, ACCENT)
     elif key == 'point_center':
         g.oval(16, 16, 10, color=INK)
         g.line((5, 16), (27, 16), color=TEAL, dashed=True)

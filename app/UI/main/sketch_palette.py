@@ -92,6 +92,11 @@ class SketchPalette(QtWidgets.QFrame):
         find_free.clicked.connect(lambda: self.manager.find_underconstrained_sketch_geometry())
         form.addWidget(find_free, alignment=QtCore.Qt.AlignLeft)
 
+        auto = QtWidgets.QPushButton('AutoConstrain…')
+        auto.setToolTip('Review horizontal and vertical suggestions for selected straight segments')
+        auto.clicked.connect(lambda: owner.start_sketch_autoconstrain())
+        form.addWidget(auto, alignment=QtCore.Qt.AlignLeft)
+
         self.grid_title = QtWidgets.QToolButton()
         self.grid_title.setObjectName('sketchPaletteDisclosure')
         self.grid_title.setText('Grid and snapping')

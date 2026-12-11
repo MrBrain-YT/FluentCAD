@@ -454,6 +454,17 @@ class FeatureGraph:
                         blocked[feature.id] = 'The construction axis is suppressed or blocked.'
                         continue
                     result = revolve_sketch_segment(source, results[axis_id], args, number)
+                elif feature.kind == 'sweep_surface':
+                    from UI.model.surface_body import surface_sweep_path, sweep_sketch_segment
+                    guide_id, _ = surface_sweep_path(args)
+                    prior_kinds = {item.id: item.kind for item in features[:index]}
+                    if (guide_id == feature.input_id or prior_kinds.get(feature.input_id) != 'planar_sketch'
+                            or prior_kinds.get(guide_id) != 'planar_sketch'):
+                        raise ValueError('Surface Sweep needs a profile and a path from different prior planar sketches.')
+                    if guide_id not in results:
+                        blocked[feature.id] = 'The Surface Sweep path sketch is suppressed or blocked.'
+                        continue
+                    result = sweep_sketch_segment(source, results[guide_id], args)
                 elif feature.kind == 'thicken_surface':
                     from UI.model.solid_operations import combine_solid
                     from UI.model.surface_body import cut_thickened_surface, planar_thicken, thicken_cut_target

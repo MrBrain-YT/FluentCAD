@@ -17,6 +17,9 @@ _RU = {
     'Import Sketch DXF': 'Импорт эскиза DXF', 'XY at origin': 'XY в начале координат',
     'Placement plane': 'Плоскость вставки', 'From DXF ({unit})': 'Из DXF ({unit})',
     'DXF source units': 'Исходные единицы DXF', 'DXF layers to import': 'Импортируемые слои DXF',
+    'Rotation pivot': 'Центр вращения', 'Set Pivot…': 'Выбрать центр…',
+    'Change Pivot…': 'Изменить центр…', 'Cancel pivot pick': 'Отменить выбор центра',
+    'Pick a vertex on the original shape to set the pivot.': 'Выберите вершину исходной формы как центр вращения.',
     'Plane Names': 'Названия плоскостей',
     'Save Recovery Snapshot': 'Сохранить для восстановления',
     'Open model': 'Открыть', 'Recover model': 'Восстановить проект', 'Recover…': 'Восстановить…',
@@ -177,6 +180,10 @@ _RU = {
     'Select one open straight edge or circular arc for the path.': 'Выберите одно прямое ребро или незамкнутую дугу.',
     'Relative position must be between 0 and 1.': 'Относительная позиция должна быть от 0 до 1.',
     'Distance must lie within the selected path.': 'Расстояние должно быть в пределах выбранной траектории.',
+    'Point Through Three Planes': 'Точка через три плоскости',
+    'Ctrl-click three reference planes or planar model faces.': 'Выберите три опорные плоскости или плоские грани с помощью Ctrl.',
+    'The three planes do not meet at one stable intersection point.':
+        'У трёх плоскостей нет одной устойчивой точки пересечения.',
     'Point At Center': 'Точка в центре',
     'Select one full circular edge, circular disk, spherical face or toroidal face.':
         'Выберите полное круглое ребро, диск, сферическую или тороидальную грань.',
@@ -387,6 +394,22 @@ _RU = {
     'Patch Surface': 'Поверхность по профилю',
     'Extrude Surface': 'Выдавить поверхность',
     'Revolve Surface': 'Поверхность вращения',
+    'Sweep Surface': 'Поверхность по траектории',
+    'Edit Sweep Surface…': 'Изменить поверхность по траектории…',
+    'Select an open sketch segment, then Shift-click a straight path from another saved sketch.':
+        'Выберите открытый сегмент, затем щёлкните с Shift по прямой траектории в другом сохранённом эскизе.',
+    'The surface follows the straight path starting at the shared endpoint, '
+    'without rotating or shifting the profile.':
+        'Поверхность проходит по прямой от общего конца, без поворота и смещения профиля.',
+    'To replace the path, preselect a different straight segment before opening Edit.':
+        'Чтобы заменить траекторию, выберите другой отрезок перед открытием редактора.',
+    'Current path': 'Текущая траектория', 'Replacement path': 'Новая траектория',
+    'Exactly one path endpoint must coincide with an endpoint of the open profile.':
+        'Ровно один конец траектории должен совпадать с концом открытого профиля.',
+    'For a circular arc profile, the straight path must be normal to the sketch.':
+        'Для дуги траектория должна быть перпендикулярна плоскости эскиза.',
+    'Exact swept surface updated. Both source sketches were kept.':
+        'Точная поверхность по траектории обновлена. Оба эскиза сохранены.',
     'Edit Revolve Surface…': 'Изменить поверхность вращения…',
     'Select one saved straight sketch segment, then Shift-click one visible construction axis.':
         'Выберите один отрезок сохранённого эскиза, затем щёлкните по видимой оси построения с Shift.',
@@ -403,7 +426,7 @@ _RU = {
         'Выберите один видимый отрезок или дугу окружности в сохранённом плоском эскизе.',
     'Select one open non-construction line segment or circular arc.':
         'Выберите один открытый отрезок или дугу окружности, не являющиеся вспомогательными.',
-    'The Surface Extrude source is missing or ambiguous after rebuild.':
+    'The source sketch segment is missing or ambiguous after rebuild.':
         'Исходный сегмент не найден или неоднозначен после перестроения.',
     'Positive distance follows the sketch normal; use a negative distance for the opposite side. '
     'This creates a surface from one line segment or circular arc, not a solid.':

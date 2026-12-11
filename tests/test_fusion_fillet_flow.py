@@ -1982,6 +1982,119 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertEqual(tuple(graph.results[axis.id].position), (8., -7., 2.))
         self.assertAlmostEqual(abs(graph.results[axis.id].direction.Z), 1.)
 
+    def test_move_set_pivot_keeps_pose_and_actor_then_persists_numeric_pivot(self):
+        import numpy as np
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.current_part
+        xs = [body.center().X for body in original.solids()]
+        moving = xs.index(max(xs))
+        fixed = xs.index(min(xs))
+        faces = {body: next(i for i, _ in enumerate(original.faces()) if body_index_for_face(original, i) == body)
+                 for body in (moving, fixed)}
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        manager._get_face_under_mouse = Mock(return_value=(faces[moving], None))
+        manager._on_click()
+        dialog.controls['dX'].setValue(3.)
+        dialog.controls['dY'].setValue(-2.5)
+        dialog.controls['rZ'].setValue(40.)
+        dialog.finish_move_drag()
+        moving_actor = dialog._move_display.actors['moving']
+        source_actor = manager.plotter.actors['main_part']
+        opacity = source_actor.GetProperty().GetOpacity()
+
+        def pose():
+            matrix = moving_actor.GetUserMatrix()
+            return np.asarray([[matrix.GetElement(row, col) for col in range(4)] for row in range(4)])
+
+        original_pose = pose()
+        dialog.pivot_button.click()
+        self.assertEqual(dialog.move_anchor_pick, 'pivot')
+        self.assertTrue(source_actor.GetVisibility())
+        self.assertLess(source_actor.GetProperty().GetOpacity(), opacity)
+        self.assertIs(dialog._move_display.actors['moving'], moving_actor)
+        manager._get_face_under_mouse.return_value = (faces[fixed], None)
+        manager._vertex_on_face = Mock(return_value=np.asarray(tuple(original.faces()[faces[fixed]].vertices()[0].center())))
+        manager._on_click()
+        self.assertEqual(dialog.move_anchor_pick, 'pivot')
+        np.testing.assert_array_equal(pose(), original_pose)
+        manager._get_face_under_mouse.return_value = (faces[moving], None)
+        vertex = np.asarray(tuple(original.faces()[faces[moving]].vertices()[0].center()))
+        manager._vertex_on_face.return_value = vertex
+        manager._on_click()
+        self.assertIsNone(dialog.move_anchor_pick)
+        self.assertTrue(dialog.move_pivot_set)
+        self.assertIs(dialog._move_display.actors['moving'], moving_actor)
+        self.assertFalse(source_actor.GetVisibility())
+        self.assertAlmostEqual(source_actor.GetProperty().GetOpacity(), opacity)
+        np.testing.assert_allclose(pose(), original_pose, atol=.0006)
+        np.testing.assert_allclose([dialog.controls['p' + axis].value() for axis in 'XYZ'], vertex, atol=.0006)
+        self.assertIs(manager.current_part, original)
+
+        dialog.pivot_button.click()
+        self.assertTrue(dialog.cancel_geometry_pick())
+        self.assertFalse(source_actor.GetVisibility())
+        self.assertAlmostEqual(source_actor.GetProperty().GetOpacity(), opacity)
+        np.testing.assert_allclose(pose(), original_pose, atol=.0006)
+        dialog.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        move = manager.parametric_graph.features[-1]
+        self.assertEqual(move.kind, 'move')
+        np.testing.assert_allclose(move.parameters['pivot'], vertex, atol=.0006)
+        self.assertTrue(manager.undo_solid())
+
+    def test_point_through_three_real_planar_faces_reopen_resize_and_undo(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.owner.action_manager
+        stock = manager.parametric_graph.features[0]
+        part = manager.current_part
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (31, -37, 43), (0, 0, 0), (0, 0, 1)
+        camera.parallel_projection = True
+        camera.parallel_scale = 12
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        manager.scene_priority = 'face'
+        renderer = scene.renderer
+        interactor = scene.iren.interactor
+        indices = []
+        for position in ((5., 0., 0.), (0., -4., 0.), (0., 0., 3.)):
+            expected = next(i for i, face in enumerate(part.faces())
+                            if math.dist(tuple(face.center()), position) < 1e-7)
+            renderer.SetWorldPoint(*position, 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            interactor.SetEventPosition(round(x), round(y))
+            self.assertEqual(manager._get_face_under_mouse()[0], expected)
+            interactor.SetControlKey(bool(indices))
+            manager._on_click()
+            indices.append(expected)
+            self.assertEqual(manager.selected_face_ids, set(indices))
+            if len(indices) == 2:
+                owner.command_actions['point_three_planes'].trigger()
+                self.assertEqual(len(manager.parametric_graph.features), 1)
+                self.assertIn('Ctrl-click three', owner.report_status.call_args.args[0])
+        interactor.SetControlKey(0)
+        owner.command_actions['point_three_planes'].trigger()
+        graph = manager.parametric_graph
+        point = graph.features[-1]
+        self.assertEqual(point.name, 'Point Through Three Planes')
+        self.assertTrue(all(ref['reference']['body_frame'] for ref in point.parameters['references']))
+        self.assertEqual(tuple(graph.results[point.id]), (5., -4., 3.))
+        self.assertIn(point.id, manager.visible_datum_planes)
+        self.assertEqual(len(manager.graph_undo), 1)
+        saved = FeatureGraph.from_data(graph.to_data())
+        self.assertEqual(tuple(saved.results[point.id]), (5., -4., 3.))
+        updated = saved.replacing(replace(stock, parameters={**stock.parameters, 'dimensions': [12, 10, 8]}))
+        self.assertEqual(tuple(updated.results[point.id]), (6., -5., 4.))
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(point.id, manager.parametric_graph.results)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(tuple(manager.parametric_graph.results[point.id]), (5., -4., 3.))
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

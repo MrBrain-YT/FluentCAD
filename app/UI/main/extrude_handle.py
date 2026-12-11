@@ -439,7 +439,8 @@ class MoveAxisHandles:
         from UI.main.move_display_preview import move_display_matrix
         translation, rotation, pivot, _copy = self.dialog._move_values()
         pose = move_display_matrix(translation, rotation, pivot)
-        center = np.asarray(pose.MultiplyPoint((*self._target_center, 1.))[:3])
+        anchor = pivot if getattr(self.dialog, 'move_pivot_set', False) else self._target_center
+        center = np.asarray(pose.MultiplyPoint((*anchor, 1.))[:3])
         height = self.plotter.ren_win.GetSize()[1]
         length = max(world_per_pixel(self.plotter.camera, height, center) * 80, 1e-6)
         colors = {'X': '#e54138', 'Y': '#40b95a', 'Z': '#3878e5'}

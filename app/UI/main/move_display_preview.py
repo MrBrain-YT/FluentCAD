@@ -17,6 +17,14 @@ def move_display_matrix(translation, rotation, pivot):
     return matrix
 
 
+def translation_for_new_pivot(translation, rotation, old_pivot, new_pivot):
+    """Reparameterize a rigid move without changing its final transform."""
+    old = move_display_matrix((0., 0., 0.), rotation, old_pivot)
+    new = move_display_matrix((0., 0., 0.), rotation, new_pivot)
+    return tuple(value + old.GetElement(axis, 3) - new.GetElement(axis, 3)
+                 for axis, value in enumerate(translation))
+
+
 class MoveDisplayPreview:
     def __init__(self, manager):
         self.manager = manager

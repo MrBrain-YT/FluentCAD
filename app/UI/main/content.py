@@ -57,6 +57,7 @@ from UI.main.mass_dialog import MassDialog
 from UI.main.surface_controller import SurfaceController
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
+from UI.main.sweep_surface_dialog import SweepSurfaceDialog
 from UI.main.offset_surface_dialog import ExtrudeSurfaceDialog, OffsetSurfaceDialog, RevolveSurfaceDialog
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
@@ -100,9 +101,10 @@ from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direc
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
-from UI.model.surface_body import (EXTRUDE_SURFACE_KIND, PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, THICKEN_KIND,
+from UI.model.surface_body import (EXTRUDE_SURFACE_KIND, PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
+                                   SWEEP_SURFACE_KIND, THICKEN_KIND,
                                    UNTRIM_KIND, SurfaceBody, planar_face_reference, planar_internal_trims,
-                                   resolve_surface_segment, surface_revolution_segment)
+                                   resolve_surface_segment, surface_revolution_segment, surface_sweep_path)
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
@@ -1083,6 +1085,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == SWEEP_SURFACE_KIND:
+            return None if from_preview else lambda: self.open_sweep_surface(edit_id=feature.id)
         if feature.kind == REVOLVE_SURFACE_KIND:
             return None if from_preview else lambda: self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
@@ -1757,6 +1761,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == SWEEP_SURFACE_KIND:
+            return self.open_sweep_surface(edit_id=feature.id)
         if feature.kind == REVOLVE_SURFACE_KIND:
             return self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
@@ -2462,6 +2468,70 @@ class LayoutManager:
         self.report_status(translate('Exact revolved surface updated. The sketch and axis were not changed.'))
         return True
 
+    def open_sweep_surface(self, *, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        choose = 'Select an open sketch segment, then Shift-click a straight path from another saved sketch.'
+        if graph is None:
+            self.report_status(translate(choose))
+            return False
+        features = {item.id: item for item in graph.features}
+        profiles, curves = manager.selected_sketch_operation_inputs()
+        editing = features.get(edit_id)
+        if edit_id is None:
+            if profiles or len(curves) != 2:
+                self.report_status(translate(choose))
+                return False
+            (source_id, segment_key), path = curves
+            paths = [path]
+        else:
+            if editing is None or editing.kind != SWEEP_SURFACE_KIND or edit_id not in graph.results:
+                return False
+            source_id, segment_key = editing.input_id, editing.parameters['segment_key']
+            path = surface_sweep_path(editing.parameters)
+            paths = [path]
+            alternatives = [selected for selected in curves if selected[0] != source_id and selected != path
+                            and selected[0] in features and features[selected[0]].kind == 'planar_sketch']
+            if not profiles and len(alternatives) == 1:
+                paths.append(alternatives[0])
+        source = features.get(source_id)
+        if (source is None or source.kind != 'planar_sketch' or any(
+                path_id == source_id or path_id not in features or features[path_id].kind != 'planar_sketch'
+                for path_id, _ in paths)):
+            self.report_status(translate(choose))
+            return False
+
+        def candidate(path):
+            settings = {'segment_key': segment_key, 'path': [list(path)]}
+            if editing is not None:
+                updated = Feature(editing.id, editing.name, SWEEP_SURFACE_KIND, settings,
+                                  editing.input_id, editing.suppressed)
+                return graph.replacing(updated)
+            step = Feature.create(translate('Sweep Surface'), SWEEP_SURFACE_KIND, settings, source_id)
+            return graph.inserting(len(features), [step])
+
+        labels = [(f'{features[identity].name} ({translate("Current path" if i == 0 else "Replacement path")})'
+                   if editing else features[identity].name, [identity, key])
+                  for i, (identity, key) in enumerate(paths)]
+        dialog = SweepSurfaceDialog(candidate, source.name, labels, self.window,
+                                    editing=editing is not None, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+        self.report_status(translate('Exact swept surface updated. Both source sketches were kept.'))
+        return True
+
     def open_patch_surface(self):
         if not self._direct_model_allowed():
             return False
@@ -2939,6 +3009,9 @@ class LayoutManager:
         if method == 'point_center':
             self.create_point_at_center(graph)
             return
+        if method == 'point_three_planes':
+            self.create_point_through_three_planes(graph)
+            return
         if method == 'axis_normal_through_point':
             self.create_axis_normal_through_point(graph)
             return
@@ -2997,6 +3070,24 @@ class LayoutManager:
             params = {'method': 'axis_normal_through_point', 'references': refs}
             self.add_construction_feature(Feature.create('Axis Perpendicular To Face', 'datum_axis', params))
             self.report_status(translate('The axis passes through the selected point along the plane normal, even off the face.'))
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+
+    def create_point_through_three_planes(self, graph):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
+            return
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        try:
+            from UI.model.construction_geometry import (plane_from_selection, point_through_three_planes,
+                                                        selected_construction_references)
+
+            _, planes, _ = selected_construction_references(manager, body_local_planes=True)
+            if len(planes) != 3:
+                raise ValueError('Ctrl-click three reference planes or planar model faces.')
+            point_through_three_planes(*(plane_from_selection(ref, graph.results, graph.body_names) for ref in planes))
+            params = {'method': 'point_three_planes', 'references': planes}
+            self.add_construction_feature(Feature.create('Point Through Three Planes', 'datum_point', params))
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
@@ -3989,6 +4080,8 @@ class LayoutManager:
             return self.untrim_surface_body(command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_sweep:'):
+            return self.open_sweep_surface(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_revolve:'):
             return self.open_revolve_surface(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_extrude:'):
@@ -5266,6 +5359,7 @@ class LayoutManager:
             ("patch_surface", "Patch Surface", self.open_patch_surface),
             ("extrude_surface", "Extrude Surface", self.open_extrude_surface),
             ("revolve_surface", "Revolve Surface", self.open_revolve_surface),
+            ("sweep_surface", "Sweep Surface", self.open_sweep_surface),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("box", "Box", lambda: create_primitive("box")),
             ("cylinder", "Cylinder", lambda: create_primitive("cylinder")),
@@ -5480,6 +5574,7 @@ class LayoutManager:
             ("datum_point", "Construction Point", lambda: self.create_construction('point')),
             ("point_edge_plane", "Point At Edge and Plane", lambda: self.create_construction('point_edge_plane')),
             ("point_center", "Point At Center", lambda: self.create_construction('point_center')),
+            ("point_three_planes", "Point Through Three Planes", lambda: self.create_construction('point_three_planes')),
             ("joint_origin", "Joint Origin (Root XYZ)…", self.create_joint_origin),
             ("joint_origin_between_faces", "Joint Origin Between Faces…", self.create_joint_between_faces),
             ("joint_origin_edge_intersection", "Joint Origin at Edge Intersection (Root XYZ)…",
@@ -6169,6 +6264,45 @@ class LayoutManager:
         labels = [f'{i}. {feature.name}' for i, feature in enumerate(sources, 1)]
         choice, ok = self.panel_inputs.getItem(self.window, title, label, labels, 0, False)
         return sources[labels.index(choice)].id if ok else None
+
+    def start_sketch_autoconstrain(self):
+        from UI.main.sketch_tool_settings import SketchModifierPanel
+        from UI.model.sketch_autoconstrain import ANGLE_TOLERANCE, SketchAutoConstrainSession
+        manager = self.action_manager
+        if (not manager.sketch_editing or not manager.scene_selection_enabled()
+                or manager.sketch_modifier is not None or manager.active_tool is not None):
+            self.report_status('Finish the active tool before reviewing automatic constraints.')
+            return False
+        if not manager.history_selection_items:
+            self.report_status('Select one or more native straight sketch segments first.')
+            return False
+        try:
+            manager._prepare_named_sketch()
+            session = SketchAutoConstrainSession(manager)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        manager.sketch_modifier = session
+        panel = SketchModifierPanel('AutoConstrain', 'Apply selected', self.stop_sketch_modifier)
+        panel.done_button.setText('Cancel')
+        controls = []
+        for suggestion in session.suggestions:
+            toggle = QtWidgets.QCheckBox(suggestion.label)
+            toggle.setChecked(True)
+            controls.append((toggle, suggestion))
+            panel.form.addRow(toggle)
+
+        def review():
+            count = session.review(suggestion for toggle, suggestion in controls if toggle.isChecked())
+            panel.apply_button.setEnabled(bool(count))
+            panel.set_message(f'{count} safe constraints selected. Only Apply changes the sketch.')
+
+        for toggle, _ in controls:
+            toggle.toggled.connect(review)
+        self.report_status(f'Review horizontal/vertical suggestions within {ANGLE_TOLERANCE:g}°. Nothing is applied yet.')
+        self.show_sketch_modifier_panel(panel)
+        session.hover()
+        return True
 
     def stop_sketch_modifier(self):
         if not self.action_manager.stop_sketch_modifier():

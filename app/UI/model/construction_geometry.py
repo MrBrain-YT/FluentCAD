@@ -2,6 +2,7 @@
 import math
 
 import build123d as cad
+import numpy as np
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 
 from UI.model.geometry_references import make_reference, resolve_reference
@@ -203,9 +204,41 @@ def axis_perpendicular_to_plane(plane, point):
     return cad.Axis(point, plane.z_dir.normalized())
 
 
+def point_through_three_planes(first, second, third):
+    """The unique intersection of three analytic planes in a local solve frame."""
+    planes = (first, second, third)
+    if any(not isinstance(plane, cad.Plane) for plane in planes):
+        raise ValueError('Select three reference planes or planar model faces.')
+    normals = np.array([tuple(plane.z_dir.normalized()) for plane in planes])
+    origins = np.array([tuple(plane.origin) for plane in planes])
+    invalid = 'The three planes do not meet at one stable intersection point.'
+    if not np.isfinite(normals).all() or not np.isfinite(origins).all():
+        raise ValueError(invalid)
+    try:
+        singular = np.linalg.svd(normals, compute_uv=False)
+        if singular[-1] <= 1e-9 * singular[0]:
+            raise ValueError(invalid)
+        # Offset around the first origin to retain local precision for a
+        # model moved far from the global origin.
+        rhs = np.sum(normals * (origins - origins[0]), axis=1)
+        delta = np.linalg.solve(normals, rhs)
+        point = origins[0] + delta
+    except np.linalg.LinAlgError as exc:
+        raise ValueError(invalid) from exc
+    tolerance = max(1e-7, 64 * np.finfo(float).eps * max(np.max(abs(point)), np.max(abs(origins))))
+    if not np.isfinite(point).all() or np.max(abs(np.sum(normals * (point - origins), axis=1))) > tolerance:
+        raise ValueError(invalid)
+    return cad.Vector(tuple(point))
+
+
 def build_construction(kind, args, results, names, number):
     refs = args.get('references', ())
     method = args.get('method')
+    if method == 'point_three_planes':
+        if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 3
+                or any(not isinstance(ref, dict) or ref.get('kind') not in ('plane', 'face') for ref in refs)):
+            raise ValueError('Select three reference planes or planar model faces.')
+        return point_through_three_planes(*(plane_from_selection(ref, results, names) for ref in refs))
     if method == 'point_center':
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 1
                 or not isinstance(refs[0], dict) or refs[0].get('kind') not in ('edge', 'face')):

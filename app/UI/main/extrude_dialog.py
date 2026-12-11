@@ -6,7 +6,7 @@ import pyvista as pv
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.extrude_drag_preview import ExtrudeDragPreview
-from UI.main.move_display_preview import MoveDisplayPreview
+from UI.main.move_display_preview import MoveDisplayPreview, translation_for_new_pivot
 from UI.main.extrude_handle import ExtrudeHandle, MoveAxisHandles, ParameterHandles, CompositeHandles, create_operation_handles
 from UI.main.scene_pick_field import allow_clear
 from UI.main.icons import tool_icon
@@ -1287,7 +1287,9 @@ class TransformDialog(ExtrudeDialog):
                     self.move_mode.addItem(self.translate(title), key)
                 form.addRow(self.translate('Move Type'), self.move_mode)
             self.move_mode.currentIndexChanged.connect(self.change_move_mode)
-            self.move_anchors = {'origin': None, 'destination': None}
+            self.move_anchors = {'origin': None, 'destination': None, 'pivot': None}
+            self._move_pivot_ghost = None
+            self.move_pivot_set = False
             self.move_anchor_buttons = {}
             self.move_anchor_actors = []
             self.move_anchor_pick = None
@@ -1302,6 +1304,10 @@ class TransformDialog(ExtrudeDialog):
                 number('t' + axis, self.translate('Destination ' + axis))
             for axis in 'XYZ': number('d' + axis, 'Translation ' + axis)
             for axis in 'XYZ': number('r' + axis, 'Rotation ' + axis + ' (°)', 0, -360, 360)
+            self.pivot_button = QtWidgets.QPushButton()
+            self.pivot_button.clicked.connect(lambda: self.select_move_anchor('pivot'))
+            self.pivot_button.setToolTip(self.translate('Move the rotation center without moving the bodies.'))
+            form.addRow(self.translate('Rotation pivot'), self.pivot_button)
             for axis in 'XYZ': number('p' + axis, 'Pivot ' + axis)
             copy_option()
             if align:
@@ -1437,6 +1443,7 @@ class TransformDialog(ExtrudeDialog):
 
     def _sync_move_handles(self):
         ready = (self.move_mode.currentData() == 'free' and not self.picking_geometry
+                 and self.move_anchor_pick != 'pivot'
                  and (self.scope.currentData() == 'all' or self.selected_body is not None))
         if not ready:
             if self.handle is not None:
@@ -1532,6 +1539,21 @@ class TransformDialog(ExtrudeDialog):
             self.manager.highlight_renderer.RemoveActor(actor)
         self.move_anchor_actors.clear()
 
+    def _clear_move_pivot_ghost(self):
+        if self._move_pivot_ghost is not None:
+            actor, opacity, visible = self._move_pivot_ghost
+            actor.GetProperty().SetOpacity(opacity)
+            actor.SetVisibility(visible)
+            self._move_pivot_ghost = None
+
+    def _show_move_pivot_ghost(self, actor):
+        if actor is None or actor.GetVisibility():
+            return
+        opacity = actor.GetProperty().GetOpacity()
+        self._move_pivot_ghost = actor, opacity, actor.GetVisibility()
+        actor.GetProperty().SetOpacity(min(opacity, .22))
+        actor.SetVisibility(True)
+
     def change_move_mode(self):
         self.move_anchor_pick = None
         self.update_preview()
@@ -1570,6 +1592,10 @@ class TransformDialog(ExtrudeDialog):
                     self.form.setRowVisible(field, visible)
                     field.setEnabled(visible)
         roles = () if mode == 'free' else ('origin', 'destination') if mode in ('points', 'align') else ('origin',)
+        self.form.setRowVisible(self.pivot_button, mode == 'free')
+        self.pivot_button.setEnabled(bool(self.move_target_indices()) and not self.picking_geometry)
+        self.pivot_button.setText(self.translate('Cancel pivot pick' if self.move_anchor_pick == 'pivot' else
+                                                'Change Pivot…' if self.move_pivot_set else 'Set Pivot…'))
         for key, button in self.move_anchor_buttons.items():
             self.form.setRowVisible(button, key in roles)
             button.setEnabled(bool(self.move_target_indices()) and not self.picking_geometry)
@@ -1610,7 +1636,9 @@ class TransformDialog(ExtrudeDialog):
                                      'Select a planar face on a stationary body.')
                 self.move_anchors[role] = face
             else:
-                self._pick_move_vertex_anchor(face, role)
+                index = self._pick_move_vertex_anchor(face, role)
+                if role == 'pivot':
+                    self._set_move_pivot(tuple(manager.current_part.vertices()[index].center()))
         except ValueError as exc:
             self.message.setText(self.translate(str(exc)))
             return
@@ -1625,7 +1653,7 @@ class TransformDialog(ExtrudeDialog):
             raise ValueError('Click an exact model vertex.')
         owner = self.move_body_at_face(face)
         moving = owner in self.move_target_indices()
-        if owner is None or role == 'origin' and not moving:
+        if owner is None or role in ('origin', 'pivot') and not moving:
             raise ValueError('Pick a source vertex on a selected body.')
         if role == 'destination' and moving and not self.controls['copy'].isChecked():
             raise ValueError('Pick a destination on a stationary body, or choose Create Copy.')
@@ -1636,6 +1664,22 @@ class TransformDialog(ExtrudeDialog):
         if len(candidates) != 1:
             raise ValueError('The selected vertex is ambiguous.')
         self.move_anchors[role] = candidates[0]
+        return candidates[0]
+
+    def _set_move_pivot(self, point):
+        translation, rotation, old, _ = self._move_values()
+        pivot_fields = tuple(self.controls['p' + axis] for axis in 'XYZ')
+        offset_fields = tuple(self.controls['d' + axis] for axis in 'XYZ')
+        new = tuple(round(float(value), field.decimals()) for value, field in zip(point, pivot_fields))
+        rebased = translation_for_new_pivot(translation, rotation, old, new)
+        fields, values = pivot_fields + offset_fields, new + rebased
+        if not all(field.minimum() <= value <= field.maximum() for field, value in zip(fields, values)):
+            raise ValueError('The selected pivot would exceed the move coordinate range.')
+        for field, value in zip(fields, values):
+            with QtCore.QSignalBlocker(field):
+                field.setValue(value)
+        self.move_pivot_set = True
+
     def move_anchor_parameters(self, source_id, shape, body_names):
         from UI.model.geometry_references import make_reference
         mode = self.move_mode.currentData()
@@ -2062,6 +2106,7 @@ class TransformDialog(ExtrudeDialog):
                     body.SetVisibility(self._body_original_visibility)
             self._finish_preview()
             return
+        self._clear_move_pivot_ghost()
         self.sync_move_target_row()
         self.sync_move_anchor_rows()
         self._sync_move_handles()
@@ -2080,7 +2125,8 @@ class TransformDialog(ExtrudeDialog):
             self._body_original_visibility = bool(body.GetVisibility())
         if body is not None and self._move_display.source is not body:
             body.SetVisibility(self._body_original_visibility)
-        ready = bool(indices) and not self.picking_geometry and self.move_anchor_pick is None and problem is None
+        pivot_pick = self.move_anchor_pick == 'pivot'
+        ready = bool(indices) and not self.picking_geometry and (self.move_anchor_pick is None or pivot_pick) and problem is None
         if not ready or not changed:
             self._move_display.close()
             detail = (self.pick_instruction() if not indices or self.picking_geometry else
@@ -2103,11 +2149,15 @@ class TransformDialog(ExtrudeDialog):
                 self._move_display.close()
                 displayed = False
             self.message.setText('' if displayed else 'Preview unavailable. Apply to build the exact result.')
-        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(ready and (changed or copying))
+        if pivot_pick and ready:
+            self._show_move_pivot_ghost(body)
+            self.message.setText(self.translate('Pick a vertex on the original shape to set the pivot.'))
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(ready and (changed or copying) and not pivot_pick)
         self._finish_preview()
 
     def clear_preview(self, *args):
         if self._move_display is not None:
+            self._clear_move_pivot_ghost()
             self._move_display.close()
             self._clear_move_anchor_actors()
         super().clear_preview(*args)

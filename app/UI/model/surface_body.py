@@ -17,7 +17,9 @@ UNTRIM_KIND = 'untrim_surface'
 PATCH_KIND = 'patch_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
 REVOLVE_SURFACE_KIND = 'revolve_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND))
+SWEEP_SURFACE_KIND = 'sweep_surface'
+SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, PATCH_KIND, EXTRUDE_SURFACE_KIND,
+                          REVOLVE_SURFACE_KIND, SWEEP_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
 
@@ -76,10 +78,10 @@ def resolve_surface_segment(sketch, key):
     from UI.model.sketch_projection_curves import sketch_curve_name
 
     if not isinstance(key, str) or not key:
-        raise ValueError('Surface Extrude needs one named sketch segment.')
+        raise ValueError('Select one named sketch segment.')
     matches = [edge for name, edge in getattr(sketch, 'projectable_curves', ()) if name == key]
     if len(matches) != 1:
-        raise ValueError('The Surface Extrude source is missing or ambiguous after rebuild.')
+        raise ValueError('The source sketch segment is missing or ambiguous after rebuild.')
     edge, = matches
     eligible = any(
         sketch_curve_name(entity, token) == key
@@ -156,6 +158,49 @@ def revolve_sketch_segment(sketch, axis, selection, number):
                                 rel_tol=1.e-8, abs_tol=1.e-9)):
         raise ValueError('Could not build one exact revolved surface from the segment.')
     return SurfaceBody(face, REVOLVE_SURFACE_KIND)
+
+
+def surface_sweep_path(selection):
+    path = selection.get('path')
+    if (set(selection) != {'segment_key', 'path'} or not isinstance(path, list) or len(path) != 1
+            or not isinstance(path[0], list) or len(path[0]) != 2
+            or any(not isinstance(item, str) or not item for item in path[0])):
+        raise ValueError('Surface Sweep needs one straight path from another saved planar sketch.')
+    return tuple(path[0])
+
+
+def sweep_sketch_segment(sketch, guide, selection):
+    """Translate a profile along the real bounded guide, with no twist or repositioning."""
+    _guide_id, guide_key = surface_sweep_path(selection)
+    edge = resolve_surface_segment(sketch, selection['segment_key'])
+    path = resolve_surface_segment(guide, guide_key)
+    if path.geom_type != cad.GeomType.LINE or path.length > _MAX_OFFSET_MM:
+        raise ValueError('Surface Sweep needs one bounded straight path.')
+    ends = tuple(edge.position_at(i) for i in (0, 1))
+    points = tuple(path.position_at(i) for i in (0, 1))
+    touching = [i for i, point in enumerate(points) for end in ends if (point - end).length <= 1.e-7]
+    if len(touching) != 1:
+        raise ValueError('Exactly one path endpoint must coincide with an endpoint of the open profile.')
+    start, = touching
+    translation = points[1 - start] - points[start]
+    if edge.geom_type == cad.GeomType.LINE:
+        area = (ends[1] - ends[0]).cross(translation).length
+        expected = cad.GeomType.PLANE
+    else:
+        if translation.normalized().cross(sketch.plane.z_dir).length > 1.e-9:
+            raise ValueError('For a circular arc profile, the straight path must be normal to the sketch.')
+        area = edge.length * translation.length
+        expected = cad.GeomType.CYLINDER
+    if not math.isfinite(area) or area <= 1.e-9:
+        raise ValueError('The path does not sweep an open profile into a nondegenerate face.')
+    copied = BRepBuilderAPI_Copy(edge.wrapped, True, False)
+    if not copied.IsDone():
+        raise ValueError('Could not copy the exact sketch segment.')
+    face = cad.Face.extrude(cad.Edge(TopoDS.Edge_s(copied.Shape())), translation)
+    if (face.geom_type != expected or not face.is_valid or face.inner_wires() or len(face.edges()) != 4
+            or not math.isclose(face.area, area, rel_tol=1.e-8, abs_tol=1.e-9)):
+        raise ValueError('Could not build one exact swept surface along the straight path.')
+    return SurfaceBody(face, SWEEP_SURFACE_KIND)
 
 
 def planar_internal_trims(surface):
