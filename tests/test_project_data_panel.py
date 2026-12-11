@@ -47,6 +47,7 @@ class ProjectDataPanelTest(unittest.TestCase):
         owner.preferences = {'recovery_on_start': False}
         owner.add_timeline = Mock()
         owner.add_workspace()
+        self.addCleanup(self.wait_for_thumbnails, owner.data_panel.projects.thumbnails)
         owner.viewport = owner.render_container
         owner.plotter = owner.viewport
         owner.recovery = Mock(directory=None)
@@ -65,6 +66,14 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.app.processEvents()
         return owner
 
+    def wait_for_thumbnails(self, thumbnails):
+        # A background preview may still have the test's FCAD file open on Windows.
+        for _ in range(200):
+            if not thumbnails.running and not thumbnails.pending:
+                return
+            QtTest.QTest.qWait(25)
+        self.fail('Project thumbnails did not finish before fixture cleanup')
+
     def snapshot(self, folder, x):
         path = self.directory / folder / 'Bracket.fcad'
         path.parent.mkdir()
@@ -78,10 +87,7 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.owner.data_panel_toggle.click()
         listing = self.owner.data_panel.projects
         ready = QtTest.QSignalSpy(listing.thumbnails.ready)
-        for _ in range(80):
-            if not listing.thumbnails.running and not listing.thumbnails.pending:
-                break
-            QtTest.QTest.qWait(30)
+        self.wait_for_thumbnails(listing.thumbnails)
         seen = {ready.at(i)[0] for i in range(ready.count()) if not ready.at(i)[1].isNull()}
         cached = {key[0] for key, image in listing.thumbnails.cache.items() if not image.isNull()}
         self.assertEqual(seen | cached, paths)

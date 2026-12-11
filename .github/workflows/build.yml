@@ -112,6 +112,8 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 2
         run: timeout 90s ./dist/FluentCAD/FluentCAD --smoke-test
+      - name: Включить лицензию в архив
+        run: python -c "from shutil import copyfile; copyfile('LICENSE', 'dist/FluentCAD/LICENSE')"
       - name: Упаковать Windows
         if: runner.os == 'Windows'
         shell: pwsh

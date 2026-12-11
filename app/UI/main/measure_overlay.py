@@ -149,7 +149,7 @@ class MeasureOverlay:
         actor = self.plotter.add_mesh(
             mesh, name=f'measure_{key}', color=color, lighting=False,
             opacity=(.24 if hover else .38) if target.kind in ('body', 'face') else 1.,
-            point_size=self._point_size(), line_width=3. if hover else 4., render_points_as_spheres=True,
+            point_size=self._point_size(), line_width=3. if hover else 4.,
             pickable=False, reset_camera=False, render=False)
         actor.UseBoundsOff()
         self._bias_overlay(actor)
@@ -164,8 +164,9 @@ class MeasureOverlay:
         mapper = actor.GetMapper()
         if mapper is None:
             return
-        # CAD vertices may sit exactly on the surface; the point sprites
-        # need their own depth offset, not just the line and polygon bias.
+        # Flat points honor the depth offset on Windows OpenGL drivers that
+        # obscure sphere-rendered points coincident with the CAD surface.
+        actor.GetProperty().SetRenderPointsAsSpheres(False)
         mapper.SetResolveCoincidentTopologyToPolygonOffset()
         mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-2., -2.)
         mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-2., -2.)
@@ -174,7 +175,7 @@ class MeasureOverlay:
     def _draw_point(self, key, point, color):
         actor = self.plotter.add_mesh(pv.PolyData(np.asarray([point], dtype=float)),
                                       name=f'measure_{key}', color=color, point_size=self._point_size(),
-                                      render_points_as_spheres=True, lighting=False,
+                                      lighting=False,
                                       pickable=False, reset_camera=False, render=False)
         actor.UseBoundsOff()
         self._bias_overlay(actor)

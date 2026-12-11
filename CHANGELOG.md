@@ -1,15 +1,26 @@
 # Changelog
 
-## Unreleased
+## v0.4.0
 
-- Reworked Inspect → Interference for body selection in the viewport or Browser, explicit compute, actual overlap and optional coincident faces, sortable groups, copyable results and zoom to result.
-- Interference avoids comparing distant bodies in OCC; scan progress, cancellation and diagnostics keep incomplete checks distinct from a clean result.
+### 3D Printing and Design Workspace
 
-- Added command-first Section Analysis with an on-canvas distance arrow and rotation rings, hatch and color controls, and saved Analysis entries in the Browser.
-- Live sections reuse existing CAD tessellation instead of repeatedly rebuilding solids; saved cuts are view settings, not modeling steps.
+add:
 
-- Added Inspect → Measure (I) for exact distances, angles, arc centers and body dimensions, with two selection slots, live viewport annotations and copyable values in two unit systems.
-- Measuring works across the four CAD views and never creates a history entry or edits the model.
+- A 3D Printing workspace for OrcaSlicer, Bambu Studio and Anycubic Slicer Next, with slicer discovery and configuration in Preferences and embedded slicer windows on Windows.
+- Send the current model or drag saved `.fcad` projects into the printing workspace. Choose exact STEP geometry or color-preserving 3MF and save a default format in Preferences.
+- A local Data Panel for projects, a bundled example design, reorderable document tabs and a resizable project Browser.
+- Four interactive CAD views with independent display settings, body colors and opacity, visual styles, display environments and expanded ViewCube navigation.
+- A draggable Timeline marker, feature editing from history, suppression of steps and groups, and Compute All with rebuild diagnostics.
+- In-canvas selection and live previews for Fillet, Chamfer and Hole, including variable fillet radius points and hole placement from reference edges. Shell, Draft and Offset Face retain associative targets.
+- Live Measure with copyable dimensions in two unit systems, saved Section Analysis with on-canvas controls, and Interference with optional coincident faces, progress and cancellation.
+- Associative Center of Mass analysis, Draft and Zebra surface analysis, curvature maps and edge curvature combs.
+
+fix:
+
+- Keep temporary slicer splash and settings windows out of the Windows viewport and detach hosted slicer windows safely on shutdown.
+- Improve selection depth precision, keep the Sketch Palette clear of command panels and fit modeling controls in short windows.
+- Keep Measure point markers visible on front-facing surfaces across Windows OpenGL drivers.
+- Reuse CAD tessellation for live sections and batch viewport mesh generation to reduce preview rebuild work.
 
 ## v0.3.0
 
