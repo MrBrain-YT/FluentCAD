@@ -25,9 +25,10 @@ from UI.main.timeline_dependencies_dialog import TimelineDependenciesDialog
 from UI.model.timeline_dependencies import describe_timeline_dependencies
 from UI.model.timeline_timing import profile_timeline
 from UI.main.mouse_navigation import MouseNavigation
+from UI.main.mesh_export import save_mesh_command
 from UI.main.scene_selection import SceneSelectionGesture
 from UI.main.marking_menu import MarkingGesture
-from UI.main.scene_context_menu import build_scene_context_menu, sketch_level_available
+from UI.main.scene_context_menu import build_scene_context_menu, show_select_other, sketch_level_available
 from UI.main.selection_summary import SelectionSummary
 from UI.main.command_palette import CommandPalette
 from UI.main.ribbon_overflow import RibbonOverflow
@@ -153,9 +154,12 @@ class LayoutManager:
         self.action_manager.update_plotter(self.plotter)
         self.mouse_navigation = MouseNavigation(
             self.plotter, self.action_manager, camera_edit=self.action_manager.defer_camera_clipping,
+            fit_view=self.command_actions['fit'].trigger,
         )
         self.mouse_navigation.mode_changed.connect(self.sync_navigation_mode)
-        self.scene_selection = SceneSelectionGesture(self.plotter, self.action_manager)
+        self.scene_selection = SceneSelectionGesture(
+            self.plotter, self.action_manager, select_other=lambda pos: show_select_other(self, pos),
+        )
         self.marking_gesture = MarkingGesture(self.plotter, lambda pos: build_scene_context_menu(self, pos),
                                               enabled=lambda: self.timeline_preview is None,
                                               has_sketch_level=lambda: sketch_level_available(self))
@@ -183,6 +187,7 @@ class LayoutManager:
         construction.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
         self.sketch_shortcuts.append(construction)
         self.register_design_shortcuts()
+        self.register_repeat_shortcut()
         self.register_visibility_shortcut()
         self.register_constraint_delete_shortcut()
         self.update_tool_state()
@@ -258,6 +263,34 @@ class LayoutManager:
                 for action in self.move_commands():
                     action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
 
+    def register_repeat_shortcut(self):
+        shortcut = self.register_shortcut('Repeat Last Command', 'Space', self.repeat_last_command,
+                                          parent=self.plotter)
+        # Don't consume Space in editor inputs or the Browser.
+        shortcut.setContext(QtCore.Qt.WidgetShortcut)
+        self.repeat_shortcut = shortcut
+        self.refresh_repeat_shortcut()
+
+    def repeatable_command(self):
+        action = getattr(self, 'last_ribbon_action', None)
+        manager = self.action_manager
+        if (action is None or not action.isEnabled() or manager.interaction_locked
+                or self.last_ribbon_sketch != manager.sketch_editing
+                or getattr(self, 'timeline_preview', None) is not None
+                or getattr(manager, 'viewport_navigation_mode', None)
+                or self.ribbon_session() is not None):
+            return None
+        key = action.property('commandId') or action.property('toolKey') or ''
+        return action if not self.command_unavailable(key, action) else None
+
+    def repeat_last_command(self):
+        if (action := self.repeatable_command()) is not None:
+            action.trigger()
+
+    def refresh_repeat_shortcut(self):
+        if (shortcut := getattr(self, 'repeat_shortcut', None)) is not None:
+            shortcut.setEnabled(self.preferences.get('space_repeats_command', False))
+
     def move_commands(self):
         if (solid := self.command_actions.get('move')) is not None:
             yield solid
@@ -332,6 +365,7 @@ class LayoutManager:
 
     def apply_preferences(self, settings, keys, *, persist=True):
         self.preferences = dict(settings)
+        self.refresh_repeat_shortcut()
         for name, key in keys.items():
             shortcut, _ = self.shortcut_registry[name]
             shortcut.setKey(QtGui.QKeySequence.fromString(key, QtGui.QKeySequence.PortableText))
@@ -3705,8 +3739,13 @@ class LayoutManager:
                 if len(manager.history_selection_items) == 1 and index in manager.history_dimension_labels:
                     feature = next(item for item in manager.history_edit_graph.features
                                    if item.id == manager.history_edit_id)
-                    driven = feature.parameters['constraints'][index].get('driven', False)
+                    dimension = feature.parameters['constraints'][index]
+                    driven = dimension.get('driven', False)
                     menu.addAction('Edit dimension', lambda: self.edit_scene_dimension(index=index))
+                    from UI.model.sketch_dimensions import RADIAL_COUNTERPART
+                    if (counterpart := RADIAL_COUNTERPART.get(dimension['kind'])) is not None:
+                        name = 'Diameter' if counterpart.endswith('diameter') else 'Radius'
+                        menu.addAction(f'Show as {name}', lambda: manager.convert_history_radial_dimension(index))
                     if driven:
                         menu.addAction('Name reference parameter',
                                        lambda: self.edit_scene_dimension(index=index, name=True))
@@ -3976,7 +4015,8 @@ class LayoutManager:
         language = getattr(getattr(self, 'shell_language', None), 'text', None)
         display = {'precision': self.settings.value('measure/precision', 3, type=int),
                    'secondary_unit': self.settings.value('measure/secondary_unit', '', type=str),
-                   'xyz_delta': self.settings.value('measure/xyz_delta', True, type=bool)}
+                   'xyz_delta': self.settings.value('measure/xyz_delta', True, type=bool),
+                   'show_snaps': self.settings.value('measure/show_snaps', False, type=bool)}
         if getattr(manager, 'viewport_navigation_mode', None):
             self.set_navigation_mode(None)
         mass = getattr(self, 'mass_analysis', None)
@@ -4002,6 +4042,7 @@ class LayoutManager:
         dialog.display_changed.connect(refresh_overlay)
         dialog.hover_measurement.connect(overlay.emphasize)
         dialog.hover_target.connect(overlay.hover)
+        dialog.snap_candidates.connect(overlay.show_snap_points)
         dialog.finished.connect(finish)
         self.show_scene_operation(dialog, 'Measure')
         refresh_overlay()
@@ -4449,6 +4490,7 @@ class LayoutManager:
             ("recover", "Recover model", lambda: open_model_snapshot(recover=True)),
             ("document_units", "Document Units", self.choose_document_units),
             ("export", "Export STEP / STL", export_model),
+            ("save_as_mesh", "Save As Mesh…", lambda: save_mesh_command(self)),
             ("import", "Import STEP as new body", import_step),
             ("export_dxf", "Export Sketch DXF", self.export_dxf),
             ("import_dxf", "Import Sketch DXF", self.import_dxf),

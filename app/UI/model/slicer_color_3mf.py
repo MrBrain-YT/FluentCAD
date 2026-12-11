@@ -21,10 +21,10 @@ def _metadata(parent, key, value):
     ET.SubElement(parent, 'metadata', name=key).text = value
 
 
-def _mesh(body):
+def _mesh(body, deviation=0.035, normal_angle=0.15):
     # Absolute tolerance in millimeters, independent of body/assembly size.
-    BRepMesh_IncrementalMesh(body.wrapped, 0.035, False, 0.15, True)
-    vertices, triangles = body.tessellate(0.035, 0.15)
+    BRepMesh_IncrementalMesh(body.wrapped, deviation, False, normal_angle, True)
+    vertices, triangles = body.tessellate(deviation, normal_angle)
     indices = {}
     points = []
     remapped = []
@@ -44,7 +44,7 @@ def _mesh(body):
     return points, facets
 
 
-def write_slicer_color_3mf(path, bodies, name, *, vendor):
+def write_slicer_color_3mf(path, bodies, name, *, vendor, bed_placement=True, tessellate=_mesh):
     """Write an assembly without specifying a printer, preset, or G-code."""
     palette = tuple(dict.fromkeys(color for _, _, color in bodies))
     groups = {color: index for index, color in enumerate(palette, 1)}
@@ -83,7 +83,7 @@ def write_slicer_color_3mf(path, bodies, name, *, vendor):
         mesh = ET.SubElement(obj, 'mesh')
         vertices = ET.SubElement(mesh, 'vertices')
         triangles = ET.SubElement(mesh, 'triangles')
-        points, facets = _mesh(body)
+        points, facets = tessellate(body)
         for x, y, z in points:
             ET.SubElement(vertices, 'vertex', x=f'{x:.7f}', y=f'{y:.7f}', z=f'{z:.7f}')
         for a, b, c in facets:
@@ -101,21 +101,24 @@ def write_slicer_color_3mf(path, bodies, name, *, vendor):
     for object_id in body_ids:
         ET.SubElement(components, 'component', objectid=str(object_id))
     build = ET.SubElement(model, 'build')
-    # CAD origin often sits at the center of the model, while slicer beds
-    # commonly start at (0, 0). Move the single build instance, never the
-    # parts relative to one another or the exact STEP companion.
-    bounds = [body.bounding_box() for body, _, _ in bodies]
-    min_x, max_x = min(box.min.X for box in bounds), max(box.max.X for box in bounds)
-    min_y, max_y = min(box.min.Y for box in bounds), max(box.max.Y for box in bounds)
-    # A small inset alone can hit the purge/calibration exclusion zone near
-    # a front corner. Give small assemblies a bounded inward margin without
-    # assuming the receiver uses the printer from a template.
-    def inset(span):
-        return min(35.0, max(5.0, (180.0 - span) / 2))
-    x, y = inset(max_x - min_x) - min_x, inset(max_y - min_y) - min_y
-    z = -min(box.min.Z for box in bounds)
-    transform = f'1 0 0 0 1 0 0 0 1 {x:.7f} {y:.7f} {z:.7f}'
-    ET.SubElement(build, 'item', objectid=assembly_id, printable='1', transform=transform)
+    placement = {}
+    if bed_placement:
+        # CAD origin often sits at the center of the model, while slicer beds
+        # commonly start at (0, 0). Move the single build instance, never the
+        # parts relative to one another or the exact STEP companion.
+        bounds = [body.bounding_box() for body, _, _ in bodies]
+        min_x, max_x = min(box.min.X for box in bounds), max(box.max.X for box in bounds)
+        min_y, max_y = min(box.min.Y for box in bounds), max(box.max.Y for box in bounds)
+        # A small inset alone can hit the purge/calibration exclusion zone near
+        # a front corner. Give small assemblies a bounded inward margin without
+        # assuming the receiver uses the printer from a template.
+        def inset(span):
+            return min(35.0, max(5.0, (180.0 - span) / 2))
+        x, y = inset(max_x - min_x) - min_x, inset(max_y - min_y) - min_y
+        z = -min(box.min.Z for box in bounds)
+        transform = f'1 0 0 0 1 0 0 0 1 {x:.7f} {y:.7f} {z:.7f}'
+        placement.update(printable='1', transform=transform)
+    ET.SubElement(build, 'item', objectid=assembly_id, **placement)
 
     relationships = ET.Element('Relationships', xmlns=RELATIONS)
     ET.SubElement(relationships, 'Relationship', Target='/' + MODEL_PART, Id='rel0',

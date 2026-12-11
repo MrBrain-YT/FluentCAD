@@ -9,11 +9,12 @@ import vtk
 class MouseNavigation(QtCore.QObject):
     mode_changed = QtCore.Signal(object)
 
-    def __init__(self, viewport, manager, *, camera_edit=nullcontext):
+    def __init__(self, viewport, manager, *, camera_edit=nullcontext, fit_view=None):
         super().__init__(viewport)
         self.viewport = viewport
         self.manager = manager
         self._camera_edit = camera_edit
+        self.fit_view = fit_view
         self.previous = None
         self.active_button = None
         self.mode = None
@@ -52,6 +53,13 @@ class MouseNavigation(QtCore.QObject):
         if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
             # Some tools pick from the last rendered buffer on press.
             self._flush_frame()
+        if (kind == QtCore.QEvent.MouseButtonDblClick
+                and event.button() == QtCore.Qt.MiddleButton
+                and not event.modifiers() and self.mode is None and self.fit_view is not None):
+            self.previous = self.active_button = None
+            self.pivot_marker.hide()
+            self.fit_view()
+            return True
         if self.mode == 'zoom_window' and self.window_event(event):
             return True
         if self.mode == 'look_at' and self.look_at_event(event):

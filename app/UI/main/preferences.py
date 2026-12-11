@@ -19,6 +19,7 @@ PREFERENCES = {
         ('ribbon_labels', 'Show toolbar command names', False, None),
         ('tooltips', 'Show tooltips', True, None),
         ('command_hints', 'Show drawing hints', True, None),
+        ('space_repeats_command', 'Spacebar repeats the last command', False, None),
     ),
     'navigation': (
         ('cube_size', 'Navigation cube size', 142, (96, 235)),

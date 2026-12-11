@@ -21,7 +21,9 @@ def commit_parametric_operation(manager, dialog):
     if kind == 'move':
         params = {'translation': point('d'), 'rotation': point('r'), 'pivot': point('p'), 'copy': c['copy'].isChecked()}
     elif kind == 'scale':
-        params = {'factor': value('factor'), 'center': point('p'), 'copy': c['copy'].isChecked()}
+        factor = dialog.scale_parameters() if hasattr(dialog, 'scale_parameters') else value('factor')
+        params = {'factors' if isinstance(factor, list) else 'factor': factor,
+                  'center': point('p'), 'copy': c['copy'].isChecked()}
     elif kind == 'mirror':
         params = {'plane': c['plane'].currentText(), 'offset': value('offset'), 'copy': c['copy'].isChecked()}
     elif kind == 'rectangular':

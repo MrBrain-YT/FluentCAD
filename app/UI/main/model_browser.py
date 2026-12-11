@@ -351,6 +351,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.object_rows = {}
         self.sketch_annotation_rows = {}
         self._annotation_feature = None
+        self._fully_constrained_icon = None
         self._annotation_signature = None
         self._annotation_groups = {}
         self._draft_sketch = None
@@ -777,6 +778,40 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self.groups['Sketches'].removeChild(self._draft_sketch)
             self._draft_sketch = None
 
+    @staticmethod
+    def _sketch_is_fully_constrained(graph, identity):
+        sketch = graph.results.get(identity) if graph is not None else None
+        state = getattr(sketch, 'constraint_status', None)
+        return bool(getattr(state, 'points', None)) and getattr(state, 'status', None) == 'fully_constrained'
+
+    def _set_sketch_definition_icon(self, item, graph, identity):
+        complete = self._sketch_is_fully_constrained(graph, identity)
+        status = 'Fully constrained' if complete else ''
+        if item.data(0, QtCore.Qt.AccessibleDescriptionRole) == status:
+            return
+        if complete and self._fully_constrained_icon is None:
+            icon = QtGui.QIcon()
+            for size in (32, 64):
+                pixmap = tool_icon('sketch').pixmap(size, size)
+                painter = QtGui.QPainter(pixmap)
+                painter.setRenderHint(QtGui.QPainter.Antialiasing)
+                painter.scale(size / 32., size / 32.)
+                painter.setPen(QtCore.Qt.NoPen)
+                painter.setBrush(QtGui.QColor('#26895b'))
+                painter.drawEllipse(QtCore.QRectF(16., 16., 15., 15.))
+                pen = QtGui.QPen(QtGui.QColor('white'), 2.)
+                pen.setCapStyle(QtCore.Qt.RoundCap)
+                pen.setJoinStyle(QtCore.Qt.RoundJoin)
+                painter.setPen(pen)
+                painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(19.5, 23.7), QtCore.QPointF(22.5, 26.4),
+                                                     QtCore.QPointF(27.5, 20.7)]))
+                painter.end()
+                icon.addPixmap(pixmap)
+            self._fully_constrained_icon = icon
+        item.setIcon(0, self._fully_constrained_icon if complete else tool_icon('sketch'))
+        item.setData(0, QtCore.Qt.AccessibleDescriptionRole, status)
+        item.setToolTip(0, f'{item.text(0)} · {status}' if status else item.text(0))
+
     def set_sketch_annotations(self, feature):
         # Only the entries that affect Browser rows are in the signature.
         # Pointer movement and a solver rebuild with identical rows do not
@@ -788,11 +823,19 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         )
         self._annotation_feature = feature
         if signature == self._annotation_signature:
+            if feature is not None:
+                row = self.object_rows.get(('sketch', feature.id), self._draft_sketch)
+                if row is not None:
+                    with QtCore.QSignalBlocker(self):
+                        self._set_sketch_definition_icon(row, getattr(self.manager, 'history_edit_graph', None), feature.id)
             return
         old_id = self._annotation_signature[0] if self._annotation_signature is not None else None
         self._annotation_signature = signature
         with QtCore.QSignalBlocker(self):
             self._forget_annotation_tree()
+            if old_id is not None and (feature is None or old_id != feature.id):
+                if (row := self.object_rows.get(('sketch', old_id))) is not None:
+                    self._set_sketch_definition_icon(row, getattr(self.manager, 'parametric_graph', None), old_id)
             if feature is None or old_id != feature.id:
                 self._annotation_expanded.clear()
             self._populate_sketch_annotations()
@@ -808,6 +851,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         sketches = self.groups['Sketches']
         if parent is None:
             parent = self._draft_sketch = self._add_item(sketches, feature.name, 'sketch')
+        self._set_sketch_definition_icon(parent, getattr(self.manager, 'history_edit_graph', None), feature.id)
         sketches.setHidden(False)
         sketches.setExpanded(True)
         parent.setExpanded(True)
@@ -1106,6 +1150,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             for feature in graph.features:
                 if 'sketch' in feature.kind:
                     item = self._add_item(groups['Sketches'], feature.name, 'sketch')
+                    self._set_sketch_definition_icon(item, graph, feature.id)
                     self._register_object(item, ('sketch', feature.id))
                     if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch') and feature.id in graph.results:
                         actors = self._sketch_actors(manager, feature.id)

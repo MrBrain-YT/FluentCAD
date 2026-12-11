@@ -11,6 +11,7 @@ _ENDPOINT = ('#49d4aa', '#f0b869')
 _PAIR = '#36b7f4'
 _HOVER = '#e9efff'
 _CENTER = '#c789ff'
+_SNAP = '#ffcb62'
 
 
 @dataclass(frozen=True)
@@ -50,10 +51,18 @@ class MeasureOverlay:
         self.geometry_for = geometry_for
         self.hover_actor = None
         self.hover_key = None
+        self.snap_actor = None
+        self.snap_points = ()
         self.label = None
         self.last = None
 
     def clear(self, *, render=True):
+        changed = self._remove_snap_points()
+        changed = self._clear_measurement() or changed
+        if render and changed:
+            self.plotter.render()
+
+    def _clear_measurement(self):
         changed = self._remove_hover() or bool(self.actors) or self.label is not None
         if self.label is not None:
             self.plotter.renderer.RemoveViewProp(self.label)
@@ -62,7 +71,29 @@ class MeasureOverlay:
             self.plotter.remove_actor(actor, render=False)
         self.actors.clear()
         self.last = None
-        if render and changed:
+        return changed
+
+    def _remove_snap_points(self):
+        changed = self.snap_actor is not None
+        if changed:
+            self.plotter.remove_actor(self.snap_actor, render=False)
+        self.snap_actor = None
+        self.snap_points = ()
+        return changed
+
+    def show_snap_points(self, points):
+        if points == self.snap_points:
+            return
+        changed = self._remove_snap_points()
+        if points:
+            self.snap_actor = self.plotter.add_mesh(
+                pv.PolyData(np.asarray(points, dtype=float)), name='measure_snaps', color=_SNAP,
+                lighting=False, point_size=.62 * self._point_size(), pickable=False,
+                reset_camera=False, render=False)
+            self.snap_actor.UseBoundsOff()
+            self._bias_overlay(self.snap_actor)
+            self.snap_points = points
+        if changed or self.snap_actor is not None:
             self.plotter.render()
 
     def refresh(self, targets, result, *, xyz_delta=True, label_text=None):
@@ -70,7 +101,7 @@ class MeasureOverlay:
         signature = selected, result, xyz_delta
         if signature == self.last:
             return self._update_label(result, label_text)
-        self.clear(render=False)
+        self._clear_measurement()
         self.last = signature
         for index, target in enumerate(targets):
             if target is not None and target.kind != 'vertex':

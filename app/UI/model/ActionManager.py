@@ -677,6 +677,7 @@ class ActionManager():
             render_window.AddRenderer(overlay)
             self.plotter._fluent_overlay_renderer = overlay
         overlay.SetActiveCamera(self.plotter.renderer.GetActiveCamera())
+        overlay.SetViewport(self.plotter.renderer.GetViewport())
         return overlay
 
     @contextmanager
@@ -864,13 +865,21 @@ class ActionManager():
             self.hover_actor = self._highlight_geometry(self._face_mesh({index}), HOVER_COLOR, opacity=.55)
         self.plotter.render()
 
-    def preview_scene_target(self, target):
+    def preview_scene_target(self, target, *, through=False):
         self.clear_scene_hover(render=False)
         if target is not None:
-            if target[0] == 'face':
+            if target[0] == 'face' and not through:
                 self.preview_scene_face(target[1])
                 return
-            self.hover_actor = self._draw_scene_hover(*target)
+            self.hover_actor = self._draw_scene_hover(*target, force=through)
+            if through and self.hover_actor is not None:
+                # The candidate can be behind an opaque face. Show it as a
+                # translucent preview, without modifying or repicking the solid.
+                overlay = self._viewport_overlay_renderer()
+                self.highlight_renderer.RemoveActor(self.hover_actor)
+                overlay.AddActor(self.hover_actor)
+                self._through_hover_renderer = overlay
+                self.hover_actor.GetProperty().SetOpacity(.45)
         self.plotter.render()
 
     def obscured_faces(self, x, y):
@@ -892,7 +901,9 @@ class ActionManager():
         points, cells = mesh.ray_trace(*endpoints)
         face_ids = mesh.cell_data['face_id']
         ordered = sorted(zip(points, cells), key=lambda hit: np.linalg.norm(hit[0] - endpoints[0]))
-        return list(dict.fromkeys(int(face_ids[cell]) for _, cell in ordered))
+        return list(dict.fromkeys(int(face_ids[cell]) for point, cell in ordered
+                                  if self.section_obscures_pick is None
+                                  or not self.section_obscures_pick(renderer, (x, y), point)))
 
     def _on_hover(self, *args):
         if self.interaction_locked and self.operation_scene_hover is not None:
@@ -948,7 +959,9 @@ class ActionManager():
             self._style_history_annotation(target[1], selected=target in self.history_selection_items)
         self.hover_target = None
         if self.hover_actor is not None:
-            self.highlight_renderer.RemoveActor(self.hover_actor)
+            renderer = getattr(self, '_through_hover_renderer', None)
+            (renderer if renderer is not None else self.highlight_renderer).RemoveActor(self.hover_actor)
+            self._through_hover_renderer = None
             self.hover_actor = None
             badge_hover = True
         if render and badge_hover:
@@ -4011,6 +4024,22 @@ class ActionManager():
         feature = next(item for item in self.history_edit_graph.features if item.id == self.history_edit_id)
         return [index for index, item in enumerate(feature.parameters.get('constraints', []))
                 if item['kind'] in ('coincident', 'coincident_origin') and name in item['entities']]
+
+    def convert_history_radial_dimension(self, index):
+        if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
+                or self.active_tool is not None or self.interaction_locked):
+            return False
+        from UI.model.sketch_dimensions import convert_radial_dimension
+        try:
+            candidate = convert_radial_dimension(self.history_edit_graph, self.history_edit_id, index)
+        except (ValueError, RuntimeError) as exc:
+            self.status_callback(str(exc))
+            return False
+        self.record_sketch_constraint_change(candidate)
+        self.history_edit_graph = candidate
+        self.render_history_sketch()
+        self.status_callback('Radius / Diameter display changed; geometry is unchanged.')
+        return True
 
     def toggle_history_dimension_mode(self, index):
         if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None

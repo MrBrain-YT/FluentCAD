@@ -9,6 +9,69 @@ from UI.main.marking_menu import (
 from UI.model.transforms import body_index_for_face
 
 
+def scene_alternatives(manager, x, y, *, hit=None):
+    """Collect overlapping targets without replacing the current selection."""
+    if hit is None and manager._pick_scene_target() is None:
+        return []
+    profiles, _ = manager._scene_actors()
+    alternatives = [(f'Sketch profile {index + 1}', ('profile', index))
+                    for actor, index in profiles.items()
+                    if actor.GetVisibility() and manager._pick_actor([actor], tolerance=.006) is not None]
+    filters = manager.scene_filters
+    priority = manager.scene_priority
+    whole_bodies = priority == 'body' or 'body' in filters and 'face' not in filters
+    faces = 'face' in filters and priority in ('auto', 'face')
+    edges = 'edge' in filters and priority in ('auto', 'edge') and not whole_bodies
+    if manager.current_part is not None and (whole_bodies or faces or edges):
+        seen_bodies, seen_edges = set(), set()
+        for index in manager.obscured_faces(x, y):
+            body = body_index_for_face(manager.current_part, index)
+            prefix = f'Body {body + 1} / ' if body is not None else ''
+            if whole_bodies:
+                if body is not None and body not in seen_bodies:
+                    alternatives.append((f'Body {body + 1}', ('body', index)))
+                    seen_bodies.add(body)
+                continue
+            if faces:
+                alternatives.append((f'{prefix}Face {index + 1}', ('face', index)))
+            edge = manager._edge_on_face(index) if edges else None
+            if edge is not None and edge not in seen_edges:
+                alternatives.append((f'{prefix}Edge {edge + 1}', ('edge', edge)))
+                seen_edges.add(edge)
+    return alternatives
+
+
+def populate_select_other(menu, manager, alternatives):
+    for label, selection in alternatives:
+        action = menu.addAction(label)
+        action.triggered.connect(lambda _checked=False, ref=selection: manager.select_scene_target(ref))
+        action.hovered.connect(lambda ref=selection: manager.preview_scene_target(ref, through=True))
+    menu.aboutToHide.connect(manager.clear_scene_hover)
+
+
+def show_select_other(owner, position):
+    manager = owner.action_manager
+    x, y = owner.scene_selection._display_point(position)
+    interactor = owner.plotter.iren.interactor
+    previous = interactor.GetEventPosition()
+    try:
+        interactor.SetEventPosition(round(x), round(y))
+        alternatives = scene_alternatives(manager, x, y)
+    finally:
+        interactor.SetEventPosition(*previous)
+    if len(alternatives) < 2:
+        return False
+
+    title = owner.shell_language.text('Select Other')
+    menu = QtWidgets.QMenu(title, owner.plotter)
+    menu.setObjectName('selectOtherMenu')
+    menu.setAccessibleName(title)
+    populate_select_other(menu, manager, alternatives)
+    menu.aboutToHide.connect(menu.deleteLater)
+    menu.popup(owner.plotter.mapToGlobal(position))
+    return True
+
+
 def build_scene_context_menu(owner, position):
     manager = owner.action_manager
     menu = QtWidgets.QMenu(owner.plotter)
@@ -76,25 +139,13 @@ def build_scene_context_menu(owner, position):
             if target is not None and not manager.scene_target_selected(target):
                 manager.select_scene_target(target)
             if target is not None:
-                profiles, _ = manager._scene_actors()
-                for actor, index in profiles.items():
-                    if actor.GetVisibility() and manager._pick_actor([actor], tolerance=.006) is not None:
-                        alternatives.append((f'Sketch profile {index + 1}', ('profile', index)))
-                if manager.current_part is not None and 'face' in manager.scene_filters:
-                    for index in manager.obscured_faces(x, y):
-                        body = body_index_for_face(manager.current_part, index)
-                        prefix = f'Body {body + 1} / ' if body is not None else ''
-                        alternatives.append((f'{prefix}Face {index + 1}', ('face', index)))
-                        edge = manager._edge_on_face(index) if 'edge' in manager.scene_filters else None
-                        if edge is not None and all(ref != ('edge', edge) for _, ref in alternatives):
-                            alternatives.append((f'{prefix}Edge {edge + 1}', ('edge', edge)))
+                alternatives = scene_alternatives(manager, x, y, hit=target)
     finally:
         interactor.SetEventPosition(*previous)
 
-    last = getattr(owner, 'last_ribbon_action', None)
-    can_repeat = last is not None and last.isEnabled() and owner.last_ribbon_sketch == manager.sketch_editing
-    repeat_text = f'{translate("Repeat")} {last.text()}' if can_repeat else 'Repeat Last Command'
-    add(repeat_text, last.trigger if can_repeat else None, 'redo', wheel=(primary, NORTH), enabled=can_repeat)
+    last = owner.repeatable_command()
+    repeat_text = f'{translate("Repeat")} {last.text()}' if last is not None else 'Repeat Last Command'
+    add(repeat_text, owner.repeat_last_command, 'redo', wheel=(primary, NORTH), enabled=last is not None)
 
     if manager.sketch_editing:
         for key, slot in (('rectangle', NORTH_EAST), ('fit_spline', EAST), ('project', SOUTH_EAST),
@@ -123,11 +174,8 @@ def build_scene_context_menu(owner, position):
         if navigation.orbit_center is not None:
             add('Reset Orbit Center', navigation.set_orbit_center, 'view_menu')
     if len(alternatives) > 1:
-        other = menu.addMenu('Select Other')
-        for label, selection in alternatives:
-            action = other.addAction(label, lambda _checked=False, ref=selection: manager.select_scene_target(ref))
-            action.hovered.connect(lambda ref=selection: manager.preview_scene_target(ref))
-        other.aboutToHide.connect(manager.clear_scene_hover)
+        other = menu.addMenu(translate('Select Other'))
+        populate_select_other(other, manager, alternatives)
     commands = owner.scene_context_commands
     kind = target[0] if target is not None else None
     if kind == 'edge' and manager.selected_edge_indices:

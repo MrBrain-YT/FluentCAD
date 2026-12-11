@@ -82,7 +82,7 @@ class SelectionMarquee(QtWidgets.QWidget):
 
 
 class SceneSelectionGesture(QtCore.QObject):
-    def __init__(self, viewport, manager):
+    def __init__(self, viewport, manager, *, select_other=None):
         super().__init__(viewport)
         self.viewport = viewport
         self.manager = manager
@@ -94,6 +94,11 @@ class SceneSelectionGesture(QtCore.QObject):
         self.paint_sampled = set()
         self.paint_hits = {}
         self.input_rect = viewport.rect
+        self.select_other = select_other
+        self.hold_timer = QtCore.QTimer(self)
+        self.hold_timer.setSingleShot(True)
+        self.hold_timer.setInterval(500)
+        self.hold_timer.timeout.connect(self.open_held_selection)
         self.band = SelectionBand(viewport)
         self.band.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.band.hide()
@@ -101,6 +106,7 @@ class SceneSelectionGesture(QtCore.QObject):
         viewport.installEventFilter(self)
 
     def cancel(self, *, render=True):
+        self.hold_timer.stop()
         active = self.press is not None
         if self.shape == 'paint':
             self.manager.clear_scene_paint_preview(render=render)
@@ -115,6 +121,14 @@ class SceneSelectionGesture(QtCore.QObject):
         self.band.hide()
         self.marquee.hide()
         return active
+
+    def open_held_selection(self):
+        if (self.press is None or self.dragging or not self.manager.scene_selection_enabled()
+                or getattr(self.manager, 'sketch_editing', False)
+                or getattr(self.manager, 'viewport_navigation_mode', None)):
+            return
+        if self.select_other(self.press.position().toPoint()):
+            self.cancel()
 
     def _bounded_point(self, point):
         point = point.toPoint()
@@ -151,9 +165,11 @@ class SceneSelectionGesture(QtCore.QObject):
         if kind in (QtCore.QEvent.Leave, QtCore.QEvent.Hide, QtCore.QEvent.WindowDeactivate,
                     QtCore.QEvent.UngrabMouse):
             self.manager.clear_scene_hover()
+            self.hold_timer.stop()
             if kind != QtCore.QEvent.Leave:
                 self.cancel()
         if kind == QtCore.QEvent.Wheel:
+            self.hold_timer.stop()
             if self.shape == 'paint':
                 self.cancel()
             self.manager.clear_scene_hover()
@@ -174,7 +190,11 @@ class SceneSelectionGesture(QtCore.QObject):
                     self.points = [event.position().toPoint()]
                 if self.shape == 'paint':
                     self.paint_position = self.points[0]
+                elif self.select_other is not None and not event.modifiers() and not getattr(
+                        self.manager, 'sketch_editing', False):
+                    self.hold_timer.start()
                 return True
+            self.hold_timer.stop()
             self.manager.clear_scene_hover()
         if self.press is None:
             return False
@@ -187,6 +207,7 @@ class SceneSelectionGesture(QtCore.QObject):
             if not self.dragging and (end - start).manhattanLength() < QtWidgets.QApplication.startDragDistance():
                 return True
             if not self.dragging:
+                self.hold_timer.stop()
                 self.manager.clear_scene_hover()
                 self.dragging = True
             if self.points is not None:

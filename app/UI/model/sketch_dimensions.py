@@ -20,6 +20,10 @@ DIMENSION_NAMES = {
 }
 LINEAR = ('distance', 'horizontal_distance', 'vertical_distance')
 SCALE = {'radius': 1, 'arc_radius': 1, 'diameter': 2, 'arc_diameter': 2}
+RADIAL_COUNTERPART = {
+    'radius': 'diameter', 'diameter': 'radius',
+    'arc_radius': 'arc_diameter', 'arc_diameter': 'arc_radius',
+}
 SLOT_DIMENSIONS = {'slot_width', 'slot_length'}
 ANGULAR_DIMENSIONS = {'angle', 'line_angle', 'arc_sweep'}
 
@@ -265,6 +269,30 @@ def dimension_annotation(constraint, state, variables, unit='mm'):
         name = constraint.get('parameter_name')
         label = f'({name} = {label})' if name else f'({label})'
     return anchor, paths, label
+
+
+def convert_radial_dimension(graph, feature_id, index):
+    """Swap R/Ø without changing the solved curve or an expression's meaning."""
+    feature = next(item for item in graph.features if item.id == feature_id)
+    constraints = feature.parameters.get('constraints', [])
+    if not 0 <= index < len(constraints):
+        raise ValueError('Select a radial dimension.')
+    original = constraints[index]
+    kind = RADIAL_COUNTERPART.get(original['kind'])
+    if kind is None:
+        raise ValueError('Select a radius or diameter dimension.')
+    if original.get('parameter_name'):
+        # A named reference may drive a later feature. Do not silently double
+        # or halve the geometric value that feature consumes.
+        raise ValueError('Clear the reference parameter name before switching Radius or Diameter.')
+    value = original['value']
+    factor = SCALE[kind] / SCALE[original['kind']]
+    if isinstance(value, str):
+        expression = f'({value}) * 2' if factor == 2 else f'({value}) / 2'
+    else:
+        expression = str(float(value) * factor)
+    return update_sketch_dimension(graph, feature_id, {**original, 'kind': kind},
+                                   expression, index)
 
 
 def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, driven=None, parameter_name=None):

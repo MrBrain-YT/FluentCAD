@@ -162,7 +162,9 @@ def body_names_for_feature(feature, result, results, names, parameters):
                                          [number(x) for x in args.get('rotation', (0, 0, 0))],
                                          [number(x) for x in args.get('pivot', (0, 0, 0))])
                 elif feature.kind == 'scale':
-                    expected = scale_model(body, number(args['factor']), [number(x) for x in args.get('center', (0, 0, 0))])
+                    factor = [number(x) for x in args['factors']] if 'factors' in args else number(args['factor'])
+                    center = [number(x) for x in args.get('center', (0, 0, 0))]
+                    expected = scale_model(body, factor, center)
                 else:
                     expected = mirror_model(body, args['plane'], number(args.get('offset', 0)), copy=False)
                 try:

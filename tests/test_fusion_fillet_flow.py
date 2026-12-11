@@ -759,6 +759,64 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.app.processEvents()
         QtTest.QTest.keyClick(target, QtCore.Qt.Key_M)
 
+    def test_scale_xyz_from_ribbon_preview_selected_copy_timeline_and_undo(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.current_part
+        source = manager.parametric_graph.features[-1]
+        source_names = manager.parametric_graph.body_names[source.id]
+        moving = max(range(2), key=lambda i: original.solids()[i].center().X)
+        manager.selected_face_id = next(i for i, _ in enumerate(original.faces())
+                                        if body_index_for_face(original, i) == moving)
+        owner.command_actions['scale'].trigger()
+        dialog = owner.active_operation_dialog
+        c = dialog.controls
+        self.assertEqual(dialog.scope.currentData(), 'selected')
+        self.assertEqual(dialog.scale_parameters(), 1.)
+        self.assertFalse(dialog._scale_form.isRowVisible(c['factorX']))
+        c['scale_mode'].setCurrentIndex(c['scale_mode'].findData('non_uniform'))
+        self.assertTrue(dialog._scale_form.isRowVisible(c['factorX']))
+        self.assertFalse(dialog._scale_form.isRowVisible(c['factor']))
+        c['factorX'].setValue(2.)
+        c['factorY'].setValue(3.)
+        c['factorZ'].setValue(.5)
+        c['pX'].setValue(20.)
+        c['copy'].setChecked(True)
+        dialog.flush_preview()
+        self.assertIs(manager.current_part, original)
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertEqual(len(dialog.result_shape.solids()), 3)
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        c['factorZ'].setValue(0.)
+        dialog.flush_preview()
+        self.assertFalse(ok.isEnabled())
+        c['factorZ'].setValue(.5)
+        dialog.flush_preview()
+        self.assertTrue(ok.isEnabled())
+        dialog.accept()
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual(feature.parameters['factors'], [2., 3., .5])
+        self.assertEqual(len(manager.graph_undo), 1)
+        rebuilt = FeatureGraph.from_data(graph.to_data())
+        names = rebuilt.body_names[feature.id]
+        self.assertTrue(all(name in names for name in source_names))
+        copy_name = f'{source_names[moving]}/copy:{feature.id}'
+        copied = rebuilt.results[feature.id].solids()[names.index(copy_name)]
+        bbox = copied.bounding_box()
+        for actual, expected in zip(bbox.size, (6., 9., 1.5)):
+            self.assertAlmostEqual(actual, expected, places=5)
+        self.assertAlmostEqual(copied.center().X, 20., places=6)
+        owner.edit_feature_settings(feature)
+        edit = owner.active_operation_dialog
+        edit.fields['factors', 0][0].setText('4')
+        edit.accept()
+        self.assertEqual(manager.parametric_graph.features[-1].parameters['factors'], ['4', 3., .5])
+        self.assertTrue(manager.undo_solid())
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 2)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 3)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part
@@ -877,6 +935,7 @@ class FusionModifyFlowTest(unittest.TestCase):
         dialog.controls['dX'].setValue(8)
         dialog.controls['copy'].setChecked(True)
         dialog.flush_preview()
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
         self.assertEqual(len(dialog.result_shape.solids()), 3)
         dialog.accept()
         self.assertIsNone(owner.active_operation_dialog)

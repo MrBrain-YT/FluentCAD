@@ -1,6 +1,7 @@
 """Resolve read-only Measure picks without changing editor selection filters."""
 
 from dataclasses import dataclass
+from math import isfinite
 from numbers import Integral
 
 import numpy as np
@@ -34,6 +35,9 @@ class MeasureSelection:
         self._face_bodies = None
         self._visible_stamp = None
         self._visible_body_ids = frozenset()
+        self._snap_points = {}
+        self._snap_face = None
+        self._snap_view = None
 
     def _index(self, kind, value):
         if self.source is None or self.manager.current_part is not self.source:
@@ -153,32 +157,104 @@ class MeasureSelection:
         targets = self._distinct((kind, value) for kind, value in candidates if kind in kinds)
         return self._visible_preselection(targets)
 
-    def pick(self, mode='geometry'):
+    def clear_snap(self):
+        self._snap_face = None
+        self._snap_view = None
+
+    def _face_snap_points(self, index):
+        if index not in self._snap_points:
+            if 'face' not in self._geometry:
+                self._geometry['face'] = tuple(self.source.faces())
+            face = self._geometry['face'][index]
+            points = [tuple(vertex.center()) for vertex in face.vertices()]
+            for edge in face.edges():
+                if edge.geom_type == cad.GeomType.CIRCLE:
+                    points.append(tuple(edge.arc_center))
+                if edge.geom_type in (cad.GeomType.LINE, cad.GeomType.CIRCLE):
+                    points.append(tuple(edge.position_at(.5)))
+            if face.geom_type == cad.GeomType.PLANE:
+                points.append(tuple(face.center(cad.CenterOf.MASS)))
+            # Face boundaries can share vertices, and a circular edge's
+            # center may also be the center of the face it bounds.
+            self._snap_points[index] = tuple(dict.fromkeys(
+                tuple(map(float, point)) for point in points if all(map(isfinite, point))))
+        return self._snap_points[index]
+
+    def _nearest_snap(self, points, renderer, cursor):
+        # Size and tolerance both use framebuffer pixels (VTK's space).
+        ratio = getattr(self.manager.plotter, 'devicePixelRatioF', None)
+        best = (9. * max(1., ratio() if callable(ratio) else 1.)) ** 2
+        nearest = None
+        for point in points:
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            x, y, depth = renderer.GetDisplayPoint()
+            if not (0. <= depth <= 1.) or not renderer.IsInViewport(round(x), round(y)):
+                continue
+            distance = (x - cursor[0]) ** 2 + (y - cursor[1]) ** 2
+            if distance < best:
+                nearest, best = point, distance
+        return nearest
+
+    def _visible_snap_points(self, actor, face):
+        points = self._face_snap_points(face)
+        mapper = actor.GetMapper()
+        if not mapper.GetNumberOfClippingPlanes():
+            return points
+        planes = mapper.GetClippingPlanes()
+        planes = tuple(planes.GetItem(i) for i in range(planes.GetNumberOfItems()))
+        return tuple(point for point in points
+                     if all(plane.EvaluateFunction(point) >= -1e-8 for plane in planes))
+
+    def pick(self, mode='geometry', **options):
+        return self.pick_with_snaps(mode, **options)[0]
+
+    def pick_with_snaps(self, mode='geometry', *, show_snaps=False, pin=False, hide=False):
         manager = self.manager
         if mode not in _MODES:
             raise ValueError('Choose a supported measurement selection filter.')
         actor = self._actor()
         if actor is None:
-            return None
+            self.clear_snap()
+            return None, ()
         plotter = manager.plotter
         renderer, interactor = getattr(plotter, 'renderer', None), getattr(plotter, 'iren', None)
-        if renderer is not None and interactor is not None and not renderer.IsInViewport(*interactor.get_event_position()):
-            return None
+        cursor = interactor.get_event_position() if interactor is not None else None
+        if renderer is not None and cursor is not None and not renderer.IsInViewport(*cursor):
+            self.clear_snap()
+            return None, ()
+        points, face = (), None
+        if not show_snaps or 'vertex' not in _MODES[mode]:
+            self.clear_snap()
+        elif renderer is not None and cursor is not None:
+            view = renderer, renderer.GetViewport()
+            if self._snap_view != view:
+                self.clear_snap()
+            if not hide:
+                if not pin or self._snap_face is None:
+                    face, _ = manager._get_face_under_mouse(actor)
+                    self._snap_face = face if face >= 0 else None
+                    self._snap_view = view
+                if self._snap_face is not None:
+                    points = self._visible_snap_points(actor, self._snap_face)
+                    if (point := self._nearest_snap(points, renderer, cursor)) is not None:
+                        return self._index('vertex', point), points
         if ('vertex' in _MODES[mode] and self.point_picker is not None
                 and (point := self.point_picker()) is not None):
-            return self._index('vertex', point)
-        face, _ = manager._get_face_under_mouse(actor)
+            return self._index('vertex', point), points
+        if face is None:
+            face, _ = manager._get_face_under_mouse(actor)
         if face < 0:
-            return None
+            return None, points
         if mode == 'body':
             bodies = self._bodies()
-            return self._index('body', bodies[face]) if face < len(bodies) else None
+            return (self._index('body', bodies[face]) if face < len(bodies) else None), points
         kinds = _MODES[mode]
         if 'vertex' in kinds and (vertex := manager._vertex_on_face(face)) is not None:
-            return self._index('vertex', vertex)
+            return self._index('vertex', vertex), points
         if 'edge' in kinds and (edge := manager._edge_on_face(face, tolerance=8.)) is not None:
-            return self._index('edge', edge)
-        return self._index('face', face) if 'face' in kinds else None
+            return self._index('edge', edge), points
+        return (self._index('face', face) if 'face' in kinds else None), points
 
     def display_bodies(self, identities):
         actor = self._actor()

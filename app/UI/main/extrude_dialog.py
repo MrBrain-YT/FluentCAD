@@ -1284,7 +1284,16 @@ class TransformDialog(ExtrudeDialog):
             for axis in 'XYZ': number('p' + axis, 'Pivot ' + axis)
             copy_option()
         elif kind == 'scale':
-            number('factor', 'Scale factor', 1., 0., 1000000.)
+            mode = self.controls['scale_mode'] = QtWidgets.QComboBox()
+            mode.addItem(self.translate('Uniform'), 'uniform')
+            mode.addItem(self.translate('Non Uniform'), 'non_uniform')
+            form.addRow(self.translate('Scale Type'), mode)
+            number('factor', self.translate('Scale factor'), 1., 0., 1000000.)
+            for axis in 'XYZ':
+                number('factor' + axis, self.translate('Scale factor ' + axis), 1., 0., 1000000.)
+            self._scale_form = form
+            self.sync_scale_rows()
+            mode.currentIndexChanged.connect(self.change_scale_mode)
             for axis in 'XYZ': number('p' + axis, 'Center ' + axis)
             copy_option()
         elif kind == 'mirror':
@@ -1488,7 +1497,7 @@ class TransformDialog(ExtrudeDialog):
 
         def transform(target):
             if self.kind == 'scale':
-                return functions.scale_model(target, value('factor'), point('p'), c['copy'].isChecked())
+                return functions.scale_model(target, self.scale_parameters(), point('p'), c['copy'].isChecked())
             if self.kind == 'mirror':
                 return functions.mirror_model(target, c['plane'].currentText(), value('offset'), c['copy'].isChecked())
             if self.kind == 'rectangular':
@@ -1499,6 +1508,24 @@ class TransformDialog(ExtrudeDialog):
                 raise ValueError('Select a body in the canvas.')
             return functions.apply_to_body(shape, self.selected_body, transform)
         return transform(shape)
+
+    def scale_parameters(self):
+        if self.controls['scale_mode'].currentData() == 'non_uniform':
+            return [self.controls['factor' + axis].value() for axis in 'XYZ']
+        return self.controls['factor'].value()
+
+    def sync_scale_rows(self):
+        non_uniform = self.controls['scale_mode'].currentData() == 'non_uniform'
+        self._scale_form.setRowVisible(self.controls['factor'], not non_uniform)
+        for axis in 'XYZ':
+            self._scale_form.setRowVisible(self.controls['factor' + axis], non_uniform)
+
+    def change_scale_mode(self):
+        self.sync_scale_rows()
+        if self.handle is not None:
+            self.handle.close()
+            self.handle = ParameterHandles(self, 'scale_xyz' if isinstance(self.scale_parameters(), list) else 'scale')
+        self.request_preview()
 
     def _move_values(self):
         return (*(tuple(self.controls[prefix + axis].value() for axis in 'XYZ') for prefix in 'drp'),

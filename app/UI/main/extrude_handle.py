@@ -483,10 +483,10 @@ class MoveAxisHandles:
 
 
 class ParameterHandles:
-    """Rotation rings or a uniform-scale handle linked to dialog fields."""
+    """Rotation rings or scale handles linked to dialog fields."""
     def __init__(self, dialog, mode):
         self.dialog, self.plotter, self.mode = dialog, dialog.manager.plotter, mode
-        self.keys = 'XYZ' if mode == 'rotate' else 'S'
+        self.keys = 'S' if mode == 'scale' else 'XYZ'
         self.widgets, self.representations = {}, {}
         self.drag_start, self.updating = None, False
         self.move_preview_managed = mode == 'rotate' and hasattr(dialog, 'finish_move_drag')
@@ -536,8 +536,9 @@ class ParameterHandles:
                 theta = np.linspace(0, 2 * np.pi, 97)
                 points = center + length * (np.cos(theta)[:, None] * reference + np.sin(theta)[:, None] * tangent)
             else:
-                factor = self.dialog.controls['factor'].value()
-                handle_point = center + np.array([length * max(factor, .05), 0, 0])
+                direction = self.scale_direction(key)
+                factor = self.field_for_key(key).value()
+                handle_point = center + direction * length * max(factor, .05)
                 points = (center, handle_point)
             update_handle_line(self.plotter, name, points, self.colors[key])
             if self.mode == 'rotate':
@@ -560,13 +561,25 @@ class ParameterHandles:
         return projected_ring_angle(cursor_position(self), project(center),
                                     project(center + length * first), project(center + length * second))
 
+    def field_for_key(self, key):
+        if self.mode == 'rotate':
+            return self.dialog.controls['r' + key]
+        return self.dialog.controls['factor' + (key if self.mode == 'scale_xyz' else '')]
+
+    def scale_direction(self, key):
+        return np.eye(3)['XYZ'.index(key) if self.mode == 'scale_xyz' else 0]
+
     def start_drag(self, key):
-        field = self.dialog.controls['r' + key] if self.mode == 'rotate' else self.dialog.controls['factor']
+        field = self.field_for_key(key)
         ring_angle = self.cursor_ring_angle(key) if self.mode == 'rotate' else None
         self._ring_previous, self._ring_total = ring_angle, 0.
         self._ring_last_cursor = tuple(cursor_position(self))
         center, length = self.center_and_size()
-        projection = axis_drag_projection(self.plotter, center + np.array([length*max(field.value(),.05),0,0]), np.array([1.,0,0])) if self.mode == 'scale' else None
+        projection = None
+        if self.mode != 'rotate':
+            direction = self.scale_direction(key)
+            projection = axis_drag_projection(self.plotter, center + direction * length * max(field.value(), .05),
+                                              direction)
         self.drag_start = (key, tuple(cursor_position(self)), field.value(), ring_angle, projection, length)
 
     def drag(self, key):
@@ -574,7 +587,7 @@ class ParameterHandles:
             return
         _, start, initial, start_angle, projection, length = self.drag_start
         cursor = tuple(cursor_position(self))
-        field = self.dialog.controls['r' + key] if self.mode == 'rotate' else self.dialog.controls['factor']
+        field = self.field_for_key(key)
         current_angle = self.cursor_ring_angle(key) if self.mode == 'rotate' else None
         if self.mode == 'rotate':
             delta = ring_drag_delta(self, start_angle, current_angle, start, cursor)

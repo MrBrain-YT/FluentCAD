@@ -17,6 +17,7 @@ _QUANTITIES = {
 class MeasureDialog(QtWidgets.QDialog):
     hover_measurement = QtCore.Signal(object)
     hover_target = QtCore.Signal(object)
+    snap_candidates = QtCore.Signal(object)
     display_changed = QtCore.Signal()
     kind = 'inspect'
     measure_read_only = True
@@ -37,6 +38,7 @@ class MeasureDialog(QtWidgets.QDialog):
         self._result_quantities = ()
         self._error = None
         self.canvas = None
+        self._over_canvas = False
         layout = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
         self.mode = QtWidgets.QComboBox()
@@ -59,6 +61,11 @@ class MeasureDialog(QtWidgets.QDialog):
         self.delta = QtWidgets.QCheckBox(self._text('XYZ Delta'))
         self.delta.setChecked(options.get('xyz_delta') is not False)
         form.addRow(self.delta)
+        self.show_snaps = QtWidgets.QCheckBox(self._text('Show Snap Points'))
+        self.show_snaps.setChecked(options.get('show_snaps') is True)
+        self.show_snaps.setToolTip(self._text('Hold Ctrl to pin points; hold Shift to hide them temporarily.'))
+        self.show_snaps.toggled.connect(self.reset_snap_display)
+        form.addRow(self.show_snaps)
         layout.addLayout(form)
 
         slots = QtWidgets.QFormLayout()
@@ -111,7 +118,7 @@ class MeasureDialog(QtWidgets.QDialog):
 
     def display_options(self):
         return {'precision': self.precision.value(), 'secondary_unit': self.secondary.currentData(),
-                'xyz_delta': self.delta.isChecked()}
+                'xyz_delta': self.delta.isChecked(), 'show_snaps': self.show_snaps.isChecked()}
 
     def reset_for_mode(self):
         self.targets = (self.selection.preselected(self.mode.currentData()) + [None, None])[:2]
@@ -123,6 +130,7 @@ class MeasureDialog(QtWidgets.QDialog):
         # The filter governs future picks; keep occupied slots so an edge,
         # face or vertex can be measured against a whole body.
         self.hover_target.emit(None)
+        self.reset_snap_display()
         if not any(self.targets):
             self.reset_for_mode()
 
@@ -135,15 +143,30 @@ class MeasureDialog(QtWidgets.QDialog):
         self.active_slot = index
         self.recompute()
 
-    def scene_hover(self):
-        target = self.selection.pick(self.mode.currentData())
+    def reset_snap_display(self, *_):
+        self.selection.clear_snap()
+        self.snap_candidates.emit(())
+
+    def _pick(self, modifiers=None):
+        if modifiers is None:
+            modifiers = QtWidgets.QApplication.keyboardModifiers()
+        target, points = self.selection.pick_with_snaps(
+            self.mode.currentData(), show_snaps=self.show_snaps.isChecked(),
+            pin=bool(modifiers & QtCore.Qt.ControlModifier),
+            hide=bool(modifiers & QtCore.Qt.ShiftModifier))
+        self.snap_candidates.emit(points)
+        return target
+
+    def scene_hover(self, modifiers=None):
+        self._over_canvas = True
+        target = self._pick(modifiers)
         if target is not None and any(selected is not None and target.kind == selected.kind
                                       and target.identity == selected.identity for selected in self.targets):
             target = None
         self.hover_target.emit(target)
 
     def scene_click(self):
-        picked = self.selection.pick(self.mode.currentData())
+        picked = self._pick()
         if picked is None:
             self.message.setText(self._text('Click visible model geometry to measure it.'))
             return False
@@ -226,11 +249,28 @@ class MeasureDialog(QtWidgets.QDialog):
         self.display_changed.emit()
 
     def eventFilter(self, watched, event):
-        if event.type() == QtCore.QEvent.Leave:
-            if watched is getattr(self, 'canvas', None):
+        if watched is getattr(self, 'canvas', None):
+            if event.type() in (QtCore.QEvent.Leave, QtCore.QEvent.FocusOut):
+                self._over_canvas = False
+                self.reset_snap_display()
                 self.hover_target.emit(None)
-            elif (results := getattr(self, 'results', None)) is not None and watched is results.viewport():
-                self.hover_measurement.emit(None)
+            elif (self._over_canvas and self.show_snaps.isChecked()
+                  and event.type() in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease)
+                  and event.key() in (QtCore.Qt.Key_Control, QtCore.Qt.Key_Shift)
+                  and not event.isAutoRepeat()):
+                # Qt's event modifiers do not consistently include the
+                # modifier key being pressed across platforms.
+                flag = (QtCore.Qt.ControlModifier if event.key() == QtCore.Qt.Key_Control
+                        else QtCore.Qt.ShiftModifier)
+                modifiers = event.modifiers()
+                if event.type() == QtCore.QEvent.KeyPress:
+                    modifiers |= flag
+                else:
+                    modifiers &= ~flag
+                self.scene_hover(modifiers)
+        elif (event.type() == QtCore.QEvent.Leave
+              and (results := getattr(self, 'results', None)) is not None and watched is results.viewport()):
+            self.hover_measurement.emit(None)
         return super().eventFilter(watched, event)
 
     def copy_value(self, item, column):

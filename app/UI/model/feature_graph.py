@@ -723,8 +723,9 @@ class FeatureGraph:
                         result = move_copy(source, translation, rotation, pivot, copying)
                 elif feature.kind == 'scale':
                     if source is None: raise ValueError('Scale requires an input feature.')
-                    result = scale_model(source, number(args['factor']),
-                        [number(x) for x in args.get('center', (0, 0, 0))], bool(args.get('copy', False)))
+                    factor = [number(x) for x in args['factors']] if 'factors' in args else number(args['factor'])
+                    center = [number(x) for x in args.get('center', (0, 0, 0))]
+                    result = scale_model(source, factor, center, bool(args.get('copy', False)))
                 elif feature.kind == 'mirror':
                     if source is None: raise ValueError('Mirror requires an input feature.')
                     result = mirror_model(source, args['plane'], number(args.get('offset', 0)), bool(args.get('copy', True)))

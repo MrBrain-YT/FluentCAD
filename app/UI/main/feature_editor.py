@@ -23,7 +23,7 @@ _CHOICES = {
 _VECTOR_LABELS = {
     'position': ('X', 'Y', 'Z'), 'translation': ('X', 'Y', 'Z'),
     'rotation': ('X', 'Y', 'Z'), 'pivot': ('X', 'Y', 'Z'), 'center': ('X', 'Y', 'Z'),
-    'origin': ('X', 'Y', 'Z'), 'normal': ('X', 'Y', 'Z'),
+    'origin': ('X', 'Y', 'Z'), 'normal': ('X', 'Y', 'Z'), 'factors': ('X', 'Y', 'Z'),
 }
 _DIMENSIONS = {'box': ('Width', 'Depth', 'Height'), 'cylinder': ('Radius', 'Height'), 'sphere': ('Radius',),
                'cone': ('Bottom radius', 'Top radius', 'Height'), 'torus': ('Major radius', 'Tube radius')}

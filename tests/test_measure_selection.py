@@ -52,6 +52,14 @@ class MeasureSelectionTest(unittest.TestCase):
     def test_hidden_and_changed_geometry_are_not_measurement_targets(self):
         self.manager.plotter.actors['main_part'].GetVisibility.return_value = False
         self.assertIsNone(self.selection.pick())
+
+    def test_exact_circular_edge_center_is_a_face_snap_even_with_a_cylindrical_wall(self):
+        self.manager.current_part = cylinder = cad.Cylinder(3.25, 10.).translate((8., 4., 13.))
+        wall_index = next(i for i, face in enumerate(cylinder.faces())
+                          if face.geom_type == cad.GeomType.CYLINDER)
+        snaps = MeasureSelection(self.manager)._face_snap_points(wall_index)
+        self.assertIn((8., 4., 8.), snaps)
+        self.assertIn((8., 4., 18.), snaps)
         self.manager._get_face_under_mouse.assert_not_called()
         self.manager.current_part = cad.Box(4, 4, 4)
         self.assertEqual(self.selection.preselected(), [])

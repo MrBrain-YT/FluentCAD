@@ -1,5 +1,6 @@
 """Non-parametric solid transforms; each function leaves its input unchanged."""
 from copy import copy as copy_shape
+from copy import deepcopy
 
 import numpy as np
 import build123d as cad
@@ -63,9 +64,25 @@ def move_copy_bodies(shape, indices, translation=(0, 0, 0), rotation=(0, 0, 0), 
 def scale_model(shape, factor, center=(0, 0, 0), copy=False):
     _require_solid(shape)
     center = _vector(center, 'Scale center')
-    if not np.isfinite(factor) or factor <= 1e-6:
-        raise ValueError('Scale factor must be positive and finite.')
-    transformed = shape.moved(cad.Pos(*(-center))).scale(float(factor)).moved(cad.Pos(*center))
+    if np.ndim(factor) == 0:
+        factors = np.full(3, float(factor))
+    else:
+        factors = _vector(factor, 'Scale factors')
+    if not np.isfinite(factors).all() or np.any(factors <= 1e-6):
+        raise ValueError('Scale factors must be positive and finite.')
+    if np.all(factors == factors[0]):
+        transformed = shape.moved(cad.Pos(*(-center))).scale(float(factors[0])).moved(cad.Pos(*center))
+    else:
+        # General affine B-rep transformation: preserve the center in world
+        # coordinates, including when a body already carries a local placement.
+        offset = center * (1 - factors)
+        matrix = cad.Matrix([[factors[0], 0, 0, offset[0]],
+                             [0, factors[1], 0, offset[1]],
+                             [0, 0, factors[2], offset[2]]])
+        # Strip the viewport triangulation without mutating the source solid.
+        # OCCT 7.8 can otherwise return invalid solids from GTransform.
+        transformed = deepcopy(shape).transform_geometry(matrix)
+        _require_solid(transformed)
     return _copies([shape, transformed]) if copy else transformed
 
 

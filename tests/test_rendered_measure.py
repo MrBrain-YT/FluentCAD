@@ -155,7 +155,8 @@ class RenderedMeasureTest(unittest.TestCase):
             commit.assert_not_called()
         self.assertTrue(layout.open_measure())
         again = layout.active_operation_dialog
-        self.assertEqual(again.display_options(), {'precision': 6, 'secondary_unit': 'cm', 'xyz_delta': False})
+        self.assertEqual(again.display_options(), {'precision': 6, 'secondary_unit': 'cm', 'xyz_delta': False,
+                                                   'show_snaps': False})
         again.buttons.button(QtWidgets.QDialogButtonBox.Close).click()
         self.assertIsNone(layout.active_operation_dialog)
         self.assertEqual(manager.selected_face_ids, {0})
@@ -263,6 +264,61 @@ class RenderedMeasureTest(unittest.TestCase):
         self.manager._on_click()
         self.assertEqual(dialog.targets[0].kind, 'face')
         self.assertIn('Area: 24.000 mm²', dialog._copy_text)
+
+    def test_exact_snaps_pin_hide_measure_and_cleanup_through_canvas(self):
+        layout, manager = self.layout, self.manager
+        self.native.show(auto_close=False)
+        self.assertTrue(layout.open_measure())
+        self.addCleanup(self.close_active)
+        dialog = layout.active_operation_dialog
+        dialog.show_snaps.click()
+
+        def modifier(key, pressed, flags=QtCore.Qt.NoModifier):
+            event = QtGui.QKeyEvent(QtCore.QEvent.KeyPress if pressed else QtCore.QEvent.KeyRelease,
+                                    key, flags)
+            self.app.sendEvent(layout.plotter, event)
+
+        self.move((0., 0., 1.5))
+        manager._on_hover()
+        actor = self.native.actors['measure_snaps']
+        self.assertFalse(actor.GetPickable())
+        self.assertFalse(actor.GetUseBounds())
+        self.assertEqual(actor.GetMapper().GetInput().GetNumberOfPoints(), 9)
+        manager._on_hover()
+        self.assertIs(self.native.actors['measure_snaps'], actor)
+        manager._on_click()
+        self.assertEqual(dialog.targets[0].kind, 'vertex')
+        np.testing.assert_allclose(dialog.targets[0].identity, self.center + (0., 0., 1.5), atol=1e-10)
+        self.assertIs(self.native.actors['measure_snaps'], actor)
+
+        modifier(QtCore.Qt.Key_Shift, True)
+        self.assertNotIn('measure_snaps', self.native.actors)
+        self.assertIn('measure_hover', self.native.actors)  # Normal face, not the already selected center.
+        modifier(QtCore.Qt.Key_Shift, False)
+        self.assertIn('measure_snaps', self.native.actors)
+
+        modifier(QtCore.Qt.Key_Control, True)
+        self.move((5., 0., 1.5))  # Empty canvas outside of the box silhouette.
+        dialog.scene_hover(QtCore.Qt.ControlModifier)
+        self.assertIn('measure_snaps', self.native.actors)
+        modifier(QtCore.Qt.Key_Control, False)
+        self.assertNotIn('measure_snaps', self.native.actors)
+
+        self.move((0., 2., 1.5))
+        manager._on_click()
+        np.testing.assert_allclose(dialog.targets[1].identity, self.center + (0., 2., 1.5), atol=1e-10)
+        self.assertAlmostEqual(dialog.measurement.distance_mm, 2.)
+        self.app.sendEvent(layout.plotter, QtCore.QEvent(QtCore.QEvent.Leave))
+        self.assertNotIn('measure_snaps', self.native.actors)
+        self.move((0., 0., 1.5))
+        manager._on_hover()
+        self.assertIn('measure_snaps', self.native.actors)
+        layout.cancel_selection()
+        self.assertFalse(any(name.startswith('measure_') for name in self.native.actors))
+        self.assertIs(manager.current_part, self.part)
+        self.assertIs(manager.parametric_graph, self.graph)
+        self.assertTrue(layout.open_measure())
+        self.assertTrue(layout.active_operation_dialog.show_snaps.isChecked())
 
     def close_window(self):
         # Release native Qt children while the plotter and its fixtures are
