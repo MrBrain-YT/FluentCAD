@@ -6,6 +6,7 @@ import build123d as cad
 import ezdxf
 from ezdxf import units
 
+from UI.model.document_units import LENGTH_UNITS, validate_units
 from UI.model.profiles import indexed_sketch_edges
 
 
@@ -47,9 +48,39 @@ def export_sketch_dxf(sketch, path):
         drawing.saveas(path)
 
 
-def import_sketch_dxf(path, unitless_mm=1.):
-    drawing = ezdxf.readfile(path)
-    scale = units.conversion_factor(drawing.units, units.MM) if drawing.units else unitless_mm
+def dxf_layer_names(drawing):
+    """Return effective layers in model space, respecting layer-0 block inheritance."""
+    names, visited = {}, set()
+
+    def scan(entities, inherited=None, depth=0):
+        if depth > 48:
+            raise ValueError('DXF block nesting is too deep.')
+        for entity in entities:
+            layer = entity.dxf.layer
+            if layer == '0' and inherited is not None:
+                layer = inherited
+            if entity.dxftype() != 'INSERT':
+                names.setdefault(layer.casefold(), layer)
+                continue
+            block_name = entity.dxf.name
+            key = block_name.casefold(), layer.casefold()
+            if key not in visited and (block := drawing.blocks.get(block_name)) is not None:
+                visited.add(key)
+                scan(block, layer, depth + 1)
+
+    scan(drawing.modelspace())
+    return tuple(names[key] for key in sorted(names))
+
+
+def import_sketch_dxf(path, unitless_mm=1., *, source_unit=None, layers=None):
+    drawing = path if isinstance(path, ezdxf.document.Drawing) else ezdxf.readfile(path)
+    if source_unit is None:
+        scale = units.conversion_factor(drawing.units, units.MM) if drawing.units else unitless_mm
+    else:
+        scale = LENGTH_UNITS[validate_units(source_unit)]
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError('Choose a valid source unit for this DXF file.')
+    visible = {layer.casefold() for layer in layers} if layers is not None else None
     points, entities, known = {}, [], {}
 
     def point(vec):
@@ -63,11 +94,22 @@ def import_sketch_dxf(path, unitless_mm=1.):
             points[name] = [x, y]
         return known[key]
 
-    def read(entity):
+    def read(entity, inherited=None, depth=0):
+        if depth > 48:
+            raise ValueError('DXF block nesting is too deep.')
         data, kind = entity.dxf, entity.dxftype()
-        if kind in ('LWPOLYLINE', 'POLYLINE', 'INSERT'):
+        layer = inherited if data.layer == '0' and inherited is not None else data.layer
+        if kind == 'INSERT':
+            inserts = entity.multi_insert() if entity.mcount > 1 else (entity,)
+            for insert in inserts:
+                for segment in insert.virtual_entities():
+                    read(segment, layer, depth + 1)
+            return
+        if visible is not None and layer.casefold() not in visible:
+            return
+        if kind in ('LWPOLYLINE', 'POLYLINE'):
             for segment in entity.virtual_entities():
-                read(segment)
+                read(segment, layer, depth)
             return
         if kind == 'POINT':
             point(data.location)
@@ -106,11 +148,12 @@ def import_sketch_dxf(path, unitless_mm=1.):
             raise ValueError(f'DXF entity {kind} is not supported in a sketch.')
         if record['type'] == 'circle' and abs(abs(entity.ocs().uz.z) - 1) > 1e-9:
             raise ValueError('DXF circle must lie on the XY plane.')
-        record['construction'] = data.layer.casefold() == CONSTRUCTION_LAYER.casefold()
+        record['construction'] = layer.casefold() == CONSTRUCTION_LAYER.casefold()
         entities.append(record)
 
     for entity in drawing.modelspace():
         read(entity)
     if not points:
-        raise ValueError('The DXF file has no sketch geometry.')
+        raise ValueError('The selected DXF layers have no sketch geometry.' if visible is not None
+                         else 'The DXF file has no sketch geometry.')
     return {'points': points, 'entities': entities, 'constraints': []}

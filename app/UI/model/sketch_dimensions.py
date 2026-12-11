@@ -4,7 +4,8 @@ import math
 
 import numpy as np
 
-from UI.model.constraints import (PERPENDICULAR_DIMENSIONS, arc_center_radius, arc_sweep_degrees,
+from UI.model.constraints import (PERPENDICULAR_DIMENSIONS, TANGENT_DIMENSIONS, arc_center_radius, arc_sweep_degrees,
+                                  circle_tangent_dimension_geometry,
                                   center_dimension_location, is_joint_constraint, perpendicular_dimension_geometry, slot_dimensions)
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
@@ -13,6 +14,7 @@ from UI.model.document_units import LENGTH_UNITS
 
 
 DIMENSION_NAMES = {
+    **dict.fromkeys(TANGENT_DIMENSIONS, 'Circle tangent distance'),
     'distance': 'Distance', 'center_distance': 'Circle / arc center distance', 'point_line_distance': 'Point to line distance',
     'parallel_line_distance': 'Parallel line distance', 'axis_diameter': 'Centerline diameter', 'horizontal_distance': 'Horizontal distance',
     'vertical_distance': 'Vertical distance', 'angle': 'Angle', 'line_angle': 'Angle',
@@ -30,10 +32,33 @@ SLOT_DIMENSIONS = {'slot_width', 'slot_length'}
 ANGULAR_DIMENSIONS = {'angle', 'line_angle', 'arc_sweep'}
 
 
-def dimension_from_selection(mode, selected, state):
+def dimension_from_selection(mode, selected, state, *, rim_pick=None):
     if not selected:
         return None
     geometry, refs = selected[0]
+    if mode == 'circle_tangent_distance':
+        if len(selected) != 2 or {kind for kind, _ in selected} != {'line', 'circle'} or rim_pick is None:
+            return None
+        line = list(next(refs for kind, refs in selected if kind == 'line'))
+        circle = list(next(refs for kind, refs in selected if kind == 'circle'))
+        direction = _line_direction(state, line)
+        normal = np.array([-direction[1], direction[0]])
+        pick = np.asarray(rim_pick, dtype=float)
+        if pick.shape != (2,) or not np.isfinite(pick).all():
+            raise ValueError('Pick a finite point on the circle rim.')
+        offset = np.dot(pick - state.points[circle[0]], normal)
+        if abs(offset) <= max(1e-7, state.radii[circle[1]] * .02):
+            raise ValueError('Pick the circle rim on one side of the reference line direction.')
+        branch = int(np.sign(offset))
+        kind = 'circle_tangent_plus' if branch > 0 else 'circle_tangent_minus'
+        _, _, _, signed = circle_tangent_dimension_geometry(kind, [line, circle], state.points.__getitem__,
+                                                            state.radii.__getitem__)
+        if abs(signed) <= 1e-7:
+            raise ValueError('The selected circle tangent already touches the reference line.')
+        if signed < 0:
+            line.reverse()
+            kind = 'circle_tangent_minus' if branch > 0 else 'circle_tangent_plus'
+        return {'kind': kind, 'entities': [line, circle], 'value': abs(signed)}
     if mode == 'center_distance':
         if len(selected) != 2 or any(kind not in ('arc_center', 'point') for kind, _ in selected):
             return None
@@ -137,6 +162,10 @@ def measure_dimension(dimension, state):
     kind, refs = dimension['kind'], dimension['entities']
     if kind == 'radial_gap':
         return abs(float(state.radii[refs[1][1]] - state.radii[refs[0][1]]))
+    if kind in TANGENT_DIMENSIONS:
+        _, _, _, signed = circle_tangent_dimension_geometry(
+            kind, refs, state.points.__getitem__, state.radii.__getitem__)
+        return abs(signed)
     if kind == 'center_distance':
         a, b = (center_dimension_location(ref, state.points.__getitem__) for ref in refs)
         return float(np.linalg.norm(b - a))
@@ -248,7 +277,8 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
     anchor = np.asarray(placement, dtype=float) if placement is not None else None
     if anchor is not None and (anchor.shape != (2,) or not np.isfinite(anchor).all()):
         raise ValueError('Dimension placement must contain two finite coordinates.')
-    if kind in LINEAR or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind == 'center_distance':
+    if (kind in LINEAR or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS
+            or kind in TANGENT_DIMENSIONS or kind == 'center_distance'):
         if kind in PERPENDICULAR_DIMENSIONS:
             origin, tangent, direction, b = perpendicular_dimension_geometry(
                 kind, refs, state.points.__getitem__)
@@ -283,6 +313,9 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
             else:
                 center = (a + b) / 2
                 a, b, direction = center - normal * radius, center + normal * radius, normal
+        elif kind in TANGENT_DIMENSIONS:
+            a, b, direction, _ = circle_tangent_dimension_geometry(
+                kind, refs, state.points.__getitem__, state.radii.__getitem__)
         elif kind == 'center_distance':
             a, b = (center_dimension_location(ref, state.points.__getitem__) for ref in refs)
             delta = b - a
@@ -421,7 +454,8 @@ def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, d
     else:
         text = text.strip()
         value = evaluate_expression(text, graph.values_for(feature_id))
-        if (kind in SCALE or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind in ('distance', 'radial_gap', 'center_distance')) and value <= 1e-7:
+        if (kind in SCALE or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind in TANGENT_DIMENSIONS
+                or kind in ('distance', 'radial_gap', 'center_distance')) and value <= 1e-7:
             raise ValueError('Enter a positive dimension.')
         if kind == 'angle' and not -180 <= value <= 180:
             raise ValueError('Enter an angle between −180° and 180°.')

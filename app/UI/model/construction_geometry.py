@@ -121,11 +121,34 @@ def plane_through_edges(first, second, frames=(None, None)):
     return cad.Plane(center, x_dir=direction, z_dir=normal)
 
 
+def axis_through_planes(first, second):
+    """Intersection of two analytic planes, anchored near the first origin."""
+    if not isinstance(first, cad.Plane) or not isinstance(second, cad.Plane):
+        raise ValueError('Select two reference planes or planar model faces.')
+    n1, n2 = first.z_dir.normalized(), second.z_dir.normalized()
+    direction = n1.cross(n2)
+    offset = (second.origin - first.origin).dot(n2)
+    if direction.length <= 1e-9:
+        if abs(offset) <= 1e-8:
+            raise ValueError('Coincident planes do not define a unique axis.')
+        raise ValueError('Parallel planes do not meet on a unique axis.')
+    # Move from the first origin in its plane toward the second plane.
+    # Relative coordinates avoid cancelling two nearly full world offsets.
+    transverse = direction.cross(n1)
+    position = first.origin + transverse * (offset / transverse.dot(n2))
+    return cad.Axis(position, direction.normalized())
+
+
 def build_construction(kind, args, results, names, number):
     refs = args.get('references', ())
     method = args.get('method')
     if kind == 'datum_point':
         return point_from_selection(refs[0], results, names)
+    if method == 'axis_two_planes':
+        if kind != 'datum_axis' or len(refs) != 2 or any(not isinstance(ref, dict)
+                                                        or ref.get('kind') not in ('plane', 'face') for ref in refs):
+            raise ValueError('Select two reference planes or planar model faces.')
+        return axis_through_planes(*(plane_from_selection(ref, results, names) for ref in refs))
     if method == 'axis_from_geometry':
         return axis_from_selection(refs[0], results, names)
     if method in ('two_points', 'three_points'):
@@ -197,7 +220,7 @@ def build_construction(kind, args, results, names, number):
     raise ValueError('Unsupported construction method.')
 
 
-def selected_construction_references(manager):
+def selected_construction_references(manager, *, body_local_planes=False):
     graph = manager.parametric_graph
     source_id = graph.latest_solid_id
     vertices = list(manager.current_part.vertices()) if manager.current_part is not None else []
@@ -215,10 +238,18 @@ def selected_construction_references(manager):
         edges = [edge for key, edge in projectable_sketch_curves(graph.results.get(sketch_id)) if key == name]
         if len(edges) == 1 and edges[0].geom_type == cad.GeomType.LINE:
             axes.append({'kind': 'sketch_curve', 'feature_id': sketch_id, 'curve': name})
-    for i in sorted(manager.selected_face_ids):
+    face_indices = set(manager.selected_face_ids)
+    if body_local_planes and manager.selected_face_id >= 0:
+        face_indices.add(manager.selected_face_id)
+    for i in sorted(face_indices):
         face = list(manager.current_part.faces())[i]
         if face.geom_type == cad.GeomType.PLANE:
-            planes.append(manager.operation_geometry_selection('face', i))
+            if body_local_planes:
+                reference = make_reference(source_id, manager.current_part, 'face', i, graph.body_names.get(source_id),
+                                           body_frame=True)
+                planes.append({'kind': 'face', 'reference': reference})
+            else:
+                planes.append(manager.operation_geometry_selection('face', i))
         elif face.geom_type == cad.GeomType.CYLINDER:
             axes.append(manager.operation_geometry_selection('face', i))
     for (kind, identity), name in manager.project_plane_names().items():

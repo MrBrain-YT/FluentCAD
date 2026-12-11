@@ -12,7 +12,8 @@ from UI.model.expressions import evaluate_expression
 
 AXIAL_DIMENSIONS = {'horizontal_distance': 0, 'vertical_distance': 1}
 PERPENDICULAR_DIMENSIONS = {'point_line_distance', 'parallel_line_distance', 'axis_diameter'}
-DRIVING_DIMENSIONS = {*AXIAL_DIMENSIONS, *PERPENDICULAR_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
+TANGENT_DIMENSIONS = {'circle_tangent_minus': -1, 'circle_tangent_plus': 1}
+DRIVING_DIMENSIONS = {*AXIAL_DIMENSIONS, *PERPENDICULAR_DIMENSIONS, *TANGENT_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
                       'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length', 'radial_gap', 'center_distance'}
 
 
@@ -104,6 +105,22 @@ def perpendicular_dimension_geometry(kind, entities, point):
     return a, tangent, normal, end
 
 
+def circle_tangent_dimension_geometry(kind, entities, point, radius):
+    """Exact support contact and foot for the saved circle-side branch."""
+    base, circle_ref = entities
+    a, b = map(point, base)
+    delta = b - a
+    length = np.linalg.norm(delta)
+    if length <= 1e-10:
+        raise ValueError('The tangent distance needs a nonzero reference line.')
+    direction = delta / length
+    normal = np.array([-direction[1], direction[0]])
+    center = point(circle_ref[0])
+    contact = center + TANGENT_DIMENSIONS[kind] * radius(circle_ref[1]) * normal
+    distance = float(np.dot(contact - a, normal))
+    return contact - distance * normal, contact, normal, distance
+
+
 def _radial_gap_seed(start, indices, constraints, target):
     """Prefer changing the outer radius; keep both centers and fixed sizes."""
     candidate = start.copy()
@@ -122,7 +139,8 @@ def _radial_gap_seed(start, indices, constraints, target):
     return candidate
 
 
-def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor=None, held_points=()):
+def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor=None,
+                    held_points=(), radius_indices=None):
     """Suggest a size change that keeps the geometry's position and orientation."""
     values = initial.copy()
     fixed = ({constraint.entities[0] for constraint in constraints if constraint.kind in ('fixed', 'coincident_origin')}
@@ -160,6 +178,17 @@ def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor
             else:
                 a -= change / 2
                 b += change / 2
+        elif kind in TANGENT_DIMENSIONS and radius_indices is not None:
+            base, circle_ref = entities
+            center = circle_ref[0]
+            _, _, normal, distance = circle_tangent_dimension_geometry(
+                kind, entities, point, lambda name: values[radius_indices[name]])
+            delta = normal * (target(constraint) - distance)
+            if center not in fixed and center not in base:
+                point(center)[:] += delta
+            elif not set(base) & (fixed | {center}):
+                for name in base:
+                    point(name)[:] -= delta
         elif kind == 'center_distance':
             first, second = entities
             a, b = (center_dimension_location(ref, point) for ref in entities)
@@ -329,7 +358,7 @@ def _solve_dimensioned_geometry(residual, initial, start, bounds, constraints, p
                     joints.add(name)
     if joints:
         try:
-            seeded = _dimension_seed(initial, pmap, constraints, target, held_points=joints)
+            seeded = _dimension_seed(initial, pmap, constraints, target, held_points=joints, radius_indices=rmap)
             seeded[~movable] = initial[~movable]
             if np.max(np.abs(residual(seeded))) <= tolerance:
                 return seeded
@@ -710,6 +739,12 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 for a, b in pairs:
                     result.extend((cross(u, (a + b) / 2 - origin), np.dot(b - a, u)))
             elif kind == 'distance': result.append(np.linalg.norm(p(e[0]) - p(e[1])) - target(c))
+            elif kind in TANGENT_DIMENSIONS:
+                _, _, _, distance = circle_tangent_dimension_geometry(kind, e, p, lambda ref: x[rmap[ref]])
+                value = target(c)
+                if value <= 1e-7:
+                    raise ValueError('Enter a positive tangent distance.')
+                result.append(distance - value)
             elif kind == 'center_distance':
                 a, b = (center_dimension_location(ref, p) for ref in e)
                 value = target(c)
@@ -892,10 +927,10 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                            'underconstrained', 0., False, frozenset(point_names), movable_radii=frozenset(radius_names))
     start = x0
     if np.max(np.abs(initial_residual)) > tolerance and any(
-            c.kind in AXIAL_DIMENSIONS or c.kind in PERPENDICULAR_DIMENSIONS or c.kind in ('distance', 'center_distance', 'angle', 'line_angle', 'arc_radius', 'arc_diameter')
+            c.kind in AXIAL_DIMENSIONS or c.kind in PERPENDICULAR_DIMENSIONS or c.kind in TANGENT_DIMENSIONS or c.kind in ('distance', 'center_distance', 'angle', 'line_angle', 'arc_radius', 'arc_diameter')
             for c in active):
         try:
-            proposed = _dimension_seed(x0, pmap, active, target)
+            proposed = _dimension_seed(x0, pmap, active, target, radius_indices=rmap)
             proposed_error = np.abs(residual(proposed))
         except ValueError:
             pass  # A proposed resize can invalidate adjacent geometry.

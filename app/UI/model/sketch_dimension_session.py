@@ -9,12 +9,13 @@ from UI.model.sketch_dimensions import (
     ANGULAR_DIMENSIONS, LINEAR, PERPENDICULAR_DIMENSIONS, SCALE, SLOT_DIMENSIONS, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension, update_sketch_dimension,
 )
 from UI.model.sketch_constraints import segment_reference
-from UI.model.constraints import center_dimension_location
+from UI.model.constraints import TANGENT_DIMENSIONS, center_dimension_location, circle_tangent_dimension_geometry
 
 
 PREVIEW = '#ae6217'
 CURVE_KINDS = {'auto': ('line', 'arc', 'circle'), 'angle': ('line',),
-               'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc'), 'axis_diameter': ('line',), 'center_distance': ('circle', 'arc')}
+               'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc'), 'axis_diameter': ('line',), 'center_distance': ('circle', 'arc'),
+               'circle_tangent_distance': ('circle', 'line')}
 LINEAR_TARGETS = (('line',), ('point', 'point'))
 RADIAL_TARGETS = (('circle',), ('arc',))
 COMPLETE_TARGETS = {'auto': (*LINEAR_TARGETS, *RADIAL_TARGETS, ('line', 'line'), ('point', 'line'), ('line', 'point'), ('circle', 'circle')), 'angle': (('line', 'line'),),
@@ -60,7 +61,7 @@ def _dimension_geometry(manager, annotation, kind):
     paths = [tuple(np.asarray(point, dtype=float) for point in path) for path in raw_paths]
     vertices, cells, faces, arrows = [], [], [], []
     angle = 0.
-    if kind in LINEAR or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind in ('radial_gap', 'center_distance'):
+    if kind in LINEAR or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind in ('radial_gap', 'center_distance') or kind in TANGENT_DIMENSIONS:
         first, last = paths[1][1:3]
         arrows = [_arrowhead(manager, first, last), _arrowhead(manager, last, first)]
         projected = _display_point(manager, last) - _display_point(manager, first)
@@ -350,6 +351,7 @@ class SketchDimensionSession:
         self.first_edge = None
         self.pending = None
         self.optional_curve = None
+        self.rim_pick = None
         self.preview = []
         self.preview_key = None
         self.dimension_actors = None
@@ -357,6 +359,12 @@ class SketchDimensionSession:
         self.editing = False
 
     def prompt(self):
+        if self.mode == 'circle_tangent_distance':
+            if self.first is not None and self.first[0] == 'circle':
+                return 'Select the straight reference line.'
+            if self.first is not None:
+                return 'Pick the circle rim on the side to dimension.'
+            return 'Select a straight line and pick the circle rim on the side to dimension.'
         if self.mode == 'center_distance':
             which = 'another' if self.first is not None else 'a'
             return f'Select {which} circle, arc, or sketch point.'
@@ -418,6 +426,16 @@ class SketchDimensionSession:
             handles = {name for _, refs in targets for name in refs}
             targets.update((('point', (name,)), None) for name in points if name in state.points and name not in handles)
         kinds = tuple(kind for kind, _ in targets)
+        if self.mode == 'circle_tangent_distance':
+            lines = [(reference, edge) for reference, edge in targets.items() if reference[0] == 'line']
+            if len(lines) == 1:
+                self.first, self.first_edge = lines[0]
+                self._highlight(self.first, self.first_edge, state)
+            # A generic selection has no picked circle position. Require a
+            # fresh rim click instead of guessing between its two tangents.
+            manager.status_callback(self.prompt())
+            manager.plotter.render()
+            return
         if kinds in COMPLETE_TARGETS.get(self.mode, LINEAR_TARGETS):
             self.pending = dimension_from_selection(self.mode, list(targets), state)
         elif kinds in (('point',), ('axis',), ('arc_center',)) or self.mode == 'angle' and kinds == ('line',):
@@ -503,7 +521,17 @@ class SketchDimensionSession:
                 return
             label = self.label_at_cursor() if self.first is None else None
             reference, edge = self._selection(params.get('entities', [])) if label is None else (None, None)
-            key = label, reference
+            candidate = None
+            issue = None
+            if (self.mode == 'circle_tangent_distance' and self.first is not None and reference is not None
+                    and {self.first[0], reference[0]} == {'line', 'circle'}):
+                pick = self._placement() if reference[0] == 'circle' else self.rim_pick
+                try:
+                    candidate = dimension_from_selection(self.mode, [self.first, reference], state, rim_pick=pick)
+                except ValueError as exc:
+                    issue = str(exc)
+            tangent_key = (candidate['kind'], tuple(candidate['entities'][0])) if candidate else None
+            key = label, reference, tangent_key, issue
             if key == self.preview_key:
                 return
             self.clear_preview(render=False)
@@ -511,7 +539,13 @@ class SketchDimensionSession:
             self._highlight(self.first, self.first_edge, state)
             if reference != self.first:
                 self._highlight(reference, edge, state)
-            manager.status_callback('Click to edit this dimension.' if label is not None else self.prompt())
+            if candidate is not None:
+                _, contact, _, _ = circle_tangent_dimension_geometry(
+                    candidate['kind'], candidate['entities'], state.points.__getitem__, state.radii.__getitem__)
+                world = manager.get_global_pos_in_sketch(contact)
+                self.preview.append(manager.plotter.add_points(world, color=PREVIEW, point_size=15,
+                    pickable=False, reset_camera=False, render=False))
+            manager.status_callback('Click to edit this dimension.' if label is not None else issue or self.prompt())
             manager.plotter.render()
         except (ValueError, RuntimeError) as exc:
             self.clear_preview()
@@ -547,14 +581,23 @@ class SketchDimensionSession:
             if index is not None and self.first is None:
                 return self._edit(params['constraints'][index], index)
             reference, edge = self._selection(params.get('entities', []))
-            if reference is None or reference == self.first:
+            if reference is None:
+                return False
+            if self.mode == 'circle_tangent_distance' and reference[0] == 'circle':
+                self.rim_pick = self._placement()
+                if reference == self.first:
+                    self.preview_key = None
+                    self.hover()
+                    return False
+            if reference == self.first:
                 return False
             if reference[0] == 'arc_center':
                 center_dimension_location(reference[1], state.points.__getitem__)
             selected = [reference] if self.first is None else [self.first, reference]
-            dimension = dimension_from_selection(self.mode, selected, state)
+            dimension = dimension_from_selection(self.mode, selected, state, rim_pick=self.rim_pick)
             if dimension is None:
-                if self.first is None and (self.mode == 'angle' or reference[0] in ('point', 'axis', 'arc_center')):
+                if self.first is None and (self.mode in ('angle', 'circle_tangent_distance')
+                                           or reference[0] in ('point', 'axis', 'arc_center')):
                     self.first, self.first_edge = reference, edge
                     self.preview_key = None
                     self.hover()
@@ -576,7 +619,7 @@ class SketchDimensionSession:
     def _edit(self, dimension, index=None, *, name=False):
         manager = self.manager
         self.clear_preview(render=False)
-        self.first = self.first_edge = self.pending = self.optional_curve = None
+        self.first = self.first_edge = self.pending = self.optional_curve = self.rim_pick = None
         self.editing = True
         graph, feature_id = manager.history_edit_graph, manager.history_edit_id
         state = graph.results[feature_id].constraint_status

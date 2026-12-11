@@ -404,10 +404,9 @@ class FeatureGraph:
                                                   body_names.get(feature.input_id, ()), number)
                 elif feature.kind == 'thicken_surface':
                     from UI.model.solid_operations import combine_solid
-                    from UI.model.surface_body import planar_thicken
+                    from UI.model.surface_body import cut_thickened_surface, planar_thicken, thicken_cut_target
 
-                    if set(args) != {'base_id', 'thickness', 'symmetric'}:
-                        raise ValueError('Thicken supports New Body from a planar surface only.')
+                    target = thicken_cut_target(args)
                     base_id = args['base_id']
                     if base_id is not None:
                         if not isinstance(base_id, str) or base_id == feature.id or base_id not in seen:
@@ -418,7 +417,9 @@ class FeatureGraph:
                     if base_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('The Thicken base no longer matches the active solid at this timeline position.')
                     tool = planar_thicken(source, number(args['thickness']), args['symmetric'])
-                    result = combine_solid(tool, 'new_body', results.get(base_id))
+                    base = results.get(base_id)
+                    result = (combine_solid(tool, 'new_body', base) if target is None
+                              else cut_thickened_surface(tool, base, body_names.get(base_id, ()), target))
                 elif feature.kind == 'delete_body':
                     bodies = list(source.solids()) if hasattr(source, 'solids') else []
                     if set(args) == {'body_id'} and isinstance(args['body_id'], str):

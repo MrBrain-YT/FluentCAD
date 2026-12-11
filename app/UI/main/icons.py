@@ -395,6 +395,11 @@ def _dimension(g, key):
         start = (8.5, 23.5) if mode == 'diameter' else (16, 16)
         g.arrow(start, (23.5, 8.5), both=mode == 'diameter')
         g.dot(16, 16)
+    elif mode == 'circle_tangent':
+        g.oval(9, 15, 5)
+        g.line((14, 5), (14, 26), color=TEAL, dashed=True)
+        g.line((28, 5), (28, 26))
+        g.arrow((15, 17), (27, 17), both=True)
     elif mode == 'center_distance':
         g.oval(8, 16, 5)
         g.arc(18, 10, 12, 12, 20, 245, ACCENT)
@@ -633,6 +638,10 @@ def _utility(g, key):
         for x, dx in ((4, 5), (28, -5)):
             for y, dy in ((4, 5), (28, -5)):
                 g.line((x + dx, y), (x, y), (x, y + dy))
+    elif key == 'axis_two_planes':
+        g.polygon((4, 18), (16, 10), (28, 15), (15, 24), fill=LIGHT)
+        g.polygon((8, 11), (22, 4), (22, 21), (8, 27), fill=LIGHT, color=VIOLET)
+        g.line((7, 19), (25, 11), color=TEAL, width=2)
     elif key == 'plane_two_edges':
         _plane(g)
         g.line((7, 18), (22, 10), color=TEAL, width=2)

@@ -504,6 +504,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         action = menu.addAction('Translate Component…',
                                 lambda: self.command_requested.emit('translate_component:' + role[0]))
         action.setEnabled(self.visibility_editable() and item.childCount() > 0)
+        duplicate = menu.addAction('Duplicate as New Component…',
+                                   lambda: self.command_requested.emit('duplicate_component:' + role[0]))
+        duplicate.setEnabled(action.isEnabled())
         return menu
 
     def _section_menu(self, item):

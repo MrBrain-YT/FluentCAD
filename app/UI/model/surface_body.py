@@ -6,6 +6,7 @@ import math
 import build123d as cad
 
 from UI.model.geometry_references import make_reference, resolve_reference
+from UI.model.body_visibility import resolve_solid_body_reference
 
 
 SURFACE_KIND = 'offset_surface'
@@ -34,7 +35,7 @@ def planar_offset(face, distance):
 def planar_thicken(surface, thickness, symmetric=False):
     """Extrude the complete trimmed planar face into one exact OCC solid."""
     if not isinstance(surface, SurfaceBody) or surface.face.geom_type != cad.GeomType.PLANE:
-        raise ValueError('Thicken New Body requires a planar surface body.')
+        raise ValueError('Thicken requires a planar surface body.')
     if (type(thickness) not in (int, float) or not math.isfinite(thickness)
             or not 1.e-7 <= abs(thickness) <= _MAX_OFFSET_MM):
         raise ValueError('Thickness must be finite and non-zero.')
@@ -50,6 +51,48 @@ def planar_thicken(surface, thickness, symmetric=False):
             or not math.isclose(solid.volume, face.area * abs(thickness), rel_tol=1.e-7, abs_tol=1.e-9)):
         raise ValueError('Thicken could not produce a valid solid with the requested thickness.')
     return solid
+
+
+def thicken_cut_target(parameters):
+    """Return the stable target lineage for an explicit Cut, or None for New Body."""
+    common = {'base_id', 'thickness', 'symmetric'}
+    if set(parameters) == common:
+        return None
+    target = parameters.get('target_body')
+    if (set(parameters) != common | {'operation', 'target_body'}
+            or parameters.get('operation') != 'cut' or not isinstance(target, str)
+            or not 1 <= len(target) <= 4096 or not target.strip() or not target.isprintable()):
+        raise ValueError('Thicken supports New Body or Cut of one identified body only.')
+    return target
+
+
+def cut_thickened_surface(tool, base, names, target):
+    if base is None or not hasattr(base, 'solids') or not base.solids():
+        raise ValueError('Thicken Cut requires one existing solid target.')
+    originals = list(base.solids())
+    # A missing/ambiguous lineage never falls back to an index, bounding
+    # box, overlap, or different solid with a similar position.
+    index = resolve_solid_body_reference(target, originals, names)
+    stock = originals[index]
+    cut = stock.cut(tool)
+    results = (tuple(solid for shape in cut for solid in shape.solids()) if isinstance(cut, list)
+               else tuple(cut.solids()) if cut is not None else ())
+    if not results:
+        raise ValueError('Thicken Cut would remove the entire target body.')
+    if len(results) != 1:
+        raise ValueError('Thicken Cut would split the target. Choose a cut that leaves one solid.')
+    selected = results[0]
+    old_volume, new_volume = stock.volume, selected.volume
+    if not selected.is_valid or not math.isfinite(new_volume) or new_volume <= 1.e-9:
+        raise ValueError('Thicken Cut does not leave a valid solid body.')
+    if old_volume - new_volume <= max(1.e-9, old_volume * 1.e-10):
+        raise ValueError('The thickened surface does not remove material from the target.')
+    output = originals.copy()
+    output[index] = selected
+    result = cad.Part(output)
+    if not result.is_valid:
+        raise ValueError('Thicken Cut could not retain a valid solid model.')
+    return result
 
 
 def planar_face_reference(graph, face_index):

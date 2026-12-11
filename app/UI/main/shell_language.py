@@ -14,6 +14,9 @@ _RU = {
     'Unpin project': 'Открепить проект', 'Remove from recent projects': 'Убрать из недавних',
     'Browser': 'Дерево проекта', 'Project browser': 'Дерево проекта', 'Find in project': 'Поиск в проекте', 'New Project': 'Новый проект',
     'Open Project…': 'Открыть проект…', 'Save model': 'Сохранить', 'Save model as…': 'Сохранить как…',
+    'Import Sketch DXF': 'Импорт эскиза DXF', 'XY at origin': 'XY в начале координат',
+    'Placement plane': 'Плоскость вставки', 'From DXF ({unit})': 'Из DXF ({unit})',
+    'DXF source units': 'Исходные единицы DXF', 'DXF layers to import': 'Импортируемые слои DXF',
     'Save Recovery Snapshot': 'Сохранить для восстановления',
     'Open model': 'Открыть', 'Recover model': 'Восстановить проект', 'Recover…': 'Восстановить…',
     'Preferences…': 'Настройки…', 'FluentCAD Preferences': 'Настройки FluentCAD',
@@ -167,6 +170,10 @@ _RU = {
     'Click straight edge…': 'Щёлкните прямое ребро…', 'Edge selected · Change': 'Ребро выбрано · Изменить',
     'Select straight edge': 'Выбрать прямое ребро', 'Click a straight pattern edge.': 'Щёлкните прямое ребро оси массива.',
     'Select a straight edge or construction axis.': 'Выберите прямое ребро или вспомогательную ось.',
+    'Axis Through Two Planes': 'Ось через две плоскости',
+    'Select two reference planes or planar model faces.': 'Выберите две опорные плоскости или плоские грани модели.',
+    'Coincident planes do not define a unique axis.': 'Совпадающие плоскости не задают единственную ось.',
+    'Parallel planes do not meet on a unique axis.': 'Параллельные плоскости не пересекаются по единственной оси.',
     'Plane Through Two Edges': 'Плоскость через два ребра',
     'Ctrl-click two straight model edges before starting this command.':
         'Перед запуском команды выберите два прямых ребра с помощью Ctrl.',
@@ -359,9 +366,13 @@ _RU = {
     'Symmetric (total thickness)': 'Симметрично (полная толщина)',
     'A negative one-sided thickness reverses the direction.':
         'Отрицательная толщина меняет направление односторонней операции.',
-    'Only planar surfaces and New Body are supported. The source surface stays unchanged.':
-        'Поддерживаются только плоские поверхности и операция «Новое тело». Исходная поверхность не меняется.',
-    'Thicken New Body requires a planar surface body.': 'Выберите плоскую поверхность для создания нового тела.',
+    'The source surface stays unchanged. Cut affects one solid and must leave it in one piece.':
+        'Исходная поверхность не меняется. Вырез затрагивает только одно тело и не должен делить его на части.',
+    'Thicken requires a planar surface body.': 'Выберите плоскую поверхность.',
+    'Select one solid': 'Выберите одно твёрдое тело',
+    'Choose one solid target for Thicken Cut.': 'Укажите одно твёрдое тело для выреза.',
+    'Thicken cut only the selected solid. The source surface was not changed.':
+        'Вырез применён только к выбранному телу. Исходная поверхность не изменилась.',
     'Thicken updated the separate solid. The source surface was not changed.':
         'Отдельное твёрдое тело обновлено. Исходная поверхность не изменена.',
     'Offset Surface…': 'Сместить поверхность…', 'Edit Offset Surface…': 'Изменить смещение поверхности…',

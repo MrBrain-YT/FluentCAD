@@ -1565,6 +1565,108 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertIn(feature.id, manager.parametric_graph.results)
 
+    def test_axis_through_two_real_datum_plane_picks_drives_circular_pattern(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.owner.action_manager
+        box = manager.parametric_graph.features[0]
+        level = Feature.create('Level', 'datum_plane', {'origin': [0., 0., 3.]})
+        side = Feature.create('Side', 'datum_plane', {
+            'origin': [7., 0., 3.], 'normal': [1., 0., 0.], 'x_dir': [0., 1., 0.],
+        })
+        manager.install_parametric_graph(FeatureGraph([box, level, side]), reset_history=True)
+        manager.set_datum_plane_visible(level.id, True)
+        manager.set_datum_plane_visible(side.id, True)
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (36, -40, 42), (7, 0, 3), (0, 0, 1)
+        camera.parallel_projection = True
+        camera.parallel_scale = 18
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        interactor = scene.iren.interactor
+        for i, (datum, point) in enumerate(((level, (-8., 6., 3.)), (side, (7., -6., 9.)))):
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            interactor.SetEventPosition(round(x), round(y))
+            interactor.SetControlKey(bool(i))
+            actor = scene.actors[manager.datum_actor_name(datum.id)]
+            target = manager._pick_scene_target()
+            self.assertIsNotNone(target)
+            self.assertEqual(target, ('actor', actor))
+            manager._on_click()
+            self.assertTrue(manager.scene_target_selected(('actor', actor)))
+        interactor.SetControlKey(0)
+        owner.command_actions['axis_two_planes'].trigger()
+        result = manager.parametric_graph
+        axis = result.features[-1]
+        self.assertEqual(axis.name, 'Axis Through Two Planes')
+        self.assertEqual(axis.parameters['method'], 'axis_two_planes')
+        self.assertEqual({ref['feature_id'] for ref in axis.parameters['references']}, {level.id, side.id})
+        self.assertEqual(tuple(result.results[axis.id].position), (7., 0., 3.))
+        self.assertAlmostEqual(abs(result.results[axis.id].direction.Y), 1.)
+        self.assertIn(axis.id, manager.visible_datum_planes)
+
+        owner.command_actions['circular_pattern'].trigger()
+        dialog = owner.active_operation_dialog
+        controls = dialog.controls
+        mode = controls['axis']
+        mode.setCurrentIndex(next(i for i in range(mode.count()) if isinstance(mode.itemData(i), dict)
+                                  and mode.itemData(i)['feature_id'] == axis.id))
+        controls['count'].setValue(2)
+        controls['angle'].setValue(180.)
+        dialog.accept()
+        result = manager.parametric_graph
+        pattern = result.features[-1]
+        self.assertEqual(pattern.parameters['axis_selection'], {'kind': 'datum_axis', 'feature_id': axis.id})
+
+        def centers(candidate):
+            return sorted(tuple(round(value, 6) for value in body.center())
+                          for body in candidate.results[pattern.id].solids())
+
+        reopened = FeatureGraph.from_data(result.to_data())
+        self.assertEqual(centers(reopened), [(0., 0., 0.), (14., 0., 6.)])
+        shifted = reopened.replacing(replace(side, parameters={**side.parameters, 'origin': [9., 0., 3.]}))
+        self.assertEqual(centers(shifted), [(0., 0., 0.), (18., 0., 6.)])
+        self.assertEqual([item.id for item in reopened.deletion_order(side.id)], [side.id, axis.id, pattern.id])
+        suppressed = reopened.replacing(replace(side, suppressed=True))
+        self.assertIn(axis.id, suppressed.blocked)
+        self.assertIn(pattern.id, suppressed.blocked)
+        self.assertTrue(manager.undo_solid())
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(axis.id, manager.parametric_graph.results)
+        self.assertTrue(manager.redo_solid())
+        self.assertIn(axis.id, manager.parametric_graph.results)
+
+    def test_axis_through_two_planar_faces_uses_body_local_references(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.owner.action_manager
+        graph = manager.parametric_graph
+        stock = graph.features[0]
+        shape = manager.current_part
+        faces = shape.faces()
+        top = next(index for index, face in enumerate(faces) if face.normal_at().Z > .9)
+        right = next(index for index, face in enumerate(faces) if face.normal_at().X > .9)
+        manager.select_scene_target(('face', top))
+        manager.select_scene_target(('face', right), extend=True)
+        owner.command_actions['axis_two_planes'].trigger()
+        result = manager.parametric_graph
+        axis = result.features[-1]
+        self.assertEqual(axis.kind, 'datum_axis')
+        refs = [item['reference'] for item in axis.parameters['references']]
+        self.assertTrue(all(ref['body_frame'] for ref in refs))
+        self.assertEqual(len({ref['body_id'] for ref in refs}), 1)
+        origin = result.results[axis.id].position
+        self.assertAlmostEqual(origin.X, 5.)
+        self.assertAlmostEqual(origin.Z, 3.)
+        updated = result.replacing(replace(stock, parameters={**stock.parameters, 'position': [6., 0., 2.]}))
+        origin = updated.results[axis.id].position
+        self.assertAlmostEqual(origin.X, 11.)
+        self.assertAlmostEqual(origin.Z, 5.)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

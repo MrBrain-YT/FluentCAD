@@ -1,4 +1,4 @@
-"""Validated New Body settings for an exact planar surface."""
+"""Validated New Body or single-target Cut from an exact planar surface."""
 
 from PySide6 import QtCore, QtWidgets
 
@@ -6,9 +6,11 @@ from UI.model.document_units import LENGTH_UNITS, length_expression
 
 
 class ThickenSurfaceDialog(QtWidgets.QDialog):
-    def __init__(self, build_candidate, unit, source_name, initial, symmetric, parent=None, *, translate=None):
+    def __init__(self, build_candidate, unit, source_name, initial, symmetric, parent=None, *,
+                 translate=None, targets=(), operation='new_body', target_body=None):
         super().__init__(parent)
         text = translate or (lambda value: value)
+        self.text = text
         self.build_candidate = build_candidate
         self.candidate = None
         self.unit = unit
@@ -30,10 +32,28 @@ class ThickenSurfaceDialog(QtWidgets.QDialog):
         self.thickness.setText(value)
         self.thickness.selectAll()
         form.addRow(f"{text('Thickness')} ({unit})", self.thickness)
-        form.addRow(text('Operation'), QtWidgets.QLabel(text('New Body')))
+        self.operation = QtWidgets.QComboBox()
+        self.operation.addItem(text('New Body'), 'new_body')
+        if targets:
+            self.operation.addItem(text('Cut'), 'cut')
+        self.operation.setCurrentIndex(max(0, self.operation.findData(operation)))
+        form.addRow(text('Operation'), self.operation)
+        self.target = QtWidgets.QComboBox()
+        self.target.addItem(text('Select one solid'), None)
+        for identity, name in targets:
+            self.target.addItem(name, identity)
+        self.target.setCurrentIndex(max(0, self.target.findData(target_body)))
+        form.addRow(text('Target Body'), self.target)
+        cut_index = self.operation.findData('cut')
+        self.target.setEnabled(cut_index >= 0 and self.operation.currentIndex() == cut_index)
+        if cut_index >= 0:
+            # Bind the actual widgets, not a dynamically registered dialog
+            # slot which may outlive a modal Qt wrapper between invocations.
+            self.operation.currentIndexChanged.connect(
+                lambda index, widget=self.target, choice=cut_index: widget.setEnabled(index == choice))
         for message in (
             'A negative one-sided thickness reverses the direction.',
-            'Only planar surfaces and New Body are supported. The source surface stays unchanged.',
+            'The source surface stays unchanged. Cut affects one solid and must leave it in one piece.',
         ):
             label = QtWidgets.QLabel(text(message))
             label.setWordWrap(True)
@@ -55,8 +75,14 @@ class ThickenSurfaceDialog(QtWidgets.QDialog):
             raw = raw.replace(',', '.')
         except ValueError:
             pass
+        operation = self.operation.currentData()
+        target = self.target.currentData() if operation == 'cut' else None
+        if operation == 'cut' and target is None:
+            self.message.setText(self.text('Choose one solid target for Thicken Cut.'))
+            return
         try:
-            self.candidate = self.build_candidate(length_expression(raw, self.unit), self.direction.currentData())
+            self.candidate = self.build_candidate(length_expression(raw, self.unit), self.direction.currentData(),
+                                                  operation, target)
         except (ValueError, RuntimeError) as exc:
             self.message.setText(str(exc))
             return

@@ -161,3 +161,79 @@ def translate_component(owner, occurrence):
         QtWidgets.QMessageBox.warning(owner.window, 'Translate Component', str(exc))
         return False
     return True
+
+
+class DuplicateComponentDialog(QtWidgets.QDialog):
+    def __init__(self, original_name, units, gap, parent=None):
+        super().__init__(parent)
+        from UI.model.document_units import LENGTH_UNITS
+        self.factor = LENGTH_UNITS[units]
+        self.setWindowTitle('Duplicate as New Component')
+        layout = QtWidgets.QVBoxLayout(self)
+        hint = QtWidgets.QLabel(
+            'Creates independent copies of the owned solid bodies. Source changes will not update the copy.')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        form = QtWidgets.QFormLayout()
+        self.name = QtWidgets.QLineEdit(f'{original_name[:75]} copy')
+        self.name.setMaxLength(80)
+        self.name.selectAll()
+        form.addRow('New component name', self.name)
+        self.fields = []
+        for axis, initial in zip('XYZ', (gap, 0., 0.), strict=True):
+            field = QtWidgets.QDoubleSpinBox()
+            field.setDecimals(6)
+            field.setRange(-1.e6 / self.factor, 1.e6 / self.factor)
+            field.setValue(initial / self.factor)
+            field.setSuffix(' ' + units)
+            form.addRow(f'Root {axis} offset', field)
+            self.fields.append(field)
+        layout.addLayout(form)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        self.name.textChanged.connect(self.refresh)
+        for field in self.fields:
+            field.valueChanged.connect(self.refresh)
+        self.refresh()
+        layout.addWidget(self.buttons)
+
+    def offset(self):
+        return tuple(field.value() * self.factor for field in self.fields)
+
+    def refresh(self):
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(
+            bool(self.name.text().strip()) and any(abs(value) > 1.e-8 for value in self.offset()))
+
+
+def duplicate_component(owner, occurrence):
+    from UI.model.component_paste import duplicate_as_new, source_component_bodies, suggested_offset
+
+    if not owner._direct_model_allowed():
+        owner.report_status('Finish the active operation before duplicating a component.')
+        return False
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if graph is None or manager.current_part is None or manager.current_part is not graph.latest_solid:
+        owner.report_status('Open an active solid component first.')
+        return False
+    try:
+        source, bodies = source_component_bodies(graph, occurrence)
+        gap = suggested_offset(bodies)
+    except ValueError as exc:
+        owner.report_status(str(exc))
+        return False
+    dialog = DuplicateComponentDialog(source.definition.name, manager.document_units, gap, owner.window)
+    if dialog.exec() != QtWidgets.QDialog.Accepted or manager.parametric_graph is not graph:
+        return False
+    try:
+        candidate, _ = duplicate_as_new(graph, occurrence, dialog.name.text(), dialog.offset())
+        manager.install_parametric_graph(candidate, preserve_camera=True)
+        # Keep the view direction, but fit the expanded aggregate so an
+        # offset copy is not silently left outside the active viewport.
+        manager.plotter.reset_camera()
+        owner.report_status(f'Created independent component {dialog.name.text().strip()}.')
+    except (ValueError, RuntimeError, OSError) as exc:
+        QtWidgets.QMessageBox.warning(owner.window, 'Duplicate as New Component', str(exc))
+        return False
+    return True

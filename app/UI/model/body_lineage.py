@@ -39,6 +39,14 @@ def body_names_for_feature(feature, result, results, names, parameters):
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
     if feature.kind == 'thicken_surface':
+        from UI.model.surface_body import thicken_cut_target
+        if (target := thicken_cut_target(feature.parameters)) is not None:
+            index = resolve_solid_body_reference(target, inputs, input_names)
+            if (len(output) != len(inputs) or len(input_names) != len(inputs)
+                    or any(i != index and not old.is_same(new)
+                           for i, (old, new) in enumerate(zip(inputs, output)))):
+                raise ValueError('Thicken Cut did not preserve all other solid bodies.')
+            return tuple(input_names)
         # New Body appends the exact prism. Overlapping or coincident solids
         # must not cause another body's material/visibility/owner to migrate.
         if len(output) != len(inputs) + 1 or not all(a.is_same(b) for a, b in zip(output, inputs)):

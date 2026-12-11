@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import math
 import numpy as np
 from UI.model.profiles import build_profiles
-from UI.model.constraints import Constraint, DRIVING_DIMENSIONS, solve_constraints
+from UI.model.constraints import Constraint, DRIVING_DIMENSIONS, TANGENT_DIMENSIONS, solve_constraints
 from UI.model.sketch_projection_curves import named_sketch_curves
 
 
@@ -191,6 +191,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 descriptors = path_descriptors(entity.get('curves'))
                 parsed.extend(Constraint('composite_path_joint', tuples([a, b])) for a, b in zip(descriptors, descriptors[1:]))
         arc_centers = None
+        tangent_sources = None
         for entry in constraints or []:
             if not isinstance(entry, dict) or not isinstance(entry.get('kind'), str) or not isinstance(entry.get('entities'), list):
                 raise ValueError('Invalid sketch constraint.')
@@ -199,6 +200,25 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 raise ValueError('Only sketch dimensions can be reference measurements.')
             value = entry.get('value')
             constraint_entities = entry['entities']
+            if entry['kind'] in TANGENT_DIMENSIONS:
+                if tangent_sources is None:
+                    segments = set()
+                    circles = set()
+                    for index, item in enumerate(entities):
+                        if not isinstance(item, dict):
+                            continue
+                        if item.get('type') == 'line' and isinstance(item.get('points'), list):
+                            segments.update(frozenset((a, b)) for a, b in zip(item['points'], item['points'][1:])
+                                            if isinstance(a, str) and isinstance(b, str))
+                        elif item.get('type') == 'circle' and isinstance(item.get('center'), str):
+                            circles.add((item['center'], circle_radius_name(index)))
+                    tangent_sources = segments, circles
+                if (len(constraint_entities) != 2
+                        or any(not isinstance(ref, list) or len(ref) != 2 or not all(isinstance(name, str) for name in ref)
+                               for ref in constraint_entities)
+                        or frozenset(constraint_entities[0]) not in tangent_sources[0]
+                        or tuple(constraint_entities[1]) not in tangent_sources[1]):
+                    raise ValueError('Tangent distance requires a native straight segment and circle.')
             if entry['kind'] == 'center_distance':
                 if arc_centers is None:
                     native = [item['points'] for item in entities if isinstance(item, dict)

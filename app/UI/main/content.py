@@ -2380,14 +2380,33 @@ class LayoutManager:
             surface_id = editing.input_id
         source = next((item for item in features if item.id == surface_id), None)
         if source is None or not isinstance(graph.results.get(surface_id), SurfaceBody):
-            self.report_status(translate('Thicken New Body requires a planar surface body.'))
+            self.report_status(translate('Thicken requires a planar surface body.'))
             return False
         settings = (editing.parameters if editing is not None else {
             'base_id': graph.latest_solid_id, 'thickness': LENGTH_UNITS[manager.document_units], 'symmetric': False,
         })
 
-        def candidate(thickness, symmetric):
-            params = {**settings, 'thickness': thickness, 'symmetric': symmetric}
+        base_id = settings['base_id']
+        target_ids = tuple(graph.body_names.get(base_id, ()))
+        base = graph.results.get(base_id)
+        bodies = list(base.solids()) if base is not None else []
+        labels = self.model_browser._resolved_body_labels(bodies, target_ids) if bodies else {}
+        targets = []
+        for index, identity in enumerate(target_ids[:len(bodies)]):
+            if identity is not None and target_ids.count(identity) == 1:
+                default = f"{translate('Body')} {index + 1}"
+                custom = labels.get(index, {}).get('name')
+                targets.append((identity, f'{custom} ({default})' if custom else default))
+        target_body = settings.get('target_body')
+        if editing is None and targets:
+            selected = self.selected_body_targets()
+            if len(selected) == 1 and 0 <= (index := next(iter(selected))) < len(target_ids):
+                target_body = target_ids[index]
+
+        def candidate(thickness, symmetric, operation, target):
+            params = {'base_id': base_id, 'thickness': thickness, 'symmetric': symmetric}
+            if operation == 'cut':
+                params.update(operation=operation, target_body=target)
             if editing is not None:
                 updated = Feature(editing.id, editing.name, THICKEN_KIND, params, surface_id, editing.suppressed)
                 return graph.replacing(updated)
@@ -2395,7 +2414,8 @@ class LayoutManager:
             return graph.inserting(len(features), [feature])
 
         dialog = ThickenSurfaceDialog(candidate, manager.document_units, source.name, settings['thickness'],
-                                      settings['symmetric'], self.window, translate=translate)
+                                      settings['symmetric'], self.window, translate=translate, targets=targets,
+                                      operation=settings.get('operation', 'new_body'), target_body=target_body)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
@@ -2405,9 +2425,12 @@ class LayoutManager:
             if dialog.candidate.to_data() == graph.to_data():
                 return False
             manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+            mode = dialog.operation.currentData()
         finally:
             dialog.deleteLater()
-        self.report_status(translate('Thicken updated the separate solid. The source surface was not changed.'))
+        self.report_status(translate('Thicken cut only the selected solid. The source surface was not changed.'
+                                     if mode == 'cut' else
+                                     'Thicken updated the separate solid. The source surface was not changed.'))
         return True
 
     def show_mesh_properties(self, identity):
@@ -2635,22 +2658,29 @@ class LayoutManager:
         if not path:
             return
         try:
-            params = import_sketch_dxf(path, LENGTH_UNITS[manager.document_units])
+            import ezdxf
+            from UI.main.sketch_dxf_import_dialog import SketchDXFImportDialog
+            drawing = ezdxf.readfile(path)
             features = list(graph.features) if graph is not None else []
             planes = [feature for feature in features if feature.kind == 'datum_plane' and feature.id in graph.results]
-            labels = ['XY at origin', *[f'{index + 1}. {feature.name}' for index, feature in enumerate(planes)]]
-            label, ok = self.panel_inputs.getItem(self.window, 'Import Sketch DXF', 'Placement plane', labels, 0, False)
-            if not ok:
+            translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+            dialog = SketchDXFImportDialog(drawing, manager.document_units, planes, self.window, translate=translate)
+            if self.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
                 return
-            index = labels.index(label)
-            if index:
-                plane = planes[index - 1]
-            else:
+            if manager.parametric_graph is not graph:
+                raise ValueError('The model changed while selecting DXF import options.')
+            plane_id, source_unit, layers = dialog.options()
+            params = import_sketch_dxf(drawing, LENGTH_UNITS[manager.document_units], source_unit=source_unit,
+                                       layers=layers)
+            additions = []
+            if plane_id is None:
                 plane = Feature.create('DXF Plane', 'datum_plane', {'origin': [0, 0, 0], 'normal': [0, 0, 1]})
-                features.append(plane)
-            sketch = Feature.create(Path(path).stem, 'planar_sketch', params, plane.id)
-            manager.install_parametric_graph(FeatureGraph([*features, sketch], graph.parameters if graph else {}),
-                                             allow_empty=True)
+                plane_id = plane.id
+                additions.append(plane)
+            sketch = Feature.create(Path(path).stem, 'planar_sketch', params, plane_id)
+            additions.append(sketch)
+            candidate = graph.inserting(len(features), additions) if graph is not None else FeatureGraph(additions)
+            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
             manager.show_parametric_profiles(sketch.id, append=True)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
@@ -2669,13 +2699,18 @@ class LayoutManager:
             return
         from UI.model.construction_geometry import selected_construction_references
         try:
-            points, planes, axes = selected_construction_references(manager)
+            if method == 'axis_two_planes' and (
+                    manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane):
+                return
+            points, planes, axes = selected_construction_references(manager, body_local_planes=method == 'axis_two_planes')
             settings = {
                 'three_points': ('Plane Through Three Points', 'datum_plane', points, 3,
                                  'Select three sketch points or vertices in the scene.'),
                 'midplane': ('Midplane', 'datum_plane', planes, 2, 'Select two parallel faces or planes in the scene.'),
                 'angle': ('Plane at Angle', 'datum_plane', axes, 1, 'Select a straight edge or construction axis in the scene.'),
                 'two_points': ('Axis Through Two Points', 'datum_axis', points, 2, 'Select two sketch points or vertices in the scene.'),
+                'axis_two_planes': ('Axis Through Two Planes', 'datum_axis', planes, 2,
+                                    'Select two reference planes or planar model faces.'),
                 'axis_from_geometry': ('Construction Axis', 'datum_axis', axes, 1, 'Select a straight or cylindrical source.'),
                 'point': ('Construction Point', 'datum_point', points, 1, 'Select a sketch point or vertex in the scene.'),
             }
@@ -3584,6 +3619,9 @@ class LayoutManager:
             self.operation_panel.visibility_changed.connect(self.sketch_palette.reposition)
 
     def run_browser_command(self, command):
+        if command.startswith('duplicate_component:'):
+            from UI.main.component_commands import duplicate_component
+            return duplicate_component(self, command.removeprefix('duplicate_component:'))
         if command.startswith('translate_component:'):
             from UI.main.component_commands import translate_component
             return translate_component(self, command.removeprefix('translate_component:'))
@@ -5051,6 +5089,7 @@ class LayoutManager:
             ("plane_angle", "Plane at Angle", lambda: self.create_construction('angle')),
             ("plane_tangent", "Tangent Plane", lambda: self.create_construction('tangent')),
             ("axis_two_points", "Axis Through Two Points", lambda: self.create_construction('two_points')),
+            ("axis_two_planes", "Axis Through Two Planes", lambda: self.create_construction('axis_two_planes')),
             ("axis_geometry", "Construction Axis", lambda: self.create_construction('axis_from_geometry')),
             ("datum_point", "Construction Point", lambda: self.create_construction('point')),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
@@ -5529,6 +5568,7 @@ class LayoutManager:
             ('dimension_diameter', 'Diameter', lambda: start_dimension('diameter')),
             ('dimension_axis_diameter', 'Centerline Diameter', lambda: start_dimension('axis_diameter')),
             ('dimension_center_distance', 'Circle / Arc Center Distance', lambda: start_dimension('center_distance')),
+            ('dimension_circle_tangent', 'Circle Tangent Distance', lambda: start_dimension('circle_tangent_distance')),
         ], {'dimension'})
 
         def start_link(command, kind):

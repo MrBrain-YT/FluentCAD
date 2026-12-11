@@ -31,6 +31,7 @@ LINE_REFERENCES = {
     'symmetric_circle': (2,), 'tangent_line_circle': (0,), 'tangent_line_arc': (0,),
     'line_angle': (0,), 'angle': (0, 1), 'point_line_distance': (0,),
     'parallel_line_distance': (0, 1), 'axis_diameter': (0,),
+    'circle_tangent_minus': (0,), 'circle_tangent_plus': (0,),
 }
 ARC_REFERENCES = {
     'point_on_arc': (1,), 'tangent_line_arc': (1,), 'tangent_arc_arc': (0, 1),
