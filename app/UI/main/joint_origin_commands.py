@@ -1,12 +1,13 @@
 """Create reusable exact Joint Origins from preselected solid geometry."""
 
 import numpy as np
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
+from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
-from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION, JOINT_ORIGIN, JOINT_PLANE_METHOD,
+from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION, JOINT_ORIGIN, JOINT_PLANE_METHOD, MAX_JOINT_OFFSET_MM,
                                    live_joint_frame, prepare_joint_between_faces, prepare_joint_edge_intersection,
-                                   prepare_joint_origin)
+                                   prepare_joint_offset, prepare_joint_origin)
 
 
 def create_joint_origin(owner):
@@ -84,6 +85,94 @@ def create_joint_edge_intersection(owner):
         return _install(owner, graph, Feature.create(title, JOINT_EDGE_INTERSECTION, args, source))
     except (ValueError, RuntimeError) as exc:
         QtWidgets.QMessageBox.warning(owner.window, label, str(exc))
+        return False
+
+
+class JointOriginOffsetDialog(QtWidgets.QDialog):
+    def __init__(self, name, units, offsets, parent=None, *, angle=0., flip=False):
+        super().__init__(parent)
+        self.setWindowTitle('Edit Joint Origin Frame')
+        self.factor = LENGTH_UNITS[units]
+        self.saved = offsets
+        layout = QtWidgets.QVBoxLayout(self)
+        title = QtWidgets.QLabel(name)
+        title.setTextFormat(QtCore.Qt.PlainText)
+        layout.addWidget(title)
+        info = QtWidgets.QLabel('Offsets use the original anchor axes. Angle rotates X/Y about the anchor’s +Z. '
+                                'Flip Normal then reverses Y and Z, keeping X and the position unchanged.')
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        form = QtWidgets.QFormLayout()
+        self.fields = []
+        for axis, value in zip('XYZ', offsets, strict=True):
+            field = QtWidgets.QDoubleSpinBox()
+            field.setDecimals(9)
+            limit = MAX_JOINT_OFFSET_MM / self.factor
+            field.setRange(-limit, limit)
+            field.setSuffix(' ' + units)
+            field.setValue(value / self.factor)
+            form.addRow('Local ' + axis, field)
+            self.fields.append(field)
+        self.angle = QtWidgets.QDoubleSpinBox()
+        self.angle.setDecimals(9)
+        self.angle.setRange(-360., 360.)
+        self.angle.setSuffix('°')
+        self.angle.setValue(angle)
+        self.saved_angle = angle
+        self.initial_angle = self.angle.value()
+        form.addRow('Angle Around Z', self.angle)
+        self.flip = QtWidgets.QCheckBox('Flip Normal')
+        self.flip.setChecked(flip)
+        form.addRow(self.flip)
+        self.initial = tuple(field.value() for field in self.fields)
+        layout.addLayout(form)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        reset = buttons.addButton('Reset to Anchor', QtWidgets.QDialogButtonBox.ResetRole)
+        reset.clicked.connect(self._reset)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _reset(self):
+        self.initial = self.saved = (0., 0., 0.)
+        for field in self.fields:
+            field.setValue(0.)
+
+        self.initial_angle = self.saved_angle = 0.
+        self.angle.setValue(0.)
+        self.flip.setChecked(False)
+
+    def rotation(self):
+        value = self.angle.value()
+        return self.saved_angle if value == self.initial_angle else value
+
+    def offsets(self):
+        limit = MAX_JOINT_OFFSET_MM
+        return tuple(saved if field.value() == initial else max(-limit, min(limit, field.value() * self.factor))
+                     for field, initial, saved in zip(self.fields, self.initial, self.saved, strict=True))
+
+
+def edit_joint_origin_offsets(owner, feature_id):
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if not owner._direct_model_allowed() or live_joint_frame(graph, feature_id) is None:
+        owner.report_status('Select a Joint Origin still attached to its original geometry and occurrence.')
+        return False
+    feature = next(entry for entry in graph.features if entry.id == feature_id)
+    origin = graph.results[feature_id]
+    dialog = JointOriginOffsetDialog(feature.name, manager.document_units, origin.local_offset, owner.window,
+                                     angle=origin.local_angle, flip=origin.flip_normal)
+    if dialog.exec() != QtWidgets.QDialog.Accepted or manager.parametric_graph is not graph:
+        return False
+    try:
+        candidate = prepare_joint_offset(graph, feature_id, dialog.offsets(), angle=dialog.rotation(),
+                                         flip=dialog.flip.isChecked())
+        if candidate is not graph:
+            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+            owner.report_status('Joint Origin frame updated.')
+        return True
+    except (ValueError, RuntimeError) as exc:
+        QtWidgets.QMessageBox.warning(owner.window, 'Edit Joint Origin Frame', str(exc))
         return False
 
 

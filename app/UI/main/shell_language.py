@@ -188,6 +188,11 @@ _RU = {
     'The edge lies in the plane and has no unique intersection point.': 'Ребро лежит в плоскости, единственной точки нет.',
     'The edge is parallel to the plane.': 'Ребро параллельно плоскости.',
     'The plane intersects the supporting line outside the selected edge.': 'Плоскость пересекает продолжение ребра за его пределами.',
+    'Axis Perpendicular To Face': 'Ось перпендикулярно грани',
+    'Ctrl-click one planar face or reference plane and one model vertex or construction point.':
+        'Выберите плоскую грань или опорную плоскость и вершину модели или опорную точку с помощью Ctrl.',
+    'The axis passes through the selected point along the plane normal, even off the face.':
+        'Ось проходит через выбранную точку по нормали к плоскости, даже если точка не лежит на грани.',
     'Axis Through Two Planes': 'Ось через две плоскости',
     'Select two reference planes or planar model faces.': 'Выберите две опорные плоскости или плоские грани модели.',
     'Coincident planes do not define a unique axis.': 'Совпадающие плоскости не задают единственную ось.',
@@ -381,6 +386,18 @@ _RU = {
     'Surface Bodies': 'Поверхностные тела', 'Offset Surface': 'Смещение поверхности',
     'Patch Surface': 'Поверхность по профилю',
     'Extrude Surface': 'Выдавить поверхность',
+    'Revolve Surface': 'Поверхность вращения',
+    'Edit Revolve Surface…': 'Изменить поверхность вращения…',
+    'Select one saved straight sketch segment, then Shift-click one visible construction axis.':
+        'Выберите один отрезок сохранённого эскиза, затем щёлкните по видимой оси построения с Shift.',
+    'Enter a signed angle in degrees, not zero or a full turn. '
+    'The segment and axis must be coplanar without touching.':
+        'Введите угол со знаком в градусах, отличный от нуля и полного оборота. '
+        'Отрезок должен лежать в одной плоскости с осью и не касаться её.',
+    'Surface Revolve needs a non-zero signed angle smaller than 360°.':
+        'Угол вращения должен быть ненулевым и меньше 360° по модулю.',
+    'Exact revolved surface updated. The sketch and axis were not changed.':
+        'Точная поверхность вращения обновлена. Эскиз и ось не изменены.',
     'Edit Extrude Surface…': 'Изменить выдавливание поверхности…',
     'Select exactly one visible line segment or circular arc from a saved planar sketch.':
         'Выберите один видимый отрезок или дугу окружности в сохранённом плоском эскизе.',

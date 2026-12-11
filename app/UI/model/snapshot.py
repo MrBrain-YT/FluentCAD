@@ -21,7 +21,8 @@ from UI.model.document_view import validate_document_view
 from UI.model.canvas_image import CanvasImage
 from UI.model.component_graph import has_component_manifest
 from UI.model.component_placement import PLACEMENT_KIND
-from UI.model.joint_origin import JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION, JOINT_ORIGIN
+from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION, JOINT_ADJUSTMENT_KEYS, JOINT_ORIGIN,
+                                   JOINT_ORIGIN_KINDS, validate_joint_adjustments)
 from UI.model.document_mesh import (MAX_MESHES, MAX_MESH_BYTES, MeshBody, TriangleGeometry, mesh_document,
                                     mesh_entry, mesh_manifest)
 
@@ -55,6 +56,30 @@ def _read_shape(data):
     if not shape.is_valid or not shape.solids():
         raise ValueError('Snapshot contains invalid or empty solid geometry.')
     return shape
+
+
+def _has_joint_adjustments(manifest):
+    graphs = [manifest.get('feature_graph')]
+    history = manifest.get('graph_history')
+    if isinstance(history, dict):
+        for key in ('undo', 'redo'):
+            if isinstance(history.get(key), list):
+                graphs.extend(history[key])
+    draft = manifest.get('sketch_draft')
+    if isinstance(draft, dict):
+        graphs.append(draft.get('graph'))
+    found = False
+    for graph in graphs:
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for feature in graph['features']:
+            if not isinstance(feature, dict) or feature.get('kind') not in JOINT_ORIGIN_KINDS:
+                continue
+            parameters = feature.get('parameters')
+            if isinstance(parameters, dict) and JOINT_ADJUSTMENT_KEYS.intersection(parameters):
+                validate_joint_adjustments(parameters)
+                found = True
+    return found
 
 
 def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature_graph=None, graph_history=None,
@@ -116,6 +141,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 8
     if has_component_manifest(manifest, (JOINT_EDGE_INTERSECTION,)):
         manifest['version'] = 9
+    if _has_joint_adjustments(manifest):
+        manifest['version'] = 10
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -289,7 +316,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3, 4, 5, 6, 7, 8, 9)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -308,8 +335,10 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid joint origin data version in snapshot.')
             if version < 9 and (version == 8) != has_component_manifest(manifest, (JOINT_BETWEEN_FACES,)):
                 raise ValueError('Invalid Between Faces Joint Origin data version in snapshot.')
-            if (version == 9) != has_component_manifest(manifest, (JOINT_EDGE_INTERSECTION,)):
+            if version < 10 and (version == 9) != has_component_manifest(manifest, (JOINT_EDGE_INTERSECTION,)):
                 raise ValueError('Invalid Edge Intersection Joint Origin data version in snapshot.')
+            if (version == 10) != _has_joint_adjustments(manifest):
+                raise ValueError('Invalid local Joint Origin adjustments data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

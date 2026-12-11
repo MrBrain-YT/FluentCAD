@@ -4209,8 +4209,8 @@ class ActionManager():
         self.status_callback('Selected sketch constraints removed.')
         return True
 
-    def record_sketch_constraint_change(self, candidate):
-        before = self.history_edit_graph.to_data()
+    def record_sketch_constraint_change(self, candidate, *, before_graph=None):
+        before = (self.history_edit_graph if before_graph is None else before_graph).to_data()
         if self._constraint_changes and self._constraint_changes[-1][1] != before:
             self._constraint_changes.clear()
         self._constraint_changes.append((before, candidate.to_data()))

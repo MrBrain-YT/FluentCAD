@@ -57,7 +57,7 @@ from UI.main.mass_dialog import MassDialog
 from UI.main.surface_controller import SurfaceController
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
-from UI.main.offset_surface_dialog import ExtrudeSurfaceDialog, OffsetSurfaceDialog
+from UI.main.offset_surface_dialog import ExtrudeSurfaceDialog, OffsetSurfaceDialog, RevolveSurfaceDialog
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
 from UI.main.press_pull_picker import PressPullPicker
@@ -79,6 +79,7 @@ from UI.main.feature_pattern_dialog import FeaturePatternDialog
 from UI.main.path_pattern_dialog import PathPatternDialog
 from UI.main.plane_along_path_dialog import PlaneAlongPathDialog
 from UI.main.sketch_guide import SKETCH_SHORTCUTS, SPLINE_TOOLS, drawing_hint, finishable_drawing
+from UI.main.sketch_trim_gesture import SketchTrimGesture
 from UI.main.sketch_line_gesture import SketchLineGesture
 from UI.main.sketch_precision_editor import SketchPrecisionEditor, SketchSnapHint
 from UI.main.sketch_dimension_editor import SketchDimensionEditor
@@ -99,8 +100,9 @@ from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direc
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
-from UI.model.surface_body import (EXTRUDE_SURFACE_KIND, PATCH_KIND, SURFACE_KIND, THICKEN_KIND, UNTRIM_KIND,
-                                   SurfaceBody, planar_face_reference, planar_internal_trims, resolve_surface_segment)
+from UI.model.surface_body import (EXTRUDE_SURFACE_KIND, PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, THICKEN_KIND,
+                                   UNTRIM_KIND, SurfaceBody, planar_face_reference, planar_internal_trims,
+                                   resolve_surface_segment, surface_revolution_segment)
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
@@ -187,6 +189,8 @@ class LayoutManager:
             self.plotter, self.action_manager, select_other=lambda pos: show_select_other(self, pos),
         )
         self.sketch_line_gesture = SketchLineGesture(self.plotter, self.action_manager,
+                                                     self.scene_selection._display_point)
+        self.sketch_trim_gesture = SketchTrimGesture(self.plotter, self.action_manager,
                                                      self.scene_selection._display_point)
         self.marking_gesture = MarkingGesture(self.plotter, lambda pos: build_scene_context_menu(self, pos),
                                               enabled=lambda: self.timeline_preview is None,
@@ -685,6 +689,8 @@ class LayoutManager:
         ribbon = tabs.currentWidget() if tabs is not None else None
         if ribbon is not None and any(group.cancel_reorder() for group in ribbon.findChildren(RibbonGroup)):
             return
+        if (gesture := getattr(self, 'sketch_trim_gesture', None)) is not None and gesture.cancel():
+            return
         if (gesture := getattr(self, 'sketch_line_gesture', None)) is not None and gesture.cancel():
             return
         if getattr(self, 'scene_selection', None) is not None and self.scene_selection.cancel():
@@ -1077,6 +1083,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == REVOLVE_SURFACE_KIND:
+            return None if from_preview else lambda: self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extrude_surface(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
@@ -1749,6 +1757,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == REVOLVE_SURFACE_KIND:
+            return self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
             return self.open_extrude_surface(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
@@ -2380,6 +2390,78 @@ class LayoutManager:
         self.report_status(translate('Exact surface updated. The sketch was not changed.'))
         return True
 
+    def open_revolve_surface(self, *, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        choose = 'Select one saved straight sketch segment, then Shift-click one visible construction axis.'
+        if graph is None:
+            self.report_status(translate(choose))
+            return False
+        features = {item.id: item for item in graph.features}
+        editing = None
+        if edit_id is None:
+            profiles, curves = manager.selected_sketch_operation_inputs()
+            axes = []
+            for identity in manager.visible_datum_planes:
+                feature = features.get(identity)
+                actor = manager.plotter.actors.get(manager.datum_actor_name(identity))
+                if (feature is not None and feature.kind == 'datum_axis' and actor is not None
+                        and actor in manager.selected_scene_actors and actor.GetVisibility() and actor.GetPickable()):
+                    axes.append(identity)
+            if profiles or len(curves) != 1 or len(axes) != 1:
+                self.report_status(translate(choose))
+                return False
+            source_id, segment_key = curves[0]
+            source = features.get(source_id)
+            axis_id = axes[0]
+            if source is None or source.kind != 'planar_sketch':
+                self.report_status(translate(choose))
+                return False
+            try:
+                surface_revolution_segment(graph.results.get(source_id), segment_key, graph.results.get(axis_id))
+            except (ValueError, RuntimeError) as exc:
+                self.report_status(translate(str(exc)))
+                return False
+            params = {'segment_key': segment_key, 'axis_selection': {'kind': 'datum_axis', 'feature_id': axis_id}}
+            initial = 90.
+        else:
+            editing = features.get(edit_id)
+            if editing is None or editing.kind != REVOLVE_SURFACE_KIND or edit_id not in graph.results:
+                return False
+            source = features[editing.input_id]
+            params = editing.parameters.copy()
+            axis_id = params['axis_selection']['feature_id']
+            initial = params.pop('angle')
+
+        def candidate(angle):
+            settings = {**params, 'angle': angle}
+            if editing is not None:
+                updated = Feature(editing.id, editing.name, REVOLVE_SURFACE_KIND, settings,
+                                  editing.input_id, editing.suppressed)
+                return graph.replacing(updated)
+            step = Feature.create(translate('Revolve Surface'), REVOLVE_SURFACE_KIND, settings, source.id)
+            return graph.inserting(len(features), [step])
+
+        dialog = RevolveSurfaceDialog(candidate, manager.document_units,
+                                      f'{source.name} / {features[axis_id].name}', initial,
+                                      self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+        self.report_status(translate('Exact revolved surface updated. The sketch and axis were not changed.'))
+        return True
+
     def open_patch_surface(self):
         if not self._direct_model_allowed():
             return False
@@ -2857,6 +2939,9 @@ class LayoutManager:
         if method == 'point_center':
             self.create_point_at_center(graph)
             return
+        if method == 'axis_normal_through_point':
+            self.create_axis_normal_through_point(graph)
+            return
         from UI.model.construction_geometry import selected_construction_references
         try:
             if method == 'axis_two_planes' and (
@@ -2890,6 +2975,30 @@ class LayoutManager:
             self.add_construction_feature(feature)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
+
+    def create_axis_normal_through_point(self, graph):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
+            return
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        try:
+            from UI.model.construction_geometry import (axis_perpendicular_to_plane, plane_from_selection,
+                                                        point_from_selection, selected_construction_references)
+
+            points, planes, _ = selected_construction_references(manager, body_local_planes=True,
+                                                                  body_local_vertices=True)
+            points = [ref for ref in points if ref['kind'] in ('vertex', 'datum_point')]
+            if len(points) != 1 or len(planes) != 1:
+                raise ValueError('Ctrl-click one planar face or reference plane and one model vertex or construction point.')
+            plane = plane_from_selection(planes[0], graph.results, graph.body_names)
+            point = point_from_selection(points[0], graph.results, graph.body_names)
+            axis_perpendicular_to_plane(plane, point)
+            refs = [planes[0], points[0]]
+            params = {'method': 'axis_normal_through_point', 'references': refs}
+            self.add_construction_feature(Feature.create('Axis Perpendicular To Face', 'datum_axis', params))
+            self.report_status(translate('The axis passes through the selected point along the plane normal, even off the face.'))
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
 
     def create_point_at_center(self, graph):
         manager = self.action_manager
@@ -3880,6 +3989,8 @@ class LayoutManager:
             return self.untrim_surface_body(command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_revolve:'):
+            return self.open_revolve_surface(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_extrude:'):
             return self.open_extrude_surface(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit:'):
@@ -4118,6 +4229,10 @@ class LayoutManager:
             return
         if command == 'move_to_component' and key[0] == 'body':
             self.transfer_component_bodies(key)
+            return
+        if command == 'joint_origin_offsets' and key[0] == 'datum':
+            from UI.main.joint_origin_commands import edit_joint_origin_offsets
+            edit_joint_origin_offsets(self, key[1])
             return
         if command == 'joint_origin_plane' and key[0] == 'datum':
             from UI.main.joint_origin_commands import joint_origin_plane
@@ -5150,6 +5265,7 @@ class LayoutManager:
             ("offset_surface", "Offset Surface", self.open_offset_surface),
             ("patch_surface", "Patch Surface", self.open_patch_surface),
             ("extrude_surface", "Extrude Surface", self.open_extrude_surface),
+            ("revolve_surface", "Revolve Surface", self.open_revolve_surface),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("box", "Box", lambda: create_primitive("box")),
             ("cylinder", "Cylinder", lambda: create_primitive("cylinder")),
@@ -5359,6 +5475,7 @@ class LayoutManager:
             ("plane_tangent", "Tangent Plane", lambda: self.create_construction('tangent')),
             ("axis_two_points", "Axis Through Two Points", lambda: self.create_construction('two_points')),
             ("axis_two_planes", "Axis Through Two Planes", lambda: self.create_construction('axis_two_planes')),
+            ("axis_normal_through_point", "Axis Perpendicular To Face", lambda: self.create_construction('axis_normal_through_point')),
             ("axis_geometry", "Construction Axis", lambda: self.create_construction('axis_from_geometry')),
             ("datum_point", "Construction Point", lambda: self.create_construction('point')),
             ("point_edge_plane", "Point At Edge and Plane", lambda: self.create_construction('point_edge_plane')),

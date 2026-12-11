@@ -651,6 +651,10 @@ def _utility(g, key):
         _plane(g)
         g.line((6, 27), (25, 5), color=VIOLET, width=2)
         g.dot(16, 15, TEAL)
+    elif key == 'axis_normal_through_point':
+        _plane(g)
+        g.arrow((16, 26), (16, 4), TEAL)
+        g.dot(16, 12, ACCENT)
     elif key == 'axis_two_planes':
         g.polygon((4, 18), (16, 10), (28, 15), (15, 24), fill=LIGHT)
         g.polygon((8, 11), (22, 4), (22, 21), (8, 27), fill=LIGHT, color=VIOLET)

@@ -16,7 +16,14 @@ from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import component_projection
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
-from UI.model.surface_body import EXTRUDE_SURFACE_KIND, SURFACE_KIND
+from UI.model.surface_body import EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND
+
+
+_SURFACE_EDIT_COMMANDS = {
+    SURFACE_KIND: ('Edit Offset Surface…', 'edit'),
+    EXTRUDE_SURFACE_KIND: ('Edit Extrude Surface…', 'edit_extrude'),
+    REVOLVE_SURFACE_KIND: ('Edit Revolve Surface…', 'edit_revolve'),
+}
 
 
 class ModelBrowserPanel(QtWidgets.QFrame):
@@ -409,14 +416,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             menu = QtWidgets.QMenu(self)
             entries = [('Offset Surface…', 'offset'), ('Untrim All Internal Holes…', 'untrim'),
                        ('Thicken…', 'thicken')]
-            if self.surface_operation(mesh[1]) == SURFACE_KIND:
-                entries.insert(0, ('Edit Offset Surface…', 'edit'))
-            if self.surface_operation(mesh[1]) == EXTRUDE_SURFACE_KIND:
-                entries.insert(0, ('Edit Extrude Surface…', 'edit_extrude'))
             graph = self.manager.parametric_graph if self.manager is not None else None
             face = getattr(graph.results.get(mesh[1]), 'face', None) if graph is not None else None
             if face is not None and face.geom_type != GeomType.PLANE:
-                entries = [(label, verb) for label, verb in entries if verb == 'edit_extrude']
+                entries = []
+            if edit := _SURFACE_EDIT_COMMANDS.get(self.surface_operation(mesh[1])):
+                entries.insert(0, edit)
             for label, verb in entries:
                 action = menu.addAction(label)
                 action.setEnabled(self.visibility_editable())
@@ -454,8 +459,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 command('Save As DXF…', 'save_sketch_dxf', 'export_dxf')
         command('Rename…', 'rename')
         if kind == 'datum' and graph is not None and isinstance(graph.results.get(key[1]), JointOrigin):
-            command('Create Construction Plane…', 'joint_origin_plane', 'plane',
-                    live_joint_frame(graph, key[1]) is not None)
+            available = live_joint_frame(graph, key[1]) is not None
+            command('Edit Joint Origin Frame…', 'joint_origin_offsets', available=available)
+            command('Create Construction Plane…', 'joint_origin_plane', 'plane', available)
         if kind == 'body':
             command('Appearance…', 'appearance', 'appearance')
             if component_projection(graph)[0]:
@@ -868,11 +874,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 row = self._add_item(group, name, 'plane')
                 row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
                 row.setData(0, QtCore.Qt.UserRole, ('surface_body', identity))
-                operation = self.surface_operation(identity)
-                if operation == SURFACE_KIND:
-                    row.setData(0, QtCore.Qt.UserRole + 1, f'surface_body_edit:{identity}')
-                elif operation == EXTRUDE_SURFACE_KIND:
-                    row.setData(0, QtCore.Qt.UserRole + 1, f'surface_body_edit_extrude:{identity}')
+                if edit := _SURFACE_EDIT_COMMANDS.get(self.surface_operation(identity)):
+                    row.setData(0, QtCore.Qt.UserRole + 1, f'surface_body_{edit[1]}:{identity}')
                 row.setCheckState(0, QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked)
             self._sync_group_visibility(group)
             group.setHidden(not rows)

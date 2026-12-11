@@ -442,6 +442,18 @@ class FeatureGraph:
                                for item in features[:index]):
                         raise ValueError('Surface Extrude needs a saved planar sketch.')
                     result = extrude_sketch_segment(source, args, number)
+                elif feature.kind == 'revolve_surface':
+                    from UI.model.surface_body import revolve_sketch_segment, surface_revolution_axis_id
+                    axis_id = surface_revolution_axis_id(args)
+                    prior_kinds = {item.id: item.kind for item in features[:index]}
+                    if prior_kinds.get(feature.input_id) != 'planar_sketch':
+                        raise ValueError('Surface Revolve needs a saved planar sketch.')
+                    if prior_kinds.get(axis_id) != 'datum_axis':
+                        raise ValueError('The construction axis is missing or occurs later in the Timeline.')
+                    if axis_id not in results:
+                        blocked[feature.id] = 'The construction axis is suppressed or blocked.'
+                        continue
+                    result = revolve_sketch_segment(source, results[axis_id], args, number)
                 elif feature.kind == 'thicken_surface':
                     from UI.model.solid_operations import combine_solid
                     from UI.model.surface_body import cut_thickened_surface, planar_thicken, thicken_cut_target

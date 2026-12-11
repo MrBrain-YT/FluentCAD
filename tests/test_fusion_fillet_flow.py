@@ -1875,6 +1875,113 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertEqual(tuple(manager.parametric_graph.results[sphere_point.id]), (20., 0., 0.))
 
+    def test_axis_perpendicular_real_off_plane_vertex_and_datum_plane_rebuild(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.owner.action_manager
+        stock = manager.parametric_graph.features[0]
+        support = Feature.create('Under the part', 'datum_plane', {'origin': [0., 0., -5.]})
+        manager.install_parametric_graph(FeatureGraph([stock, support]), reset_history=True)
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (25, -30, 55), (0, 0, 0), (0, 0, 1)
+        camera.parallel_projection = True
+        camera.parallel_scale = 15
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        interactor = scene.iren.interactor
+
+        def cursor(position):
+            renderer.SetWorldPoint(*position, 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            interactor.SetEventPosition(round(x), round(y))
+
+        manager.scene_priority = 'vertex'
+        cursor((4.92, -3.92, 3.))
+        self.assertEqual(manager._pick_scene_target(), ('vertex', (5., -4., 3.)))
+        manager._on_click()
+        owner.command_actions['axis_normal_through_point'].trigger()
+        self.assertEqual(len(manager.parametric_graph.features), 2)
+        self.assertIn('Ctrl-click', owner.report_status.call_args.args[0])
+        manager.set_datum_plane_visible(support.id, True)
+        scene.render()
+        cursor((-8., -8., -5.))
+        interactor.SetControlKey(1)
+        actor = scene.actors[manager.datum_actor_name(support.id)]
+        self.assertEqual(manager._pick_scene_target(), ('actor', actor))
+        manager._on_click()
+        interactor.SetControlKey(0)
+        owner.command_actions['axis_normal_through_point'].trigger()
+        graph = manager.parametric_graph
+        axis = graph.features[-1]
+        self.assertEqual(axis.name, 'Axis Perpendicular To Face')
+        self.assertEqual(axis.parameters['references'][0]['feature_id'], support.id)
+        self.assertTrue(axis.parameters['references'][1]['body_frame'])
+        self.assertEqual(tuple(graph.results[axis.id].position), (5., -4., 3.))
+        self.assertEqual(tuple(graph.results[axis.id].direction), (0., 0., 1.))
+        self.assertIn('even off the face', owner.report_status.call_args.args[0])
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertIn(axis.id, manager.visible_datum_planes)
+        reopened = FeatureGraph.from_data(graph.to_data())
+        shifted = reopened.replacing(replace(stock, parameters={**stock.parameters, 'position': [7., 1., 2.]}))
+        self.assertEqual(tuple(shifted.results[axis.id].position), (12., -3., 5.))
+        tilted = shifted.replacing(replace(support, parameters={**support.parameters,
+                                                               'normal': [0., 1., 0.], 'x_dir': [1., 0., 0.]}))
+        self.assertEqual(tuple(tilted.results[axis.id].position), (12., -3., 5.))
+        self.assertEqual(tuple(tilted.results[axis.id].direction), (0., 1., 0.))
+        self.assertEqual([item.id for item in reopened.deletion_order(stock.id)], [stock.id, axis.id])
+        self.assertIn(axis.id, reopened.replacing(replace(support, suppressed=True)).blocked)
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(axis.id, manager.parametric_graph.results)
+        self.assertTrue(manager.redo_solid())
+        self.assertIn(axis.id, manager.parametric_graph.results)
+
+    def test_axis_perpendicular_planar_face_and_named_construction_point(self):
+        owner, manager = self.owner, self.owner.action_manager
+        stock = manager.parametric_graph.features[0]
+        point = Feature.create('Target point', 'datum_point', {
+            'method': 'point', 'references': [{'kind': 'coordinates', 'point': [8, -7, 2]}],
+        })
+        manager.install_parametric_graph(FeatureGraph([stock, point]), reset_history=True)
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (0, 0, 45), (0, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 13
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        interactor = scene.iren.interactor
+
+        def cursor(position):
+            renderer.SetWorldPoint(*position, 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            interactor.SetEventPosition(round(x), round(y))
+
+        manager.scene_priority = 'face'
+        cursor((0., 0., 3.))
+        index, _ = manager._get_face_under_mouse()
+        self.assertGreaterEqual(index, 0)
+        manager._on_click()
+        manager.set_datum_plane_visible(point.id, True)
+        scene.render()
+        cursor((8., -7., 2.))
+        interactor.SetControlKey(1)
+        actor = scene.actors[manager.datum_actor_name(point.id)]
+        self.assertEqual(manager._pick_scene_target(), ('actor', actor))
+        manager._on_click()
+        interactor.SetControlKey(0)
+        owner.command_actions['axis_normal_through_point'].trigger()
+        graph = manager.parametric_graph
+        axis = graph.features[-1]
+        self.assertTrue(axis.parameters['references'][0]['reference']['body_frame'])
+        self.assertEqual(axis.parameters['references'][1], {'kind': 'datum_point', 'feature_id': point.id})
+        self.assertEqual(tuple(graph.results[axis.id].position), (8., -7., 2.))
+        self.assertAlmostEqual(abs(graph.results[axis.id].direction.Z), 1.)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part
@@ -1930,6 +2037,9 @@ class FusionModifyFlowTest(unittest.TestCase):
             dialog = owner.active_operation_dialog
             dialog.scope.setCurrentIndex(dialog.scope.findData('all'))
         handle, rotation = dialog.handle.handles
+        manager.plotter.view_xy()
+        manager.plotter.enable_parallel_projection()
+        dialog.handle.sync(render=False)
         with patch.object(dialog, 'build_shape', wraps=dialog.build_shape) as exact, \
                 patch.object(dialog, 'preview_mesh', wraps=dialog.preview_mesh) as mesh:
             handle._pointer_position = (50, 50)
@@ -1946,6 +2056,26 @@ class FusionModifyFlowTest(unittest.TestCase):
             handle.end_drag()
             moving = dialog._move_display.actors['moving']
             dataset = moving.GetMapper().GetInput()
+            renderer = manager.plotter.renderer
+            center = handle.plane_center
+            old_x, old_y, old_z = (dialog.controls['d' + axis].value() for axis in 'XYZ')
+
+            def project(offset):
+                renderer.SetWorldPoint(*(left + right for left, right in zip(center, offset)), 1.)
+                renderer.WorldToDisplay()
+                return renderer.GetDisplayPoint()[:2]
+
+            handle._pointer_position = project((1., 1., 0.))
+            self.assertTrue(handle.start_drag('XY'))
+            handle._pointer_position = project((3., 4., 0.))
+            handle.drag('XY')
+            handle.end_drag()
+            self.assertAlmostEqual(dialog.controls['dX'].value(), old_x + 2.)
+            self.assertAlmostEqual(dialog.controls['dY'].value(), old_y + 3.)
+            self.assertEqual(dialog.controls['dZ'].value(), old_z)
+            self.assertIs(dialog._move_display.actors['moving'], moving)
+            self.assertIs(moving.GetMapper().GetInput(), dataset)
+            self.assertAlmostEqual(moving.GetUserMatrix().GetElement(1, 3), old_y + 3.)
             before = moving.GetUserMatrix().GetElement(0, 0)
             dialog.controls['rZ'].setValue(23.)
             rotation.end_drag()

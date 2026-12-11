@@ -16,7 +16,8 @@ SURFACE_KIND = 'offset_surface'
 UNTRIM_KIND = 'untrim_surface'
 PATCH_KIND = 'patch_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, PATCH_KIND, EXTRUDE_SURFACE_KIND))
+REVOLVE_SURFACE_KIND = 'revolve_surface'
+SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
 
@@ -111,6 +112,50 @@ def extrude_sketch_segment(sketch, selection, number):
             or not math.isclose(face.area, edge.length * abs(distance), rel_tol=1.e-8, abs_tol=1.e-9)):
         raise ValueError('Could not build one exact extruded surface from the segment.')
     return SurfaceBody(face, EXTRUDE_SURFACE_KIND)
+
+
+def surface_revolution_axis_id(selection):
+    axis = selection.get('axis_selection')
+    if (set(selection) != {'segment_key', 'axis_selection', 'angle'}
+            or not isinstance(axis, dict) or set(axis) != {'kind', 'feature_id'}
+            or axis['kind'] != 'datum_axis' or not isinstance(axis['feature_id'], str)
+            or not axis['feature_id']):
+        raise ValueError('Surface Revolve requires one referenced construction axis.')
+    return axis['feature_id']
+
+
+def surface_revolution_segment(sketch, key, axis):
+    edge = resolve_surface_segment(sketch, key)
+    if edge.geom_type != cad.GeomType.LINE:
+        raise ValueError('Surface Revolve currently requires one open straight sketch segment.')
+    if not isinstance(axis, cad.Axis):
+        raise ValueError('Surface Revolve requires one referenced construction axis.')
+    origin, direction = axis.position, axis.direction
+    first, last = (edge.position_at(i) - origin for i in (0, 1))
+    a, b = (point - direction * point.dot(direction) for point in (first, last))
+    ra, rb = a.length, b.length
+    if (min(ra, rb) <= 1.e-7 or a.dot(b) <= 0.
+            or a.cross(b).length > max(1.e-7 * max(ra, rb), 1.e-10 * ra * rb)):
+        raise ValueError('The straight segment must lie in a plane with the axis and stay on one side without touching it.')
+    return edge, (ra + rb) / 2.
+
+
+def revolve_sketch_segment(sketch, axis, selection, number):
+    edge, mean_radius = surface_revolution_segment(sketch, selection['segment_key'], axis)
+    angle = number(selection['angle'])
+    if not math.isfinite(angle) or not 1.e-5 <= abs(angle) <= 360. - 1.e-5:
+        raise ValueError('Surface Revolve needs a non-zero signed angle smaller than 360°.')
+    copied = BRepBuilderAPI_Copy(edge.wrapped, True, False)
+    if not copied.IsDone():
+        raise ValueError('Could not copy the exact sketch segment.')
+    direction = cad.Axis(axis.position, -axis.direction) if angle < 0. else axis
+    face = cad.Face.revolve(cad.Edge(TopoDS.Edge_s(copied.Shape())), abs(angle), direction)
+    if (face.geom_type not in (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE)
+            or not face.is_valid or face.inner_wires()
+            or not math.isclose(face.area, math.radians(abs(angle)) * edge.length * mean_radius,
+                                rel_tol=1.e-8, abs_tol=1.e-9)):
+        raise ValueError('Could not build one exact revolved surface from the segment.')
+    return SurfaceBody(face, REVOLVE_SURFACE_KIND)
 
 
 def planar_internal_trims(surface):

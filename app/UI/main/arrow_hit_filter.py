@@ -2,6 +2,8 @@
 import numpy as np
 from PySide6 import QtCore
 
+from UI.main.move_plane_handle import quad_hit_distance
+
 
 def segment_distance(point, start, end):
     point, start, end = (np.asarray(value, dtype=float)[:2] for value in (point, start, end))
@@ -15,7 +17,7 @@ class ArrowHitFilter(QtCore.QObject):
     def __init__(self, handle):
         super().__init__(handle.plotter)
         self.handle, self.plotter = handle, handle.plotter
-        self.segments = {}
+        self.segments, self.quads = {}, {}
         self.active = None
         self.plotter.installEventFilter(self)
 
@@ -34,6 +36,16 @@ class ArrowHitFilter(QtCore.QObject):
         kind = event.type()
         if kind == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
             pos = self.cursor(event)
+            ratio = self.plotter.devicePixelRatioF()
+            planes = [(distance, key) for key, corners in self.quads.items()
+                      if (distance := quad_hit_distance(pos, [self.project(p) for p in corners], ratio)) is not None]
+            if planes:
+                _, key = min(planes)
+                self.handle._pointer_position = pos
+                if self.handle.start_drag(key):
+                    self.active = key
+                    return True
+                self.handle._pointer_position = None
             candidates = [(segment_distance(pos, self.project(start), self.project(end)), key)
                           for key, (start, end) in self.segments.items()]
             if candidates:

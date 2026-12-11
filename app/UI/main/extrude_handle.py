@@ -5,6 +5,7 @@ import pyvista as pv
 import vtk
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.move_plane_handle import MOVE_PLANES, MovePlaneQuads, plane_axes, plane_quad, pointer_on_plane
 from UI.model.incremental_move import incremented_value
 
 
@@ -389,7 +390,7 @@ class ExtrudeHandle:
 
 
 class MoveAxisHandles:
-    """Three scene handles control the world-space translation fields."""
+    """World-space arrow and plane handles for Move/Copy translation."""
     def __init__(self, dialog):
         self.dialog, self.plotter = dialog, dialog.manager.plotter
         self.widgets, self.representations = {}, {}
@@ -399,6 +400,9 @@ class MoveAxisHandles:
             self.hit_filter = ArrowHitFilter(self)
         self.drag_start, self.updating = None, False
         self.move_preview_managed = hasattr(dialog, 'finish_move_drag')
+        self.plane_drag = None
+        self.plane_center = None
+        self.plane_quads = MovePlaneQuads(self.plotter) if self.hit_filter is not None else None
         self._target_stamp = None
         self._target_center = None
         colors = {'X': (0.88, 0.25, 0.22), 'Y': (0.25, 0.72, 0.35), 'Z': (0.22, 0.47, 0.9)}
@@ -447,16 +451,52 @@ class MoveAxisHandles:
             add_outline_arrow(self.plotter, name, center, point, direction, length * .2, colors[axis])
             if self.hit_filter is not None:
                 self.hit_filter.segments[axis] = (center, point)
+        self.plane_center = center
+        if self.plane_quads is not None:
+            self.hit_filter.quads.clear()
+            camera = self.plotter.camera
+            to_camera = (np.asarray(camera.position) - center if not camera.GetParallelProjection()
+                         else np.asarray(camera.position) - np.asarray(camera.focal_point))
+            direction = np.linalg.norm(to_camera)
+            for key in MOVE_PLANES:
+                first, second = plane_axes(key)
+                normal = np.cross(np.eye(3)[first], np.eye(3)[second])
+                corners = plane_quad(center, length, key)
+                shown = direction > 1e-9 and abs(np.dot(normal, to_camera)) >= .12 * direction
+                if shown:
+                    self.hit_filter.quads[key] = corners
+                active = self.plane_drag is not None and self.plane_drag[0] == key
+                self.plane_quads.update(key, corners, visible=shown, active=active)
         if render:
             self.plotter.render()
 
     def start_drag(self, axis):
+        if axis in MOVE_PLANES:
+            first, second = plane_axes(axis)
+            normal = np.cross(np.eye(3)[first], np.eye(3)[second])
+            origin = self.plane_center.copy()
+            point = pointer_on_plane(self.plotter.renderer, cursor_position(self), origin, normal)
+            if point is None:
+                return False
+            initial = tuple(self.dialog.controls['d' + coordinate].value() for coordinate in axis)
+            self.plane_drag = axis, origin, normal, point, initial
+            return True
         point = np.asarray(self.representations[axis].GetWorldPosition())
         direction = np.eye(3)['XYZ'.index(axis)]
         self.drag_start = (axis, tuple(cursor_position(self)),
                            self.dialog.controls['d' + axis].value(), axis_drag_projection(self.plotter, point, direction))
 
     def drag(self, axis):
+        if axis in MOVE_PLANES:
+            if self.plane_drag is None or self.plane_drag[0] != axis:
+                return
+            _, origin, normal, start, initial = self.plane_drag
+            point = pointer_on_plane(self.plotter.renderer, cursor_position(self), origin, normal)
+            if point is not None:
+                delta = point - start
+                for field, component, value in zip(axis, plane_axes(axis), initial):
+                    apply_handle_drag(self, self.dialog.controls['d' + field], value, float(delta[component]))
+            return
         if self.drag_start is None or self.drag_start[0] != axis:
             return
         _, start, initial, (a,b,length) = self.drag_start
@@ -464,7 +504,7 @@ class MoveAxisHandles:
         apply_handle_drag(self, self.dialog.controls['d' + axis], initial, delta)
 
     def end_drag(self):
-        self.drag_start = None
+        self.drag_start = self.plane_drag = None
         if self.move_preview_managed:
             self.dialog.finish_move_drag()
         else:
@@ -479,6 +519,8 @@ class MoveAxisHandles:
             self.widgets[axis].EnabledOff()
             self.widgets[axis].RemoveAllObservers()
             remove_outline_arrow(self.plotter, 'move_axis_' + axis)
+        if self.plane_quads is not None:
+            self.plane_quads.close()
         self.plotter.render()
 
 

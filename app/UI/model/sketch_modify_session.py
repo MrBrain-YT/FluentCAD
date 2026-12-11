@@ -32,6 +32,11 @@ class SketchModifySession:
         self.preview_key = None
         self.parameters = None
         self.targets = []
+        self.stroke_base = None
+        self.stroke_changes = 0
+        self.stroke_failed = set()
+        self.stroke_blocked = False
+        self.stroke_targets = ()
 
     def preselect(self, actors):
         self.targets = [actor for actor in actors if self._can_edit(self.manager.history_segment_actors[actor])]
@@ -42,6 +47,8 @@ class SketchModifySession:
             message = PICK_PROMPTS[self.command]
         else:
             message = f'{self.command.title()}: hover over a segment to preview.'
+        if self.command == 'trim':
+            message += ' Hold the left button and sweep across several regions to trim them together.'
         self.manager.status_callback(message)
 
     def _can_edit(self, item):
@@ -57,15 +64,66 @@ class SketchModifySession:
         self.preview_key = self.parameters = None
 
     def close(self):
+        self.cancel_stroke()
         self.clear_preview()
+
+    def begin_stroke(self):
+        if self.command != 'trim' or self.stroke_base is not None:
+            return False
+        manager = self.manager
+        self.stroke_base = manager.history_edit_graph
+        self.stroke_changes = 0
+        self.stroke_failed.clear()
+        self.stroke_blocked = False
+        original = self.stroke_base.results[manager.history_edit_id]
+        self.stroke_targets = tuple(self._curve_name(original, actor) for actor in self.targets
+                                    if actor in manager.history_segment_actors)
+        return True
+
+    def finish_stroke(self):
+        if self.stroke_base is None:
+            return False
+        manager = self.manager
+        count, before = self.stroke_changes, self.stroke_base
+        self.stroke_base = None
+        self.stroke_targets = ()
+        self.stroke_failed.clear()
+        self.clear_preview()
+        self.source = self.sections = None
+        if count:
+            manager.record_sketch_constraint_change(manager.history_edit_graph, before_graph=before)
+            regions = 'region' if count == 1 else 'regions'
+            skipped = ' Blocked regions were left unchanged.' if self.stroke_blocked else ''
+            manager.status_callback(f'Trimmed {count} {regions} in one stroke.{skipped} Finish Trim to undo it.')
+        return True
+
+    def cancel_stroke(self):
+        if self.stroke_base is None:
+            return False
+        manager = self.manager
+        before, self.stroke_base = self.stroke_base, None
+        targets, self.stroke_targets = self.stroke_targets, ()
+        self.stroke_failed.clear()
+        self.clear_preview()
+        self.source = self.sections = None
+        if manager.history_edit_graph is not before and manager.history_edit_id in before.results:
+            manager.history_edit_graph = before
+            manager.history_selection = None
+            manager.render_history_sketch()
+            self.targets = []
+            if targets:
+                self._restore_targets(before.results[manager.history_edit_id], targets)
+        manager.status_callback('Trim stroke cancelled.')
+        return True
 
     def refresh_preview(self):
         self.hover()
 
     def _target_at_cursor(self):
         manager = self.manager
-        if not self.targets:
-            picker = manager._pick_actor(manager.history_segment_actors, tolerance=.006)
+        if not self.targets or self.stroke_base is not None:
+            actors = self.targets if self.targets else manager.history_segment_actors
+            picker = manager._pick_actor(actors, tolerance=.006)
             return (picker.GetActor(), picker.GetPickPosition()) if picker is not None else (None, None)
 
         cursor = cad.Vertex(*manager._screen_to_sketch_plane())
@@ -103,14 +161,14 @@ class SketchModifySession:
                     return
                 edit = offset_edge(edge, distance, tuple(manager.active_normal))
             else:
-                if not self.targets:
+                if not self.targets or self.stroke_base is not None:
                     _, _, point = cad.Vertex(*point).distance_to_with_closest_points(edge)
                 position = curve_fraction_at_point(edge, point) if native else edge.param_at_point(point)
                 if self.command == 'trim':
                     if self.sections is None:
                         self.sections = trim_sections(edge, boundaries, plane=sketch.plane)
                     edit = trim_at(self.sections, position)
-                    key = actor, id(edit)
+                    key = actor, edit.ranges
                 else:
                     key = actor, position < .5
                     if key == self.preview_key:
@@ -125,6 +183,11 @@ class SketchModifySession:
             feature = next(item for item in graph.features if item.id == feature_id)
             params = modified_sketch_parameters(feature.parameters, sketch, index, segment,
                                                 edge, edit, copy_only=self.command == 'offset')
+            if self.stroke_base is not None:
+                # Do not build and render a highlight actor that would be
+                # immediately removed again for each actual stroke sample.
+                self.preview_key, self.parameters = key, params
+                return
             points = np.array([tuple(edit.preview.position_at(t)) for t in np.linspace(0, 1, 65)])
             if self.actor is not None:
                 manager.plotter.remove_actor(self.actor, render=False)
@@ -136,22 +199,33 @@ class SketchModifySession:
             manager.status_callback(f'{self.command.title()} preview. Click to apply or press Enter to finish.')
             manager.plotter.render()
         except (ValueError, RuntimeError) as exc:
+            self.stroke_blocked |= self.stroke_base is not None
             self.clear_preview()
             manager.status_callback(str(exc))
 
     def apply(self):
         self.hover()
-        if self.parameters is None:
+        if self.parameters is None or self.preview_key in self.stroke_failed:
             return False
         manager = self.manager
         original = manager.history_edit_graph.results[manager.history_edit_id]
         remaining = [self._curve_name(original, actor) for actor in self.targets if actor != self.source]
         try:
-            candidate = FeatureGraph.from_data(manager.history_edit_graph.to_data())
+            graph = manager.history_edit_graph
+            candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
             candidate.edit(manager.history_edit_id, parameters=self.parameters)
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
+            if self.stroke_base is not None:
+                self.stroke_failed.add(self.preview_key)
+                self.stroke_blocked = True
             manager.status_callback(str(exc))
             return False
+        if self.command == 'trim':
+            if self.stroke_base is None:
+                manager.record_sketch_constraint_change(candidate)
+            else:
+                self.stroke_changes += 1
+                self.stroke_failed.clear()
         self.clear_preview()
         self.source = self.sections = self.preview_key = self.parameters = None
         manager.history_edit_graph = candidate

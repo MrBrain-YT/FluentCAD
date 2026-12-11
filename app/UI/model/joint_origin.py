@@ -1,7 +1,8 @@
 """Exact vertex attachment and reusable root-aligned joint coordinate frame."""
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import math
 from types import SimpleNamespace
 
 import build123d as cad
@@ -17,6 +18,13 @@ JOINT_BETWEEN_FACES = 'joint_origin_between_faces'
 JOINT_EDGE_INTERSECTION = 'joint_origin_edge_intersection'
 JOINT_ORIGIN_KINDS = (JOINT_ORIGIN, JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION)
 JOINT_PLANE_METHOD = 'joint_origin_plane'
+JOINT_LOCAL_OFFSET = 'local_offset'
+JOINT_LOCAL_ANGLE = 'local_angle'
+JOINT_FLIP_NORMAL = 'flip_normal'
+JOINT_ADJUSTMENT_KEYS = frozenset((JOINT_LOCAL_OFFSET, JOINT_LOCAL_ANGLE, JOINT_FLIP_NORMAL))
+_KEEP = object()
+MAX_JOINT_OFFSET_MM = 1.e6
+ZERO_OFFSET = (0., 0., 0.)
 _INPUT_PARENT = {'primitive', 'frozen_body', 'move', 'component_translate'}
 _PROFILE_PARENT = {'extrude', 'revolve', 'sweep', 'loft'}
 
@@ -30,6 +38,75 @@ class JointOrigin:
     opposite: dict | None = None
     opposite_occurrence: str | None = None
     root_axis: int | None = None
+    local_offset: tuple[float, float, float] = ZERO_OFFSET
+    local_angle: float = 0.
+    flip_normal: bool = False
+
+
+def validate_local_offset(value):
+    if (not isinstance(value, (tuple, list)) or len(value) != 3
+            or any(type(axis) not in (int, float) or not -MAX_JOINT_OFFSET_MM <= axis <= MAX_JOINT_OFFSET_MM
+                   for axis in value)):
+        raise ValueError('Joint Origin offsets need three finite lengths within ±1,000,000 mm.')
+    return tuple(float(axis) for axis in value)
+
+
+def validate_joint_adjustments(args):
+    offset = validate_local_offset(args.get(JOINT_LOCAL_OFFSET, ZERO_OFFSET))
+    angle = args.get(JOINT_LOCAL_ANGLE, 0.)
+    flip = args.get(JOINT_FLIP_NORMAL, False)
+    if type(angle) not in (int, float) or not -360. <= angle <= 360.:
+        raise ValueError('Joint Origin angle must be finite and within ±360 degrees.')
+    if type(flip) is not bool:
+        raise ValueError('Joint Origin Flip Normal must be true or false.')
+    # Keep equivalent turns identical, and do not encode an entire turn.
+    angle = math.remainder(float(angle), 360.)
+    return offset, (180. if angle == -180. else angle), flip
+
+
+def _adjust_frame(frame, offset, angle, flip):
+    if offset == ZERO_OFFSET and angle == 0. and not flip:
+        return frame
+    x, y, z = offset
+    point = frame.origin + frame.x_dir * x + frame.y_dir * y + frame.z_dir * z
+    if not all(math.isfinite(axis) for axis in point):
+        raise ValueError('The adjusted Joint Origin is not finite.')
+    turn = math.radians(angle)
+    x_dir = frame.x_dir * math.cos(turn) + frame.y_dir * math.sin(turn)
+    z_dir = frame.z_dir * (-1. if flip else 1.)
+    return cad.Plane(point, x_dir=x_dir, z_dir=z_dir)
+
+
+def prepare_joint_offset(graph, feature_id, offset, *, angle=_KEEP, flip=_KEEP):
+    """Edit the existing feature in place and rebuild all consumers atomically."""
+    feature = next((entry for entry in graph.features if entry.id == feature_id and
+                    entry.kind in JOINT_ORIGIN_KINDS), None)
+    origin = graph.results.get(feature_id)
+    if feature is None or not isinstance(origin, JointOrigin) or live_joint_frame(graph, feature_id) is None:
+        raise ValueError('The Joint Origin is no longer attached to its original geometry.')
+    offset, angle, flip = validate_joint_adjustments({
+        JOINT_LOCAL_OFFSET: offset,
+        JOINT_LOCAL_ANGLE: origin.local_angle if angle is _KEEP else angle,
+        JOINT_FLIP_NORMAL: origin.flip_normal if flip is _KEEP else flip,
+    })
+    if (origin.local_offset, origin.local_angle, origin.flip_normal) == (offset, angle, flip):
+        return graph
+    params = dict(feature.parameters)
+    for key in JOINT_ADJUSTMENT_KEYS:
+        params.pop(key, None)
+    if offset != ZERO_OFFSET:
+        params[JOINT_LOCAL_OFFSET] = list(offset)
+    if angle != 0.:
+        params[JOINT_LOCAL_ANGLE] = angle
+    if flip:
+        params[JOINT_FLIP_NORMAL] = True
+    candidate = graph.replacing(replace(feature, parameters=params))
+    if live_joint_frame(candidate, feature_id) is None:
+        raise ValueError(candidate.blocked.get(feature_id, 'The adjusted Joint Origin is unavailable.'))
+    for entry in candidate.features:
+        if entry.id in graph.results and entry.id not in candidate.results:
+            raise ValueError(f'{entry.name} would become unavailable: {candidate.blocked.get(entry.id, "rebuild failed")}')
+    return candidate
 
 
 def owner_occurrence(features, results, body_id):
@@ -135,7 +212,7 @@ def _paired_origin(feature, prefix, results, body_names):
     args = feature.parameters
     kind = 'edge' if feature.kind == JOINT_EDGE_INTERSECTION else 'face'
     key = 'orientation' if kind == 'edge' else 'root_axis'
-    if set(args) != {'references', 'occurrences', key} or kind == 'edge' and args[key] != 'root_xyz':
+    if set(args) - JOINT_ADJUSTMENT_KEYS != {'references', 'occurrences', key} or kind == 'edge' and args[key] != 'root_xyz':
         raise ValueError('Invalid paired Joint Origin or orientation.')
     refs, occurrences = args['references'], args['occurrences']
     source = feature.input_id
@@ -145,8 +222,9 @@ def _paired_origin(feature, prefix, results, body_names):
         raise ValueError(f'Invalid {kind} or ownership reference in the Joint Origin.')
     root_axis = args.get('root_axis')
     frame = _pair_frame(refs, occurrences, kind, root_axis, source, prefix, results, body_names)
-    return JointOrigin(source, deepcopy(refs[0]), occurrences[0], frame,
-                       deepcopy(refs[1]), occurrences[1], root_axis)
+    adjustment = validate_joint_adjustments(args)
+    return JointOrigin(source, deepcopy(refs[0]), occurrences[0], _adjust_frame(frame, *adjustment),
+                       deepcopy(refs[1]), occurrences[1], root_axis, *adjustment)
 
 
 def prepare_joint_origin(graph, vertex_index):
@@ -166,7 +244,7 @@ def build_joint_origin(feature, prefix, results, body_names):
         return _paired_origin(feature, prefix, results, body_names)
     args = feature.parameters
     occurrence = args.get('occurrence')
-    if (set(args) != {'reference', 'occurrence', 'orientation'} or args['orientation'] != 'root_xyz'
+    if (set(args) - JOINT_ADJUSTMENT_KEYS != {'reference', 'occurrence', 'orientation'} or args['orientation'] != 'root_xyz'
             or occurrence is not None and (not isinstance(occurrence, str) or len(occurrence) != 32)):
         raise ValueError('Invalid Simple Joint Origin.')
     source_id = feature.input_id
@@ -175,7 +253,9 @@ def build_joint_origin(feature, prefix, results, body_names):
         raise ValueError('The Joint Origin vertex source changed.')
     frame = _resolve_frame(reference, occurrence, source_id, results.get(source_id),
                            body_names.get(source_id, ()), prefix, results)
-    return JointOrigin(source_id, deepcopy(reference), occurrence, frame)
+    offset, angle, flip = validate_joint_adjustments(args)
+    return JointOrigin(source_id, deepcopy(reference), occurrence, _adjust_frame(frame, offset, angle, flip),
+                       local_offset=offset, local_angle=angle, flip_normal=flip)
 
 
 def resolve_origin_frame(origin, target_id, prefix, results, body_names):
@@ -183,10 +263,12 @@ def resolve_origin_frame(origin, target_id, prefix, results, body_names):
     if not isinstance(origin, JointOrigin) or not _active_ancestry(prefix, origin.source_id, target_id):
         raise ValueError('Joint Origin is not attached to this solid aggregate.')
     if origin.opposite is not None:
-        return _pair_frame((origin.reference, origin.opposite), (origin.occurrence, origin.opposite_occurrence),
-                           origin.reference['kind'], origin.root_axis, target_id, prefix, results, body_names)
-    return _resolve_frame(origin.reference, origin.occurrence, target_id, results.get(target_id),
-                          body_names.get(target_id, ()), prefix, results)
+        frame = _pair_frame((origin.reference, origin.opposite), (origin.occurrence, origin.opposite_occurrence),
+                            origin.reference['kind'], origin.root_axis, target_id, prefix, results, body_names)
+    else:
+        frame = _resolve_frame(origin.reference, origin.occurrence, target_id, results.get(target_id),
+                               body_names.get(target_id, ()), prefix, results)
+    return _adjust_frame(frame, origin.local_offset, origin.local_angle, origin.flip_normal)
 
 
 def live_joint_frame(graph, feature_id):

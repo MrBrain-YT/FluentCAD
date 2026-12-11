@@ -5,7 +5,9 @@ from PySide6 import QtCore, QtWidgets
 from UI.model.document_units import LENGTH_UNITS, length_expression
 
 
-class _SurfaceDistanceDialog(QtWidgets.QDialog):
+class _SurfaceScalarDialog(QtWidgets.QDialog):
+    angular = False
+
 
     def __init__(self, build_candidate, unit, source_name, initial=0, parent=None, *, translate=None):
         super().__init__(parent)
@@ -17,14 +19,19 @@ class _SurfaceDistanceDialog(QtWidgets.QDialog):
         source = QtWidgets.QLabel(source_name)
         source.setTextFormat(QtCore.Qt.PlainText)
         layout.addRow(text('Source'), source)
-        self.distance = QtWidgets.QLineEdit()
+        self.scalar = QtWidgets.QLineEdit()
         try:
-            value = f'{float(initial) / LENGTH_UNITS[unit]:.12g}'
+            value = f'{float(initial) / (1. if self.angular else LENGTH_UNITS[unit]):.12g}'
         except (TypeError, ValueError):
             value = str(initial)
-        self.distance.setText(value)
-        self.distance.selectAll()
-        layout.addRow(f"{text('Distance')} ({unit})", self.distance)
+        self.scalar.setText(value)
+        self.scalar.selectAll()
+        if self.angular:
+            self.angle = self.scalar
+            layout.addRow(f"{text('Angle')} (°)", self.angle)
+        else:
+            self.distance = self.scalar
+            layout.addRow(f"{text('Distance')} ({unit})", self.distance)
         note = QtWidgets.QLabel(text(self.description))
         note.setWordWrap(True)
         layout.addRow(note)
@@ -37,29 +44,36 @@ class _SurfaceDistanceDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addRow(self.buttons)
         self.resize(410, self.sizeHint().height())
-        self.unit = unit
+        self.unit, self.translate = unit, text
 
     def accept(self):
-        raw = self.distance.text().strip()
+        raw = self.scalar.text().strip()
         try:
             float(raw.replace(',', '.'))
             raw = raw.replace(',', '.')
         except ValueError:
             pass
         try:
-            self.candidate = self.build_candidate(length_expression(raw, self.unit))
+            self.candidate = self.build_candidate(raw if self.angular else length_expression(raw, self.unit))
         except (ValueError, RuntimeError) as exc:
-            self.message.setText(str(exc))
+            self.message.setText(self.translate(str(exc)))
             return
         super().accept()
 
 
-class OffsetSurfaceDialog(_SurfaceDistanceDialog):
+class OffsetSurfaceDialog(_SurfaceScalarDialog):
     title = 'Offset Surface'
     description = 'Positive offsets follow the face normal. Use zero to extract the same trimmed surface.'
 
 
-class ExtrudeSurfaceDialog(_SurfaceDistanceDialog):
+class ExtrudeSurfaceDialog(_SurfaceScalarDialog):
     title = 'Extrude Surface'
     description = ('Positive distance follows the sketch normal; use a negative distance for the opposite side. '
                    'This creates a surface from one line segment or circular arc, not a solid.')
+
+
+class RevolveSurfaceDialog(_SurfaceScalarDialog):
+    title = 'Revolve Surface'
+    description = ('Enter a signed angle in degrees, not zero or a full turn. '
+                   'The segment and axis must be coplanar without touching.')
+    angular = True

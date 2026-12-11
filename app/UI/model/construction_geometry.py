@@ -194,6 +194,15 @@ def analytic_center(geometry):
     return cad.Vector(coords)
 
 
+def axis_perpendicular_to_plane(plane, point):
+    """Infinite normal axis through the point, even if it is off the plane."""
+    if not isinstance(plane, cad.Plane):
+        raise ValueError('Select one reference plane or planar model face.')
+    if not isinstance(point, cad.Vector) or not all(math.isfinite(value) for value in point):
+        raise ValueError('Select one model vertex or construction point.')
+    return cad.Axis(point, plane.z_dir.normalized())
+
+
 def build_construction(kind, args, results, names, number):
     refs = args.get('references', ())
     method = args.get('method')
@@ -224,6 +233,14 @@ def build_construction(kind, args, results, names, number):
         return point_at_edge_and_plane(list(shape.edges())[index], plane_from_selection(plane_ref, results, names))
     if kind == 'datum_point':
         return point_from_selection(refs[0], results, names)
+    if method == 'axis_normal_through_point':
+        if (kind != 'datum_axis' or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) for ref in refs)
+                or refs[0].get('kind') not in ('plane', 'face') or refs[1].get('kind') not in ('vertex', 'datum_point')):
+            raise ValueError('Select one planar face or reference plane and one model vertex or construction point.')
+        plane = plane_from_selection(refs[0], results, names)
+        point = point_from_selection(refs[1], results, names)
+        return axis_perpendicular_to_plane(plane, point)
     if method == 'axis_two_planes':
         if kind != 'datum_axis' or len(refs) != 2 or any(not isinstance(ref, dict)
                                                         or ref.get('kind') not in ('plane', 'face') for ref in refs):
@@ -308,7 +325,7 @@ def build_construction(kind, args, results, names, number):
     raise ValueError('Unsupported construction method.')
 
 
-def selected_construction_references(manager, *, body_local_planes=False):
+def selected_construction_references(manager, *, body_local_planes=False, body_local_vertices=False):
     graph = manager.parametric_graph
     source_id = graph.latest_solid_id
     vertices = list(manager.current_part.vertices()) if manager.current_part is not None else []
@@ -317,7 +334,8 @@ def selected_construction_references(manager, *, body_local_planes=False):
         position = cad.Vector(coordinates)
         matches = [index for index, vertex in enumerate(vertices) if (position - vertex.center()).length <= 1e-7]
         if len(matches) == 1:
-            points.append(make_reference(source_id, manager.current_part, 'vertex', matches[0], graph.body_names.get(source_id)))
+            points.append(make_reference(source_id, manager.current_part, 'vertex', matches[0], graph.body_names.get(source_id),
+                                         body_frame=body_local_vertices))
     planes, axes = [], []
     for i in sorted(manager.selected_edge_indices):
         axes.append(manager.operation_geometry_selection('edge', i))
