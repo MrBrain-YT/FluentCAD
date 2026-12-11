@@ -53,6 +53,9 @@ def main():
     prompt_ready = Path(exchange.name) / 'prompt-ready'
     acknowledge = Path(exchange.name) / 'acknowledge'
     frame_ready = Path(exchange.name) / 'frame-ready'
+    show_splash = Path(exchange.name) / 'show-splash'
+    splash_shown = Path(exchange.name) / 'splash-shown'
+    finish_splash = Path(exchange.name) / 'finish-splash'
     child = launch_hidden_windows(sys.executable, ['-c', '''
 import ctypes
 from ctypes import wintypes
@@ -60,7 +63,7 @@ from pathlib import Path
 import sys
 from PySide6 import QtCore, QtWidgets
 
-ready, acknowledge, frame_ready = map(Path, sys.argv[1:])
+ready, acknowledge, frame_ready, show_splash, splash_shown, finish_splash = map(Path, sys.argv[1:])
 app = QtWidgets.QApplication([])
 app.setQuitOnLastWindowClosed(False)
 buttons = QtWidgets.QMessageBox.StandardButton
@@ -101,9 +104,22 @@ user = ctypes.WinDLL('user32')
 show = user.ShowWindow
 show.argtypes, show.restype = (wintypes.HWND, ctypes.c_int), wintypes.BOOL
 show(int(window.winId()), 0)
-frame_ready.write_text(str(int(window.winId())), encoding='ascii')
+splash = QtWidgets.QWidget(None, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint
+                          | QtCore.Qt.WindowStaysOnTopHint)
+splash.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+splash.resize(320, 220)
+splash_started = splash_finished = False
+frame_ready.write_text(f'{int(window.winId())} {int(splash.winId())}', encoding='ascii')
 
 def respond():
+    global splash_started, splash_finished
+    if not splash_started and show_splash.exists():
+        splash_started = True
+        splash.show()
+        splash_shown.touch()
+    if splash_started and not splash_finished and finish_splash.exists():
+        splash_finished = True
+        splash.close()
     if acknowledge.exists() and hasattr(window, 'save_prompt'):
         window.save_prompt.button(buttons.Discard).click()
 
@@ -111,7 +127,8 @@ answer_timer = QtCore.QTimer()
 answer_timer.timeout.connect(respond)
 answer_timer.start(25)
 sys.exit(app.exec())
-''', str(prompt_ready), str(acknowledge), str(frame_ready)])
+''', str(prompt_ready), str(acknowledge), str(frame_ready),
+                                       str(show_splash), str(splash_shown), str(finish_splash)])
     registry = WindowsSlicerProcesses()
     shutdown = SlicerShutdown(parent, str, host.release, host.backend.close_detached, processes=registry)
 
@@ -127,10 +144,25 @@ sys.exit(app.exec())
         # caption geometry to verify the real Win32 input hit target.
         host.backend.caption_profile = lambda *_: (106, 30)
         assert wait_until(lambda: frame_ready.is_file() and frame_ready.stat().st_size), 'No startup frame'
-        hidden_hwnd = int(frame_ready.read_text(encoding='ascii'))
+        hidden_hwnd, splash_hwnd = map(int, frame_ready.read_text(encoding='ascii').split())
         assert host.backend.belongs_to(hidden_hwnd, child.pid)
         assert not host.backend.visible(hidden_hwnd), 'Startup fixture was visible before docking'
-        assert host.watch(child.pid, vendor='orca', process_alive=lambda: child.poll() is None), 'Windows host not available'
+        # Mark the test Qt tool as the vendor wx splash. The production wx
+        # style classifier is checked separately using its native style bits.
+        vendor_kind = host.backend.startup_kind
+        host.backend.startup_kind = lambda handle, pid: (
+            'splash' if handle == splash_hwnd and host.backend.belongs_to(handle, pid)
+            else vendor_kind(handle, pid))
+        assert host.watch(child.pid, vendor='orca', process_alive=lambda: child.poll() is None,
+                          shield_startup=True), 'Windows host not available'
+        show_splash.touch()
+        assert wait_until(lambda: splash_shown.is_file() and not host.backend.visible(splash_hwnd)
+                          and host.startup_windows is not None and host.startup_windows.splash_active()), (
+            'The later startup splash was not suppressed'
+        )
+        QtTest.QTest.qWait(650)
+        assert host.session is None, 'The viewport appeared before the splash finished'
+        finish_splash.touch()
         deadline = time.monotonic() + 10.
         while host.session is None and child.poll() is None and time.monotonic() < deadline:
             QtTest.QTest.qWait(50)
@@ -243,7 +275,7 @@ sys.exit(app.exec())
         assert child.returncode == 0, 'Fixture did not exit cleanly'
         assert wait_until(lambda: not parent.isVisible()), 'FluentCAD did not finish closing'
         assert not registry.live_pids(), 'Graceful close did not clear the owned process'
-        print('PASS: embedded, pinned, detected native drops, detached and gracefully closed the owned fixture.')
+        print('PASS: suppressed a later splash, waited for it to finish, embedded, pinned, detected native drops, detached and gracefully closed the owned fixture.')
     finally:
         shutdown.dispose()
         host.release()

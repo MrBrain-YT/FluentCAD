@@ -76,6 +76,41 @@ class _DropSurface(QtWidgets.QWidget):
             self.paths_dropped.emit(paths)
 
 
+class _StartupWindows:
+    """Suppress only our launched slicer's startup frames, not its dialogs."""
+
+    def __init__(self, backend, pid):
+        self.backend, self.pid = backend, pid
+        self.splashes = set()
+        self.registration = backend.watch_startup_windows(pid, self.observe)
+        self.refresh()
+
+    def observe(self, handle):
+        kind = self.backend.startup_kind(handle, self.pid)
+        if kind == 'splash' and self.backend.visible(handle):
+            self.splashes.add(handle)
+        if kind and self.backend.visible(handle):
+            # Also catch the vendor's explicit second ShowWindow call; the
+            # process's STARTUPINFO only affects the initial one.
+            self.backend.show_window(handle, 0)  # SW_HIDE
+
+    def refresh(self):
+        for handle in self.backend.process_windows(self.pid):
+            self.observe(handle)
+
+    def splash_active(self):
+        self.splashes = {handle for handle in self.splashes
+                         if self.backend.startup_kind(handle, self.pid) == 'splash'}
+        # Hiding the splash ourselves does not mean that initialization is
+        # complete. wxSplashScreen is destroyed by the vendor when ready.
+        return bool(self.splashes)
+
+    def finish(self):
+        self.backend.stop_watching_position(self.registration)
+        self.registration = None
+        self.splashes.clear()
+
+
 class Win32WindowApi:
     # Preserve the external process' menus and document lifetime. Only the
     # top-level chrome and parent are temporarily changed.
@@ -138,6 +173,51 @@ class Win32WindowApi:
         process = self.types.DWORD()
         return bool(self.process(handle, self.ctypes.byref(process)) and process.value == pid)
 
+    def _main_frame_style(self, style):
+        return bool((style & self._CAPTION) == self._CAPTION and style & self._SYSTEM_MENU
+                    or style & self._THICKFRAME and style & self._SYSTEM_BUTTONS)
+
+    def startup_kind(self, hwnd, pid):
+        if not hwnd or not self.belongs_to(hwnd, pid):
+            return None
+        style, exstyle = self.style(hwnd, -16), self.style(hwnd, -20)
+        name = self.ctypes.create_unicode_buffer(256)
+        if not self.window_class(hwnd, name, len(name)):
+            return None
+        # Do not suppress native or wx dialogs. Orca and Bambu use the
+        # wxSplashScreen no-caption, no-taskbar frame instead of a dialog.
+        if (style & self._CHILD or exstyle & 0x00000001
+                or name.value == '#32770'):  # WS_EX_DLGMODALFRAME / dialog
+            return None
+        if not self.parent(hwnd) and not exstyle & 0x80 and self._main_frame_style(style):
+            return 'main'
+        if name.value.startswith('wxWindow') and style & self._CAPTION != self._CAPTION and exstyle & 0x88 == 0x88:
+            return 'splash'  # WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+        return None
+
+    def process_windows(self, pid):
+        matches = []
+
+        @self.enum_callback
+        def visit(hwnd, _):
+            if self.belongs_to(hwnd, pid):
+                matches.append(int(hwnd))
+            return True
+
+        self.enumerate(visit, 0)
+        return matches
+
+    def watch_startup_windows(self, pid, changed):
+        @self.event_callback
+        def observed(_hook, _event, hwnd, object_id, child_id, _thread_id, _when):
+            if hwnd and object_id == 0 and child_id == 0:
+                changed(int(hwnd))
+
+        # CREATE through SHOW, OUTOFCONTEXT and filtered to the new process.
+        # Nothing runs inside the slicer's process.
+        handle = self.hook_events(0x8000, 0x8002, None, observed, pid, 0, 0)
+        return (handle, observed) if handle else None
+
     def find_window(self, pid, *, closing=False):
         candidates = []
 
@@ -154,8 +234,7 @@ class Win32WindowApi:
                 # New startup uses SW_HIDE, and the slicer may restore a
                 # minimized frame. Accept either only for a real main frame.
                 # A large unframed splash is not a slicer window.
-                main_frame = ((style & self._CAPTION) == self._CAPTION and bool(style & self._SYSTEM_MENU)
-                              or bool(style & self._THICKFRAME and style & self._SYSTEM_BUTTONS))
+                main_frame = self._main_frame_style(style)
                 if main_frame and (visible and closing or minimized or width >= 240 and height >= 180):
                     candidates.append((int(visible and not minimized), width * height, int(hwnd)))
             return True
@@ -401,6 +480,7 @@ class NativeSlicerHost(QtWidgets.QFrame):
         self.deadline = 0.
         self.position_registration = None
         self.process_alive = None
+        self.startup_windows = None
         self.drop_capture = False
         self.vendor = ''
         self.caption_size = None
@@ -427,7 +507,7 @@ class NativeSlicerHost(QtWidgets.QFrame):
     def active(self):
         return self.session is not None or self.process_id != 0
 
-    def watch(self, pid, *, vendor='', process_alive=None):
+    def watch(self, pid, *, vendor='', process_alive=None, shield_startup=False):
         if not self.supported or pid <= 0 or not self.release():
             return False
         self.vendor = vendor
@@ -435,6 +515,8 @@ class NativeSlicerHost(QtWidgets.QFrame):
         self.process_id = pid
         self.candidate = self.stable_polls = 0
         self.deadline = time.monotonic() + self._WAIT_SECONDS
+        if shield_startup:
+            self.startup_windows = _StartupWindows(self.backend, pid)
         self.timer.start()
         self.state_changed.emit('waiting')
         return True
@@ -458,12 +540,14 @@ class NativeSlicerHost(QtWidgets.QFrame):
             self.release()
             self.state_changed.emit('closed')
             return
+        if self.startup_windows is not None:
+            self.startup_windows.refresh()
         handle = self.backend.find_window(self.process_id)
         if handle and handle == self.candidate:
             self.stable_polls += 1
         else:
             self.candidate, self.stable_polls = handle, 0
-        if self.stable_polls >= 2:
+        if self.stable_polls >= 2 and not (self.startup_windows and self.startup_windows.splash_active()):
             # Finalize the Qt native hierarchy before a foreign HWND is
             # attached. Showing the host or promoting a late caption widget
             # to native can otherwise rearrange that hierarchy after SetParent.
@@ -481,11 +565,17 @@ class NativeSlicerHost(QtWidgets.QFrame):
                                      if self.vendor else None)
                 self.pin_caption_cover()
                 if self.backend.hosted_by(self.host_handle, session):
+                    self.finish_startup()
                     self.state_changed.emit('embedded')
                     return
             self.fallback(handle)
         elif time.monotonic() >= self.deadline:
             self.fallback(handle)
+
+    def finish_startup(self):
+        if self.startup_windows is not None:
+            guard, self.startup_windows = self.startup_windows, None
+            guard.finish()
 
     def fallback(self, handle):
         pid = self.process_id
@@ -593,6 +683,7 @@ class NativeSlicerHost(QtWidgets.QFrame):
         return bool(self.session and self.backend.send_models(self.host_handle, self.session, vendor, executable, paths))
 
     def release(self):
+        self.finish_startup()
         if self.drop_capture:
             self.set_drop_capture(False)
         if self.session is not None and not self.backend.detach(self.host_handle, self.session):

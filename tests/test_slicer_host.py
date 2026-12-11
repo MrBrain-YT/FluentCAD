@@ -261,6 +261,54 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.assertTrue(api.maximize_separate(200, 123))
         api.show_window.assert_called_once_with(200, 3)
 
+    def test_startup_classifier_excludes_dialogs_and_other_processes(self):
+        api = Win32WindowApi.__new__(Win32WindowApi)
+        api.ctypes = ctypes
+        api.belongs_to = lambda handle, pid: pid == 123 and handle in (1, 2, 3, 4)
+        api.parent = lambda _: None
+        styles = {
+            1: (api._CAPTION | api._SYSTEM_MENU, 0, 'wxWindowNR'),
+            2: (api._POPUP, 0x88, 'wxWindowNR'),
+            3: (api._CAPTION | api._SYSTEM_MENU, 0, '#32770'),
+            4: (api._POPUP, 0x89, 'wxWindowNR'),
+        }
+        api.style = lambda handle, position: styles[handle][int(position == -20)]
+
+        def name(handle, value, capacity):
+            value.value = styles[handle][2]
+            return len(value.value)
+
+        api.window_class = name
+        self.assertEqual(api.startup_kind(1, 123), 'main')
+        self.assertEqual(api.startup_kind(2, 123), 'splash')
+        self.assertIsNone(api.startup_kind(3, 123))
+        self.assertIsNone(api.startup_kind(4, 123))
+        self.assertIsNone(api.startup_kind(2, 456))
+
+    def test_splash_is_hidden_until_destroyed_then_main_is_docked(self):
+        windows = {456: 'main', 800: 'splash', 900: None}
+        self.backend.caption_profile.return_value = None
+        visible = {456, 800, 900}
+        self.backend.process_windows.side_effect = lambda _: tuple(windows)
+        self.backend.startup_kind.side_effect = lambda window, _: windows.get(window)
+        self.backend.visible = Mock(side_effect=visible.__contains__)
+        self.backend.show_window = Mock(side_effect=lambda window, _: visible.discard(window) or True)
+        self.assertTrue(self.host.watch(123, vendor='orca', shield_startup=True))
+        self.assertEqual(visible, {900})
+        self.assertTrue(self.host.startup_windows.splash_active())
+        self.poll_stable()
+        self.backend.embed.assert_not_called()
+        # A vendor explicitly shows the splash again after initial startup.
+        visible.add(800)
+        listener = self.backend.watch_startup_windows.call_args.args[1]
+        listener(800)
+        self.assertEqual(visible, {900})
+        windows.pop(800)
+        self.host.poll()
+        self.backend.embed.assert_called_once()
+        self.assertIsNone(self.host.startup_windows)
+        self.assertIs(self.host.session, self.window)
+
     def test_accepts_hidden_or_minimized_main_frame_but_not_visible_splash(self):
         class Rect(ctypes.Structure):
             _fields_ = [(name, ctypes.c_long) for name in ('left', 'top', 'right', 'bottom')]

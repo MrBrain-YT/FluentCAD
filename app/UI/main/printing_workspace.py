@@ -429,15 +429,17 @@ class PrintingWorkspace(QtWidgets.QFrame):
             return False
         self._launch_errors.pop(exe, None)
         self._launched.add(exe)
-        if pid > 0:
-            self.shutdown.record(exe, pid)
-            previous = self._processes.get(exe, ())
-            self._processes[exe] = {active for active in previous if pid_is_running(active)} | {pid}
         if host.supported and not host.active and wait_for_window:
             if child is None:
                 host.watch(pid, vendor=vendor)
             else:
-                host.watch(pid, vendor=vendor, process_alive=lambda: child.poll() is None)
+                # Install the startup window listener before bookkeeping so
+                # we don't miss a fast vendor-created splash.
+                host.watch(pid, vendor=vendor, process_alive=lambda: child.poll() is None, shield_startup=True)
+        if pid > 0:
+            self.shutdown.record(exe, pid)
+            previous = self._processes.get(exe, ())
+            self._processes[exe] = {active for active in previous if pid_is_running(active)} | {pid}
         self.update_empty()
         if models:
             self.status('Model sent. If it did not appear, use Show exported files to import it manually.')

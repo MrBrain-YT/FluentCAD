@@ -218,6 +218,7 @@ class PrintingWorkspaceTest(unittest.TestCase):
         printing = self.enter()
         host = printing.host_for(str(self.exe))
         host.backend = Mock()
+        host.backend.process_windows.return_value = ()
         printing.detected = {'orca': (self.exe,)}
         child = Mock(pid=321)
         child.poll.return_value = None
