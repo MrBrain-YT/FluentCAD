@@ -4,7 +4,7 @@ import numpy as np
 from UI.model.edge_selection import face_edge_indices
 from UI.model.feature_graph import FeatureGraph
 from UI.model.ModelConverter import b123d_to_pro_mesh
-from UI.model.sketch_links import make_sketch_link
+from UI.model.sketch_links import freeze_sketch_geometry, make_sketch_link
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
@@ -15,6 +15,9 @@ class SketchLinkSession:
         self.kind = kind
         self.source_id = source_id
         self.replace_id = replace_id
+        self.keep_projection_link = True
+        self.independent_projection_available = (command == 'project' and kind in ('edge', 'sketch_curve')
+                                                 and replace_id is None)
         self.preselected = tuple(dict.fromkeys(preselected))
         self.shape = manager.history_edit_graph.results[source_id]
         self.source_actor = self.source_outline = None
@@ -35,11 +38,30 @@ class SketchLinkSession:
         self.preview_actors = []
         self.preview_key = None
         self.links = []
+        self.projected_geometry = ()
         manager.refresh_camera_clipping()
         if self.preselected:
             self.hover()
         else:
             manager.plotter.render()
+
+    def set_projection_link(self, enabled):
+        if not self.independent_projection_available or type(enabled) is not bool:
+            raise ValueError('Projection Link can be disabled only when projecting new sketch curves or solid edges.')
+        if self.keep_projection_link == enabled:
+            return
+        self.keep_projection_link = enabled
+        self.hover()
+
+    def _report_preview(self):
+        confirm = 'Click or press Enter' if self.preselected else 'Click'
+        if self.replace_id:
+            message = f'Replacement preview. {confirm} to relink.'
+        elif not self.keep_projection_link:
+            message = f'Independent projection preview. {confirm} to keep an exact copy without a link.'
+        else:
+            message = f'{self.command.title()} preview. {confirm} to create the link.'
+        self.manager.status_callback(message)
 
     def clear_preview(self, render=True):
         for actor in self.preview_actors:
@@ -48,6 +70,7 @@ class SketchLinkSession:
         self.preview_actors.clear()
         self.preview_key = None
         self.links = []
+        self.projected_geometry = ()
         if changed and render:
             self.manager.plotter.render()
 
@@ -84,10 +107,11 @@ class SketchLinkSession:
                 self.clear_preview()
                 return
             indices = (index,)
-        if indices == self.preview_key:
+        key = indices, self.keep_projection_link
+        if key == self.preview_key:
             return
         self.clear_preview(render=False)
-        self.preview_key = indices
+        self.preview_key = key
         try:
             graph = manager.history_edit_graph
             sketch = graph.results[manager.history_edit_id]
@@ -95,20 +119,20 @@ class SketchLinkSession:
                                         graph.body_names.get(self.source_id), sketch.plane, link_id=self.replace_id)
                        for index in indices]
             self.links = [link for link, _ in results]
+            self.projected_geometry = tuple(geometry for _, geometry in results)
+            color = '#cc75ed' if self.keep_projection_link else '#3998c6'
             points = []
             for _, geometry in results:
                 for _, edge in geometry.edges:
-                    self.preview_actors.append(manager.draw_sketch_edge(edge, '#cc75ed', 5, pickable=False))
+                    self.preview_actors.append(manager.draw_sketch_edge(edge, color, 5, pickable=False))
                 points.extend(tuple(point) for point in geometry.points)
             if points:
-                self.preview_actors.append(manager.plotter.add_points(np.asarray(points), color='#cc75ed', point_size=10,
+                self.preview_actors.append(manager.plotter.add_points(np.asarray(points), color=color, point_size=10,
                                                                      pickable=False, reset_camera=False, render=False))
-            confirm = 'Click or press Enter' if self.preselected else 'Click'
-            manager.status_callback(f'Replacement preview. {confirm} to relink.' if self.replace_id
-                                    else f'{self.command.title()} preview. {confirm} to create the link.')
+            self._report_preview()
         except (ValueError, RuntimeError) as exc:
             self.clear_preview(render=False)
-            self.preview_key = indices
+            self.preview_key = key
             manager.status_callback(str(exc))
         manager.plotter.render()
 
@@ -119,6 +143,8 @@ class SketchLinkSession:
         manager = self.manager
         graph, feature_id = manager.history_edit_graph, manager.history_edit_id
         params = next(feature.parameters for feature in graph.features if feature.id == feature_id)
+        if not self.keep_projection_link:
+            return self._apply_independent_projection(graph, feature_id, params)
         links = params.setdefault('links', [])
         selection_fields = ('kind', 'operation', 'source_id', 'body_id', 'reference', 'curve', 'curve_reference')
         if self.replace_id is None:
@@ -155,4 +181,30 @@ class SketchLinkSession:
             manager.status_callback('Sketch geometry relinked. Finish the sketch to apply.')
         else:
             manager.status_callback(f'{self.command.title()} linked. Continue selecting geometry or press Enter to finish.')
+        return True
+
+
+    def _apply_independent_projection(self, graph, feature_id, params):
+        manager = self.manager
+        try:
+            plane = graph.results[feature_id].plane
+            frozen = [{'id': link['id'], 'geometry': freeze_sketch_geometry(geometry, plane)}
+                      for link, geometry in zip(self.links, self.projected_geometry, strict=True)]
+            params.setdefault('detached_links', []).extend(frozen)
+            candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
+            candidate.edit(feature_id, parameters=params)
+            if (candidate.blocked.keys() - graph.blocked.keys()
+                    or any(issues.keys() - graph.link_issues.get(key, {}).keys()
+                           for key, issues in candidate.link_issues.items())):
+                raise ValueError('Projection would leave a dependent feature or projected link unresolved.')
+        except (ValueError, RuntimeError) as exc:
+            manager.status_callback(str(exc))
+            return False
+        self.clear_preview(render=False)
+        self.preselected = ()
+        manager.record_sketch_constraint_change(candidate)
+        manager.history_edit_graph = candidate
+        manager.history_selection = None
+        manager.render_history_sketch()
+        manager.status_callback('Independent projection added. It will not update from the source.')
         return True

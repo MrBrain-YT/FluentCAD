@@ -523,7 +523,7 @@ class FeatureGraph:
                         blocked[feature.id] = 'The construction axis is suppressed or blocked.'
                         continue
                     result = revolve_sketch_segment(source, results[axis_id], args, number)
-                elif feature.kind == 'sweep_surface':
+                elif feature.kind in ('sweep_surface', 'sweep_arc_surface'):
                     from UI.model.surface_body import surface_sweep_path, sweep_sketch_segment
                     guide_id, _ = surface_sweep_path(args)
                     prior_kinds = {item.id: item.kind for item in features[:index]}
@@ -533,7 +533,11 @@ class FeatureGraph:
                     if guide_id not in results:
                         blocked[feature.id] = 'The Surface Sweep path sketch is suppressed or blocked.'
                         continue
-                    result = sweep_sketch_segment(source, results[guide_id], args)
+                    if feature.kind == 'sweep_arc_surface':
+                        from UI.model.arc_surface_sweep import sweep_arc_sketch_segment
+                        result = sweep_arc_sketch_segment(source, results[guide_id], args)
+                    else:
+                        result = sweep_sketch_segment(source, results[guide_id], args)
                 elif feature.kind == 'loft_surface':
                     from UI.model.surface_body import loft_sketch_segments, surface_loft_section
                     section_id, _ = surface_loft_section(args)

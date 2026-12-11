@@ -1145,15 +1145,22 @@ class RevolveDialog(ExtrudeDialog):
 
 class PrimitiveDialog(ExtrudeDialog):
     """A centered solid primitive with a live preview."""
-    def __init__(self, manager, kind, parent=None):
+    def __init__(self, manager, kind, parent=None, *, parametric=False, context_name=None):
         QtWidgets.QDialog.__init__(self, parent)
         self.manager = manager
         self.kind = kind
+        self.graph = manager.parametric_graph if parametric else None
+        self.component_occurrence = manager.active_component_occurrence if parametric else None
         self.result_shape = None
         self.handle = None
         self.setWindowTitle(kind.capitalize())
         self.setMinimumWidth(300)
         layout = QtWidgets.QVBoxLayout(self)
+        if context_name is not None:
+            context = QtWidgets.QLabel(f'{context_name} — positions use root XYZ.')
+            context.setTextFormat(QtCore.Qt.PlainText)
+            context.setWordWrap(True)
+            layout.addWidget(context)
         form = QtWidgets.QFormLayout()
         labels = {'box': ('Length', 'Width', 'Height'),
                   'cylinder': ('Radius', 'Height'), 'sphere': ('Radius',),
@@ -1171,7 +1178,10 @@ class PrimitiveDialog(ExtrudeDialog):
             self.position.append(control)
             form.addRow(label, control)
         self.operation = QtWidgets.QComboBox()
-        for label, key in [('New body', 'new_body'), ('Join', 'join'), ('Cut', 'cut'), ('Intersect', 'intersect')]:
+        options = [('New body', 'new_body')]
+        if not parametric:
+            options += [('Join', 'join'), ('Cut', 'cut'), ('Intersect', 'intersect')]
+        for label, key in options:
             self.operation.addItem(label, key)
         form.addRow('Operation', self.operation)
         layout.addLayout(form)
@@ -1195,10 +1205,11 @@ class PrimitiveDialog(ExtrudeDialog):
         except (AttributeError, RuntimeError, ValueError):
             self.handle = None
 
+    def primitive_parameters(self):
+        return ([control.value() for control in self.dimensions], [control.value() for control in self.position])
+
     def build_shape(self):
-        return self.manager.build_primitive(self.kind, [control.value() for control in self.dimensions],
-                                            [control.value() for control in self.position],
-                                            self.operation.currentData())
+        return self.manager.build_primitive(self.kind, *self.primitive_parameters(), self.operation.currentData())
 
     def update_preview(self, *args):
         self._update_common_preview()

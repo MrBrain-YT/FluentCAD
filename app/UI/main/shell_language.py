@@ -421,6 +421,15 @@ _RU = {
     'Select bodies with unique parametric identities. Ambiguous bodies cannot be transferred.':
         'Выберите тела с однозначным происхождением в истории. Неоднозначные тела нельзя перенести.',
     'Physical Material': 'Физический материал', 'Physical Material…': 'Физический материал…',
+    'Activate Component': 'Активировать компонент', 'Activate Root': 'Активировать корень',
+    'Root modeling context is active.': 'Активен корень проекта.',
+    'The active component is no longer available.': 'Активный компонент больше недоступен.',
+    'Active component: {name}. New solid primitives belong here.':
+        'Активный компонент: {name}. Новые примитивы добавляются в него.',
+    'Activate Root to use this command. Only new solid primitives can be created inside an active component.':
+        'Для этой команды активируйте корень. В активном компоненте можно создавать только новые примитивы.',
+    'The modeling context changed. Open the primitive command again.':
+        'Контекст моделирования изменился. Откройте команду создания примитива снова.',
     'Component Properties': 'Свойства компонента', 'Solid bodies': 'Твёрдые тела',
     'Total solid volume': 'Суммарный объём тел',
     'Separate solid volumes are added; overlaps are counted for each body.':
@@ -484,6 +493,23 @@ _RU = {
     'Extrude Surface': 'Выдавить поверхность',
     'Revolve Surface': 'Поверхность вращения',
     'Sweep Surface': 'Поверхность по траектории',
+    'Sweep Surface Along Circular Arc': 'Поверхность по дуге окружности',
+    'Edit Circular Surface Sweep…': 'Изменить поверхность по дуге…',
+    'Axial section': 'Осевое сечение', 'Circular arc path': 'Круговая траектория',
+    'Select a straight section, then Shift-click a circular arc from another saved sketch.':
+        'Выберите прямой отрезок, затем щёлкните с Shift по дуге окружности из другого сохранённого эскиза.',
+    'A straight section parallel to the arc axis sweeps from their shared endpoint, '
+    'along one circular arc up to 180°. The result is a cylindrical face, not a solid.':
+        'Прямой отрезок, параллельный оси дуги, движется от общей конечной точки по дуге до 180°. '
+        'Получится цилиндрическая грань, а не твёрдое тело.',
+    'To replace the arc, preselect another circular arc before opening Edit.':
+        'Чтобы заменить траекторию, выберите другую дугу окружности перед открытием редактора.',
+    'The selected straight section must be parallel to the arc axis.':
+        'Выбранный отрезок должен быть параллелен оси дуги.',
+    'Exactly one arc endpoint must coincide with an endpoint of the straight section.':
+        'Ровно один конец дуги должен совпадать с концом отрезка.',
+    'Exact cylindrical Sweep updated. Both source sketches were kept.':
+        'Точная цилиндрическая поверхность обновлена. Оба исходных эскиза сохранены.',
     'Loft Surface': 'Поверхность по сечениям',
     'Edit Loft Surface…': 'Изменить поверхность по сечениям…',
     'Select a straight segment, then Shift-click a second one from another saved sketch.':

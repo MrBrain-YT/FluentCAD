@@ -63,3 +63,39 @@ class LoftSurfaceDialog(_TwoSketchSurfaceDialog):
                    'The endpoints are matched without twisting.')
     edit_hint = 'To replace the second section, preselect another straight segment before opening Edit.'
     need_target = 'Select the second straight section.'
+
+
+class ArcSweepSurfaceDialog(_TwoSketchSurfaceDialog):
+    title = 'Sweep Surface Along Circular Arc'
+    source_label = 'Axial section'
+    target_label = 'Circular arc path'
+    description = ('A straight section parallel to the arc axis sweeps from their shared endpoint, '
+                   'along one circular arc up to 180°. The result is a cylindrical face, not a solid.')
+    edit_hint = 'To replace the arc, preselect another circular arc before opening Edit.'
+    need_target = 'Select one open circular arc.'
+
+    def __init__(self, candidate, profile, paths, parent, *, preview, editing=False, translate=None):
+        super().__init__(candidate, profile, paths, parent, editing=editing, translate=translate)
+        self.preview = preview
+        self.path.currentIndexChanged.connect(lambda _index: self.refresh_preview())
+        self.refresh_preview()
+
+    def refresh_preview(self):
+        self.candidate, face = None, None
+        self.message.clear()
+        try:
+            selection = self.path.currentData()
+            if selection is None:
+                raise ValueError(self.need_target)
+            self.candidate, face = self.build_candidate(selection)
+        except (ValueError, RuntimeError) as exc:
+            message = str(exc)
+            _feature, separator, reason = message.partition(': ')
+            localized = self.translate(reason) if separator else reason
+            self.message.setText(localized if separator and localized != reason else self.translate(message))
+        self.preview(face)
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.candidate is not None)
+
+    def accept(self):
+        if self.candidate is not None:
+            QtWidgets.QDialog.accept(self)

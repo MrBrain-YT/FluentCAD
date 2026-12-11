@@ -8,7 +8,9 @@ from uuid import uuid4
 
 RIGID_JOINT_KIND = 'rigid_joint_aligned'
 REVOLUTE_JOINT_KIND = 'revolute_joint_circle'
-ASSEMBLY_JOINT_KINDS = frozenset((RIGID_JOINT_KIND, REVOLUTE_JOINT_KIND))
+SLIDER_JOINT_KIND = 'slider_joint_axis'
+MOTION_JOINT_KINDS = frozenset((REVOLUTE_JOINT_KIND, SLIDER_JOINT_KIND))
+ASSEMBLY_JOINT_KINDS = MOTION_JOINT_KINDS | {RIGID_JOINT_KIND}
 COMPONENT_KINDS = frozenset({'component_create', 'component_assign'})
 _MAX_COMPONENTS = 128
 _ID = re.compile(r'[0-9a-f]{32}', re.ASCII)
@@ -153,3 +155,40 @@ def same_model_after_component_edit(previous, data):
     return (before != after and previous['parameters'] == data['parameters']
             and [entry for entry in before if entry['kind'] not in COMPONENT_KINDS]
             == [entry for entry in after if entry['kind'] not in COMPONENT_KINDS])
+
+
+COMPONENT_CONTEXT_UNSUPPORTED = 'Activate Root to use this command. Only new solid primitives can be created inside an active component.'
+
+
+def active_component_creation(graph, occurrence):
+    if occurrence is None:
+        return None
+    records, _ = component_projection(graph)
+    matches = [(identity, record) for identity, record in records.items() if record.occurrence.identity == occurrence]
+    return matches[0] if len(matches) == 1 else None
+
+
+def build_component_primitive(graph, occurrence, kind, dimensions, position):
+    """Create a parametric primitive and optional assignment as one candidate."""
+    from UI.model.feature_graph import Feature
+
+    destination = active_component_creation(graph, occurrence)
+    if occurrence is not None and destination is None:
+        raise ValueError('The active component is no longer available.')
+    primitive = Feature.create(kind.capitalize(), 'primitive', {
+        'type': kind, 'dimensions': dimensions, 'position': position, 'operation': 'new_body',
+    }, graph.latest_solid_id)
+    step = len(graph.features)
+    candidate = graph.inserting(step, (primitive,))
+    if destination is None:
+        return candidate
+    # New body lineage must resolve exactly once; no geometry or index guesses.
+    lineage = f'body:{primitive.id}'
+    if tuple(candidate.body_names.get(primitive.id, ())).count(lineage) != 1:
+        raise ValueError('The new solid has no unique body identity for component ownership.')
+    assignment = Feature.create('Assign new body to component', 'component_assign',
+                                {'body_ids': [lineage], 'destination': destination[0]}, primitive.id)
+    candidate = candidate.inserting(step + 1, (assignment,))
+    if assignment.id not in candidate.results:
+        raise ValueError('The new body could not be assigned to the active component.')
+    return candidate

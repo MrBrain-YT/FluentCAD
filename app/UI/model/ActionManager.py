@@ -137,6 +137,7 @@ class ActionManager():
         self.timeline_callback = lambda: None
         self.sketch_activity_callback = lambda: None
         self.sketch_annotations_callback = lambda _feature: None
+        self.active_component_occurrence = None
         self.project_selection = ProjectSelection(self, SELECTION_COLOR)
         self.sketch_editing = False
         self.pending_sketch = False
@@ -203,6 +204,10 @@ class ActionManager():
         self.selected_face_ids = set()
         
     def activate_sketch_mode(self, *, use_preselection=False):
+        if self.active_component_occurrence is not None:
+            from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED
+            self.status_callback(COMPONENT_CONTEXT_UNSUPPORTED)
+            return
         support = self._preselected_sketch_support() if use_preselection else None
         self.sketch_link_preselection = self._capture_sketch_link_selection()
         self.sketch_plane_support = None
@@ -1716,6 +1721,9 @@ class ActionManager():
         self.start_history_sketch(sketch.id, draft_graph=candidate, is_new=True, reference_solid=solid)
 
     def start_history_sketch(self, feature_id, *, draft_graph=None, is_new=False, reference_solid=None):
+        if self.active_component_occurrence is not None:
+            from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED
+            raise ValueError(COMPONENT_CONTEXT_UNSUPPORTED)
         if self.sketch_editing or self.pending_sketch or self.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current sketch first.')
         if self.parametric_graph is None and draft_graph is None:
@@ -4156,11 +4164,27 @@ class ActionManager():
         self.legacy_migration_redo = None
         self.status_callback('Model converted; existing solid is a frozen base. Undo restores the snapshot history.')
 
+    def commit_component_primitive(self, graph, occurrence, kind, dimensions, position):
+        from UI.model.component_graph import build_component_primitive
+
+        if (graph is None or self.parametric_graph is not graph or graph.latest_solid is not self.current_part
+                or self.active_component_occurrence != occurrence):
+            raise ValueError('The modeling context changed. Open the primitive command again.')
+        candidate = build_component_primitive(graph, occurrence, kind, dimensions, position)
+        self.install_parametric_graph(candidate, preserve_camera=self.current_part is not None, component_primitive=True)
+
     def install_parametric_graph(self, graph, record=True, reset_history=False, allow_empty=False,
-                                 *, preserve_camera=False):
+                                 *, preserve_camera=False, component_primitive=False):
+        from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED, active_component_creation
+
+        active = self.active_component_occurrence
+        if active is not None and record and not reset_history and not component_primitive:
+            raise ValueError(COMPONENT_CONTEXT_UNSUPPORTED)
         solid = graph.latest_solid
         if solid is None and self.current_part is not None and not allow_empty:
             raise ValueError('The graph has no active solid result.')
+        if active is not None and (reset_history or active_component_creation(graph, active) is None):
+            self.active_component_occurrence = None
         if not reset_history:
             graph.inherit_body_materials(self.parametric_graph)
         previous = self.parametric_graph.to_data() if self.parametric_graph is not None else None

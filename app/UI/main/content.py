@@ -64,7 +64,7 @@ from UI.main.point_patch_dialog import PointPatchDialog
 from UI.main.unstitch_surface_dialog import UnstitchSurfaceDialog
 from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDialog
 from UI.main.trim_surface_dialog import TrimSurfaceDialog
-from UI.main.sweep_surface_dialog import LoftSurfaceDialog, SweepSurfaceDialog
+from UI.main.sweep_surface_dialog import ArcSweepSurfaceDialog, LoftSurfaceDialog, SweepSurfaceDialog
 from UI.main.offset_surface_dialog import ExtendSurfaceDialog, ExtrudeSurfaceDialog, OffsetSurfaceDialog, RevolveSurfaceDialog
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
@@ -111,7 +111,7 @@ from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND,
-                                   SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND,
+                                   SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND,
                                    UNSTITCH_SURFACE_KIND, UNTRIM_KIND, SewnSurfaceBody, SurfaceBody,
                                    boundary_patch_references, interior_patch_point_id, rectangular_surface_edges,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
@@ -691,6 +691,10 @@ class LayoutManager:
             highlight_ribbon_control(command.property('ribbonControl'), command if active else None)
 
     def run_ribbon_command(self, action, callback, sketch):
+        if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
+                and action.property('requiresRootContext')):
+            self.report_status(self._component_context_notice())
+            return
         self.last_ribbon_action = action
         self.last_ribbon_sketch = sketch
         previous = self.ribbon_session()
@@ -1165,6 +1169,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_boundary_patch(edit_id=feature.id)
         if feature.kind == LOFT_SURFACE_KIND:
             return None if from_preview else lambda: self.open_loft_surface(edit_id=feature.id)
+        if feature.kind == SWEEP_ARC_SURFACE_KIND:
+            return None if from_preview else lambda: self.open_arc_sweep_surface(edit_id=feature.id)
         if feature.kind == SWEEP_SURFACE_KIND:
             return None if from_preview else lambda: self.open_sweep_surface(edit_id=feature.id)
         if feature.kind == REVOLVE_SURFACE_KIND:
@@ -1175,6 +1181,9 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
         if feature.kind == THICKEN_KIND:
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
+        if feature.kind == 'slider_joint_axis':
+            from UI.main.rigid_joint_dialog import edit_slider_joint
+            return None if from_preview else lambda: edit_slider_joint(self, feature.id)
         if feature.kind == 'revolute_joint_circle':
             from UI.main.rigid_joint_dialog import edit_revolute_joint
             return None if from_preview else lambda: edit_revolute_joint(self, feature.id)
@@ -1485,6 +1494,50 @@ class LayoutManager:
         self.update_timeline_controls()
         return True
 
+    def _component_context_notice(self):
+        from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        return translate(COMPONENT_CONTEXT_UNSUPPORTED)
+
+    def activate_component_context(self, occurrence):
+        from UI.model.component_graph import active_component_creation
+
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        record = active_component_creation(graph, occurrence)
+        if occurrence is not None and (record is None or graph.latest_solid is not manager.current_part):
+            self.report_status(translate('The active component is no longer available.'))
+            return False
+        manager.active_component_occurrence = occurrence
+        self.model_browser.refresh(manager)
+        if record is None:
+            self.report_status(translate('Root modeling context is active.'))
+        else:
+            self.report_status(translate('Active component: {name}. New solid primitives belong here.').format(
+                name=record[1].definition.name))
+        return True
+
+    def open_primitive_command(self, kind):
+        from UI.model.component_graph import active_component_creation
+
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        occurrence = manager.active_component_occurrence
+        record = active_component_creation(graph, occurrence)
+        if (occurrence is not None and record is None
+                or graph is not None and graph.latest_solid is not manager.current_part):
+            self.report_status('The modeling context changed. Open the primitive command again.')
+            return False
+        dialog = PrimitiveDialog(manager, kind, self.window, parametric=graph is not None,
+                                 context_name=record[1].definition.name if record is not None else None)
+        self.show_scene_operation(dialog, 'Create solid')
+        return True
+
     def _direct_model_allowed(self):
         manager = self.action_manager
         panel = getattr(self, 'panel_inputs', None)
@@ -1565,7 +1618,8 @@ class LayoutManager:
         graph = self.action_manager.parametric_graph
         feature = graph.features[index]
         menu = QtWidgets.QMenu(self.timeline_widget)
-        edit_label = 'Drive Revolute Joint…' if feature.kind == 'revolute_joint_circle' else 'Edit Feature'
+        edit_label = {'revolute_joint_circle': 'Drive Revolute Joint…',
+                      'slider_joint_axis': 'Drive Slider Joint…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
@@ -1866,6 +1920,9 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'slider_joint_axis':
+            from UI.main.rigid_joint_dialog import edit_slider_joint
+            return edit_slider_joint(self, feature.id)
         if feature.kind == 'revolute_joint_circle':
             from UI.main.rigid_joint_dialog import edit_revolute_joint
             return edit_revolute_joint(self, feature.id)
@@ -1890,6 +1947,8 @@ class LayoutManager:
             return self.open_boundary_patch(edit_id=feature.id)
         if feature.kind == LOFT_SURFACE_KIND:
             return self.open_loft_surface(edit_id=feature.id)
+        if feature.kind == SWEEP_ARC_SURFACE_KIND:
+            return self.open_arc_sweep_surface(edit_id=feature.id)
         if feature.kind == SWEEP_SURFACE_KIND:
             return self.open_sweep_surface(edit_id=feature.id)
         if feature.kind == REVOLVE_SURFACE_KIND:
@@ -2307,7 +2366,8 @@ class LayoutManager:
                     visibility=self.model_browser.export_visibility(), units=manager.document_units, draft=draft,
                     view=self.view_controls.snapshot(), recovery=(self.recovery.path, self.recovery.last),
                     legacy_sketches=manager.sketchs_data.copy(), legacy_migration=manager.legacy_migration_redo,
-                    meshes=self.document_meshes(), canvas_image=getattr(getattr(self, 'canvas_images', None), 'image', None))
+                    meshes=self.document_meshes(), canvas_image=getattr(getattr(self, 'canvas_images', None), 'image', None),
+                    active_component_occurrence=getattr(manager, 'active_component_occurrence', None))
 
     def restore_document_state(self, state, path):
         operation = getattr(self, 'active_operation_dialog', None)
@@ -2322,6 +2382,7 @@ class LayoutManager:
         if (surface := getattr(self, 'surface_analysis', None)) is not None:
             surface.restore(None)
         manager = self.action_manager
+        manager.active_component_occurrence = None
         state = state or {}
         self._insert_sketch_return = None
         self.history_preview_action.setChecked(False)
@@ -2371,6 +2432,10 @@ class LayoutManager:
             manager.timeline.entries = state.get('timeline', {}).get('entries', []).copy()
             manager.timeline.cursor = state.get('timeline', {}).get('cursor', 0)
             manager.sync_project_removals()
+        from UI.model.component_graph import active_component_creation
+        occurrence = state.get('active_component_occurrence')
+        if active_component_creation(manager.parametric_graph, occurrence) is not None:
+            manager.active_component_occurrence = occurrence
         manager.legacy_migration_redo = state.get('legacy_migration')
         manager.document_units = state.get('units', getattr(self, 'default_document_units', 'mm'))
         manager.timeline_callback()
@@ -2602,17 +2667,21 @@ class LayoutManager:
     def open_sweep_surface(self, *, edit_id=None):
         return self._open_two_sketch_surface(edit_id=edit_id, loft=False)
 
+    def open_arc_sweep_surface(self, *, edit_id=None):
+        return self._open_two_sketch_surface(edit_id=edit_id, loft=False, arc=True)
+
     def open_loft_surface(self, *, edit_id=None):
         return self._open_two_sketch_surface(edit_id=edit_id, loft=True)
 
-    def _open_two_sketch_surface(self, *, edit_id, loft):
+    def _open_two_sketch_surface(self, *, edit_id, loft, arc=False):
         if not self._direct_model_allowed():
             return False
         manager = self.action_manager
         graph = manager.parametric_graph
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        kind = LOFT_SURFACE_KIND if loft else SWEEP_SURFACE_KIND
+        kind = LOFT_SURFACE_KIND if loft else (SWEEP_ARC_SURFACE_KIND if arc else SWEEP_SURFACE_KIND)
         choose = ('Select a straight segment, then Shift-click a second one from another saved sketch.' if loft else
+                  'Select a straight section, then Shift-click a circular arc from another saved sketch.' if arc else
                   'Select an open sketch segment, then Shift-click a straight path from another saved sketch.')
         if graph is None:
             self.report_status(translate(choose))
@@ -2658,16 +2727,28 @@ class LayoutManager:
             if editing is not None:
                 updated = Feature(editing.id, editing.name, kind, settings,
                                   editing.input_id, editing.suppressed)
-                return graph.replacing(updated)
-            step = Feature.create(translate(dialog_type.title), kind, settings, source_id)
-            return graph.inserting(len(features), [step])
+                step = updated
+                draft = graph.replacing(step)
+            else:
+                step = Feature.create(translate(dialog_type.title), kind, settings, source_id)
+                draft = graph.inserting(len(features), [step])
+            return (draft, draft.results[step.id].face) if arc else draft
 
         path_types = ('Current section', 'Replacement section') if loft else ('Current path', 'Replacement path')
         labels = [(f'{features[identity].name} ({translate(path_types[i])})' if editing else features[identity].name,
                    [identity, key]) for i, (identity, key) in enumerate(paths)]
-        dialog_type = LoftSurfaceDialog if loft else SweepSurfaceDialog
+        dialog_type = LoftSurfaceDialog if loft else (ArcSweepSurfaceDialog if arc else SweepSurfaceDialog)
+        preview_name = 'circular-sweep-preview'
+        def preview(face):
+            self.plotter.remove_actor(preview_name, render=False)
+            if face is not None:
+                from UI.model.ModelConverter import b123d_to_pro_mesh
+                self.plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_name, color='#f4a62a',
+                                      opacity=.7, pickable=False, reset_camera=False, render=False)
+            self.plotter.render()
+        kwargs = {'preview': preview} if arc else {}
         dialog = dialog_type(candidate, source.name, labels, self.window,
-                             editing=editing is not None, translate=translate)
+                             editing=editing is not None, translate=translate, **kwargs)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
@@ -2679,8 +2760,12 @@ class LayoutManager:
             manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
         finally:
             dialog.deleteLater()
-        self.report_status(translate('Exact ruled Loft updated. Both source sketches were kept.' if loft else
-                                     'Exact swept surface updated. Both source sketches were kept.'))
+            if arc:
+                preview(None)
+        message = ('Exact ruled Loft updated. Both source sketches were kept.' if loft else
+                   'Exact cylindrical Sweep updated. Both source sketches were kept.' if arc else
+                   'Exact swept surface updated. Both source sketches were kept.')
+        self.report_status(translate(message))
         return True
 
     def _selected_saved_planar_profile(self, graph):
@@ -3708,6 +3793,10 @@ class LayoutManager:
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
 
+    def create_slider_joint(self):
+        from UI.main.rigid_joint_dialog import create_slider_joint
+        return create_slider_joint(self)
+
     def create_revolute_joint(self):
         from UI.main.rigid_joint_dialog import create_revolute_joint
         return create_revolute_joint(self)
@@ -4053,6 +4142,9 @@ class LayoutManager:
 
     def add_graph_feature(self):
         manager = self.action_manager
+        if manager.active_component_occurrence is not None:
+            self.report_status(self._component_context_notice())
+            return
         if manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             manager.status_callback('Finish or cancel the current sketch before adding a timeline feature.')
             return
@@ -4139,6 +4231,12 @@ class LayoutManager:
         """Keep the scene interactive while preventing conflicting model edits."""
         from UI.main.joint_origin_commands import JointOriginDirectionDialog
 
+        if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
+                and not isinstance(dialog, (PrimitiveDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog))):
+            dialog.reject()
+            dialog.deleteLater()
+            self.report_status(self._component_context_notice())
+            return
         if isinstance(dialog, ExtrudeDialog):
             dialog.set_document_units(self.action_manager.document_units)
         manager = self.action_manager
@@ -4229,6 +4327,9 @@ class LayoutManager:
                         candidate = (dialog.graph.replacing(dialog.edited_feature)
                                      if isinstance(dialog, SweepDialog) and dialog.feature is not None else dialog.candidate)
                         manager.install_parametric_graph(candidate)
+                    elif isinstance(dialog, PrimitiveDialog) and dialog.graph is not None:
+                        manager.commit_component_primitive(dialog.graph, dialog.component_occurrence,
+                                                           dialog.kind, *dialog.primitive_parameters())
                     elif manager.parametric_graph is not None and type(dialog) is ExtrudeDialog:
                         manager.commit_parametric_extrusion(*dialog.extrusion_arguments(), **dialog.feature_options())
                     elif manager.parametric_graph is not None and isinstance(dialog, RevolveDialog):
@@ -4574,6 +4675,8 @@ class LayoutManager:
     def command_unavailable(self, key, action):
         manager = self.action_manager
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        if getattr(manager, 'active_component_occurrence', None) is not None and action.property('requiresRootContext'):
+            return self._component_context_notice()
         if not action.isEnabled():
             return translate('Finish the active command first.')
         needs_body = {'appearance', 'physical_material', 'inspect_model', 'inspect_body', 'inspect_edges',
@@ -4891,6 +4994,10 @@ class LayoutManager:
             self.operation_panel.visibility_changed.connect(self.sketch_palette.reposition)
 
     def run_browser_command(self, command):
+        if command == 'activate_root':
+            return self.activate_component_context(None)
+        if command.startswith('activate_component:'):
+            return self.activate_component_context(command.removeprefix('activate_component:'))
         if command.startswith('component_properties:'):
             return self.show_component_properties(command.removeprefix('component_properties:'))
         if command.startswith('duplicate_component:'):
@@ -4939,6 +5046,8 @@ class LayoutManager:
             return self.open_boundary_patch(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_loft:'):
             return self.open_loft_surface(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_arc_sweep:'):
+            return self.open_arc_sweep_surface(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_sweep:'):
             return self.open_sweep_surface(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_revolve:'):
@@ -5918,6 +6027,10 @@ class LayoutManager:
         group = RibbonGroup(label, getattr(self, 'settings', None), f'toolbar/{workspace}/{key}',
                             constraint_panel=sketch and key == 'constraints')
         self.add_menu_commands(group.menu, commands, sketch=sketch, ribbon=True)
+        if not sketch and key in ('create', 'modify', 'construct'):
+            for action in group.menu.actions():
+                if action.property('toolKey') not in ('box', 'cylinder', 'sphere', 'cone', 'torus'):
+                    action.setProperty('requiresRootContext', True)
         if group.constraint_panel:
             for action in group.menu.actions():
                 key = action.property('toolKey').removeprefix('constraint_')
@@ -6272,16 +6385,6 @@ class LayoutManager:
             else:
                 manager.request_profile_selection(revolve_selected)
 
-        def create_primitive(kind):
-            if not self.require_snapshot_mode():
-                return
-            manager = self.action_manager
-            if manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
-                QtWidgets.QMessageBox.information(self.window, "Create solid", "Finish the current sketch and solid operation first.")
-                return
-            dialog = PrimitiveDialog(manager, kind, self.window)
-            self.show_scene_operation(dialog, "Create solid")
-
         def sketch_solid(dialog_type, title):
             manager = self.action_manager
             try:
@@ -6308,13 +6411,14 @@ class LayoutManager:
             ("extrude_surface", "Extrude Surface", self.open_extrude_surface),
             ("revolve_surface", "Revolve Surface", self.open_revolve_surface),
             ("sweep_surface", "Sweep Surface", self.open_sweep_surface),
+            ("arc_sweep_surface", "Sweep Surface Along Circular Arc", self.open_arc_sweep_surface),
             ("loft_surface", "Loft Surface", self.open_loft_surface),
             ("hole", "Hole", lambda: solid_feature("hole")),
-            ("box", "Box", lambda: create_primitive("box")),
-            ("cylinder", "Cylinder", lambda: create_primitive("cylinder")),
-            ("sphere", "Sphere", lambda: create_primitive("sphere")),
-            ("cone", "Cone / frustum", lambda: create_primitive("cone")),
-            ("torus", "Torus", lambda: create_primitive("torus")),
+            ("box", "Box", lambda: self.open_primitive_command("box")),
+            ("cylinder", "Cylinder", lambda: self.open_primitive_command("cylinder")),
+            ("sphere", "Sphere", lambda: self.open_primitive_command("sphere")),
+            ("cone", "Cone / frustum", lambda: self.open_primitive_command("cone")),
+            ("torus", "Torus", lambda: self.open_primitive_command("torus")),
             ("spatial_sketch", "3D Sketch", self.open_spatial_sketch),
         ], {"sketch", "extrude", "revolve", "sweep", "loft", "hole"})
 
@@ -6535,6 +6639,7 @@ class LayoutManager:
             ("joint_origin_face_center", "Joint Origin at Planar Face Center…", self.create_joint_face_center),
             ("rigid_joint_aligned", "Rigid Joint…", self.create_rigid_joint),
             ("revolute_joint_circle", "Revolute Joint…", self.create_revolute_joint),
+            ("slider_joint_axis", "Slider Joint…", self.create_slider_joint),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 
@@ -7012,32 +7117,16 @@ class LayoutManager:
             ('dimension_ellipse_axis', 'Ellipse Semi-axis', lambda: start_dimension('ellipse_axis_radius')),
         ], {'dimension'})
 
-        def start_link(command, kind):
-            self.disable_active_tool()
-            try:
-                if not self.action_manager.sketch_editing:
-                    raise ValueError('Select a sketch plane first.')
-                source_id = None
-                if (self.action_manager.preselected_sketch_link_source(kind) is None
-                        and (command == 'include' or command == 'project' and kind in ('body', 'sketch_curve'))):
-                    title = 'Include 3D Geometry' if command == 'include' else 'Project'
-                    source_id = self.choose_sketch_link_source(kind, title)
-                    if source_id is None:
-                        return
-                self.action_manager.start_sketch_link(command, kind, source_id)
-            except (ValueError, RuntimeError) as exc:
-                QtWidgets.QMessageBox.warning(self.window, command.title(), str(exc))
-
         self.ribbon_group(top_layout, 'project', 'Project / Include', [
-            ('project', 'Project edges', lambda: start_link('project', 'edge')),
-            ('project_face', 'Project faces', lambda: start_link('project', 'face')),
-            ('project_silhouette', 'Project body silhouette', lambda: start_link('project', 'body')),
-            ('project_curve', 'Project curves from another sketch', lambda: start_link('project', 'sketch_curve')),
-            ('include', 'Include 3D Geometry — Edges', lambda: start_link('include', 'edge')),
-            ('include_curve', 'Include 3D Geometry — Sketch curves', lambda: start_link('include', 'sketch_curve')),
-            ('intersect', 'Intersect bodies', lambda: start_link('intersect', 'body')),
-            ('intersect_face', 'Intersect faces', lambda: start_link('intersect', 'face')),
-            ('intersect_edge', 'Intersect edges', lambda: start_link('intersect', 'edge')),
+            ('project', 'Project edges', lambda: self.start_sketch_link_command('project', 'edge')),
+            ('project_face', 'Project faces', lambda: self.start_sketch_link_command('project', 'face')),
+            ('project_silhouette', 'Project body silhouette', lambda: self.start_sketch_link_command('project', 'body')),
+            ('project_curve', 'Project curves from another sketch', lambda: self.start_sketch_link_command('project', 'sketch_curve')),
+            ('include', 'Include 3D Geometry — Edges', lambda: self.start_sketch_link_command('include', 'edge')),
+            ('include_curve', 'Include 3D Geometry — Sketch curves', lambda: self.start_sketch_link_command('include', 'sketch_curve')),
+            ('intersect', 'Intersect bodies', lambda: self.start_sketch_link_command('intersect', 'body')),
+            ('intersect_face', 'Intersect faces', lambda: self.start_sketch_link_command('intersect', 'face')),
+            ('intersect_edge', 'Intersect edges', lambda: self.start_sketch_link_command('intersect', 'edge')),
             ('relink', 'Relink…', lambda: self.manage_sketch_link(relink=True)),
             ('break_link', 'Break Link…', lambda: self.manage_sketch_link(relink=False)),
         ], set())
@@ -7211,6 +7300,36 @@ class LayoutManager:
                 manager.start_sketch_link(link['operation'], link['kind'], source_id, replace_id=link['id'])
         except (ValueError, RuntimeError) as exc:
             QtWidgets.QMessageBox.warning(self.window, title, str(exc))
+
+    def start_sketch_link_command(self, command, kind):
+        self.disable_active_tool()
+        manager = self.action_manager
+        try:
+            if not manager.sketch_editing:
+                raise ValueError('Select a sketch plane first.')
+            source_id = None
+            if (manager.preselected_sketch_link_source(kind) is None
+                    and (command == 'include' or command == 'project' and kind in ('body', 'sketch_curve'))):
+                title = 'Include 3D Geometry' if command == 'include' else 'Project'
+                source_id = self.choose_sketch_link_source(kind, title)
+                if source_id is None:
+                    return False
+            manager.start_sketch_link(command, kind, source_id)
+        except (ValueError, RuntimeError) as exc:
+            QtWidgets.QMessageBox.warning(self.window, command.title(), str(exc))
+            return False
+        session = manager.sketch_modifier
+        if session.independent_projection_available:
+            from UI.main.sketch_tool_settings import SketchModifierPanel
+
+            panel = SketchModifierPanel('Project', None, self.stop_sketch_modifier)
+            keep_link = QtWidgets.QCheckBox('Projection Link')
+            keep_link.setChecked(session.keep_projection_link)
+            keep_link.setToolTip('Uncheck to keep an exact independent copy that will not update from the source.')
+            keep_link.toggled.connect(session.set_projection_link)
+            panel.form.addRow(keep_link)
+            self.show_sketch_modifier_panel(panel)
+        return True
 
     def choose_sketch_link_source(self, kind, title):
         sources = self.action_manager.sketch_link_sources(kind)

@@ -1,11 +1,12 @@
-"""Independent rigid and single-axis revolute joints on one assembly aggregate."""
+"""Independent rigid, revolute, and slider poses on one assembly aggregate."""
 
 from dataclasses import replace
 from math import cos, isfinite, radians, remainder, sin
 
 import build123d as cad
 
-from UI.model.component_graph import ASSEMBLY_JOINT_KINDS, REVOLUTE_JOINT_KIND, RIGID_JOINT_KIND, component_projection
+from UI.model.component_graph import (ASSEMBLY_JOINT_KINDS, MOTION_JOINT_KINDS, REVOLUTE_JOINT_KIND,
+                                      RIGID_JOINT_KIND, SLIDER_JOINT_KIND, component_projection)
 from UI.model.component_placement import _component, _members, _preceding_solid
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, resolve_origin_frame
 from UI.model.transforms import move_copy_bodies, place_bodies
@@ -14,6 +15,7 @@ _MAX_INDEPENDENT_JOINTS = 16
 JOINT_TARGET_OFFSET = 'target_offset'
 JOINT_TARGET_ANGLE = 'target_angle'
 REVOLUTE_DRIVE_ANGLE = 'drive_angle'
+SLIDER_DRIVE_DISTANCE = 'drive_distance'
 REVOLUTE_LIMITS = 'motion_limits'
 _KEEP_REVOLUTE_LIMITS = object()
 JOINT_TARGET_KEYS = frozenset((JOINT_TARGET_OFFSET, JOINT_TARGET_ANGLE))
@@ -68,15 +70,15 @@ def dependencies(args):
 
 def validate_history(features):
     """The supported assembly block remains terminal for solids and ownership."""
-    count, hinges, active = 0, 0, False
+    count, movers, active = 0, 0, False
     permitted = {'datum_plane', 'datum_axis', 'datum_point', 'planar_sketch', 'rectangle_sketch',
                  'spatial_sketch', *JOINT_ORIGIN_KINDS}
     for feature in features:
         if feature.kind in ASSEMBLY_JOINT_KINDS:
             count += 1
-            hinges += feature.kind == REVOLUTE_JOINT_KIND
-            if hinges > 1:
-                return feature.id, 'Only one revolute joint is supported per assembly.'
+            movers += feature.kind in MOTION_JOINT_KINDS
+            if movers > 1:
+                return feature.id, 'Only one movable joint (Revolute or Slider) is supported per assembly.'
             if count > _MAX_INDEPENDENT_JOINTS:
                 return feature.id, 'An assembly can contain at most 16 independent joints.'
             active = active or not feature.suppressed
@@ -224,8 +226,26 @@ def revolute_arguments(args):
     return (*_assembly_endpoints(args), 'revolute')
 
 
+def validate_slider_distance(value):
+    if type(value) not in (int, float) or not -MAX_JOINT_GAP_MM <= value <= MAX_JOINT_GAP_MM:
+        raise ValueError('Slider travel must be finite and within ±1,000,000 mm.')
+    return float(value)
+
+
+def slider_arguments(args):
+    if (not isinstance(args, dict) or set(args)
+            != {'moving', 'stationary', 'component', 'occurrence', 'members', SLIDER_DRIVE_DISTANCE}):
+        raise ValueError('A slider only supports signed axial travel; no rotation or lateral offset.')
+    validate_slider_distance(args[SLIDER_DRIVE_DISTANCE])
+    return (*_assembly_endpoints(args), 'slider')
+
+
 def _assembly_joint_arguments(feature):
-    return revolute_arguments(feature.parameters) if feature.kind == REVOLUTE_JOINT_KIND else joint_arguments(feature.parameters)
+    if feature.kind == REVOLUTE_JOINT_KIND:
+        return revolute_arguments(feature.parameters)
+    if feature.kind == SLIDER_JOINT_KIND:
+        return slider_arguments(feature.parameters)
+    return joint_arguments(feature.parameters)
 
 
 def _validate_frames(mode, moving, stationary, first_pose, second_pose):
@@ -244,6 +264,15 @@ def _validate_frames(mode, moving, stationary, first_pose, second_pose):
         if ((first_pose.origin - second_pose.origin).length > 1.e-8
                 or (first_pose.z_dir - second_pose.z_dir).length > 1.e-8):
             raise ValueError('The circular centers must already coincide and their +Z axes must match; no snap or lift.')
+    elif mode == 'slider':
+        if any(item.body_x is None or item.center_normal is None or item.direction is not None
+               or item.local_offset != _ZERO_OFFSET for item in (moving, stationary)):
+            raise ValueError('Slider joints need circular or planar centers with Body-Attached X and zero origin offsets.')
+        axis = second_pose.z_dir
+        separation = first_pose.origin - second_pose.origin
+        if ((first_pose.z_dir - axis).length > 1.e-8
+                or (separation - axis * separation.dot(axis)).length > 1.e-8):
+            raise ValueError('Slider centers must already lie on the same line with matching +Z axes; no lateral snap.')
     else:
         raise ValueError('Invalid rigid joint mode.')
 
@@ -260,13 +289,27 @@ def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned', offset=_ZE
 def prepare_revolute_joint(graph, moving, stationary, *, angle=0., limits=None):
     limits = validate_revolute_limits(limits)
     angle = _limited_revolute_angle(angle, limits)
-    if any(feature.kind == REVOLUTE_JOINT_KIND for feature in graph.features):
-        raise ValueError('Only one revolute joint is supported per assembly.')
+    require_movable_slot(graph.features, REVOLUTE_JOINT_KIND)
     base, args = _prepare_pair(graph, moving, stationary, 'revolute')
     args[REVOLUTE_DRIVE_ANGLE] = angle
     if limits:
         args[REVOLUTE_LIMITS] = limits
     return base, args
+
+
+def require_movable_slot(features, requested):
+    if any(feature.kind == requested for feature in features):
+        label = 'revolute' if requested == REVOLUTE_JOINT_KIND else 'slider'
+        raise ValueError(f'Only one {label} joint is supported per assembly.')
+    if any(feature.kind in MOTION_JOINT_KINDS for feature in features):
+        raise ValueError('Only one movable joint (Revolute or Slider) is supported per assembly.')
+
+
+def prepare_slider_joint(graph, moving, stationary, *, distance=0.):
+    distance = validate_slider_distance(distance)
+    require_movable_slot(graph.features, SLIDER_JOINT_KIND)
+    base, args = _prepare_pair(graph, moving, stationary, 'slider')
+    return base, {**args, SLIDER_DRIVE_DISTANCE: distance}
 
 
 def _prepare_pair(graph, moving, stationary, mode):
@@ -325,6 +368,14 @@ def drive_revolute_joint(graph, identity, angle, *, limits=_KEEP_REVOLUTE_LIMITS
     return _replace_joint_pose(graph, feature, args)
 
 
+def drive_slider_joint(graph, identity, distance):
+    feature = next((item for item in graph.features if item.id == identity and item.kind == SLIDER_JOINT_KIND), None)
+    if feature is None or feature.suppressed:
+        raise ValueError('Select one active slider joint in the Timeline.')
+    args = {**feature.parameters, SLIDER_DRIVE_DISTANCE: validate_slider_distance(distance)}
+    return _replace_joint_pose(graph, feature, args)
+
+
 def _replace_joint_pose(graph, feature, args):
     if args == feature.parameters:
         return graph
@@ -365,6 +416,13 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
             rotation = pivot * cad.Rot(0, 0, angle) * pivot.inverse()
             desired = _target_frame(first_pose, _ZERO_OFFSET, angle)
             updated = original if angle == 0. else place_bodies(original, indices, rotation)
+        elif mode == 'slider':
+            distance = validate_slider_distance(feature.parameters[SLIDER_DRIVE_DISTANCE])
+            displacement = second_pose.z_dir * distance
+            # Keep the moving frame's original roll and axial relationship.
+            # No axis-alignment snap, rotation, or lateral solution is applied.
+            desired = cad.Plane(first_pose.origin + displacement, x_dir=first_pose.x_dir, z_dir=first_pose.z_dir)
+            updated = original if distance == 0. else move_copy_bodies(original, indices, tuple(displacement))
         else:
             offset, angle = validate_joint_target(mode, feature.parameters.get(JOINT_TARGET_OFFSET, _ZERO_OFFSET),
                                                   feature.parameters.get(JOINT_TARGET_ANGLE, 0.))

@@ -17,7 +17,7 @@ from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_join
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
-                                   SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SewnSurfaceBody, rectangular_surface_edges)
+                                   SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
 
 _SURFACE_EDIT_COMMANDS = {
@@ -25,6 +25,7 @@ _SURFACE_EDIT_COMMANDS = {
     EXTRUDE_SURFACE_KIND: ('Edit Extrude Surface…', 'edit_extrude'),
     REVOLVE_SURFACE_KIND: ('Edit Revolve Surface…', 'edit_revolve'),
     SWEEP_SURFACE_KIND: ('Edit Sweep Surface…', 'edit_sweep'),
+    SWEEP_ARC_SURFACE_KIND: ('Edit Circular Surface Sweep…', 'edit_arc_sweep'),
     LOFT_SURFACE_KIND: ('Edit Loft Surface…', 'edit_loft'),
     BOUNDARY_PATCH_KIND: ('Replace Patch Boundary from Selected Edges', 'edit_boundary'),
     TRIM_SURFACE_KIND: ('Edit Planar Trim…', 'edit_trim'),
@@ -559,13 +560,24 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 menu.deleteLater()
 
     def _component_placement_menu(self, item):
+        if item is self.document and self.manager is not None and component_projection(self.manager.parametric_graph)[0]:
+            menu = QtWidgets.QMenu(self)
+            action = menu.addAction('Activate Root', lambda: self.command_requested.emit('activate_root'))
+            action.setEnabled(self.visibility_editable() and getattr(self.manager, 'active_component_occurrence', None) is not None)
+            return menu
         role = item.data(0, self.COMPONENT_ROLE) if item is not None else None
         if role is None:
             return None
         menu = QtWidgets.QMenu(self)
+        active = getattr(self.manager, 'active_component_occurrence', None)
+        activate = menu.addAction('Activate Component', lambda: self.command_requested.emit('activate_component:' + role[0]))
+        activate.setEnabled(self.visibility_editable() and active != role[0])
+        root = menu.addAction('Activate Root', lambda: self.command_requested.emit('activate_root'))
+        root.setEnabled(self.visibility_editable() and active is not None)
+        menu.addSeparator()
         action = menu.addAction('Translate Component…',
                                 lambda: self.command_requested.emit('translate_component:' + role[0]))
-        action.setEnabled(self.visibility_editable() and item.childCount() > 0)
+        action.setEnabled(self.visibility_editable() and item.childCount() > 0 and active is None)
         duplicate = menu.addAction('Duplicate as New Component…',
                                    lambda: self.command_requested.emit('duplicate_component:' + role[0]))
         duplicate.setEnabled(action.isEnabled())
@@ -1348,6 +1360,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             row.setData(0, self.COMPONENT_ROLE, (identity, definition.identity))
             self._register_object(row, ('component', identity))
             self._sync_component_eye(row)
+            if getattr(manager, 'active_component_occurrence', None) == identity:
+                row.setText(0, definition.name + ' · Active')
+                font = row.font(0)
+                font.setBold(True)
+                row.setFont(0, font)
+                row.setToolTip(0, 'Active component for new solid primitives (root XYZ).')
             expanded, bodies_expanded = expansion.get(identity, (True, True))
             if members.get(identity):
                 folder = self._add_item(row, 'Bodies', 'folder')
