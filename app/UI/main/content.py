@@ -1,6 +1,7 @@
 from typing import Union
 from pathlib import Path
 from functools import partial
+from uuid import uuid4
 import json
 
 from PySide6 import QtWidgets, QtCore, QtGui
@@ -62,6 +63,7 @@ from UI.main.measure_dialog import MeasureDialog
 from UI.main.measure_overlay import MeasureOverlay
 from UI.main.mesh_import_dialog import MeshImportDialog
 from UI.main.mesh_properties_dialog import MeshPropertiesDialog
+from UI.main.mesh_repair_dialog import MeshRepairDialog
 from UI.main.mesh_scene import MeshScene
 from UI.main.physical_material_dialog import PhysicalMaterialDialog
 from UI.main.section_controller import SectionController
@@ -72,6 +74,7 @@ from UI.main.spatial_sketch_dialog import SpatialSketchDialog
 from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_selections, reference_slots
 from UI.main.feature_pattern_dialog import FeaturePatternDialog
 from UI.main.sketch_guide import SKETCH_SHORTCUTS, SPLINE_TOOLS, drawing_hint, finishable_drawing
+from UI.main.sketch_line_gesture import SketchLineGesture
 from UI.main.sketch_precision_editor import SketchPrecisionEditor, SketchSnapHint
 from UI.main.sketch_dimension_editor import SketchDimensionEditor
 from UI.main.extrude_dialog import ExtrudeDialog, RevolveDialog, PrimitiveDialog, TransformDialog, SolidFeatureDialog
@@ -89,7 +92,8 @@ from UI.model.snapshot import save_snapshot, validate_display_name
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
 from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direct_model
 from UI.model.document_units import LENGTH_UNITS
-from UI.model.document_mesh import read_mesh
+from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
+from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
@@ -173,6 +177,8 @@ class LayoutManager:
         self.scene_selection = SceneSelectionGesture(
             self.plotter, self.action_manager, select_other=lambda pos: show_select_other(self, pos),
         )
+        self.sketch_line_gesture = SketchLineGesture(self.plotter, self.action_manager,
+                                                     self.scene_selection._display_point)
         self.marking_gesture = MarkingGesture(self.plotter, lambda pos: build_scene_context_menu(self, pos),
                                               enabled=lambda: self.timeline_preview is None,
                                               has_sketch_level=lambda: sketch_level_available(self))
@@ -564,8 +570,12 @@ class LayoutManager:
             if not layout.count():
                 self.operation_panel.hide()
         session = self.ribbon_session()
-        if session is not getattr(self, 'active_ribbon_session', None):
-            self.set_ribbon_action(None)
+        previous = getattr(self, 'active_ribbon_session', None)
+        if session is not previous:
+            if previous is not None and getattr(session, 'continuation_from', None) is previous:
+                self.set_ribbon_action(getattr(self, 'active_ribbon_action', None), session)
+            else:
+                self.set_ribbon_action(None)
         for shortcut in getattr(self, 'sketch_shortcuts', ()):
             shortcut.setEnabled(manager.sketch_editing and not manager.interaction_locked)
         precision = getattr(self, 'sketch_precision', None)
@@ -656,6 +666,8 @@ class LayoutManager:
         tabs = getattr(self, 'tool_tabs', None)
         ribbon = tabs.currentWidget() if tabs is not None else None
         if ribbon is not None and any(group.cancel_reorder() for group in ribbon.findChildren(RibbonGroup)):
+            return
+        if (gesture := getattr(self, 'sketch_line_gesture', None)) is not None and gesture.cancel():
             return
         if getattr(self, 'scene_selection', None) is not None and self.scene_selection.cancel():
             return
@@ -2260,6 +2272,57 @@ class LayoutManager:
             dialog.deleteLater()
         return True
 
+    def repair_mesh_as_copy(self, identity):
+        if not self._direct_model_allowed() or (scene := getattr(self, 'mesh_scene', None)) is None:
+            return False
+        source = scene.find(identity)
+        if source is None:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        cleanup = clean_mesh_copy(source.geometry)
+        if cleanup.geometry is None:
+            self.report_status(translate('Cleanup would leave no triangles. The source was not changed.'))
+            return False
+        if not cleanup.changed:
+            self.report_status(translate('No exact duplicates, degenerate triangles, or unused vertices to remove.'))
+            return False
+        before = scene.meshes
+        used = {mesh.name.casefold() for mesh in before}
+        suffix = f" · {translate('Cleaned copy')}"
+        counter = 1
+        while True:
+            numbered = suffix if counter == 1 else f'{suffix} {counter}'
+            name = source.name[:120 - len(numbered)].rstrip() + numbered
+            if name.casefold() not in used:
+                break
+            counter += 1
+        copy = MeshBody(uuid4().hex, name, cleanup.geometry, visible=False)
+        try:
+            mesh_document((*before, copy))
+        except ValueError as exc:
+            self.report_status(str(exc))
+            return False
+        dialog = MeshRepairDialog(source, cleanup, self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return False
+        finally:
+            dialog.deleteLater()
+        if self.mesh_scene is not scene or scene.meshes is not before:
+            self.report_status(translate('The mesh collection changed. No cleaned copy was created.'))
+            return False
+        try:
+            scene.append(copy)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        self.model_browser.set_mesh_rows(scene.meshes)
+        self.plotter.render()
+        if (documents := getattr(self, 'documents', None)) is not None:
+            documents.refresh()
+        self.report_status(translate('Cleaned copy added under Mesh Bodies. The source was not changed.'))
+        return True
+
     def choose_document_units(self):
         manager = self.action_manager
         units = list(LENGTH_UNITS)
@@ -3305,6 +3368,8 @@ class LayoutManager:
     def run_browser_command(self, command):
         if command.startswith('mesh_properties:'):
             return self.show_mesh_properties(command.split(':', 1)[1])
+        if command.startswith('mesh_repair_copy:'):
+            return self.repair_mesh_as_copy(command.split(':', 1)[1])
         if command in ('new_draft', 'new_zebra', 'new_curvature', 'new_comb'):
             return self.surface_analysis.open(command.removeprefix('new_'))
         if command.startswith('surface_') and ':' in command:
@@ -5448,4 +5513,9 @@ class LayoutManager:
         manager.active_tool = None
         if complete and not discard_spline:
             manager.publish_sketch_constraints(tool)
+        if (arc := getattr(tool, 'chain_arc', None)) is not None and any(
+                item is arc for item in (manager.get_current_sketch_data() or {}).get('sketch_func', ())):
+            # Publish the completed arc even when the trailing Line placeholder
+            # has no segment, or when the last segment has no inferred rules.
+            manager.publish_sketch_constraints(arc)
         self.update_tool_state()

@@ -398,6 +398,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             properties = menu.addAction(tool_icon('inspect_body'), 'Mesh Properties…')
             properties.setEnabled(self.visibility_editable())
             properties.triggered.connect(lambda: self.command_requested.emit(f'mesh_properties:{mesh[1]}'))
+            repair = menu.addAction('Repair Mesh as Copy…')
+            repair.setEnabled(self.visibility_editable())
+            repair.triggered.connect(lambda: self.command_requested.emit(f'mesh_repair_copy:{mesh[1]}'))
             return menu
         key = item.data(0, self.OBJECT_ROLE) if item is not None else None
         if key is None or self.manager is None:

@@ -729,6 +729,11 @@ class OperationHandle:
         first /= np.linalg.norm(first)
         return center, axis, length, first, np.cross(axis, first)
 
+    def linear_value_factor(self):
+        if getattr(self.dialog, 'kind', None) == 'rectangular':
+            return self.dialog.rectangular_handle_distance_factor(self.axis)
+        return 1.
+
     def sync(self, render=True):
         if self.updating:
             return
@@ -754,7 +759,7 @@ class OperationHandle:
             update_ring_knob(self.plotter, self.name + '_knob', point)
         else:
             center, direction, length = self.geometry()
-            point = center + direction * (length + self.field.value())
+            point = center + direction * (length + self.field.value() * self.linear_value_factor())
             add_outline_arrow(self.plotter, self.name, center, point, direction, length * .22)
             if self.hit_filter is not None:
                 self.hit_filter.segments['primary'] = (center, point)
@@ -774,7 +779,7 @@ class OperationHandle:
 
     def start_drag(self, *args):
         center, direction, length = self.geometry()
-        point = center + direction * (length + self.field.value())
+        point = center + direction * (length + self.field.value() * self.linear_value_factor())
         ring_angle = self.cursor_angle() if self.angle else None
         self._ring_previous, self._ring_total = ring_angle, 0.
         self._ring_last_cursor = tuple(cursor_position(self))
@@ -792,7 +797,7 @@ class OperationHandle:
             delta = ring_drag_delta(self, start_angle, current, start, cursor)
         else:
             a, b, length = projection
-            delta = projected_axis_delta(start, cursor_position(self), a, b, length)
+            delta = projected_axis_delta(start, cursor_position(self), a, b, length) / self.linear_value_factor()
         apply_handle_drag(self, self.field, initial, delta, angular=self.angle)
 
     def end_drag(self, *args):

@@ -1296,6 +1296,78 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertEqual(centers(manager.current_part), expected)
 
+    def test_rectangular_pattern_extent_and_symmetric_world_spacing_and_history(self):
+        from UI.main.extrude_handle import create_operation_handles
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        manager.selected_face_id = next(i for i, face in enumerate(manager.current_part.faces()) if face.center().X < -4.)
+        with patch('UI.main.extrude_dialog.create_operation_handles', create_operation_handles):
+            owner.command_actions['rectangular_pattern'].trigger()
+        dialog = owner.active_operation_dialog
+        c = dialog.controls
+        c['nx'].setValue(4)
+        c['ny'].setValue(2)
+        c['dx'].setValue(4.)
+        c['dy'].setValue(7.)
+        c['distribution_x'].setCurrentIndex(c['distribution_x'].findData('extent'))
+        self.assertAlmostEqual(c['dx'].value(), 12.)
+        self.assertEqual(dialog.rectangular_form.labelForField(c['dx']).text(), 'Extent X')
+        c['dx'].setValue(18.)
+
+        def centers(shape):
+            return sorted(tuple(round(value, 6) for value in body.center()) for body in shape.solids())
+
+        def expected(xs):
+            return sorted([*((x, y, 0.) for x in xs for y in (0., 7.)), (20., 0., 0.)])
+
+        dialog.flush_preview()
+        self.assertEqual(centers(dialog.result_shape), expected([0., 6., 12., 18.]))
+        c['symmetric_x'].setChecked(True)
+        dialog.flush_preview()
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertFalse(ok.isEnabled())
+        self.assertIn('odd count', dialog.message.text())
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        c['nx'].setValue(5)
+        dialog.flush_preview()
+        self.assertTrue(ok.isEnabled())
+        self.assertEqual(centers(dialog.result_shape), expected([-9., -4.5, 0., 4.5, 9.]))
+        handle = dialog.handle.handles[0]
+        center, axis, lead = handle.geometry()
+        actual = handle.rep.GetWorldPosition()
+        self.assertAlmostEqual(sum((p - o) * d for p, o, d in zip(actual, center, axis)), lead + 9.)
+        handle._pointer_position = (100., 150.)
+        handle.start_drag()
+        handle._pointer_position = (110., 150.)
+        with patch('UI.main.extrude_handle.projected_axis_delta', return_value=3.):
+            handle.drag()
+        handle.end_drag()
+        self.assertAlmostEqual(c['dx'].value(), 24.)
+        self.assertEqual(centers(dialog.result_shape), expected([-12., -6., 0., 6., 12.]))
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.parameters['extent_x'], 24.)
+        self.assertIn('symmetric_x', feature.parameters)
+        self.assertNotIn('spacing_x', feature.parameters)
+        self.assertEqual(feature.parameters['spacing_y'], 7.)
+        self.assertEqual(len(manager.graph_undo), 1)
+        reopened = FeatureGraph.from_data(result.to_data())
+        self.assertEqual(centers(reopened.results[feature.id]), expected([-12., -6., 0., 6., 12.]))
+        names = reopened.body_names[feature.id]
+        self.assertTrue(any(name.endswith(f'/pattern:{feature.id}:-2,1') for name in names))
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        editor.fields['extent_x',][0].setText('36')
+        editor.accept()
+        self.assertEqual(centers(manager.current_part), expected([-18., -9., 0., 9., 18.]))
+        self.assertEqual(manager.parametric_graph.body_names[feature.id], names)
+        self.assertTrue(manager.undo_solid())
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 2)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(centers(manager.current_part), expected([-12., -6., 0., 6., 12.]))
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

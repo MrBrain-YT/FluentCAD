@@ -1,7 +1,9 @@
 import numpy as np
 
-from UI.model.sketch_line_snap import LinePlacement
-from UI.model.sketch_preview import SketchPreview
+from UI.model.sketch_arc_snap import ArcStartSupport, tangent_arc_axes
+from UI.model.sketch_line_snap import LinePlacement, line_point_name
+from UI.model.sketch_preview import SketchPreview, oval_points
+from UI.model.sketch_tangent_snap import arc_point_names
 from UI.model.types import SkecthObj
 from UI.model.sketch_pointer_input import SketchPointerInput
 
@@ -20,6 +22,10 @@ class Line(SkecthObj):
         self.type = "line"
         self.point_snaps = {}
         self.free_placements = set()
+        self.arc_preview = SketchPreview(plotter, 'line_tangent_arc_preview')
+        self.pointer = None
+        self.continuation_from = None
+        self.chain_arc = None
         self.reference_preview = SketchPreview(plotter, 'sketch_line_reference', color='#38b6ab', line_width=4)
     
     def create_line(self):
@@ -38,11 +44,144 @@ class Line(SkecthObj):
 
     def stop_drawing(self, *args):
         self.is_drawing = False
+        self.pointer = None
+        self.arc_preview.close(render=False)
         self.reference_preview.close(render=False)
         self.stop_preview()
         self.show_snap_hint()
         self.plotter.disable_picking()
         
+    def pointer_press(self, position, screen, control):
+        """Defer the click until release so a drag can turn it into an arc."""
+        frame = self.numeric_input()
+        placement = self.placement(position, frame)
+        if (frame is not None and np.linalg.norm(position - frame.origin)
+                <= self.plotter.camera.parallel_scale * .025):
+            # The endpoint can be held again after it was already placed.
+            placement = LinePlacement(frame.origin)
+        can_arc = (not control and not self.precision_values and not self.precision_invalid
+                   and not (self.sketch_instance.parametric_graph is None
+                            and self.sketch_instance.current_part is not None))
+        self.pointer = {
+            'position': np.array(position, copy=True),
+            'screen': screen,
+            'placement': placement,
+            'can_arc': can_arc,
+            'dragging': False,
+        }
+
+    def _pointer_arc(self, state, position):
+        if not state['can_arc'] or not self.points:
+            return None
+        endpoint = state['placement'].point
+        adds_segment = np.linalg.norm(endpoint - self.points[-1]) >= 1e-7
+        points = (self.points[-1], endpoint) if adds_segment else tuple(self.points[-2:])
+        tools = self.sketch_data['sketch_func']
+        tool_index = next(index for index, item in enumerate(tools) if item is self)
+        if len(points) != 2:
+            arc = self.chain_arc
+            if arc is None or not any(tool is arc for tool in tools):
+                return None
+            index = next(index for index, item in enumerate(tools) if item is arc)
+            radial = arc.points[1] - arc.center
+            tangent = np.cross(self.sketch_instance.active_normal, radial)
+            tangent *= arc.chain_direction / np.linalg.norm(tangent)
+            support = ArcStartSupport(tuple(arc.points), arc_point_names(index), 1, tangent, False, arc.center)
+        else:
+            direction = points[1] - points[0]
+            length = np.linalg.norm(direction)
+            if length <= 1e-7:
+                return None
+            start_index = len(self.points) - (1 if adds_segment else 2)
+            names = tuple(line_point_name(tool_index, index) for index in (start_index, start_index + 1))
+            support = ArcStartSupport(points, names, 1, direction / length, False)
+        end, _ = self.sketch_instance.get_snapped_pos(position)
+        if np.linalg.norm(end - support.point) <= 1e-7:
+            return None
+        axes = tangent_arc_axes(support.point, end, self.sketch_instance.active_normal, support)
+        if axes is None or not .005 <= axes[3] <= 2 * np.pi - .005:
+            return None
+        return support, np.asarray(end), axes, adds_segment
+
+    def pointer_move(self, position, screen, control):
+        state = self.pointer
+        if state is None:
+            return
+        state['can_arc'] &= not control
+        state['dragging'] |= abs(screen[0] - state['screen'][0]) + abs(screen[1] - state['screen'][1]) >= 7
+        if not state['dragging'] or not state['can_arc'] or not self.points:
+            self.arc_preview.update(None)
+            self.draw_preview(position=position)
+            return
+        result = self._pointer_arc(state, position)
+        arc = None if result is None else oval_points(*result[2][:3], sweep=result[2][3])
+        changed = self.arc_preview.update(arc, render=False)
+        endpoint = state['placement'].point
+        segment = [self.points[-1], endpoint] if np.linalg.norm(endpoint - self.points[-1]) >= 1e-7 else None
+        changed |= self.show_preview(segment, 'preview_line_actor', render=False)
+        changed |= self.reference_preview.update(None, render=False)
+        label = None if result is None else 'tangent_line_arc' if result[0].center is None else 'tangent_arc_arc'
+        self.show_snap_hint(position, label)
+        if changed:
+            self.plotter.render()
+
+    def cancel_arc_drag(self):
+        if self.pointer is None:
+            return False
+        self.pointer = None
+        changed = self.arc_preview.update(None, render=False)
+        changed |= self.show_preview(None, render=False)
+        changed |= self.reference_preview.update(None, render=False)
+        self.show_snap_hint()
+        if changed:
+            self.plotter.render()
+        return True
+
+    def pointer_release(self, position, screen, control):
+        state = self.pointer
+        if state is None:
+            return False
+        dragged = state['dragging'] or (abs(screen[0] - state['screen'][0])
+                                         + abs(screen[1] - state['screen'][1]) >= 7)
+        has_support = self.points and (len(self.points) >= 2 or self.chain_arc is not None
+                                      or np.linalg.norm(state['placement'].point - self.points[-1]) >= 1e-7)
+        attempt = dragged and state['can_arc'] and not control and has_support
+        result = self._pointer_arc(state, position) if attempt else None
+        self.cancel_arc_drag()
+        if result is None:
+            if attempt:
+                self.sketch_instance.status_callback('Choose an arc endpoint away from the start tangent.')
+                return False
+            return self.place_sketch_point(state['position'])
+        support, end, (center, first, second, sweep), adds_segment = result
+        if adds_segment and not self.place_sketch_point(state['position']):
+            return False
+
+        # Store the arc with the same solver input as the dedicated Tangent Arc
+        # tool. A following Line is seeded with an explicit coincident joint.
+        from UI.model.tools.TangentArc import TangentArc
+        through = center + np.cos(sweep / 2.) * first + np.sin(sweep / 2.) * second
+        manager = self.sketch_instance
+        arc = TangentArc(self.plotter, self.sketch_data, manager)
+        arc.points = [support.point.copy(), end.copy(), through]
+        arc.center = center
+        arc.arc_start_support, arc.arc_tangent = support, True
+        arc.chain_direction = float(np.sign(np.dot(np.cross(first, second), manager.active_normal)))
+        arc.is_construction = self.is_construction
+        self.stop_drawing()
+        tools = self.sketch_data['sketch_func']
+        tools.append(arc)
+        endpoint = arc_point_names(len(tools) - 1)[1]
+        manager.activate_line_mode()
+        continuation = manager.active_tool
+        continuation.continuation_from = self
+        continuation.chain_arc = arc
+        continuation.start_from(end, endpoint)
+        manager.redraw_sketch_geometry()
+        manager.sketch_input_changed(continuation)
+        manager.status_callback('Tangent arc placed. Click to continue with a line, or drag for another arc.')
+        return True
+
     def numeric_input(self):
         if self.is_drawing and self.points:
             manager = self.sketch_instance

@@ -820,8 +820,10 @@ class FeatureGraph:
                         continue
                     directions = [pattern_direction(selection, full_source, feature.input_id,
                                                     body_names.get(feature.input_id), results) for selection in selections]
+                    from UI.model.transforms import rectangular_options
+                    distance_x, distance_y, options = rectangular_options(args, number)
                     result = rectangular_pattern(source, count(args['count_x']), count(args['count_y']),
-                                                 number(args['spacing_x']), number(args['spacing_y']), *directions)
+                                                 distance_x, distance_y, *directions, **options)
                 elif feature.kind == 'circular_pattern':
                     if source is None: raise ValueError('Pattern requires an input feature.')
                     selection = args.get('axis_selection')

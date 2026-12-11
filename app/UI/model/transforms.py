@@ -102,15 +102,50 @@ def mirror_model(shape, base, offset=0, copy=True):
     return _copies([shape, transformed]) if copy else transformed
 
 
-def rectangular_slots(count_x, count_y, distance_x, distance_y,
-                      direction_x=(1., 0., 0.), direction_y=(0., 1., 0.)):
-    """Ordered independent directions, preserving signed per-instance spacing."""
-    if type(count_x) is not int or type(count_y) is not int or min(count_x, count_y) < 1:
+def rectangular_axis_slots(quantity, distance, *, extent=False, symmetric=False):
+    """Return (stable signed slot, offset) on one normalized direction."""
+    if type(quantity) is not int or quantity < 1:
         raise ValueError('Pattern counts must be positive whole numbers.')
-    if not np.isfinite([distance_x, distance_y]).all():
+    if not np.isfinite(distance):
         raise ValueError('Pattern distances must be finite.')
-    if (count_x > 1 and abs(distance_x) < 1e-9) or (count_y > 1 and abs(distance_y) < 1e-9):
-        raise ValueError('Pattern spacing must be non-zero for repeated directions.')
+    if quantity == 1:
+        return [(0, 0.)]
+    if abs(distance) < 1e-9:
+        raise ValueError('Pattern distance must be non-zero for repeated directions.')
+    if symmetric and quantity % 2 == 0:
+        raise ValueError('A symmetric direction needs an odd count to keep the original in the center.')
+    step = distance / (quantity - 1) if extent else distance
+    if symmetric:
+        step = abs(step)  # A symmetric span has no positive side preference.
+        indices = [0, *(slot for index in range(1, quantity // 2 + 1) for slot in (index, -index))]
+    else:
+        indices = range(quantity)
+    return [(slot, slot * step) for slot in indices]
+
+
+def rectangular_options(parameters, number):
+    """Read a legacy Spacing or explicit Extent value independently for each axis."""
+    distances, extents, symmetries = [], [], []
+    for axis in 'xy':
+        spacing_key, extent_key = 'spacing_' + axis, 'extent_' + axis
+        extent = extent_key in parameters
+        if extent and spacing_key in parameters:
+            raise ValueError('Choose either Spacing or Extent for each pattern direction.')
+        distances.append(number(parameters[extent_key if extent else spacing_key]))
+        extents.append(extent)
+        symmetric = parameters.get('symmetric_' + axis, False)
+        if type(symmetric) is not bool:
+            raise ValueError('Invalid symmetric pattern setting.')
+        symmetries.append(symmetric)
+    return (*distances, {'extent_x': extents[0], 'extent_y': extents[1],
+                         'symmetric_x': symmetries[0], 'symmetric_y': symmetries[1]})
+
+
+def rectangular_slots(count_x, count_y, distance_x, distance_y, direction_x=(1., 0., 0.), direction_y=(0., 1., 0.),
+                      *, extent_x=False, extent_y=False, symmetric_x=False, symmetric_y=False):
+    """Independent distance conventions and a stable slot index for each copy."""
+    slots_x = rectangular_axis_slots(count_x, distance_x, extent=extent_x, symmetric=symmetric_x)
+    slots_y = rectangular_axis_slots(count_y, distance_y, extent=extent_y, symmetric=symmetric_y)
     first = _vector(direction_x, 'First pattern direction')
     second = _vector(direction_y, 'Second pattern direction')
     norm_first, norm_second = np.linalg.norm(first), np.linalg.norm(second)
@@ -119,18 +154,20 @@ def rectangular_slots(count_x, count_y, distance_x, distance_y,
     first, second = first / norm_first, second / norm_second
     if count_x > 1 and count_y > 1 and np.linalg.norm(np.cross(first, second)) <= 1e-8:
         raise ValueError('The two active pattern directions cannot be parallel.')
-    return [(f'{x},{y}', cad.Pos(*(x * distance_x * first + y * distance_y * second)))
-            for x in range(count_x) for y in range(count_y)]
+    return [(f'{i},{j}', cad.Pos(*(x * first + y * second)))
+            for i, x in slots_x for j, y in slots_y]
 
 
 def rectangular_pattern(shape, count_x, count_y, distance_x, distance_y,
-                        direction_x=(1., 0., 0.), direction_y=(0., 1., 0.)):
+                        direction_x=(1., 0., 0.), direction_y=(0., 1., 0.),
+                        *, extent_x=False, extent_y=False, symmetric_x=False, symmetric_y=False):
     _require_solid(shape)
     if type(count_x) is not int or type(count_y) is not int or min(count_x, count_y) < 1:
         raise ValueError('Pattern counts must be positive whole numbers.')
     if count_x * count_y * len(shape.solids()) > MAX_PATTERN_BODIES:
         raise ValueError(f'Pattern is limited to {MAX_PATTERN_BODIES} bodies.')
-    slots = rectangular_slots(count_x, count_y, distance_x, distance_y, direction_x, direction_y)
+    slots = rectangular_slots(count_x, count_y, distance_x, distance_y, direction_x, direction_y,
+                              extent_x=extent_x, extent_y=extent_y, symmetric_x=symmetric_x, symmetric_y=symmetric_y)
     return _copies([shape.moved(placement) for _, placement in slots])
 
 

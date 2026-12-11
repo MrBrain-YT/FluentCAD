@@ -1368,8 +1368,20 @@ class TransformDialog(ExtrudeDialog):
                 allow_clear(button, lambda key=direction: self.clear_rectangular_edge(key))
                 form.addRow(self.translate('Direction ' + direction), mode)
                 form.addRow(self.translate('Reference edge'), button)
-                integer('n' + direction.lower(), 'Count ' + direction, default_count)
-                number('d' + direction.lower(), 'Spacing ' + direction, 20.)
+                key = direction.lower()
+                integer('n' + key, self.translate('Total count ' + direction), default_count)
+                self.controls['n' + key].setToolTip(self.translate('Total instances on this axis, including the original.'))
+                distribution = self.controls['distribution_' + key] = QtWidgets.QComboBox()
+                distribution.addItem(self.translate('Spacing'), 'spacing')
+                distribution.addItem(self.translate('Extent'), 'extent')
+                distribution.setToolTip(self.translate('Spacing is between copies. Extent is the full end-to-end distance.'))
+                form.addRow(self.translate('Distribution ' + direction), distribution)
+                number('d' + key, self.translate('Spacing ' + direction), 20.)
+                symmetric = self.controls['symmetric_' + key] = QtWidgets.QCheckBox(self.translate('Symmetric ' + direction))
+                symmetric.setToolTip(self.translate('Keep the original in the middle. An active symmetric direction needs an odd count.'))
+                symmetric.toggled.connect(self.request_preview)
+                form.addRow(symmetric)
+                distribution.currentIndexChanged.connect(lambda index, key=direction: self.change_rectangular_distribution(key))
                 mode.currentIndexChanged.connect(lambda index, key=direction: self.change_rectangular_axis(key))
             self.sync_rectangular_axis_rows()
         else:
@@ -1742,6 +1754,31 @@ class TransformDialog(ExtrudeDialog):
                     'Edge selected · Change' if self.rectangular_edge_indices[key] is not None else 'Select straight edge')
             button.setText(self.translate(text))
 
+    def change_rectangular_distribution(self, direction):
+        key = direction.lower()
+        mode = self.controls['distribution_' + key].currentData()
+        field = self.controls['d' + key]
+        intervals = max(1, self.controls['n' + key].value() - 1)
+        with QtCore.QSignalBlocker(field):
+            field.setValue(field.value() * intervals if mode == 'extent' else field.value() / intervals)
+        label = self.rectangular_form.labelForField(field)
+        label.setText(self.translate(('Extent ' if mode == 'extent' else 'Spacing ') + direction))
+        self.request_preview()
+
+    def rectangular_distribution_parameters(self):
+        result = {}
+        for key in 'xy':
+            mode = self.controls['distribution_' + key].currentData()
+            result[mode + '_' + key] = self.controls['d' + key].value()
+            if self.controls['symmetric_' + key].isChecked():
+                result['symmetric_' + key] = True
+        return result
+
+    def rectangular_handle_distance_factor(self, direction):
+        key = direction.lower()
+        return .5 if (self.controls['distribution_' + key].currentData() == 'extent'
+                      and self.controls['symmetric_' + key].isChecked()) else 1.
+
     def change_rectangular_axis(self, key):
         if self.controls['axis' + key].currentData() == 'edge' and self.rectangular_edge_indices[key] is None:
             self.rectangular_edge_pick = key
@@ -1924,8 +1961,10 @@ class TransformDialog(ExtrudeDialog):
             if self.kind == 'mirror':
                 return functions.mirror_model(target, self.mirror_geometry(), value('offset'), c['copy'].isChecked())
             if self.kind == 'rectangular':
-                return functions.rectangular_pattern(target, value('nx'), value('ny'), value('dx'), value('dy'),
-                                                       *self.rectangular_directions())
+                distance_x, distance_y, options = functions.rectangular_options(
+                    self.rectangular_distribution_parameters(), float)
+                return functions.rectangular_pattern(target, value('nx'), value('ny'), distance_x, distance_y,
+                                                       *self.rectangular_directions(), **options)
             axis, center = self.circular_geometry()
             return functions.circular_pattern(target, value('count'), value('angle'), axis, center)
         if self.scope.currentData() == 'selected':
@@ -2017,6 +2056,7 @@ class TransformDialog(ExtrudeDialog):
                 self.sync_rectangular_axis_rows()
             self._update_common_preview()
             if self.kind == 'rectangular' and self.result_shape is None:
+                self.message.setText(self.translate(self.message.text()))
                 self.manager.plotter.remove_actor('extrude_preview', render=False)
                 if (body := self.preview_body()) is not None:
                     body.SetVisibility(self._body_original_visibility)

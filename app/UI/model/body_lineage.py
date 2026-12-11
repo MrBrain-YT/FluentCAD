@@ -101,10 +101,11 @@ def body_names_for_feature(feature, result, results, names, parameters):
             if feature.kind == 'rectangular_pattern':
                 nx, ny = int(number(args['count_x'])), int(number(args['count_y']))
                 from UI.model.pattern_axis import pattern_direction
-                from UI.model.transforms import rectangular_slots
+                from UI.model.transforms import rectangular_options, rectangular_slots
                 directions = [pattern_direction(args.get('direction_' + axis.lower(), axis), parent, parent_id,
                                                 input_names, results) for axis in 'XY']
-                transforms = rectangular_slots(nx, ny, number(args['spacing_x']), number(args['spacing_y']), *directions)
+                distance_x, distance_y, options = rectangular_options(args, number)
+                transforms = rectangular_slots(nx, ny, distance_x, distance_y, *directions, **options)
                 predicted = [(slot, body.moved(transform), name) for slot, transform in transforms
                              for body, name in pattern_inputs]
             else:

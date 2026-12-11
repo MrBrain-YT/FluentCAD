@@ -28,7 +28,7 @@ _VECTOR_LABELS = {
 _DIMENSIONS = {'box': ('Width', 'Depth', 'Height'), 'cylinder': ('Radius', 'Height'), 'sphere': ('Radius',),
                'cone': ('Bottom radius', 'Top radius', 'Height'), 'torus': ('Major radius', 'Tube radius')}
 _LENGTH_KEYS = {'distance', 'offset', 'thickness', 'outside', 'radius', 'end_radius', 'diameter', 'depth',
-                'head_depth', 'head_diameter', 'second_distance', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'dimensions',
+                'head_depth', 'head_diameter', 'second_distance', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'extent_x', 'extent_y', 'dimensions',
                 'position', 'translation', 'pivot', 'center', 'origin', 'diameter_offset'}
 
 

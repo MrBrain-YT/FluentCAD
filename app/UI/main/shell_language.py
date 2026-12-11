@@ -139,6 +139,19 @@ _RU = {
     'Reference face': 'Опорная грань', 'Click a planar mirror face.': 'Щёлкните плоскую грань для отражения.',
     'Mirror requires a planar face.': 'Для отражения нужна плоская грань.',
     'Select a planar face or construction plane.': 'Выберите плоскую грань или вспомогательную плоскость.',
+    'Total count X': 'Всего по X', 'Total count Y': 'Всего по Y',
+    'Total instances on this axis, including the original.': 'Общее число экземпляров по оси, включая оригинал.',
+    'Spacing': 'Интервал', 'Extent': 'Размах',
+    'Spacing X': 'Интервал X', 'Spacing Y': 'Интервал Y',
+    'Extent X': 'Размах X', 'Extent Y': 'Размах Y',
+    'Distribution X': 'Распределение X', 'Distribution Y': 'Распределение Y',
+    'Symmetric X': 'Симметрично по X', 'Symmetric Y': 'Симметрично по Y',
+    'Spacing is between copies. Extent is the full end-to-end distance.':
+        'Интервал задаёт шаг между копиями. Размах задаёт расстояние между крайними копиями.',
+    'Keep the original in the middle. An active symmetric direction needs an odd count.':
+        'Оригинал остаётся в центре. Для активного симметричного направления нужно нечётное количество.',
+    'A symmetric direction needs an odd count to keep the original in the center.':
+        'Для сохранения оригинала в центре задайте нечётное количество.',
     'Direction X': 'Направление X', 'Direction Y': 'Направление Y',
     'The two active pattern directions cannot be parallel.': 'Два активных направления массива не могут быть параллельны.',
     'Straight edge': 'Прямое ребро', 'Reference edge': 'Опорное ребро',
@@ -305,6 +318,25 @@ _RU = {
     'Mesh files (*.stl *.obj *.3mf)': 'Сеточные файлы (*.stl *.obj *.3mf)', 'Mesh source units': 'Единицы исходной сетки',
     'From 3MF file': 'Из файла 3MF',
     'Mesh Properties': 'Свойства сетки', 'Mesh Properties…': 'Свойства сетки…',
+    'Repair Mesh as Copy': 'Очистить копию сетки', 'Repair Mesh as Copy…': 'Очистить копию сетки…',
+    'Create Cleaned Copy': 'Создать очищенную копию', 'Cleaned copy': 'Очищенная копия',
+    'Exact duplicate vertices welded': 'Объединено совпадающих вершин',
+    'Degenerate triangles removed': 'Удалено вырожденных треугольников',
+    'Duplicate triangles removed': 'Удалено повторяющихся треугольников',
+    'Unused vertices removed': 'Удалено неиспользуемых вершин',
+    'Triangles: {before} → {after}': 'Треугольники: {before} → {after}',
+    'The original will be unchanged. Turn on the hidden copy in Mesh Bodies to inspect it. '
+    'Holes, self-intersections and inconsistent winding are not repaired.':
+        'Оригинал не изменится. Чтобы посмотреть копию, включите её видимость в разделе «Сеточные тела». '
+        'Отверстия, самопересечения и ошибки ориентации не исправляются.',
+    'Cleanup would leave no triangles. The source was not changed.':
+        'После очистки не осталось бы треугольников. Исходная сетка не изменена.',
+    'No exact duplicates, degenerate triangles, or unused vertices to remove.':
+        'Точных дубликатов, вырожденных треугольников и лишних вершин нет.',
+    'The mesh collection changed. No cleaned copy was created.':
+        'Список сеток изменился. Очищенная копия не создана.',
+    'Cleaned copy added under Mesh Bodies. The source was not changed.':
+        'Очищенная копия добавлена в «Сеточные тела». Исходная сетка не изменена.',
     'Triangles': 'Треугольники', 'Minimum corner (XYZ)': 'Минимальная точка (XYZ)',
     'Maximum corner (XYZ)': 'Максимальная точка (XYZ)',
     'Boundary edges': 'Граничные рёбра', 'Non-manifold edges': 'Рёбра с более чем двумя гранями',

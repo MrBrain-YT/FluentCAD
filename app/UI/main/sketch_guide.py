@@ -3,7 +3,7 @@ from PySide6 import QtCore, QtWidgets
 
 
 DRAWING_STEPS = {
-    'line': ('Click the start point.', 'Click another point to continue the line.'),
+    'line': ('Click the start point.', 'Click to continue the line, or press and drag for a tangent arc.'),
     'midpoint_line': ('Click the midpoint.', 'Click an endpoint.'),
     'rectangle': ('Click the first corner.', 'Click the opposite corner.'),
     'center_rectangle': ('Click the center.', 'Click a corner.'),
@@ -39,7 +39,7 @@ def finishable_drawing(tool):
     if tool is None or not tool.is_drawing:
         return False
     if tool.type == 'line' and not hasattr(tool, 'kind'):
-        return len(tool.points) >= 2
+        return len(tool.points) >= 2 or getattr(tool, 'chain_arc', None) is not None
     ready = getattr(tool, 'can_finish', None)
     if ready is not None:
         return ready()

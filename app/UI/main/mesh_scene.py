@@ -45,8 +45,11 @@ class MeshScene:
     def remove(self, identity):
         self.install(mesh for mesh in self.meshes if mesh.identity != identity)
 
+    def find(self, identity):
+        return next((item for item in self.meshes if item.identity == identity), None)
+
     def inspect(self, identity):
-        mesh = next((item for item in self.meshes if item.identity == identity), None)
+        mesh = self.find(identity)
         if mesh is None:
             return None
         if identity not in self._reports:
@@ -54,7 +57,7 @@ class MeshScene:
         return mesh, self._reports[identity]
 
     def set_visible(self, identity, visible):
-        mesh = next((item for item in self.meshes if item.identity == identity), None)
+        mesh = self.find(identity)
         if mesh is None or visible == mesh.visible:
             return False
         self.actors[identity].SetVisibility(visible)
