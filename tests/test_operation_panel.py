@@ -2036,6 +2036,16 @@ class OperationPanelTest(unittest.TestCase):
         manager.select_scene_rectangle(display((20, -5, 20)), display((21, -5, 21)), crossing=False, extend=True)
         self.assertEqual(len(manager.selected_face_ids), count)
 
+        manager.scene_filters = {'face'}
+        with patch.object(manager, '_body_face_geometry', side_effect=AssertionError('unexpected topology traversal')):
+            manager.select_scene_rectangle(left, right, crossing=False)
+            self.assertIn(front[0], manager.selected_face_ids)
+            self.assertNotIn(front[1], manager.selected_face_ids)
+            self.assertFalse(manager.selected_edge_indices or manager.selected_vertices)
+            manager.scene_filters = {'body'}
+            manager.select_scene_rectangle(left, right, crossing=False)
+            self.assertEqual(manager.selected_face_ids, manager._solid_face_indices(front[0]))
+
     def test_rectangle_gesture_defers_click_and_uses_drag_direction(self):
         viewport = QtWidgets.QWidget()
         self.addCleanup(viewport.close)

@@ -43,9 +43,13 @@ class SelectionWindow:
 
     def matching_groups(self, mesh, ids):
         cells = self.matching_cells(mesh)
-        if self.crossing:
-            return set(ids[cells])
-        return set(ids) - set(ids[~cells])
+        # CAD face IDs repeat across all triangles of the same face. Reduce
+        # dense arrays before creating Python sets, keeping the small case cheap.
+        distinct = np.unique if len(ids) >= 512 else np.asarray
+        hits = set(distinct(ids[cells]))
+        if self.crossing or not hits:
+            return hits
+        return hits - set(distinct(ids[~cells]))
 
     def matches_actor(self, actor):
         mesh = pv.wrap(actor.GetMapper().GetInput())
@@ -83,10 +87,21 @@ class LassoWindow(SelectionWindow):
         xy = (screen[:, :2] + 1.) * self.size / 2. + self.origin
         return xy, valid
 
+    def _contains_projected(self, xy, valid):
+        # A tessellated vertex can belong to several cells. Ask Qt about
+        # each candidate vertex once, never for a point outside the path box.
+        bounds = self.path.boundingRect()
+        candidate = np.flatnonzero(valid & (xy[:, 0] >= bounds.left()) & (xy[:, 0] <= bounds.right())
+                                   & (xy[:, 1] >= bounds.top()) & (xy[:, 1] <= bounds.bottom()))
+        result = np.zeros(len(xy), dtype=bool)
+        result[candidate] = np.fromiter(
+            (self.path.contains(QtCore.QPointF(*xy[index])) for index in candidate),
+            dtype=bool, count=len(candidate),
+        )
+        return result
+
     def points_inside(self, points):
-        xy, valid = self._project(points)
-        return np.fromiter((inside and self.path.contains(QtCore.QPointF(*point)) for inside, point in zip(valid, xy)),
-                           dtype=bool, count=len(xy))
+        return self._contains_projected(*self._project(points))
 
     def matches_actor(self, actor):
         if self.crossing:
@@ -103,8 +118,12 @@ class LassoWindow(SelectionWindow):
         xy, valid = self._project(mesh.points)
         if not len(xy):
             return np.zeros(mesh.n_cells, dtype=bool)
+        inside = self._contains_projected(xy, valid)
         checks = []
         lasso_bounds = self.path.boundingRect().adjusted(-1, -1, 1, 1)
+        # Leave room for the line stroke and the padding used in the exact
+        # test. This box is only a conservative rejection, not a hit test.
+        broad_bounds = lasso_bounds.adjusted(-2, -2, 2, 2)
         stroke = QtGui.QPainterPathStroker()
         stroke.setWidth(1.)
         for cells in (mesh.GetVerts(), mesh.GetLines(), mesh.GetPolys(), mesh.GetStrips()):
@@ -112,19 +131,39 @@ class LassoWindow(SelectionWindow):
                 continue
             ids = vtk_to_numpy(cells.GetConnectivityArray())
             offsets = vtk_to_numpy(cells.GetOffsetsArray())
-            for start, end in zip(offsets[:-1], offsets[1:]):
-                points = ids[start:end]
-                projected = [QtCore.QPointF(*xy[index]) for index in points if valid[index]]
-                contains = [self.path.contains(point) for point in projected]
-                if not projected or (not self.crossing and (len(projected) != len(points) or not all(contains))):
-                    checks.append(False)
+            nonempty = np.flatnonzero(np.diff(offsets))
+            starts = offsets[nonempty]
+            result = np.zeros(cells.GetNumberOfCells(), dtype=bool)
+            checks.append(result)
+            if not len(starts):
+                continue
+            cell_inside = inside[ids]
+            if self.crossing:
+                # A contained vertex already decides the original crossing
+                # test. Only remaining cells near the lasso need Qt paths.
+                has_vertex = np.logical_or.reduceat(cell_inside, starts)
+                result[nonempty] = has_vertex
+                cell_valid = valid[ids]
+                x, y = xy[ids].T
+                intersects_box = (
+                    (np.maximum.reduceat(np.where(cell_valid, x, -np.inf), starts) >= broad_bounds.left())
+                    & (np.minimum.reduceat(np.where(cell_valid, x, np.inf), starts) <= broad_bounds.right())
+                    & (np.maximum.reduceat(np.where(cell_valid, y, -np.inf), starts) >= broad_bounds.top())
+                    & (np.minimum.reduceat(np.where(cell_valid, y, np.inf), starts) <= broad_bounds.bottom())
+                )
+                candidates = nonempty[~has_vertex & intersects_box]
+            else:
+                # All vertices must be valid and inside, but that is not
+                # sufficient when the lasso has an indentation or a hole.
+                candidates = nonempty[np.logical_and.reduceat(cell_inside, starts)]
+            for cell in candidates:
+                points = ids[offsets[cell]:offsets[cell + 1]]
+                if self.crossing:
+                    points = points[valid[points]]
+                if len(points) <= 1:
+                    result[cell] = not self.crossing and len(points) == 1
                     continue
-                if self.crossing and any(contains):
-                    checks.append(True)
-                    continue
-                if len(projected) == 1:
-                    checks.append(not self.crossing)
-                    continue
+                projected = [QtCore.QPointF(*xy[index]) for index in points]
                 shape = QtGui.QPainterPath(projected[0])
                 for point in projected[1:]:
                     shape.lineTo(point)
@@ -132,7 +171,8 @@ class LassoWindow(SelectionWindow):
                     shape.closeSubpath()
                 else:
                     shape = stroke.createStroke(shape)
-                bounds = shape.boundingRect().adjusted(-1, -1, 1, 1)
-                checks.append(lasso_bounds.intersects(bounds) and self.path.intersects(shape)
-                              if self.crossing else self.path.contains(shape))
-        return np.asarray(checks, dtype=bool)
+                result[cell] = (
+                    lasso_bounds.intersects(shape.boundingRect().adjusted(-1, -1, 1, 1))
+                    and self.path.intersects(shape) if self.crossing else self.path.contains(shape)
+                )
+        return np.concatenate(checks) if checks else np.zeros(mesh.n_cells, dtype=bool)

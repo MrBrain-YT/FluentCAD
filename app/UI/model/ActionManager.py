@@ -1126,15 +1126,19 @@ class ActionManager():
                 update_selection(self.selected_face_ids, set(map(int, np.flatnonzero(np.isin(last_owner, list(matches))))))
             elif 'face' in self.scene_filters and self.scene_priority in ('auto', 'face'):
                 update_selection(self.selected_face_ids, window.matching_groups(mesh, face_ids) & visible_faces)
-            geometry = [self._body_face_geometry(int(index)) for index in visible_faces]
-            edges = sorted({edge for face_edges, _ in geometry for edge in face_edges})
-            if 'edge' in self.scene_filters and self.scene_priority in ('auto', 'edge'):
-                update_selection(self.selected_edge_indices, self._edges_in_window(window, edges))
-            vertices = sorted({point for _, face_points in geometry for point in face_points})
-            if vertices and 'vertex' in self.scene_filters and self.scene_priority in ('auto', 'vertex'):
-                for point, inside in zip(vertices, window.points_inside(np.asarray(vertices))):
-                    if inside and (toggle or (point in self.selected_vertices) == subtract):
-                        self._toggle_vertex(point, render=False)
+            pick_edges = 'edge' in self.scene_filters and self.scene_priority in ('auto', 'edge')
+            pick_vertices = 'vertex' in self.scene_filters and self.scene_priority in ('auto', 'vertex')
+            if pick_edges or pick_vertices:
+                geometry = [self._body_face_geometry(int(index)) for index in visible_faces]
+                if pick_edges:
+                    edges = sorted({edge for face_edges, _ in geometry for edge in face_edges})
+                    update_selection(self.selected_edge_indices, self._edges_in_window(window, edges))
+                if pick_vertices:
+                    vertices = sorted({point for _, face_points in geometry for point in face_points})
+                    if vertices:
+                        for point, inside in zip(vertices, window.points_inside(np.asarray(vertices))):
+                            if inside and (toggle or (point in self.selected_vertices) == subtract):
+                                self._toggle_vertex(point, render=False)
             self._highlight_selected_faces(self.selected_face_id, render=False)
             self.redraw_selected_edges(render=False)
         self.plotter.render()
