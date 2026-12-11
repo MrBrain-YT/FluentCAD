@@ -11,6 +11,7 @@ from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, edit_body_appearance
                                      resolve_body_styles, validate_body_appearances)
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
+from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 
 
 class ModelBrowserPanel(QtWidgets.QFrame):
@@ -407,9 +408,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             feature = next((feat for feat in graph.features if feat.id == key[1]), None) if graph else None
             command('Edit Sketch', 'edit_sketch', 'sketch', feature is not None and feature.id in graph.results
                     and feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch'))
+            if feature is not None and feature.kind in DXF_SKETCH_KINDS and feature.id in graph.results:
+                command('Save As DXF…', 'save_sketch_dxf', 'export_dxf')
         command('Rename…', 'rename')
         if kind == 'body':
             command('Appearance…', 'appearance', 'appearance')
+            command('Physical Material…', 'physical_material', 'physical_material', graph is not None)
+            command('Body Properties', 'body_properties', 'inspect_body')
         if item.data(0, QtCore.Qt.CheckStateRole) is not None:
             shown = item.checkState(0) == QtCore.Qt.Checked
             menu.addSeparator()

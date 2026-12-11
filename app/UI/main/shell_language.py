@@ -105,6 +105,18 @@ _RU = {
         'Нажимайте на тела для добавления или снятия выбора, затем завершите выбор.',
     'Click one body, or use Select bodies for multiple.':
         'Нажмите на тело или выберите «Выбрать тела» для нескольких тел.',
+    'Align needs a moving body and a separate stationary body.':
+        'Для совмещения нужны перемещаемое и отдельное неподвижное тело.',
+    'Align': 'Совместить', 'Source Face': 'Исходная грань', 'Destination Face': 'Целевая грань',
+    'Flip': 'Развернуть', 'Click planar face…': 'Щёлкните плоскую грань…',
+    'Face selected · Change': 'Грань выбрана · Изменить', 'Select planar face': 'Выбрать плоскую грань',
+    'Align requires planar faces.': 'Для совмещения нужны плоские грани.',
+    'Select a planar face on a selected body.': 'Выберите плоскую грань на перемещаемом теле.',
+    'Select a planar face on a stationary body.': 'Выберите плоскую грань на неподвижном теле.',
+    'Select a planar source face.': 'Выберите исходную плоскую грань.',
+    'Select a planar destination face.': 'Выберите целевую плоскую грань.',
+    'Point both face normals in the same direction.': 'Направить обе нормали в одну сторону.',
+    'The faces are already aligned.': 'Грани уже совмещены.',
     'Move Type': 'Тип перемещения', 'Free Move': 'Свободное перемещение',
     'Point to Point': 'Из точки в точку', 'Point to Position': 'Из точки в координаты',
     'Source Point': 'Исходная точка', 'Destination Point': 'Целевая точка',
@@ -127,6 +139,7 @@ _RU = {
     'Sketch Dimension': 'Размер эскиза', 'Split Face': 'Разделить грань', 'Split Body': 'Разделить тело',
     'Zoom to fit': 'Вписать модель', 'Undo': 'Отменить действие', 'Redo': 'Повторить действие',
     'Rename body': 'Переименовать тело', 'Delete body…': 'Удалить тело…', 'Select body': 'Выбрать тело',
+    'Invert Selection': 'Обратить выделение',
     'Select Other': 'Выбрать другой объект', 'Clear selection': 'Снять выделение',
     'Repeat Last Command': 'Повторить последнюю команду',
     'Spacebar repeats the last command': 'Пробел повторяет последнюю команду',
@@ -268,6 +281,23 @@ _RU = {
     'Click to copy: {value}': 'Щёлкните, чтобы скопировать: {value}',
     'Secondary Units': 'Дополнительные единицы', 'XYZ Delta': 'Смещение XYZ',
     'Faces, Edges, Vertices, Profiles': 'Грани, рёбра, вершины, профили', 'Profile': 'Профиль',
+    'Physical Material': 'Физический материал', 'Physical Material…': 'Физический материал…',
+    'Body Properties': 'Свойства тела', 'Material name': 'Название материала',
+    'Density': 'Плотность', 'Surface Area': 'Площадь поверхности', 'Bounds': 'Габариты',
+    'Remove Assignment': 'Снять назначение',
+    'Selected bodies: {count}. Appearance is not changed.':
+        'Будет применено к выбранным телам: {count}. Внешний вид не изменится.',
+    'Select exactly one body.': 'Выберите ровно одно тело.',
+    'Select at least one solid body.': 'Выберите хотя бы одно твёрдое тело.',
+    'Enter a material name of up to 80 characters.': 'Введите название материала длиной до 80 символов.',
+    'Enter a positive finite density in kg/m³.': 'Введите положительную конечную плотность в кг/м³.',
+    'The model changed while assigning a material.': 'Модель изменилась во время назначения материала.',
+    'Physical Material requires parametric bodies with unique identities.':
+        'Физический материал можно назначить только параметрическим телам с уникальным идентификатором.',
+    'Mass is unavailable until a physical material is assigned.':
+        'Назначьте физический материал, чтобы рассчитать массу.',
+    'Physical material updated. Appearance was not changed.':
+        'Материал обновлён. Внешний вид не изменился.',
     'Show Snap Points': 'Показывать точки привязки',
     'Hold Ctrl to pin points; hold Shift to hide them temporarily.':
         'Удерживайте Ctrl, чтобы закрепить точки, или Shift, чтобы временно скрыть их.',

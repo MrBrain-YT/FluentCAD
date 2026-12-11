@@ -926,6 +926,96 @@ class FusionModifyFlowTest(unittest.TestCase):
         centers = sorted(tuple(round(axis, 5) for axis in body.center()) for body in manager.current_part.solids())
         self.assertEqual(centers[-1], tuple(a + b - c for a, b, c in zip((20., 0., 0.), goal, origin)))
 
+    def test_align_planar_faces_ribbon_flip_multi_body_and_rebuild(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        graph = manager.parametric_graph
+        third = Feature.create('Third', 'primitive', {
+            'type': 'box', 'dimensions': [7, 11, 9], 'position': [40, 4, 0],
+        }, graph.latest_solid_id)
+        manager.install_parametric_graph(FeatureGraph([*graph.features, third]), reset_history=True)
+        graph, original = manager.parametric_graph, manager.current_part
+        names = graph.body_names[third.id]
+        faces = original.faces()
+        tops = sorted((i for i, face in enumerate(faces) if face.normal_at().Z > .9),
+                      key=lambda i: faces[i].center().X)
+        manager.selected_face_ids.update(tops[:2])
+        source, target = (faces[tops[i]] for i in (0, 2))
+        source_name = names[body_index_for_face(original, tops[0])]
+        owner.command_actions['align'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.windowTitle(), 'Align')
+        self.assertEqual(len(dialog.move_target_indices()), 2)
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertFalse(ok.isEnabled())
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (20, 0, 120), (20, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 21
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+
+        def click_top(i):
+            renderer = plotter.renderer
+            renderer.SetWorldPoint(*faces[tops[i]].center(), 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            plotter.iren.interactor.SetEventPosition(round(x), round(y))
+            self.assertEqual(manager._get_face_under_mouse()[0], tops[i])
+            manager._on_click()
+
+        dialog.move_anchor_buttons['origin'].click()
+        click_top(0)
+        click_top(1)
+        self.assertIn('stationary', dialog.message.text())
+        self.assertFalse(ok.isEnabled())
+        click_top(2)
+        self.assertTrue(ok.isEnabled())
+        preview = dialog._move_display.actors['moving']
+        source_center = tuple(source.center())
+        target_center = tuple(target.center())
+
+        def check_preview(normal_z):
+            matrix = preview.GetUserMatrix()
+            for actual, expected in zip(matrix.MultiplyPoint((*source_center, 1.))[:3], target_center):
+                self.assertAlmostEqual(actual, expected)
+            self.assertAlmostEqual(matrix.GetElement(2, 2), normal_z)
+
+        check_preview(-1.)
+        dialog.controls['flip'].setChecked(True)
+        dialog.finish_move_drag()
+        check_preview(1.)
+        self.assertIs(manager.current_part, original)
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.parameters['align_origin']['kind'], 'face')
+        self.assertEqual(feature.parameters['align_destination']['kind'], 'face')
+        self.assertTrue(feature.parameters['flip'])
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertFalse(dialog.move_anchor_actors)
+        reference = FeatureGraph.from_data(result.to_data())
+        self.assertEqual(reference.body_names[feature.id], names)
+
+        def aligned_faces(current):
+            solid = current.results[feature.id]
+            return solid.solids()[names.index(source_name)].faces()
+
+        def nearest_face(current, position):
+            return min(aligned_faces(current), key=lambda face: math.dist(tuple(face.center()), position))
+
+        aligned = nearest_face(reference, target_center)
+        self.assertLess(math.dist(tuple(aligned.center()), target_center), 1e-8)
+        self.assertAlmostEqual(aligned.normal_at().dot(target.normal_at()), 1.)
+        shifted = reference.replacing(replace(third, parameters={**third.parameters, 'position': [45, 4, 0]}))
+        shifted_center = (target_center[0] + 5, *target_center[1:])
+        self.assertLess(math.dist(tuple(nearest_face(shifted, shifted_center).center()), shifted_center), 1e-8)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.parametric_graph.features), 3)
+        self.assertTrue(manager.redo_solid())
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

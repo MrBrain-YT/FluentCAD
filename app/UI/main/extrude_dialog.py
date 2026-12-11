@@ -13,6 +13,7 @@ from UI.main.icons import tool_icon
 from UI.main.fillet_sets import FilletSet, FilletSetList, RadiusPoints
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.move_points import point_translation
+from UI.model.align_faces import align_faces
 from UI.model.fillet_radius_law import radius_point_endpoints
 from UI.model.hole_position_refs import hole_reference_distance, hole_reference_offsets
 from UI.model.surface_operations import DEFAULT_HOLE_TIP_ANGLE, HOLE_DRILL_POINTS, hole_drill_point_available, hole_tip_length
@@ -1206,16 +1207,17 @@ class PrimitiveDialog(ExtrudeDialog):
 
 class TransformDialog(ExtrudeDialog):
     """Transform all bodies or an explicit selection of solid bodies."""
-    def __init__(self, manager, kind, parent=None, *, translate=None):
+    def __init__(self, manager, kind, parent=None, *, translate=None, align=False):
         from UI.model import transforms
         QtWidgets.QDialog.__init__(self, parent)
         self.manager, self.kind, self.transforms = manager, kind, transforms
         self.translate = translate if translate is not None else lambda text: text
+        self.align_command = align
         self.result_shape = None
         self._move_display = MoveDisplayPreview(manager) if kind == 'move' else None
         self._move_exact_key = None
         self.handle = None
-        self.setWindowTitle({'move': 'Move / Copy', 'scale': 'Scale', 'mirror': 'Mirror',
+        self.setWindowTitle('Align' if align else {'move': 'Move / Copy', 'scale': 'Scale', 'mirror': 'Mirror',
                              'rectangular': 'Rectangular pattern', 'circular': 'Circular pattern'}[kind])
         self.setMinimumWidth(300)
         layout = QtWidgets.QVBoxLayout(self)
@@ -1239,7 +1241,8 @@ class TransformDialog(ExtrudeDialog):
             self._move_selected = self._initial_move_targets()
             self.selected_body = min(self._move_selected, default=None)
             self.scope.addItem(self.translate('Selected bodies'), 'selected')
-            self.scope.addItem(self.translate('All bodies'), 'all')
+            if not align:
+                self.scope.addItem(self.translate('All bodies'), 'all')
             self.picking_geometry = not self._move_selected
             self.scope.currentIndexChanged.connect(self.change_move_scope)
         else:
@@ -1248,7 +1251,8 @@ class TransformDialog(ExtrudeDialog):
                 self.scope.addItem('Selected body', 'selected')
                 self.scope.setCurrentIndex(1)
             self.scope.currentIndexChanged.connect(self.request_preview)
-        form.addRow('Target', self.scope)
+        if not align:
+            form.addRow('Target', self.scope)
         if kind == 'move':
             self.body_button = QtWidgets.QPushButton()
             self.body_button.clicked.connect(self.toggle_move_pick)
@@ -1281,16 +1285,21 @@ class TransformDialog(ExtrudeDialog):
             form.addRow(widget)
         if kind == 'move':
             self.move_mode = QtWidgets.QComboBox()
-            for title, key in (('Free Move', 'free'), ('Point to Point', 'points'), ('Point to Position', 'position')):
-                self.move_mode.addItem(self.translate(title), key)
-            form.addRow(self.translate('Move Type'), self.move_mode)
+            if align:
+                self.move_mode.addItem(self.translate('Align'), 'align')
+                self.move_mode.hide()
+            else:
+                for title, key in (('Free Move', 'free'), ('Point to Point', 'points'), ('Point to Position', 'position')):
+                    self.move_mode.addItem(self.translate(title), key)
+                form.addRow(self.translate('Move Type'), self.move_mode)
             self.move_mode.currentIndexChanged.connect(self.change_move_mode)
             self.move_anchors = {'origin': None, 'destination': None}
             self.move_anchor_buttons = {}
             self.move_anchor_actors = []
             self.move_anchor_pick = None
             self.move_anchor_markers = ()
-            for key, title in (('origin', 'Source Point'), ('destination', 'Destination Point')):
+            labels = ('Source Face', 'Destination Face') if align else ('Source Point', 'Destination Point')
+            for key, title in zip(('origin', 'destination'), labels):
                 button = self.move_anchor_buttons[key] = QtWidgets.QPushButton()
                 button.clicked.connect(lambda checked=False, role=key: self.select_move_anchor(role))
                 allow_clear(button, lambda role=key: self.clear_move_anchor(role))
@@ -1301,6 +1310,14 @@ class TransformDialog(ExtrudeDialog):
             for axis in 'XYZ': number('r' + axis, 'Rotation ' + axis + ' (°)', 0, -360, 360)
             for axis in 'XYZ': number('p' + axis, 'Pivot ' + axis)
             copy_option()
+            if align:
+                hidden_copy = self.controls['copy']
+                form.setRowVisible(hidden_copy, False)
+                hidden_copy.setEnabled(False)
+                flip = self.controls['flip'] = QtWidgets.QCheckBox(self.translate('Flip'))
+                flip.setToolTip(self.translate('Point both face normals in the same direction.'))
+                flip.toggled.connect(self.request_preview)
+                form.addRow(flip)
         elif kind == 'scale':
             mode = self.controls['scale_mode'] = QtWidgets.QComboBox()
             mode.addItem(self.translate('Uniform'), 'uniform')
@@ -1483,22 +1500,30 @@ class TransformDialog(ExtrudeDialog):
                 if self.form.isRowVisible(field) != visible:
                     self.form.setRowVisible(field, visible)
                     field.setEnabled(visible)
-        roles = () if mode == 'free' else ('origin', 'destination') if mode == 'points' else ('origin',)
+        roles = () if mode == 'free' else ('origin', 'destination') if mode in ('points', 'align') else ('origin',)
         for key, button in self.move_anchor_buttons.items():
             self.form.setRowVisible(button, key in roles)
             button.setEnabled(bool(self.move_target_indices()) and not self.picking_geometry)
-            title = ('Click model vertex…' if self.move_anchor_pick == key else
-                     'Vertex selected · Change' if self.move_anchors[key] is not None else 'Select vertex')
+            if mode == 'align':
+                title = ('Click planar face…' if self.move_anchor_pick == key else
+                         'Face selected · Change' if self.move_anchors[key] is not None else 'Select planar face')
+            else:
+                title = ('Click model vertex…' if self.move_anchor_pick == key else
+                         'Vertex selected · Change' if self.move_anchors[key] is not None else 'Select vertex')
             button.setText(self.translate(title))
         marks = tuple((key, self.move_anchors[key]) for key in roles if self.move_anchors[key] is not None)
         if marks != self.move_anchor_markers:
             self._clear_move_anchor_actors()
-            vertices = list(self.manager.current_part.vertices())
+            vertices = () if self.align_command else list(self.manager.current_part.vertices())
             for key, index in marks:
-                point = list(vertices[index].center())
                 color = self.manager.selection_color if key == 'origin' else (0.25, 0.76, 0.43)
-                self.move_anchor_actors.append(self.manager._highlight_geometry(
-                    pv.PolyData(np.asarray([point])), color, size=13))
+                if self.align_command:
+                    mesh = self.manager._face_mesh({index})
+                    actor = self.manager._highlight_geometry(mesh, color, opacity=.55)
+                else:
+                    point = list(vertices[index].center())
+                    actor = self.manager._highlight_geometry(pv.PolyData(np.asarray([point])), color, size=13)
+                self.move_anchor_actors.append(actor)
             self.move_anchor_markers = marks
 
     def _pick_move_anchor(self):
@@ -1506,36 +1531,53 @@ class TransformDialog(ExtrudeDialog):
         manager = self.manager
         face, _ = manager._get_face_under_mouse()
         try:
-            if face < 0 or (point := manager._vertex_on_face(face)) is None:
-                raise ValueError('Click an exact model vertex.')
-            owner = self.move_body_at_face(face)
-            moving = owner in self.move_target_indices()
-            if owner is None or role == 'origin' and not moving:
-                raise ValueError('Pick a source vertex on a selected body.')
-            if role == 'destination' and moving and not self.controls['copy'].isChecked():
-                raise ValueError('Pick a destination on a stationary body, or choose Create Copy.')
-            picked_face = manager.current_part.faces()[face]
-            candidates = [i for i, vertex in enumerate(manager.current_part.vertices())
-                          if np.linalg.norm(np.asarray(tuple(vertex.center())) - point) <= 1e-7
-                          and any(vertex.is_same(local) for local in picked_face.vertices())]
-            if len(candidates) != 1:
-                raise ValueError('The selected vertex is ambiguous.')
-            self.move_anchors[role] = candidates[0]
+            if self.align_command:
+                geometry = manager.current_part.faces()
+                if not 0 <= face < len(geometry) or geometry[face].geom_type != cad.GeomType.PLANE:
+                    raise ValueError('Align requires planar faces.')
+                owner = self.move_body_at_face(face)
+                if owner is None or (owner in self.move_target_indices()) != (role == 'origin'):
+                    raise ValueError('Select a planar face on a selected body.' if role == 'origin' else
+                                     'Select a planar face on a stationary body.')
+                self.move_anchors[role] = face
+            else:
+                self._pick_move_vertex_anchor(face, role)
         except ValueError as exc:
             self.message.setText(self.translate(str(exc)))
             return
         self.move_anchor_pick = None
-        if role == 'origin' and self.move_mode.currentData() == 'points' and self.move_anchors['destination'] is None:
+        if role == 'origin' and self.move_mode.currentData() in ('points', 'align') and self.move_anchors['destination'] is None:
             self.move_anchor_pick = 'destination'
         self.update_preview()
 
+    def _pick_move_vertex_anchor(self, face, role):
+        manager = self.manager
+        if face < 0 or (point := manager._vertex_on_face(face)) is None:
+            raise ValueError('Click an exact model vertex.')
+        owner = self.move_body_at_face(face)
+        moving = owner in self.move_target_indices()
+        if owner is None or role == 'origin' and not moving:
+            raise ValueError('Pick a source vertex on a selected body.')
+        if role == 'destination' and moving and not self.controls['copy'].isChecked():
+            raise ValueError('Pick a destination on a stationary body, or choose Create Copy.')
+        picked_face = manager.current_part.faces()[face]
+        candidates = [i for i, vertex in enumerate(manager.current_part.vertices())
+                      if np.linalg.norm(np.asarray(tuple(vertex.center())) - point) <= 1e-7
+                      and any(vertex.is_same(local) for local in picked_face.vertices())]
+        if len(candidates) != 1:
+            raise ValueError('The selected vertex is ambiguous.')
+        self.move_anchors[role] = candidates[0]
     def move_anchor_parameters(self, source_id, shape, body_names):
         from UI.model.geometry_references import make_reference
         mode = self.move_mode.currentData()
         if mode == 'free':
             return {}
         def ref(role):
-            return make_reference(source_id, shape, 'vertex', self.move_anchors[role], body_names, body_frame=True)
+            return make_reference(source_id, shape, 'face' if self.align_command else 'vertex',
+                                  self.move_anchors[role], body_names, body_frame=True)
+        if self.align_command:
+            return {'align_origin': ref('origin'), 'align_destination': ref('destination'),
+                    'flip': self.controls['flip'].isChecked()}
         return {'move_origin': ref('origin'),
                 **({'move_destination': ref('destination')} if mode == 'points' else
                    {'position': [self.controls['t' + axis].value() for axis in 'XYZ']})}
@@ -1653,6 +1695,9 @@ class TransformDialog(ExtrudeDialog):
         mode = self.move_mode.currentData()
         if mode == 'free':
             return (*(tuple(self.controls[prefix + axis].value() for axis in 'XYZ') for prefix in 'drp'), copying)
+        if mode == 'align':
+            return (*align_faces(self.manager.current_part, self.move_target_indices(), self.move_anchors['origin'],
+                                 self.move_anchors['destination'], flip=self.controls['flip'].isChecked()), False)
         destination = (self.move_anchors['destination'] if mode == 'points' else
                        tuple(self.controls['t' + axis].value() for axis in 'XYZ'))
         delta = point_translation(self.manager.current_part, self.move_target_indices(),
@@ -1731,6 +1776,13 @@ class TransformDialog(ExtrudeDialog):
                       'Click a destination vertex.' if self.move_anchor_pick == 'destination' else
                       problem or ('' if copying else 'Enter an offset or angle, or choose Create Copy.'
                                   if self.move_mode.currentData() == 'free' else 'The source and destination coincide.'))
+            if self.align_command and indices and not self.picking_geometry:
+                if self.move_anchor_pick == 'origin':
+                    detail = 'Select a planar face on a selected body.'
+                elif self.move_anchor_pick == 'destination':
+                    detail = 'Select a planar face on a stationary body.'
+                elif problem is None:
+                    detail = 'The faces are already aligned.'
             self.message.setText(self.translate(detail))
         else:
             try:

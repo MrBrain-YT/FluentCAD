@@ -10,6 +10,7 @@ from UI.model.profiles import indexed_sketch_edges
 
 
 CONSTRUCTION_LAYER = 'Construction'
+DXF_SKETCH_KINDS = ('planar_sketch', 'rectangle_sketch')
 
 
 def export_sketch_dxf(sketch, path):

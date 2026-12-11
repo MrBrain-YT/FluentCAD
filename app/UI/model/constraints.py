@@ -11,7 +11,8 @@ from UI.model.expressions import evaluate_expression
 
 
 AXIAL_DIMENSIONS = {'horizontal_distance': 0, 'vertical_distance': 1}
-DRIVING_DIMENSIONS = {*AXIAL_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
+PERPENDICULAR_DIMENSIONS = {'point_line_distance', 'parallel_line_distance'}
+DRIVING_DIMENSIONS = {*AXIAL_DIMENSIONS, *PERPENDICULAR_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
                       'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length'}
 
 
@@ -72,6 +73,25 @@ def slot_dimensions(points):
     return start, end, direction, normal, radius, length
 
 
+def perpendicular_dimension_geometry(kind, entities, point):
+    """Return reference origin, tangent, signed normal, and measured endpoint.
+
+    For a line pair the second segment's midpoint is the measurement station.
+    It continues to define a location if later edits rotate an unconstrained
+    member; the distance dimension never adds an orientation equation.
+    """
+    base, subject = entities
+    a, b = map(point, base)
+    delta = b - a
+    length = np.linalg.norm(delta)
+    if length <= 1e-10:
+        raise ValueError('A perpendicular dimension requires a nonzero reference line.')
+    tangent = delta / length
+    normal = np.array([-tangent[1], tangent[0]])
+    end = point(subject) if kind == 'point_line_distance' else (point(subject[0]) + point(subject[1])) / 2
+    return a, tangent, normal, end
+
+
 def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor=None, held_points=()):
     """Suggest a size change that keeps the geometry's position and orientation."""
     values = initial.copy()
@@ -110,6 +130,17 @@ def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor
             else:
                 a -= change / 2
                 b += change / 2
+        elif kind in PERPENDICULAR_DIMENSIONS:
+            base, subject = entities
+            moving = {subject} if kind == 'point_line_distance' else set(subject)
+            origin, _, normal, end = perpendicular_dimension_geometry(kind, entities, point)
+            delta = normal * (target(constraint) - np.dot(end - origin, normal))
+            if not (moving & (fixed | set(base))):
+                for name in sorted(moving):
+                    point(name)[:] += delta
+            elif not (set(base) & (fixed | moving)):
+                for name in base:
+                    point(name)[:] -= delta
         elif kind == 'line_angle':
             first, second = entities[0]
             if first in fixed and second in fixed:
@@ -631,6 +662,9 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 for a, b in pairs:
                     result.extend((cross(u, (a + b) / 2 - origin), np.dot(b - a, u)))
             elif kind == 'distance': result.append(np.linalg.norm(p(e[0]) - p(e[1])) - target(c))
+            elif kind in PERPENDICULAR_DIMENSIONS:
+                origin, _, normal, end = perpendicular_dimension_geometry(kind, e, p)
+                result.append(np.dot(end - origin, normal) - target(c))
             elif kind in ('slot_width', 'slot_length'):
                 *_, radius, length = slot_dimensions([p(name) for name in e])
                 actual = 2 * radius + (length if kind == 'slot_length' else 0)
@@ -793,7 +827,7 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                            'underconstrained', 0., False, frozenset(point_names), movable_radii=frozenset(radius_names))
     start = x0
     if np.max(np.abs(initial_residual)) > tolerance and any(
-            c.kind in AXIAL_DIMENSIONS or c.kind in ('distance', 'angle', 'line_angle', 'arc_radius', 'arc_diameter')
+            c.kind in AXIAL_DIMENSIONS or c.kind in PERPENDICULAR_DIMENSIONS or c.kind in ('distance', 'angle', 'line_angle', 'arc_radius', 'arc_diameter')
             for c in active):
         try:
             proposed = _dimension_seed(x0, pmap, active, target)

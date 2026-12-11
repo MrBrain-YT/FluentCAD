@@ -15,8 +15,10 @@ import build123d as cad
 
 from UI.model.expressions import evaluate_expression
 from UI.model.parameter_annotations import ParameterExpressions
+from UI.model.body_material import edit_body_materials, material_for_body, validate_body_materials
 from UI.model.solid_operations import build_primitive, build_extrusion, build_revolution
 from UI.model.move_points import reference_translation
+from UI.model.align_faces import referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.timeline_timing import record_feature_timing
 from UI.model.geometry_references import resolve_reference
@@ -186,6 +188,7 @@ class FeatureGraph:
     def __init__(self, features=(), parameters=None, *, previous=None):
         self._features = tuple(deepcopy(tuple(features)))
         self._parameters = ParameterExpressions(parameters if parameters is not None else {})
+        self._body_materials = previous._body_materials if previous is not None else None
         self.results = {}
         self.blocked = {}
         self.rebuild(previous=previous)
@@ -197,6 +200,30 @@ class FeatureGraph:
     @property
     def parameters(self):
         return deepcopy(self._parameters)
+
+    def inherit_body_materials(self, previous):
+        # A forced rebuild may construct the candidate without a predecessor.
+        # Deserialized Undo/reopen states explicitly carry their own map.
+        if self._body_materials is None and previous is not None:
+            self._body_materials = previous._body_materials
+
+    def edit_body_material(self, indices, material):
+        candidate = copy(self)
+        candidate._body_materials = edit_body_materials(
+            self._body_materials or {}, self.body_names.get(self.latest_solid_id, ()), indices, material)
+        return candidate
+
+    def body_material(self, index):
+        return material_for_body(self._body_materials or {},
+                                 self.body_names.get(self.latest_solid_id, ()), index)
+
+    def is_material_only_edit_of(self, previous):
+        return (previous is not None
+                and (self._body_materials or {}) != (previous._body_materials or {})
+                and self._parameters == previous._parameters
+                and self._parameters.annotations == previous._parameters.annotations
+                and self._features == previous._features
+                and self.latest_solid is previous.latest_solid)
 
     def values_for(self, feature_id=None):
         """Return document parameters and reference measurements available before a step."""
@@ -741,14 +768,20 @@ class FeatureGraph:
                             raise ValueError('Choose a single body-selection method for Move.')
                         names = body_names.get(feature.input_id, ())
                         indices = resolve_body_targets(args['body_targets'], list(source.solids()), names)
-                        if 'move_origin' in args:
+                        if 'move_origin' in args or 'align_origin' in args:
                             if any(key in args for key in ('translation', 'rotation', 'pivot')):
-                                raise ValueError('A point-based Move cannot include a free transform.')
-                            translation = reference_translation(source, feature.input_id, names, indices, args, number)
+                                raise ValueError('An anchored transform cannot include a free transform.')
+                            if 'align_origin' in args:
+                                if 'move_origin' in args or copying:
+                                    raise ValueError('Align cannot combine point anchors or Create Copy.')
+                                translation, rotation, pivot = referenced_alignment(source, feature.input_id,
+                                                                                   names, indices, args)
+                            else:
+                                translation = reference_translation(source, feature.input_id, names, indices, args, number)
                         result = move_copy_bodies(source, indices, translation, rotation, pivot, copying)
                     else:
-                        if 'move_origin' in args:
-                            raise ValueError('Point-based Move requires explicit body targets.')
+                        if 'move_origin' in args or 'align_origin' in args:
+                            raise ValueError('An anchored transform requires explicit body targets.')
                         result = move_copy(source, translation, rotation, pivot, copying)
                 elif feature.kind == 'scale':
                     if source is None: raise ValueError('Scale requires an input feature.')
@@ -1006,6 +1039,8 @@ class FeatureGraph:
                                   suppressed=item.suppressed) for item in self._features]}
         if annotations := self._parameters.annotations:
             data['parameter_annotations'] = annotations
+        if self._body_materials:
+            data['body_materials'] = deepcopy(self._body_materials)
         return data
 
     @classmethod
@@ -1026,7 +1061,10 @@ class FeatureGraph:
                 (value['input_id'] is not None and not isinstance(value['input_id'], str))):
                 raise ValueError('Invalid feature data.')
             items.append(Feature(**deepcopy(value)))
-        return cls(items, ParameterExpressions(parameters, data.get('parameter_annotations', {})), previous=previous)
+        materials = validate_body_materials(data.get('body_materials', {}))
+        graph = cls(items, ParameterExpressions(parameters, data.get('parameter_annotations', {})), previous=previous)
+        graph._body_materials = materials
+        return graph
 
     def set_parameters(self, parameters):
         self._commit(self.features, parameters)
@@ -1074,7 +1112,8 @@ class FeatureGraph:
 
     def without_features(self, features):
         removed = {feature.id for feature in features}
-        return FeatureGraph([feature for feature in self._features if feature.id not in removed], self.parameters)
+        return FeatureGraph([feature for feature in self._features if feature.id not in removed],
+                            self.parameters, previous=self)
 
     def body_deletion(self, index):
         source_id = self.latest_solid_id

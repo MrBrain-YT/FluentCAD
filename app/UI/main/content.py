@@ -59,6 +59,7 @@ from UI.main.press_pull_picker import PressPullPicker
 from UI.main.appearance_dialog import AppearanceDialog
 from UI.main.measure_dialog import MeasureDialog
 from UI.main.measure_overlay import MeasureOverlay
+from UI.main.physical_material_dialog import PhysicalMaterialDialog
 from UI.main.section_controller import SectionController
 from UI.main.section_dialog import SectionDialog
 from UI.main.sketch_text_dialog import SketchTextDialog
@@ -77,7 +78,7 @@ from UI.main.loft_dialog import LoftDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.body_appearance import DEFAULT_BODY_OPACITY, MIN_BODY_OPACITY
 from UI.model.export import export_body
-from UI.model.sketch_dxf import export_sketch_dxf, import_sketch_dxf
+from UI.model.sketch_dxf import DXF_SKETCH_KINDS, export_sketch_dxf, import_sketch_dxf
 from UI.model.solid_operations import import_step_body
 from UI.model.snapshot import save_snapshot, validate_display_name
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
@@ -1368,6 +1369,8 @@ class LayoutManager:
             grouping.addAction('Rename…', lambda: self.rename_timeline_group(group))
             grouping.addAction('Ungroup', lambda: self.remove_timeline_group(group))
         sketch_action = menu.addAction('Edit sketch in scene') if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch') else None
+        export_dxf_action = (menu.addAction(tool_icon('export_dxf'), 'Save As DXF…')
+                             if result is not None and feature.kind in DXF_SKETCH_KINDS else None)
         loft_action = menu.addAction('Edit Loft') if feature.kind == 'loft' else None
         if loft_action is not None:
             loft_action.setEnabled(feature.id in graph.results)
@@ -1434,6 +1437,7 @@ class LayoutManager:
         edits = [action for action in (primary_edit, edit_profile) if action is not None]
         groups = [[action for action in (selection_set, create_group) if action is not None],
                   edits + [rename_action], [delete],
+                  [export_dxf_action] if export_dxf_action is not None else [],
                   [show_result, *([convert] if convert is not None else []), *suppression_actions],
                   [action for action in (find_browser, find_window) if action is not None]]
         advanced = QtWidgets.QMenu('More Timeline Actions', menu)
@@ -1443,7 +1447,8 @@ class LayoutManager:
             if action is not None:
                 menu.removeAction(action)
                 advanced.addAction(action)
-        for action in (selection_set, create_group, *edits, rename_action, delete, show_result, convert, *suppression_actions, find_browser, find_window):
+        for action in (selection_set, create_group, *edits, rename_action, delete, export_dxf_action,
+                       show_result, convert, *suppression_actions, find_browser, find_window):
             if action is not None:
                 menu.removeAction(action)
         for actions in (group for group in groups if group):
@@ -1475,6 +1480,9 @@ class LayoutManager:
                 return
             if convert is not None and chosen == convert:
                 self.convert_timeline_prefix(graph, feature.id)
+                return
+            if chosen == export_dxf_action:
+                self.save_sketch_dxf(feature.id)
                 return
             if chosen == edit_profile:
                 self.edit_project_sketch(profile_source)
@@ -2113,6 +2121,20 @@ class LayoutManager:
             manager.document_units = unit
             self.report_status(f'Document length unit set to {unit}.')
 
+    def invert_view_selection(self):
+        manager = self.action_manager
+        if not manager.scene_selection_enabled():
+            return
+        renderer = self.plotter.renderer
+        width, height = self.plotter.ren_win.GetSize()
+        x0, y0, x1, y1 = renderer.GetViewport()
+        start = (round(width * x0), round(height * y0))
+        end = (round(width * x1) - 1, round(height * y1) - 1)
+        if end[0] > start[0] and end[1] > start[1]:
+            # Apply the same active filters, Select Through and pane as an
+            # explicit full-pane crossing box with Ctrl, without moving the view.
+            manager.select_scene_rectangle(start, end, crossing=True, extend=True, toggle=True)
+
     def edit_selection_filters(self):
         manager = self.action_manager
         dialog = QtWidgets.QDialog(self.window)
@@ -2192,7 +2214,7 @@ class LayoutManager:
 
     def export_dxf(self):
         graph = self.action_manager.parametric_graph
-        sketches = [feature for feature in graph.features if feature.kind in ('planar_sketch', 'rectangle_sketch')
+        sketches = [feature for feature in graph.features if feature.kind in DXF_SKETCH_KINDS
                     and feature.id in graph.results] if graph is not None else []
         if not sketches:
             self.report_status('Create a parametric sketch before exporting DXF.')
@@ -2201,15 +2223,35 @@ class LayoutManager:
         label, ok = self.panel_inputs.getItem(self.window, 'Export Sketch DXF', 'Sketch', labels, len(labels) - 1, False)
         if not ok:
             return
-        feature = sketches[labels.index(label)]
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(self.window, 'Export Sketch DXF', feature.name, 'DXF drawing (*.dxf)')
+        self.save_sketch_dxf(sketches[labels.index(label)].id)
+
+    def save_sketch_dxf(self, feature_id):
+        graph = self.action_manager.parametric_graph
+        feature = next((feature for feature in graph.features
+                        if feature.id == feature_id and feature.kind in DXF_SKETCH_KINDS), None) if graph else None
+        if feature is None or feature.id not in graph.results:
+            return
+        sketch = graph.results[feature.id]
+        unsafe = '<>:"/\\|?*'
+        filename = ''.join('_' if char in unsafe or ord(char) < 32 else char for char in feature.name)
+        filename = (filename.strip(' .') or 'Sketch') + '.dxf'
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self.window, 'Save As DXF', filename, 'DXF drawing (*.dxf)')
         if not path:
             return
+        path = Path(path)
+        if not path.suffix:
+            path = path.with_suffix('.dxf')
+            if path.exists() and QtWidgets.QMessageBox.question(
+                    self.window, 'Save As DXF', f'Replace {path.name}?',
+                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                    QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
+                return
         try:
-            path = Path(path)
-            export_sketch_dxf(graph.results[feature.id], path if path.suffix else path.with_suffix('.dxf'))
+            export_sketch_dxf(sketch, path)
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(self.window, 'Export Sketch DXF', str(exc))
+            QtWidgets.QMessageBox.warning(self.window, 'Save As DXF', str(exc))
+        else:
+            self.report_status(f'Exported sketch: {path.name}')
 
     def import_dxf(self):
         manager = self.action_manager
@@ -2378,6 +2420,8 @@ class LayoutManager:
         manager = self.action_manager
         self.active_operation_dialog = dialog
         key = getattr(dialog, 'kind', dialog.windowTitle().removeprefix('Edit ').casefold())
+        if getattr(dialog, 'align_command', False):
+            key = 'align'
         key = {'rectangular': 'rectangular_pattern', 'circular': 'circular_pattern', 'offset': 'offset_solid',
                'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}.get(key, key)
         action = getattr(self, 'command_actions', {}).get(key)
@@ -2794,19 +2838,21 @@ class LayoutManager:
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         if not action.isEnabled():
             return translate('Finish the active command first.')
-        needs_body = {'appearance', 'inspect', 'inspect_model', 'inspect_body', 'inspect_edges',
+        needs_body = {'appearance', 'physical_material', 'inspect_model', 'inspect_body', 'inspect_edges',
                       'section_analysis', 'interference', 'center_of_mass', 'draft_analysis', 'zebra_analysis',
                       'curvature_analysis', 'comb_analysis', 'shell', 'hole', 'fillet_all',
                       'fillet_selected', 'chamfer_selected', 'chamfer_all', 'thread', 'draft', 'split_face', 'split_body', 'combine'}
         if key in needs_body and manager.current_part is None:
             return translate('Create or open a solid body first.')
+        if key == 'inspect' and manager.current_part is None and not visible_profile_actors(manager):
+            return translate('Show a solid or a sketch profile.')
         if key == 'inspect_edges' and not manager.selected_edge_indices:
             return translate('Select one or more edges.')
         if key == 'inspect_face' and (getattr(manager, 'selected_face_id', -1) < 0
                                       and getattr(manager, 'selected_profile_index', None) is None):
             return translate('Select a face or a sketch profile.')
-        if key == 'inspect_body' and manager.selected_body_index() is None:
-            return translate('Select a body by clicking one of its faces.')
+        if key == 'inspect_body' and len(self.selected_body_targets()) != 1:
+            return translate('Select exactly one body.')
         return ''
 
     def add_timeline(self):
@@ -3323,9 +3369,19 @@ class LayoutManager:
         if (item is None or manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
                 or manager.selecting_sketch_plane or manager.profile_selection_callback is not None):
             return
+        if command == 'save_sketch_dxf' and key[0] == 'sketch':
+            self.save_sketch_dxf(key[1])
+            return
         if command == 'appearance' and key[0] == 'body':
             selection = set(browser.selected_object_keys())
             self.open_appearance(selection if key in selection else {key})
+            return
+        if command == 'physical_material' and key[0] == 'body':
+            selection = set(browser.selected_object_keys())
+            self.open_physical_material(selection if key in selection else {key})
+            return
+        if command == 'body_properties' and key[0] == 'body':
+            self.show_body_properties(key[1])
             return
         browser.setEnabled(False)
         try:
@@ -4075,6 +4131,93 @@ class LayoutManager:
         self.plotter.setFocus()
         return True
 
+    def selected_body_targets(self, keys=None):
+        manager = self.action_manager
+        if keys is None:
+            keys = manager.project_selection.keys()
+            fallback = manager.selected_body_index()
+        else:
+            fallback = None
+        bodies = {index for kind, index in keys if kind == 'body'}
+        if not bodies and fallback is not None:
+            return {fallback}
+        return bodies
+
+    def open_physical_material(self, keys=None):
+        manager = self.action_manager
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        if not self._direct_model_allowed():
+            return False
+        graph, part = manager.parametric_graph, manager.current_part
+        if graph is None or part is None or graph.latest_solid is not part:
+            self.report_status(translate('Physical Material requires parametric bodies with unique identities.'))
+            return False
+        try:
+            targets = self.selected_body_targets(keys)
+            # Validate unambiguous ownership before opening a modal editor.
+            graph.edit_body_material(targets, None)
+            active = [graph.body_material(index) for index in sorted(targets)]
+            current = active[0] if all(material == active[0] for material in active) else None
+            dialog = PhysicalMaterialDialog(len(targets), current, self.window, translate=translate)
+            try:
+                if dialog.exec() != QtWidgets.QDialog.Accepted:
+                    return False
+                if manager.current_part is not part or manager.parametric_graph is not graph:
+                    raise ValueError('The model changed while assigning a material.')
+                updated = graph.edit_body_material(targets, dialog.material)
+            finally:
+                dialog.deleteLater()
+            if not updated.is_material_only_edit_of(graph):
+                return False
+            manager.install_parametric_graph(updated)
+            self.report_status(translate('Physical material updated. Appearance was not changed.'))
+            return True
+        except ValueError as exc:
+            self.report_status(translate(str(exc)))
+            return False
+
+    def show_body_properties(self, index=None):
+        manager = self.action_manager
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        if not self._direct_model_allowed() or manager.current_part is None:
+            return False
+        if index is None:
+            targets = self.selected_body_targets()
+            if len(targets) != 1:
+                self.report_status(translate('Select exactly one body.'))
+                return False
+            index = next(iter(targets))
+        solids = list(manager.current_part.solids())
+        if not 0 <= index < len(solids):
+            return False
+        data = measure_model(solids[index])
+        graph = manager.parametric_graph
+        material = graph.body_material(index) if graph is not None and graph.latest_solid is manager.current_part else None
+        unit = manager.document_units
+        scale = LENGTH_UNITS[unit]
+        dimensions = ' × '.join(f'{value / scale:.4f}' for value in data['dimensions'])
+        fields = [f"{translate('Volume')}: {data['volume'] / scale**3:.4f} {unit}³",
+                  f"{translate('Surface Area')}: {data['area'] / scale**2:.4f} {unit}²",
+                  f"{translate('Bounds')}: {dimensions} {unit}"]
+        if material is None:
+            fields.append(translate('Mass is unavailable until a physical material is assigned.'))
+        else:
+            density = material['density_kg_m3']
+            mass = data['volume'] * density * 1e-9  # mm³ × kg/m³
+            fields.extend((f"{translate('Physical Material')}: {material['name']}",
+                           f"{translate('Density')}: {density:.6g} kg/m³",
+                           f"{translate('Mass')}: {mass:.6g} kg"))
+        popup = QtWidgets.QMessageBox(self.window)
+        popup.setWindowTitle(translate('Body Properties'))
+        popup.setTextFormat(QtCore.Qt.PlainText)
+        popup.setText('\n'.join(fields))
+        popup.setStandardButtons(QtWidgets.QMessageBox.Ok)
+        try:
+            popup.exec()
+        finally:
+            popup.deleteLater()
+        return True
+
     def open_press_pull(self):
         manager = self.action_manager
         if manager.interaction_locked or manager.profile_selection_callback is not None:
@@ -4244,8 +4387,12 @@ class LayoutManager:
             if manager.current_part is None:
                 QtWidgets.QMessageBox.information(self.window, "Modify", "Create or import a solid body first.")
                 return
+            if kind == 'align' and len(manager.current_part.solids()) < 2:
+                self.report_status('Align needs a moving body and a separate stationary body.')
+                return
             translate = getattr(getattr(self, 'shell_language', None), 'text', None)
-            dialog = TransformDialog(manager, kind, self.window, translate=translate)
+            dialog = TransformDialog(manager, 'move' if kind == 'align' else kind, self.window,
+                                     translate=translate, align=kind == 'align')
             self.show_scene_operation(dialog, "Modify")
 
         def solid_feature(kind):
@@ -4349,12 +4496,14 @@ class LayoutManager:
             ("shell", "Shell", lambda: solid_feature("shell")),
             ("combine", "Combine", combine),
             ("move", "Move / Copy bodies", lambda: transform_model("move")),
+            ("align", "Align", lambda: transform_model("align")),
             ("draft", "Draft", lambda: solid_detail('draft')),
             ("offset_face", "Offset Face", lambda: solid_detail('press_pull')),
             ("split_face", "Split Face", split_face),
             ("split_body", "Split Body", split_body),
             ("scale", "Scale bodies", lambda: transform_model("scale")),
             ("appearance", "Appearance", lambda: self.open_appearance()),
+            ("physical_material", "Physical Material", lambda: self.open_physical_material()),
             ("mirror", "Mirror bodies", lambda: transform_model("mirror")),
             ("rectangular_pattern", "Rectangular pattern", lambda: transform_model("rectangular")),
             ("circular_pattern", "Circular pattern", lambda: transform_model("circular")),
@@ -4547,27 +4696,13 @@ class LayoutManager:
             except ValueError as exc:
                 QtWidgets.QMessageBox.information(self.window, "Inspect edges", str(exc))
 
-        def inspect_selected_body():
-            manager = self.action_manager
-            index = manager.selected_body_index()
-            if index is None:
-                QtWidgets.QMessageBox.information(self.window, "Inspect body", "Select a body by clicking one of its faces.")
-                return
-            data = measure_model(list(manager.current_part.solids())[index])
-            unit = manager.document_units
-            scale = LENGTH_UNITS[unit]
-            dimensions = " × ".join(f"{value / scale:.4f}" for value in data["dimensions"])
-            QtWidgets.QMessageBox.information(self.window, "Inspect body",
-                f"Volume: {data['volume'] / scale**3:.4f} {unit}³\n"
-                f"Surface area: {data['area'] / scale**2:.4f} {unit}²\nBounds: {dimensions} {unit}")
-
         self.ribbon_group(top_layout, 'inspect', "Inspect", [
             ("inspect", "Measure", self.open_measure),
             ("section_analysis", "Section Analysis", lambda: self.inspect_solid_analysis('section')),
             ("inspect_face", "Measure selected face or profile", inspect_selection),
             ("inspect_model", "Measure model", inspect_model),
             ("inspect_edges", "Measure selected edges", inspect_edges),
-            ("inspect_body", "Measure selected body", inspect_selected_body),
+            ("inspect_body", "Body Properties", lambda: self.show_body_properties()),
             ("interference", "Interference", lambda: self.inspect_solid_analysis('interference')),
             ("center_of_mass", "Center of Mass", lambda: self.inspect_solid_analysis('mass')),
             ("draft_analysis", "Draft Analysis", lambda: self.inspect_solid_analysis('draft')),
@@ -4578,6 +4713,7 @@ class LayoutManager:
 
         self.ribbon_group(top_layout, 'select', "Select", [
             ("clear_selection", "Clear selection", lambda: self.action_manager.clear_scene_selection()),
+            ("invert_selection", "Invert Selection", self.invert_view_selection),
             ("selection_filters", "Selection Filters", self.edit_selection_filters),
             ("select_by_name", "Select by Name…", lambda: select_named_command(self, 'name')),
             ("select_by_size", "Select by Size…", lambda: select_named_command(self, 'size')),

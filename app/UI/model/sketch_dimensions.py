@@ -4,7 +4,8 @@ import math
 
 import numpy as np
 
-from UI.model.constraints import arc_center_radius, arc_sweep_degrees, is_joint_constraint, slot_dimensions
+from UI.model.constraints import (PERPENDICULAR_DIMENSIONS, arc_center_radius, arc_sweep_degrees,
+                                  is_joint_constraint, perpendicular_dimension_geometry, slot_dimensions)
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
 from UI.model.parametric_sketch import circle_radius_name
@@ -12,7 +13,8 @@ from UI.model.document_units import LENGTH_UNITS
 
 
 DIMENSION_NAMES = {
-    'distance': 'Distance', 'horizontal_distance': 'Horizontal distance',
+    'distance': 'Distance', 'point_line_distance': 'Point to line distance',
+    'parallel_line_distance': 'Parallel line distance', 'horizontal_distance': 'Horizontal distance',
     'vertical_distance': 'Vertical distance', 'angle': 'Angle', 'line_angle': 'Angle',
     'radius': 'Radius', 'diameter': 'Diameter',
     'arc_radius': 'Radius', 'arc_diameter': 'Diameter',
@@ -33,10 +35,17 @@ def dimension_from_selection(mode, selected, state):
         return None
     geometry, refs = selected[0]
     if mode == 'auto':
+        if len(selected) == 2 and {kind for kind, _ in selected} == {'point', 'line'}:
+            base = next(refs for kind, refs in selected if kind == 'line')
+            subject = next(refs[0] for kind, refs in selected if kind == 'point')
+            return _perpendicular_dimension('point_line_distance', state, base, subject)
         if len(selected) == 2 and all(kind == 'line' for kind, _ in selected):
-            first, second = (_line_direction(state, line) for _, line in selected)
-            if abs(_cross(first, second)) <= 1e-8:
+            base, subject = (refs for _, refs in selected)
+            if frozenset(base) == frozenset(subject):
                 return None
+            first, second = (_line_direction(state, line) for line in (base, subject))
+            if abs(_cross(first, second)) <= 1e-7:
+                return _perpendicular_dimension('parallel_line_distance', state, base, list(subject))
             mode = 'angle'
         else:
             mode = {'arc': 'radius', 'circle': 'diameter'}.get(geometry, 'distance')
@@ -70,6 +79,17 @@ def dimension_from_selection(mode, selected, state):
     return {'kind': mode, 'entities': entities, 'value': value}
 
 
+def _perpendicular_dimension(kind, state, base, subject):
+    base = list(base)
+    a, _, normal, b = perpendicular_dimension_geometry(kind, [base, subject], state.points.__getitem__)
+    value = float(np.dot(b - a, normal))
+    if abs(value) <= 1e-7:
+        return None  # Coincidence belongs to its own sketch constraint.
+    if value < 0:
+        base.reverse()
+    return {'kind': kind, 'entities': [base, subject], 'value': abs(value)}
+
+
 def _cross(u, v):
     return u[0] * v[1] - u[1] * v[0]
 
@@ -94,6 +114,9 @@ def measure_dimension(dimension, state):
         start, end = (state.points[name] for name in refs)
         delta = end - start
         return float(np.linalg.norm(delta) if kind == 'distance' else delta[int(kind == 'vertical_distance')])
+    if kind in PERPENDICULAR_DIMENSIONS:
+        a, _, normal, b = perpendicular_dimension_geometry(kind, refs, state.points.__getitem__)
+        return float(np.dot(b - a, normal))
     if kind in SCALE:
         _, radius = _radial_geometry(kind, refs[0], state)
         return radius * SCALE[kind]
@@ -194,8 +217,31 @@ def dimension_annotation(constraint, state, variables, unit='mm'):
     anchor = np.asarray(placement, dtype=float) if placement is not None else None
     if anchor is not None and (anchor.shape != (2,) or not np.isfinite(anchor).all()):
         raise ValueError('Dimension placement must contain two finite coordinates.')
-    if kind in LINEAR or kind in SLOT_DIMENSIONS:
-        if kind in SLOT_DIMENSIONS:
+    if kind in LINEAR or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS:
+        if kind in PERPENDICULAR_DIMENSIONS:
+            origin, tangent, direction, b = perpendicular_dimension_geometry(
+                kind, refs, state.points.__getitem__)
+            a = b - direction * np.dot(b - origin, direction)
+            if anchor is not None:
+                # Extensions start on actual finite geometry when possible.
+                def nearest_on_line(line):
+                    start, end = (state.points[name] for name in line)
+                    delta = end - start
+                    squared = np.dot(delta, delta)
+                    return start if squared <= 1e-20 else start + delta * np.clip(
+                        np.dot(anchor - start, delta) / squared, 0., 1.)
+                a = nearest_on_line(refs[0])
+                # Keep the second dimension tip on the measured normal
+                # coordinate; the extension can start on the actual edge.
+                if kind == 'parallel_line_distance':
+                    extension_end = nearest_on_line(refs[1])
+                else:
+                    extension_end = b
+                measurement = np.dot(b - origin, direction)
+                b = a + measurement * direction
+            else:
+                extension_end = b
+        elif kind in SLOT_DIMENSIONS:
             a, b, direction, normal, radius, _ = slot_dimensions([state.points[name] for name in refs])
             if kind == 'slot_length':
                 a, b = a - direction * radius, b + direction * radius
@@ -218,7 +264,8 @@ def dimension_annotation(constraint, state, variables, unit='mm'):
         if length < 0:
             along, length, direction = -along, -length, -direction
         paths = [(a, p), (p + min(0., along) * direction, p, q,
-                          q + max(0., along - length) * direction), (b, q)]
+                          q + max(0., along - length) * direction),
+                 (extension_end if kind in PERPENDICULAR_DIMENSIONS else b, q)]
         prefix, suffix = '', ''
     elif kind in SCALE:
         center, radius = _radial_geometry(kind, refs[0], state)
@@ -305,7 +352,7 @@ def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, d
     else:
         text = text.strip()
         value = evaluate_expression(text, graph.values_for(feature_id))
-        if (kind in SCALE or kind in SLOT_DIMENSIONS or kind == 'distance') and value <= 1e-7:
+        if (kind in SCALE or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind == 'distance') and value <= 1e-7:
             raise ValueError('Enter a positive dimension.')
         if kind == 'angle' and not -180 <= value <= 180:
             raise ValueError('Enter an angle between −180° and 180°.')

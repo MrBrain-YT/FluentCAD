@@ -3946,13 +3946,16 @@ class ActionManager():
         solid = graph.latest_solid
         if solid is None and self.current_part is not None and not allow_empty:
             raise ValueError('The graph has no active solid result.')
+        if not reset_history:
+            graph.inherit_body_materials(self.parametric_graph)
         previous = self.parametric_graph.to_data() if self.parametric_graph is not None else None
         if previous is not None and not reset_history and solid is self.current_part:
             data = graph.to_data()
-            if (previous.get('parameter_annotations') != data.get('parameter_annotations')
+            decorations = ('parameter_annotations', 'body_materials')
+            if (any(previous.get(key) != data.get(key) for key in decorations)
                     and previous['parameters'] == data['parameters'] and previous['features'] == data['features']):
-                # These fields do not affect OCC results, selections, or display. Keep the
-                # existing scene live for comments/favorites, including their Undo/Redo.
+                # These fields do not affect OCC results or the appearance of
+                # the body; keep the scene live during their Undo/Redo too.
                 self.parametric_graph = graph
                 if record:
                     self.graph_undo.append(previous)

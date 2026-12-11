@@ -6,7 +6,7 @@ import pyvista as pv
 from vtkmodules.vtkRenderingCore import vtkTextActor
 
 from UI.model.sketch_dimensions import (
-    ANGULAR_DIMENSIONS, LINEAR, SCALE, SLOT_DIMENSIONS, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension, update_sketch_dimension,
+    ANGULAR_DIMENSIONS, LINEAR, PERPENDICULAR_DIMENSIONS, SCALE, SLOT_DIMENSIONS, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension, update_sketch_dimension,
 )
 from UI.model.sketch_constraints import segment_reference
 
@@ -16,7 +16,7 @@ CURVE_KINDS = {'auto': ('line', 'arc', 'circle'), 'angle': ('line',),
                'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc')}
 LINEAR_TARGETS = (('line',), ('point', 'point'))
 RADIAL_TARGETS = (('circle',), ('arc',))
-COMPLETE_TARGETS = {'auto': (*LINEAR_TARGETS, *RADIAL_TARGETS, ('line', 'line')), 'angle': (('line', 'line'),),
+COMPLETE_TARGETS = {'auto': (*LINEAR_TARGETS, *RADIAL_TARGETS, ('line', 'line'), ('point', 'line'), ('line', 'point')), 'angle': (('line', 'line'),),
                     'radius': RADIAL_TARGETS, 'diameter': RADIAL_TARGETS}
 PLACE_PROMPT = 'Move the pointer to place the dimension, then click to enter its value.'
 
@@ -56,7 +56,7 @@ def _dimension_geometry(manager, annotation, kind):
     paths = [tuple(np.asarray(point, dtype=float) for point in path) for path in raw_paths]
     vertices, cells, faces, arrows = [], [], [], []
     angle = 0.
-    if kind in LINEAR or kind in SLOT_DIMENSIONS:
+    if kind in LINEAR or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS:
         first, last = paths[1][1:3]
         arrows = [_arrowhead(manager, first, last), _arrowhead(manager, last, first)]
         projected = _display_point(manager, last) - _display_point(manager, first)
@@ -344,6 +344,7 @@ class SketchDimensionSession:
         self.first = None
         self.first_edge = None
         self.pending = None
+        self.optional_line = None
         self.preview = []
         self.preview_key = None
         self.dimension_actors = None
@@ -356,7 +357,7 @@ class SketchDimensionSession:
         if self.mode in ('radius', 'diameter'):
             return 'Select a circle or an arc, or click an existing dimension to edit it.'
         if self.first is not None:
-            return 'Select the second point.'
+            return ('Select another point or a line.' if self.mode == 'auto' else 'Select the second point.')
         if self.mode in LINEAR:
             return 'Select a line or two points, or click an existing dimension to edit it.'
         return 'Select a line, circle, arc or two points. Click an existing dimension to edit it.'
@@ -402,6 +403,8 @@ class SketchDimensionSession:
             self.first, self.first_edge = next(iter(targets.items()))
             self._highlight(self.first, self.first_edge, state)
         if self.pending is not None:
+            if self.mode == 'auto' and kinds == ('line',):
+                self.optional_line = next(iter(targets))
             self._draw_pending(state)
         else:
             manager.status_callback(self.prompt())
@@ -413,7 +416,7 @@ class SketchDimensionSession:
             point = manager._history_handle_at_cursor(named_only=True)
             if point is not None:
                 return ('point', (point,)), None
-            if self.first is not None:
+            if self.first is not None and self.mode != 'auto':
                 return None, None
         picker = manager._pick_actor(manager.history_segment_actors, tolerance=.006)
         segment = manager.history_segment_actors.get(picker.GetActor()) if picker is not None else None
@@ -451,7 +454,9 @@ class SketchDimensionSession:
             self.clear_preview(render=False)
             self.dimension_actors = DimensionActors(self.manager, annotation, kind=dimension['kind'])
             self.preview.extend(self.dimension_actors.actors)
-            self.manager.status_callback(PLACE_PROMPT)
+            self.manager.status_callback(
+                'Click empty space to place the length, or select another line or point.'
+                if self.optional_line is not None else PLACE_PROMPT)
         else:
             self.dimension_actors.update(self.manager, annotation)
         self.placement_key = key
@@ -489,6 +494,17 @@ class SketchDimensionSession:
         state, params = self._sketch()
         try:
             if self.pending is not None:
+                if self.optional_line is not None:
+                    reference, _ = self._selection(params.get('entities', []))
+                    if (reference is not None and reference != self.optional_line
+                            and reference[0] in ('line', 'point')
+                            and not (reference[0] == 'point' and reference[1][0] in self.optional_line[1])):
+                        paired = dimension_from_selection(self.mode, [self.optional_line, reference], state)
+                        if paired is not None:
+                            self.pending, self.optional_line = paired, None
+                            self.clear_preview(render=False)
+                            self.hover()
+                            return False
                 dimension = place_dimension(self.pending, state, self._placement())
                 return self._edit(dimension)
             index = self.label_at_cursor()
@@ -508,6 +524,8 @@ class SketchDimensionSession:
                     manager.status_callback('Select distinct geometry for this dimension.')
                 return False
             self.pending = dimension
+            if self.mode == 'auto' and len(selected) == 1 and reference[0] == 'line':
+                self.optional_line = reference
             self.hover()
         except (ValueError, RuntimeError) as exc:
             manager.status_callback(str(exc))
@@ -520,7 +538,7 @@ class SketchDimensionSession:
     def _edit(self, dimension, index=None, *, name=False):
         manager = self.manager
         self.clear_preview(render=False)
-        self.first = self.first_edge = self.pending = None
+        self.first = self.first_edge = self.pending = self.optional_line = None
         self.editing = True
         graph, feature_id = manager.history_edit_graph, manager.history_edit_id
         state = graph.results[feature_id].constraint_status

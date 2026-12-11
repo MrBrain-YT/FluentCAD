@@ -352,6 +352,10 @@ def _modify(g, key):
         g.arrow((5, 16), (27, 16), TEAL, both=True)
         g.arrow((16, 5), (16, 27), TEAL, both=True)
         g.dot(16, 16, INK)
+    elif key == 'align':
+        g.polygon((4, 10), (13, 5), (24, 10), (15, 15), fill=LIGHT, color=TEAL)
+        g.polygon((8, 24), (17, 19), (28, 24), (19, 29), fill=LIGHT)
+        g.arrow((15, 13), (17, 23), TEAL)
     elif key == 'scale':
         g.rect(5, 10, 17, 17, fill=LIGHT)
         g.rect(5, 17, 10, 10, color=TEAL)
@@ -692,7 +696,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
-MODIFY = set('trim extend offset offset_copy move scale mirror rectangular_pattern circular_pattern'.split())
+MODIFY = set('trim extend offset offset_copy move align scale mirror rectangular_pattern circular_pattern'.split())
 LINK = set('project project_face project_silhouette project_curve include include_curve '
            'intersect intersect_face intersect_edge relink break_link'.split())
 

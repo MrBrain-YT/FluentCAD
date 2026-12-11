@@ -113,7 +113,7 @@ def commit_parametric_operation(manager, dialog):
         params = dialog.feature_parameters(tuple(body_names or ()))
     else:
         raise ValueError(f'Unsupported parametric operation: {kind}')
-    if kind == 'move' and 'move_origin' in params:
+    if kind == 'move' and ('move_origin' in params or 'align_origin' in params):
         pass  # Point-based moves already saved ordered body targets, including explicit All.
     elif kind == 'move' and selected_body and hasattr(dialog, 'move_target_indices'):
         indices = dialog.move_target_indices()
