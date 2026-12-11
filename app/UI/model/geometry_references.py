@@ -23,9 +23,14 @@ def _frame(shape):
     return minimum, span
 
 
-def _normalised(frame, point):
+def _normalised_in_frame(frame, point):
     minimum, span = frame
     return (np.asarray(tuple(point), dtype=float) - minimum) / span
+
+
+def _normalised(shape, point):
+    """Normalize a one-off point against its shape, including sketch profiles."""
+    return _normalised_in_frame(_frame(shape), point)
 
 
 def _topology(shape):
@@ -47,12 +52,12 @@ def _witness(frame, item, kind, anchor=None):
         point = cad.Vector(*anchor) if anchor is not None else None
         if point is None or item.distance_to(cad.Vertex(*point)) > 1.e-6:
             point = next(_interior_points(item, 1.e-7), None)
-        return [{'point': _normalised(frame, point).tolist()}] if point is not None else []
+        return [{'point': _normalised_in_frame(frame, point).tolist()}] if point is not None else []
     if kind == 'edge':
         point = item.position_at(.5)
         _, span = frame
         tangent = np.asarray(tuple(item.tangent_at(.5))) / span
-        return [{'point': _normalised(frame, point).tolist(), 'tangent': tangent.tolist()}]
+        return [{'point': _normalised_in_frame(frame, point).tolist(), 'tangent': tangent.tolist()}]
     return []
 
 
@@ -82,11 +87,11 @@ def _survivors(reference, frame, entities):
 
 
 def _normalised_vertices(frame, item):
-    return sorted(tuple(_normalised(frame, vertex.center())) for vertex in item.vertices())
+    return sorted(tuple(_normalised_in_frame(frame, vertex.center())) for vertex in item.vertices())
 
 
 def _descriptor(frame, item, kind):
-    result = {'geometry': item.geom_type.name, 'center': _normalised(frame, item.center()).tolist()}
+    result = {'geometry': item.geom_type.name, 'center': _normalised_in_frame(frame, item.center()).tolist()}
     if kind == 'edge':
         result['vertices'] = [list(point) for point in _normalised_vertices(frame, item)]
     elif item.geom_type.name == 'PLANE':
@@ -197,7 +202,7 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
         # solid. The normalization frame is shared by every candidate.
         if frame is None:
             frame = _frame(shape)
-        delta = _vector(_normalised(frame, item.center()), 'center') - center
+        delta = _vector(_normalised_in_frame(frame, item.center()), 'center') - center
         if np.linalg.norm(delta) > tolerance:
             continue
         if version == 2 and kind == 'edge':

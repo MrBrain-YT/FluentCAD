@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 import build123d as cad
 
@@ -141,7 +142,10 @@ class AdjacentFaceRibbonTest(unittest.TestCase):
         self.assertTrue(dialog.form.isRowVisible(dialog.second_target_extend))
         self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
         self.assertAlmostEqual(dialog.result_shape.volume - 225., 43.)
-        dialog.accept()
+        # An unexpected error dialog would otherwise block headless CI.
+        with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+            dialog.accept()
+            warning.assert_not_called()
         committed = manager.parametric_graph.features[-1]
         self.assertEqual(committed.parameters['target_extend'], 'adjacent_faces')
         self.assertEqual(committed.parameters['second_target_extend'], 'adjacent_faces')

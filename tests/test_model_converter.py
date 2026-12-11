@@ -7,10 +7,13 @@ from unittest.mock import patch
 
 import build123d as cad
 import numpy as np
+import pyvista as pv
+from pyvista.plotting._plotting import prepare_smooth_shading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.ActionManager import ActionManager
+from UI.model.ModelConverter import CAD_NODE, CAD_UV, b123d_to_pro_mesh
 
 
 class ModelConverterTest(unittest.TestCase):
@@ -55,6 +58,29 @@ class ModelConverterTest(unittest.TestCase):
         self.assertGreater(refined.n_cells, coarse.n_cells)
         np.testing.assert_array_equal(np.bincount(refined.cell_data['face_id']),
                                       np.bincount(fresh.cell_data['face_id']))
+
+    def test_main_view_reuses_normals_without_losing_cad_provenance(self):
+        bored = cad.Box(20, 10, 4) - cad.Cylinder(3, 4)
+        rounded = cad.fillet(cad.Box(4, 5, 6).edges(), .4)
+        part = cad.Compound([bored, cad.Pos(25, 0, 0) * rounded])
+        raw = b123d_to_pro_mesh(part, .001, .05, capture_parameters=True)
+        old, _ = prepare_smooth_shading(mesh=raw, scalars=None, texture=None, split_sharp_edges=True,
+                                        feature_angle=30., preference='cell')
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        with patch.object(pv.PolyData, 'compute_normals', autospec=True,
+                          side_effect=pv.PolyData.compute_normals) as normals:
+            manager.display_result(part, fit_camera=False)
+        self.assertEqual(normals.call_count, 1)
+        mesh = plotter.actors['main_part'].mapper.dataset
+        np.testing.assert_array_equal(mesh.points, old.points)
+        np.testing.assert_array_equal(mesh.faces, old.faces)
+        for key in ('face_id', 'original_cell_ids'):
+            np.testing.assert_array_equal(mesh.cell_data[key], old.cell_data[key])
+        self.assertIsNotNone(mesh.point_data.active_normals)
+        for key in ('Normals', CAD_NODE, CAD_UV):
+            np.testing.assert_array_equal(mesh.point_data[key], old.point_data[key])
 
     def test_face_only_shape_and_non_surface_shape(self):
         mesh = b123d_to_pro_mesh(cad.Face.make_rect(2, 1))

@@ -3923,7 +3923,9 @@ class ActionManager():
             roughness=0.48,
             smooth_shading=True,
             show_edges=False,
-            split_sharp_edges=True,
+            # ModelConverter already split sharp edges and attached point
+            # normals. Do not have PyVista copy the mesh and repeat that pass.
+            split_sharp_edges=False,
             name="main_part",
             reset_camera=False,
         )
