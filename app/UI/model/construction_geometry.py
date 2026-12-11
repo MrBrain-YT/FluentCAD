@@ -231,9 +231,50 @@ def point_through_three_planes(first, second, third):
     return cad.Vector(tuple(point))
 
 
+def perpendicular_plane_through_edge(support, edge):
+    """Perpendicular to the analytic support and passing through a contained line."""
+    if not isinstance(support, cad.Plane):
+        raise ValueError('Select a planar face or reference plane for support.')
+    if not isinstance(edge, cad.Edge) or edge.geom_type != cad.GeomType.LINE:
+        raise ValueError('Select one straight model edge lying in the support plane.')
+    start, end = edge.position_at(0), edge.position_at(1)
+    line = end - start
+    if line.length <= 1e-8:
+        raise ValueError('The selected edge is too short to define a plane.')
+    n = support.z_dir.normalized()
+    values = (*tuple(start), *tuple(end), *tuple(support.origin))
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError('The support plane or selected edge is unavailable.')
+    tolerance = max(1e-7, 16 * np.finfo(float).eps * max(map(abs, values)))
+    if any(abs((point - support.origin).dot(n)) > tolerance for point in (start, end)):
+        raise ValueError('Both endpoints of the selected edge must lie in the support plane.')
+    direction = line.normalized()
+    transverse = direction.cross(n)
+    if transverse.length <= 1e-8:
+        raise ValueError('The edge has no unique perpendicular plane on this support.')
+    # Keep the sign tied to the support frame, not OCC edge endpoint order.
+    dx, dy = direction.dot(support.x_dir), direction.dot(support.y_dir)
+    if (dx if abs(dx) >= abs(dy) else dy) < 0:
+        transverse = -transverse
+    return cad.Plane(start + line * .5, x_dir=n, z_dir=transverse.normalized())
+
+
 def build_construction(kind, args, results, names, number):
     refs = args.get('references', ())
     method = args.get('method')
+    if method == 'perpendicular_plane':
+        if (kind != 'datum_plane' or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) for ref in refs)
+                or refs[0].get('kind') not in ('plane', 'face') or refs[1].get('kind') != 'edge'):
+            raise ValueError('Select a planar face or reference plane and one straight edge lying in it.')
+        support_ref, edge_ref = refs
+        source = edge_ref.get('feature_id')
+        shape = results.get(source)
+        if shape is None or not hasattr(shape, 'edges'):
+            raise ValueError('The selected edge is unavailable.')
+        index = resolve_reference(edge_ref, shape, source, body_names=names.get(source))
+        return perpendicular_plane_through_edge(plane_from_selection(support_ref, results, names),
+                                                list(shape.edges())[index])
     if method == 'point_two_edges':
         from UI.model.joint_edge_intersection import finite_edge_intersection
 

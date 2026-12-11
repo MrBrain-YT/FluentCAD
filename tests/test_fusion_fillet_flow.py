@@ -2146,6 +2146,81 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertEqual(tuple(manager.parametric_graph.results[point.id]), (5., 4., 3.))
 
+    def test_perpendicular_plane_from_real_edge_and_face_pick_rebuild_and_undo(self):
+        from dataclasses import replace
+        from UI.model.geometry_references import resolve_reference
+
+        owner, manager = self.owner, self.owner.action_manager
+        stock = manager.parametric_graph.features[0]
+        part = manager.current_part
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (0, 0, 65), (0, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 12
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        interactor = scene.iren.interactor
+
+        def cursor(position):
+            renderer.SetWorldPoint(*position, 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            interactor.SetEventPosition(round(x), round(y))
+
+        manager.scene_priority = 'edge'
+        cursor((0., 3.9, 3.))
+        index = manager._edge_at_cursor(straight_only=True)
+        self.assertIsNotNone(index)
+        self.assertAlmostEqual(part.edges()[index].center().Y, 4.)
+        manager._on_click()
+        self.assertEqual(manager.selected_edge_indices, {index})
+        owner.command_actions['plane_perpendicular'].trigger()
+        self.assertEqual(len(manager.parametric_graph.features), 1)
+        self.assertIn('Ctrl-click', owner.report_status.call_args.args[0])
+
+        manager.scene_priority = 'face'
+        cursor((0., 0., 3.))
+        face_index, _ = manager._get_face_under_mouse()
+        self.assertGreaterEqual(face_index, 0)
+        self.assertAlmostEqual(part.faces()[face_index].normal_at().Z, 1.)
+        interactor.SetControlKey(1)
+        manager._on_click()
+        interactor.SetControlKey(0)
+        self.assertEqual(manager.selected_face_id, face_index)
+        self.assertEqual(manager.selected_edge_indices, {index})
+        owner.command_actions['plane_perpendicular'].trigger()
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual(feature.name, 'Perpendicular Plane')
+        support, edge_ref = feature.parameters['references']
+        self.assertTrue(support['reference']['body_frame'])
+        self.assertTrue(edge_ref['body_frame'])
+        self.assertIn(feature.id, manager.visible_datum_planes)
+        self.assertEqual(len(manager.graph_undo), 1)
+
+        def check(candidate):
+            shape = candidate.results[stock.id]
+            names = candidate.body_names[stock.id]
+            i = resolve_reference(edge_ref, shape, stock.id, body_names=names)
+            j = resolve_reference(support['reference'], shape, stock.id, body_names=names)
+            edge, face = shape.edges()[i], shape.faces()[j]
+            plane = candidate.results[feature.id]
+            self.assertAlmostEqual(plane.z_dir.dot(face.normal_at()), 0.)
+            for end in (0, 1):
+                self.assertLess(abs((edge.position_at(end) - plane.origin).dot(plane.z_dir)), 1e-8)
+            return plane
+
+        reopened = FeatureGraph.from_data(graph.to_data())
+        self.assertAlmostEqual(check(reopened).origin.Y, 4.)
+        updated = reopened.replacing(replace(stock, parameters={**stock.parameters, 'dimensions': [12, 10, 8]}))
+        self.assertAlmostEqual(check(updated).origin.Y, 5.)
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(feature.id, manager.parametric_graph.results)
+        self.assertTrue(manager.redo_solid())
+        self.assertIn(feature.id, manager.parametric_graph.results)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

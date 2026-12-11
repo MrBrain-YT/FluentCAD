@@ -17,11 +17,12 @@ from UI.model.body_visibility import resolve_solid_body_reference
 SURFACE_KIND = 'offset_surface'
 UNTRIM_KIND = 'untrim_surface'
 PATCH_KIND = 'patch_surface'
+BOUNDARY_PATCH_KIND = 'patch_boundary_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
 REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, PATCH_KIND, EXTRUDE_SURFACE_KIND,
+SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, PATCH_KIND, BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND,
                           REVOLVE_SURFACE_KIND, SWEEP_SURFACE_KIND, LOFT_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
@@ -289,6 +290,127 @@ def loft_sketch_segments(sketch, second, selection):
                    or ((first - v).length <= tolerance and (last - u).length <= tolerance) for u, v in ends):
             raise ValueError('The kernel changed the Loft endpoint correspondence.')
     return SurfaceBody(face, LOFT_SURFACE_KIND)
+
+
+_MAX_BOUNDARY_EDGES = 64
+
+
+def _ordered_patch_boundary(edges):
+    if not 3 <= len(edges) <= _MAX_BOUNDARY_EDGES or any(
+            not isinstance(edge, cad.Edge) or edge.geom_type != cad.GeomType.LINE
+            or not edge.is_valid or edge.is_closed or edge.length <= 1.e-7 for edge in edges):
+        raise ValueError('Select 3–64 straight solid edges for one closed planar Patch boundary.')
+    vertices, adjacent, pairs = [], [], []
+
+    def vertex_index(vertex):
+        for i, prior in enumerate(vertices):
+            if prior.is_same(vertex):
+                return i
+        vertices.append(vertex)
+        adjacent.append([])
+        return len(vertices) - 1
+
+    for edge in edges:
+        ends = list(edge.vertices())
+        if len(ends) != 2:
+            raise ValueError('Each Patch boundary edge must have two distinct topological endpoints.')
+        if (ends[1].center() - edge.position_at(0)).length < (ends[0].center() - edge.position_at(0)).length:
+            ends.reverse()
+        a, b = (vertex_index(vertex) for vertex in ends)
+        index = len(pairs)
+        pairs.append((a, b))
+        adjacent[a].append(index)
+        adjacent[b].append(index)
+    if any(len(incident) != 2 for incident in adjacent):
+        raise ValueError('The Patch boundary has an open end or branch; select a single closed loop.')
+    ordered = []
+    previous, origin, current = -1, pairs[0][0], pairs[0][0]
+    for _ in edges:
+        choice = next(index for index in adjacent[current] if index != previous)
+        a, b = pairs[choice]
+        ordered.append(edges[choice] if current == a else edges[choice].reversed())
+        current, previous = (b if current == a else a), choice
+        if current == origin:
+            break
+    if current != origin or len(ordered) != len(edges):
+        raise ValueError('The Patch boundary must be one connected loop, not multiple loops.')
+    return ordered
+
+
+def patch_boundary_edges(edges, *, body_location=None):
+    """Close one existing topological loop; never infer a missing connector."""
+    ordered = _ordered_patch_boundary(edges)
+    points = [edge.position_at(0) for edge in ordered]
+    origin = points[0]
+    direction = (points[1] - origin).normalized()
+    normals = [direction.cross(point - origin) for point in points[2:]]
+    maximum = max(normals, key=lambda normal: normal.length)
+    if maximum.length <= 1.e-7:
+        raise ValueError('The Patch boundary is degenerate.')
+    normal = maximum.normalized()
+    if any(abs((point - origin).dot(normal)) > 1.e-7 for point in points[1:]):
+        raise ValueError('The selected Patch boundary edges must be coplanar.')
+    # A consistent normal keeps following signed offsets on the same
+    # side across edge enumeration changes and rigid body placement edits.
+    local_normal = normal
+    if body_location is not None:
+        inverse = body_location.inverse()
+        local_normal = (cad.Vertex(*normal).moved(inverse).center()
+                        - cad.Vertex(0., 0., 0.).moved(inverse).center())
+    components = tuple(local_normal)
+    if components[max(range(3), key=lambda i: (round(abs(components[i]), 9), -i))] < 0.:
+        normal = -normal
+    copies = []
+    for edge in ordered:
+        copied = BRepBuilderAPI_Copy(edge.wrapped, True, False)
+        if not copied.IsDone():
+            raise ValueError('Could not copy an exact Patch boundary edge.')
+        copies.append(cad.Edge(TopoDS.Edge_s(copied.Shape())))
+    wire = cad.Wire(copies)
+    if not wire.is_closed or len(wire.edges()) != len(edges):
+        raise ValueError('The Patch boundary could not be joined into exactly one closed wire.')
+    maker = BRepBuilderAPI_MakeFace(wire.wrapped, True)
+    if not maker.IsDone():
+        raise ValueError('Could not construct a planar face from the closed Patch boundary.')
+    face = cad.Face(maker.Face())
+    if (not face.is_valid or face.geom_type != cad.GeomType.PLANE or face.inner_wires()
+            or len(face.edges()) != len(edges) or not math.isfinite(face.area) or face.area <= 1.e-9):
+        raise ValueError('The Patch boundary is invalid, degenerate, or self-intersecting.')
+    if face.normal_at().dot(normal) < 0.:
+        face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
+    return SurfaceBody(face, BOUNDARY_PATCH_KIND)
+
+
+def boundary_patch_references(graph, indices):
+    source_id, solid = graph.latest_solid_id, graph.latest_solid
+    indices = sorted(indices)
+    if solid is None or not 3 <= len(indices) <= _MAX_BOUNDARY_EDGES:
+        raise ValueError('Select 3–64 straight solid edges for one closed planar Patch boundary.')
+    refs = [make_reference(source_id, solid, 'edge', index, graph.body_names.get(source_id), body_frame=True)
+            for index in indices]
+    if not all(ref.get('version') == 3 for ref in refs) or len({ref['body_id'] for ref in refs}) != 1:
+        raise ValueError('The selected Patch edges must share one unambiguous solid body.')
+    for ref in refs:
+        # A dimension/placement may change; an edge topology change requires
+        # explicit reselection rather than guessing a surviving subedge.
+        ref['track_survivors'] = False
+    return source_id, refs
+
+
+def rebuild_boundary_patch(solid, source_id, selection, names):
+    refs = selection.get('edges')
+    if (set(selection) != {'edges'} or not isinstance(refs, list) or not 3 <= len(refs) <= _MAX_BOUNDARY_EDGES
+            or not all(isinstance(ref, dict) and ref.get('version') == 3 and ref.get('kind') == 'edge'
+                       and ref.get('body_frame') is True and ref.get('track_survivors') is False
+                       and isinstance(ref.get('body_id'), str) and ref['body_id'] for ref in refs)
+            or len({ref['body_id'] for ref in refs}) != 1 or not hasattr(solid, 'solids') or not solid.solids()):
+        raise ValueError('Patch needs a closed boundary of persistent body-local straight edges from one solid.')
+    indices = [resolve_reference(ref, solid, source_id, body_names=names) for ref in refs]
+    if len(indices) != len(set(indices)):
+        raise ValueError('The Patch boundary cannot contain the same edge twice.')
+    edges = list(solid.edges())
+    body = solid.solids()[list(names).index(refs[0]['body_id'])]
+    return patch_boundary_edges([edges[index] for index in indices], body_location=body.location)
 
 
 def planar_internal_trims(surface):

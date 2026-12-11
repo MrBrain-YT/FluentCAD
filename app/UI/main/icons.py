@@ -672,6 +672,10 @@ def _utility(g, key):
         _plane(g)
         g.arc(2, 5, 28, 25, 0, 175, color=TEAL)
         g.dot(16, 17, ACCENT)
+    elif key == 'plane_perpendicular':
+        _plane(g)
+        g.polygon((11, 24), (24, 19), (24, 5), (11, 10), fill=LIGHT, color=TEAL)
+        g.line((11, 24), (24, 19), color=VIOLET, width=2)
     elif key == 'plane_two_edges':
         _plane(g)
         g.line((7, 18), (22, 10), color=TEAL, width=2)

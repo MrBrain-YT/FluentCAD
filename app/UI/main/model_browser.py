@@ -16,7 +16,7 @@ from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import component_projection
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
-from UI.model.surface_body import (EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND, REVOLVE_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND, REVOLVE_SURFACE_KIND,
                                    SURFACE_KIND, SWEEP_SURFACE_KIND)
 
 
@@ -26,6 +26,7 @@ _SURFACE_EDIT_COMMANDS = {
     REVOLVE_SURFACE_KIND: ('Edit Revolve Surface…', 'edit_revolve'),
     SWEEP_SURFACE_KIND: ('Edit Sweep Surface…', 'edit_sweep'),
     LOFT_SURFACE_KIND: ('Edit Loft Surface…', 'edit_loft'),
+    BOUNDARY_PATCH_KIND: ('Replace Patch Boundary from Selected Edges', 'edit_boundary'),
 }
 
 

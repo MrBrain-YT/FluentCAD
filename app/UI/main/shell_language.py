@@ -211,6 +211,11 @@ _RU = {
     'Select two reference planes or planar model faces.': 'Выберите две опорные плоскости или плоские грани модели.',
     'Coincident planes do not define a unique axis.': 'Совпадающие плоскости не задают единственную ось.',
     'Parallel planes do not meet on a unique axis.': 'Параллельные плоскости не пересекаются по единственной оси.',
+    'Perpendicular Plane': 'Перпендикулярная плоскость',
+    'Ctrl-click a planar face or reference plane and one straight edge lying in it.':
+        'Выберите плоскую грань или плоскость и лежащее в ней прямое ребро с помощью Ctrl.',
+    'Select one straight model edge lying in the support plane.': 'Выберите одно прямое ребро, лежащее в опорной плоскости.',
+    'Both endpoints of the selected edge must lie in the support plane.': 'Оба конца выбранного ребра должны лежать в опорной плоскости.',
     'Plane Through Two Edges': 'Плоскость через два ребра',
     'Ctrl-click two straight model edges before starting this command.':
         'Перед запуском команды выберите два прямых ребра с помощью Ctrl.',
@@ -399,6 +404,26 @@ _RU = {
     'Mesh Properties': 'Свойства сетки', 'Mesh Properties…': 'Свойства сетки…',
     'Surface Bodies': 'Поверхностные тела', 'Offset Surface': 'Смещение поверхности',
     'Patch Surface': 'Поверхность по профилю',
+    'Patch Boundary Edges': 'Поверхность по граничным рёбрам',
+    'Replace Patch Boundary from Selected Edges': 'Заменить контур выбранными рёбрами',
+    'Select the straight edges of one closed planar boundary on a solid body.':
+        'Выберите прямые рёбра одного замкнутого плоского контура на твёрдом теле.',
+    'Select 3–64 straight solid edges for one closed planar Patch boundary.':
+        'Выберите от 3 до 64 прямых рёбер одного замкнутого плоского контура.',
+    'The selected Patch edges must share one unambiguous solid body.':
+        'Все выбранные рёбра должны принадлежать одному и тому же твёрдому телу.',
+    'The Patch boundary has an open end or branch; select a single closed loop.':
+        'Контур разомкнут или разветвлён. Выберите один замкнутый контур.',
+    'The Patch boundary must be one connected loop, not multiple loops.':
+        'Выберите один связный контур вместо нескольких.',
+    'The selected Patch boundary edges must be coplanar.':
+        'Выбранные рёбра должны лежать в одной плоскости.',
+    'The Patch boundary is invalid, degenerate, or self-intersecting.':
+        'Контур некорректен, вырожден или пересекает сам себя.',
+    'To reselect a Patch boundary, show its original solid result.':
+        'Чтобы заменить контур, вернитесь к исходному состоянию твёрдого тела.',
+    'Exact planar Patch updated. The source solid was not changed.':
+        'Точная плоская поверхность обновлена. Исходное тело не изменено.',
     'Extrude Surface': 'Выдавить поверхность',
     'Revolve Surface': 'Поверхность вращения',
     'Sweep Surface': 'Поверхность по траектории',

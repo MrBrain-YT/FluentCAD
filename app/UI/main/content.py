@@ -101,11 +101,11 @@ from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direc
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
-from UI.model.surface_body import (EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND, PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
-                                   SWEEP_SURFACE_KIND, THICKEN_KIND,
-                                   UNTRIM_KIND, SurfaceBody, planar_face_reference, planar_internal_trims,
-                                   resolve_surface_segment, surface_loft_orientation, surface_loft_section,
-                                   surface_revolution_segment, surface_sweep_path)
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND, PATCH_KIND,
+                                   REVOLVE_SURFACE_KIND, SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, UNTRIM_KIND,
+                                   SurfaceBody, boundary_patch_references, planar_face_reference,
+                                   planar_internal_trims, resolve_surface_segment, surface_loft_orientation,
+                                   surface_loft_section, surface_revolution_segment, surface_sweep_path)
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
@@ -1086,6 +1086,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == BOUNDARY_PATCH_KIND:
+            return None if from_preview else lambda: self.open_boundary_patch(edit_id=feature.id)
         if feature.kind == LOFT_SURFACE_KIND:
             return None if from_preview else lambda: self.open_loft_surface(edit_id=feature.id)
         if feature.kind == SWEEP_SURFACE_KIND:
@@ -1764,6 +1766,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == BOUNDARY_PATCH_KIND:
+            return self.open_boundary_patch(edit_id=feature.id)
         if feature.kind == LOFT_SURFACE_KIND:
             return self.open_loft_surface(edit_id=feature.id)
         if feature.kind == SWEEP_SURFACE_KIND:
@@ -2593,6 +2597,43 @@ class LayoutManager:
         self.report_status(translate('Patch created an exact planar surface. The sketch was not changed.'))
         return True
 
+    def open_boundary_patch(self, *, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        choose = 'Select the straight edges of one closed planar boundary on a solid body.'
+        if (graph is None or graph.latest_solid is None or graph.latest_solid is not manager.current_part
+                or not manager.selected_edge_indices):
+            self.report_status(translate(choose))
+            return False
+        editing = None
+        if edit_id is not None:
+            editing = next((item for item in graph.features if item.id == edit_id
+                            and item.kind == BOUNDARY_PATCH_KIND), None)
+            if editing is None or edit_id not in graph.results or editing.input_id != graph.latest_solid_id:
+                self.report_status(translate('To reselect a Patch boundary, show its original solid result.'))
+                return False
+        try:
+            source_id, refs = boundary_patch_references(graph, manager.selected_edge_indices)
+            params = {'edges': refs}
+            if editing is None:
+                feature = Feature.create(translate('Patch Boundary Edges'), BOUNDARY_PATCH_KIND, params, source_id)
+                candidate = graph.inserting(len(graph.features), [feature])
+            else:
+                if editing.parameters == params:
+                    return False
+                feature = Feature(editing.id, editing.name, BOUNDARY_PATCH_KIND, params,
+                                  editing.input_id, editing.suppressed)
+                candidate = graph.replacing(feature)
+            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+            return False
+        self.report_status(translate('Exact planar Patch updated. The source solid was not changed.'))
+        return True
+
     def open_offset_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
@@ -3036,6 +3077,9 @@ class LayoutManager:
         if method == 'two_edges':
             self.create_plane_through_two_edges(graph)
             return
+        if method == 'perpendicular_plane':
+            self.create_perpendicular_plane(graph)
+            return
         if method == 'point_edge_plane':
             self.create_point_at_edge_and_plane(graph)
             return
@@ -3207,6 +3251,36 @@ class LayoutManager:
             edge_ref = make_reference(source, shape, 'edge', index, graph.body_names.get(source), body_frame=True)
             self.add_construction_feature(Feature.create('Point At Edge and Plane', 'datum_point',
                                                         {'method': 'point_edge_plane', 'references': [edge_ref, plane_ref]}))
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+
+    def create_perpendicular_plane(self, graph):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
+            return
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        prompt = 'Ctrl-click a planar face or reference plane and one straight edge lying in it.'
+        try:
+            from UI.model.construction_geometry import (perpendicular_plane_through_edge, plane_from_selection,
+                                                        selected_construction_references)
+            from UI.model.geometry_references import make_reference
+
+            source = graph.latest_solid_id
+            shape = graph.results.get(source)
+            indices = sorted(manager.selected_edge_indices)
+            if shape is None or shape is not manager.current_part or len(indices) != 1:
+                raise ValueError(prompt)
+            index, = indices
+            edges = list(shape.edges())
+            _, planes, _ = selected_construction_references(manager, body_local_planes=True)
+            if len(planes) != 1 or not 0 <= index < len(edges):
+                raise ValueError(prompt)
+            support_ref = planes[0]
+            support = plane_from_selection(support_ref, graph.results, graph.body_names)
+            perpendicular_plane_through_edge(support, edges[index])
+            ref = make_reference(source, shape, 'edge', index, graph.body_names.get(source), body_frame=True)
+            params = {'method': 'perpendicular_plane', 'references': [support_ref, ref]}
+            self.add_construction_feature(Feature.create('Perpendicular Plane', 'datum_plane', params))
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
@@ -4143,6 +4217,8 @@ class LayoutManager:
             return self.untrim_surface_body(command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_boundary:'):
+            return self.open_boundary_patch(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_loft:'):
             return self.open_loft_surface(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_sweep:'):
@@ -4828,9 +4904,48 @@ class LayoutManager:
         if (gesture := getattr(self, 'marking_gesture', None)) is not None:
             gesture.open_menu(position)
 
+    def edit_paired_sketch_offset(self, offset_id):
+        from UI.model.document_units import LENGTH_UNITS, length_expression
+        from UI.model.sketch_offset import change_paired_offset_distance
+        manager = self.action_manager
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        params = next(item.parameters for item in graph.features if item.id == sketch_id)
+        entry = next((item for item in params.get('offsets', []) if item['id'] == offset_id and item.get('both_sides')), None)
+        if entry is None:
+            return False
+        unit = manager.document_units
+        value = entry['distance']
+        initial = value if isinstance(value, str) else f'{value / LENGTH_UNITS[unit]:.12g}'
+        text, accepted = self.panel_inputs.getText(self.window, 'Two-sided offset', f'Distance ({unit}):', text=initial)
+        if not accepted:
+            return False
+        if manager.history_edit_graph is not graph or manager.history_edit_id != sketch_id:
+            self.report_status('The sketch changed. Select the offset again.')
+            return False
+        try:
+            text = text.strip().replace(',', '.')
+            if not text:
+                raise ValueError('Enter a positive distance or parameter.')
+            if text == initial:
+                return True
+            candidate = change_paired_offset_distance(graph, sketch_id, offset_id, length_expression(text, unit))
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        if candidate.to_data() != graph.to_data():
+            manager.record_sketch_constraint_change(candidate)
+            manager.history_edit_graph = candidate
+            manager.history_selection = None
+            manager.render_history_sketch()
+            self.report_status('Both offset sides updated.')
+        return True
+
     def add_sketch_context_items(self, menu):
         manager = self.action_manager
         selection = manager.history_selection
+        if selection is not None and selection[0] == 'offset':
+            menu.addAction('Edit two-sided offset distance…', lambda: self.edit_paired_sketch_offset(selection[1]))
+            return
         if any(kind == 'constraint' for kind, _ in manager.history_selection_items):
             menu.addAction('Delete selected constraints', lambda: manager.delete_history_constraints())
             if selection[0] == 'constraint':
@@ -5422,6 +5537,7 @@ class LayoutManager:
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
             ("offset_surface", "Offset Surface", self.open_offset_surface),
             ("patch_surface", "Patch Surface", self.open_patch_surface),
+            ("patch_boundary", "Patch Boundary Edges", self.open_boundary_patch),
             ("extrude_surface", "Extrude Surface", self.open_extrude_surface),
             ("revolve_surface", "Revolve Surface", self.open_revolve_surface),
             ("sweep_surface", "Sweep Surface", self.open_sweep_surface),
@@ -5629,6 +5745,7 @@ class LayoutManager:
             ("plane", "Offset plane", create_offset_plane),
             ("plane_three_points", "Plane Through Three Points", lambda: self.create_construction('three_points')),
             ("plane_two_edges", "Plane Through Two Edges", lambda: self.create_construction('two_edges')),
+            ("plane_perpendicular", "Perpendicular Plane", lambda: self.create_construction('perpendicular_plane')),
             ("plane_along_path", "Plane Along Path", self.open_plane_along_path),
             ("plane_midplane", "Midplane", lambda: self.create_construction('midplane')),
             ("plane_angle", "Plane at Angle", lambda: self.create_construction('angle')),

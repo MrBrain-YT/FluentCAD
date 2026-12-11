@@ -1,4 +1,4 @@
-"""Associative, one-sided offsets of ordered planar sketch curves."""
+"""Associative offsets of ordered planar sketch curves."""
 from collections import defaultdict
 import math
 
@@ -158,6 +158,67 @@ def build_offset_chain(plane, edges, references, distance, expected_closed=None,
     return tuple(tuple(plane.from_local_coords(edge) for edge in group) for group in groups)
 
 
+def build_offset_sides(plane, edges, sources, distance, expected_closed=None, *, join='auto', both_sides=False):
+    """Build both exact sides atomically, or retain the legacy one-side behavior."""
+    if type(both_sides) is not bool:
+        raise ValueError('Invalid two-sided offset flag.')
+    if not both_sides:
+        return ((None, build_offset_chain(plane, edges, sources, distance, expected_closed, join=join)),)
+    if not math.isfinite(distance) or distance <= TOLERANCE:
+        raise ValueError('A two-sided offset needs a positive distance.')
+    if len(sources) > 32 or any(name not in edges or
+            edges[name].geom_type not in (cad.GeomType.LINE, cad.GeomType.CIRCLE) for name, _ in sources):
+        raise ValueError('Both sides supports up to 32 straight segments or circular curves in one chain.')
+    sides = []
+    for name, sign in (('plus', 1), ('minus', -1)):
+        try:
+            groups = build_offset_chain(plane, edges, sources, sign * distance, expected_closed, join=join)
+        except (ValueError, RuntimeError) as exc:
+            raise ValueError(f'Two-sided offset was not applied: one side cannot be created. {exc}') from exc
+        sides.append((name, groups))
+    # The one-sided builder validates each chain; also make sure the two
+    # independent results did not intersect or merge with one another.
+    first, second = (tuple(plane.to_local_coords(edge) for group in groups for edge in group) for _, groups in sides)
+    bounds = [(edge, edge.bounding_box()) for edge in second]
+    for a in first:
+        box = a.bounding_box()
+        for b, other in bounds:
+            if (box.max.X < other.min.X - TOLERANCE or other.max.X < box.min.X - TOLERANCE
+                    or box.max.Y < other.min.Y - TOLERANCE or other.max.Y < box.min.Y - TOLERANCE):
+                continue
+            if a.intersect(b):
+                raise ValueError('The two offset sides intersect. Use a smaller distance.')
+    return tuple(sides)
+
+
+def paired_offset_id(name):
+    if isinstance(name, str):
+        parts = name.split(':')
+        if len(parts) == 5 and parts[0] == 'offset' and parts[2] in ('plus', 'minus'):
+            return parts[1]
+    return None
+
+
+def change_paired_offset_distance(graph, sketch_id, offset_id, distance):
+    from UI.model.feature_graph import FeatureGraph
+    params = next(item.parameters for item in graph.features if item.id == sketch_id)
+    entry = next((item for item in params.get('offsets', []) if item['id'] == offset_id and item.get('both_sides')), None)
+    if entry is None:
+        raise ValueError('Select a two-sided sketch offset.')
+    entry['distance'] = distance
+    candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
+    candidate.edit(sketch_id, parameters=params)
+    previous, changed = (item.results[sketch_id] for item in (graph, candidate))
+    if ({name for name, _ in changed.offset_edges if paired_offset_id(name) == offset_id}
+            != {name for name, _ in previous.offset_edges if paired_offset_id(name) == offset_id}):
+        raise ValueError('The distance would change the topology of the two-sided offset.')
+    if (candidate.blocked.keys() - graph.blocked.keys()
+            or any(issues.keys() - graph.link_issues.get(key, {}).keys()
+                   for key, issues in candidate.link_issues.items())):
+        raise ValueError('The distance would break a dependent sketch or model feature.')
+    return candidate
+
+
 def rebuild_sketch_offsets(offsets, plane, entities, tools, normal, number, corner_edges=()):
     if not isinstance(offsets, list) or len(offsets) > 1000:
         raise ValueError('Invalid sketch offsets.')
@@ -186,8 +247,11 @@ def rebuild_sketch_offsets(offsets, plane, entities, tools, normal, number, corn
             raise ValueError('Invalid sketch offset sources.')
         if closed is not None and type(closed) is not bool:
             raise ValueError('Invalid sketch offset closure flag.')
-        groups = build_offset_chain(plane, edges, sources, number(entry.get('distance')),
-                                    expected_closed=closed, join=entry.get('join', 'auto'))
-        output.extend((f'offset:{offset_id}:{i}:{j}', edge)
-                      for i, group in enumerate(groups) for j, edge in enumerate(group))
+        sides = build_offset_sides(plane, edges, sources, number(entry.get('distance')),
+                                   expected_closed=closed, join=entry.get('join', 'auto'),
+                                   both_sides=entry.get('both_sides', False))
+        for side, groups in sides:
+            prefix = f'offset:{offset_id}' + (f':{side}' if side is not None else '')
+            output.extend((f'{prefix}:{i}:{j}', edge)
+                          for i, group in enumerate(groups) for j, edge in enumerate(group))
     return tuple(output)

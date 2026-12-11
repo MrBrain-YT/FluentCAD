@@ -62,7 +62,7 @@ class FeatureEditor(QtWidgets.QDialog):
                 continue
             if feature.kind == 'datum_axis' and feature.parameters.get('method') in ('axis_two_planes', 'axis_normal_through_point') and key == 'method':
                 continue
-            if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('tangent', 'two_edges') and key == 'method':
+            if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('tangent', 'two_edges', 'perpendicular_plane') and key == 'method':
                 continue
             if feature.kind == 'hole' and key == 'position_references':
                 for index, record in enumerate(value):

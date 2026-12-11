@@ -861,8 +861,14 @@ class ActionManager():
         if target[0] == 'reference':
             linked = self.history_link_actors.get(target[1])
             if linked is None:
-                return None
-            target = ('link', linked[0])
+                from UI.model.sketch_offset import paired_offset_id
+                actor = self.history_segment_actors.get(target[1])
+                offset = paired_offset_id(actor[1]) if actor is not None and actor[0] == -1 else None
+                if offset is None:
+                    return None
+                target = ('offset', offset)
+            else:
+                target = ('link', linked[0])
         if target not in self.history_selection_items:
             self.set_history_selection([target])
         return target
@@ -1812,10 +1818,11 @@ class ActionManager():
         actors = self._selected_sketch_segment_actors() if command in ('trim', 'extend') else ()
         self.sketch_modifier.preselect(actors)
 
-    def start_sketch_offset(self, distance, chain_selection, corner_mode=None):
+    def start_sketch_offset(self, distance, chain_selection, corner_mode=None, *, both_sides=None, expression=None):
         from UI.model.sketch_offset_session import SketchOffsetSession
         self._prepare_named_sketch()
-        self.sketch_modifier = SketchOffsetSession(self, distance, chain_selection, corner_mode)
+        self.sketch_modifier = SketchOffsetSession(self, distance, chain_selection, corner_mode,
+                                                   both_sides=both_sides, expression=expression)
         self.sketch_modifier.preselect(self._selected_sketch_segment_actors())
 
     def start_sketch_corner(self, command, size):

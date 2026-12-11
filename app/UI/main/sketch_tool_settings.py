@@ -132,7 +132,22 @@ class SketchToolSettings:
                     join.addItem(title, key)
                 join.currentIndexChanged.connect(panel.refresh)
                 panel.label_field('Corner join', join)
-                start = partial(manager.start_sketch_offset, distance.value, chain.isChecked, join.currentData)
+                both = QtWidgets.QCheckBox('Both sides')
+                both.setToolTip('Create two linked offsets at the same positive distance')
+                both.toggled.connect(panel.refresh)
+                panel.form.addRow(both)
+
+                def start():
+                    graph = manager.history_edit_graph or manager.parametric_graph
+                    variables = graph.values_for(manager.history_edit_id) if graph is not None else {}
+                    if distance.variables != variables:
+                        saved = distance.stored_expression()
+                        try:
+                            distance.load_parameter(saved or distance.value(), variables)
+                        except ValueError:
+                            distance.load_parameter(distance.value(), variables)
+                    manager.start_sketch_offset(distance.value, chain.isChecked, join.currentData,
+                                                both_sides=both.isChecked, expression=distance.stored_expression)
             else:
                 start = partial(manager.start_sketch_modifier, 'offset', distance.value)
         elif command in ('fillet', 'chamfer'):

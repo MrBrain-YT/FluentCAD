@@ -436,6 +436,9 @@ class FeatureGraph:
                                for item in features[:index]):
                         raise ValueError('Patch Surface needs a saved planar sketch.')
                     result = patch_planar_profile(source, args)
+                elif feature.kind == 'patch_boundary_surface':
+                    from UI.model.surface_body import rebuild_boundary_patch
+                    result = rebuild_boundary_patch(source, feature.input_id, args, body_names.get(feature.input_id))
                 elif feature.kind == 'extrude_surface':
                     from UI.model.surface_body import extrude_sketch_segment
                     if not any(item.id == feature.input_id and item.kind == 'planar_sketch'
