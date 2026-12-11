@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from copy import deepcopy
 from typing import Union
 import secrets
@@ -141,6 +142,8 @@ class ActionManager():
         self.edge_selection_actors = []
         self.status_callback = lambda message: None
         self._adjusting_clipping = False
+        self._clipping_edit_depth = 0
+        self._clipping_pending = False
         self.active_normal = np.array([0, 0, 1]) # Normal for connect z axis for drow sketch
         self.active_center = np.array([0, 0, 0]) # center point in active sketch
         self.u_axis = np.array([1., 0., 0.])
@@ -660,9 +663,24 @@ class ActionManager():
         overlay.SetActiveCamera(self.plotter.renderer.GetActiveCamera())
         return overlay
 
+    @contextmanager
+    def defer_camera_clipping(self):
+        """Fit clipping once after changing a camera pose, before picks or a render."""
+        self._clipping_edit_depth += 1
+        try:
+            yield
+        finally:
+            self._clipping_edit_depth -= 1
+            if not self._clipping_edit_depth and self._clipping_pending:
+                self._clipping_pending = False
+                self.refresh_camera_clipping()
+
     def refresh_camera_clipping(self, *args):
         renderer = getattr(self.plotter, 'renderer', None)
         if self._adjusting_clipping or renderer is None:
+            return
+        if self._clipping_edit_depth:
+            self._clipping_pending = True
             return
         self._adjusting_clipping = True
         try:

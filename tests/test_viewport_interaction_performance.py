@@ -96,6 +96,75 @@ class ViewportInteractionPerformanceTests(unittest.TestCase):
         viewport.render.assert_called_once()
         self.assertIsNotNone(navigation.previous)
 
+    def test_gestures_keep_exact_clip_and_cell_pick_before_next_frame(self):
+        def setup(parallel, batch):
+            view = self.viewport()
+            view.camera.SetParallelProjection(parallel)
+            view.camera.SetViewAngle(35)
+            cube = vtk.vtkCubeSource()
+            cube.SetXLength(7)
+            cube.SetYLength(5)
+            cube.SetZLength(9)
+            mapper = vtk.vtkPolyDataMapper()
+            mapper.SetInputConnection(cube.GetOutputPort())
+            actor = vtk.vtkActor()
+            actor.SetMapper(mapper)
+            view.renderer.AddActor(actor)
+            view.actors['main_part'] = actor
+            picker = vtk.vtkCellPicker()
+            picker.AddPickList(actor)
+            picker.PickFromListOn()
+            manager = ActionManager(None)
+            manager.plotter = view
+            # This wraps the native bounds computation, not the re-entrant
+            # ModifiedEvent notifications SetClippingRange itself emits.
+            bounds = view.renderer.ComputeVisiblePropBounds
+            view.renderer.ComputeVisiblePropBounds = fits = Mock(side_effect=bounds)
+            observer = view.camera.AddObserver('ModifiedEvent', manager.refresh_camera_clipping)
+            self.addCleanup(view.camera.RemoveObserver, observer)
+            manager.refresh_camera_clipping()
+            options = {'camera_edit': manager.defer_camera_clipping} if batch else {}
+            return view, MouseNavigation(view, manager, **options), picker, fits
+
+        def pick(view, picker):
+            view.renderer.SetWorldPoint(0., 0., 0., 1.)
+            view.renderer.WorldToDisplay()
+            x, y, _ = view.renderer.GetDisplayPoint()
+            self.assertTrue(picker.Pick(x, y, 0., view.renderer))
+            return picker.GetCellId(), picker.GetPickPosition()
+
+        for parallel in (True, False):
+            with self.subTest(parallel=parallel):
+                before, immediate, old_picker, old_fits = setup(parallel, False)
+                after, deferred, new_picker, new_fits = setup(parallel, True)
+                motions = [('pan', (QtCore.QPointF(300, 200), QtCore.QPointF(306, 197))),
+                           ('orbit', (QtCore.QPointF(8, -4),)),
+                           ('zoom', (QtCore.QPointF(301, 198), 1.12))]
+                for name, args in motions:
+                    for nav, fits in ((immediate, old_fits), (deferred, new_fits)):
+                        fits.reset_mock()
+                        nav._navigate(getattr(nav, name), *args)
+                        self.assertTrue(nav._frame_timer.isActive())
+                        # Do not let the next test pump an unrelated frame.
+                        nav._frame_timer.stop()
+                        nav.viewport.render.assert_not_called()
+                    if name != 'zoom' or not parallel:
+                        self.assertGreater(old_fits.call_count, 1)
+                        new_fits.assert_called_once()
+                    for method in ('GetPosition', 'GetFocalPoint', 'GetViewUp',
+                                   'GetParallelScale', 'GetClippingRange'):
+                        np.testing.assert_allclose(getattr(after.camera, method)(),
+                                                   getattr(before.camera, method)(), atol=1e-10)
+                    old_cell, old_point = pick(before, old_picker)
+                    new_cell, new_point = pick(after, new_picker)
+                    self.assertEqual(new_cell, old_cell)
+                    np.testing.assert_allclose(new_point, old_point, atol=1e-10)
+
+                # Edits outside a gesture must still update immediately.
+                new_fits.reset_mock()
+                after.camera.Azimuth(5)
+                new_fits.assert_called_once()
+
     def test_projected_edge_cache_invalidates_for_camera_viewport_and_geometry(self):
         view = self.viewport()
         cache = ScreenEdgeCache(capacity=2)

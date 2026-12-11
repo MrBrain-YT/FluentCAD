@@ -1,4 +1,6 @@
 """Mouse gestures for the CAD viewport, including cursor-anchored zoom."""
+from contextlib import nullcontext
+
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 import vtk
@@ -7,10 +9,11 @@ import vtk
 class MouseNavigation(QtCore.QObject):
     mode_changed = QtCore.Signal(object)
 
-    def __init__(self, viewport, manager):
+    def __init__(self, viewport, manager, *, camera_edit=nullcontext):
         super().__init__(viewport)
         self.viewport = viewport
         self.manager = manager
+        self._camera_edit = camera_edit
         self.previous = None
         self.active_button = None
         self.mode = None
@@ -240,8 +243,9 @@ class MouseNavigation(QtCore.QObject):
 
     def _translate(self, offset):
         camera = self.viewport.camera
-        camera.SetPosition(*(np.asarray(camera.GetPosition()) + offset))
-        camera.SetFocalPoint(*(np.asarray(camera.GetFocalPoint()) + offset))
+        with self._camera_edit():
+            camera.SetPosition(*(np.asarray(camera.GetPosition()) + offset))
+            camera.SetFocalPoint(*(np.asarray(camera.GetFocalPoint()) + offset))
 
     def _navigate(self, callback, *args, **kwargs):
         self._input_depth += 1
@@ -348,10 +352,11 @@ class MouseNavigation(QtCore.QObject):
             return np.asarray(tilt.TransformVector(yaw.TransformVector(vector)))
 
         position, focal = np.asarray(camera.GetPosition()), np.asarray(camera.GetFocalPoint())
-        camera.SetPosition(*(pivot + rotate(position - pivot)))
-        camera.SetFocalPoint(*(pivot + rotate(focal - pivot)))
-        camera.SetViewUp(*(axis if self.constrain_orbit else rotate(view_up)))
-        camera.OrthogonalizeViewUp()
+        with self._camera_edit():
+            camera.SetPosition(*(pivot + rotate(position - pivot)))
+            camera.SetFocalPoint(*(pivot + rotate(focal - pivot)))
+            camera.SetViewUp(*(axis if self.constrain_orbit else rotate(view_up)))
+            camera.OrthogonalizeViewUp()
         self._refresh()
         if show_pivot:
             self._show_pivot(pivot)
@@ -371,6 +376,7 @@ class MouseNavigation(QtCore.QObject):
             ratio = np.clip(distance / factor, 1e-6, 1e9) / distance
             position = anchor + (np.asarray(camera.GetPosition()) - anchor) * ratio
             focal = anchor + (np.asarray(camera.GetFocalPoint()) - anchor) * ratio
-            camera.SetPosition(*position)
-            camera.SetFocalPoint(*focal)
+            with self._camera_edit():
+                camera.SetPosition(*position)
+                camera.SetFocalPoint(*focal)
         self._refresh()

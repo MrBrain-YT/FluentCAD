@@ -146,7 +146,9 @@ class LayoutManager:
         self.add_style()
         QtGui.QGuiApplication.styleHints().colorSchemeChanged.connect(self.system_theme_changed)
         self.action_manager.update_plotter(self.plotter)
-        self.mouse_navigation = MouseNavigation(self.plotter, self.action_manager)
+        self.mouse_navigation = MouseNavigation(
+            self.plotter, self.action_manager, camera_edit=self.action_manager.defer_camera_clipping,
+        )
         self.mouse_navigation.mode_changed.connect(self.sync_navigation_mode)
         self.scene_selection = SceneSelectionGesture(self.plotter, self.action_manager)
         self.marking_gesture = MarkingGesture(self.plotter, lambda pos: build_scene_context_menu(self, pos),
