@@ -61,7 +61,12 @@ app.setQuitOnLastWindowClosed(False)
 buttons = QtWidgets.QMessageBox.StandardButton
 
 class SlicerFixture(QtWidgets.QWidget):
+    discard_confirmed = False
+
     def closeEvent(self, event):
+        if self.discard_confirmed:
+            event.accept()
+            return
         event.ignore()
         if hasattr(self, 'save_prompt'):
             return
@@ -75,7 +80,8 @@ class SlicerFixture(QtWidgets.QWidget):
 
     def answer(self, result):
         if result == buttons.Discard.value:
-            app.quit()
+            self.discard_confirmed = True
+            QtCore.QTimer.singleShot(0, app.quit)
         else:
             self.save_prompt.deleteLater()
             del self.save_prompt
