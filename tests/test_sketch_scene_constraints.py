@@ -38,6 +38,71 @@ class SketchSceneConstraintsTest(unittest.TestCase):
 
         return manager, hover
 
+    def test_default_rectangle_has_four_pickable_corner_symbols_and_shared_closure(self):
+        for kind in ('rectangle', 'center_rectangle'):
+            with self.subTest(kind=kind):
+                plane = Feature.create('Plane', 'datum_plane', {})
+                sketch = Feature.create('Sketch', 'planar_sketch', {'points': {}, 'entities': []}, plane.id)
+                manager, _ = self.viewport(sketch, FeatureGraph([plane, sketch]))
+                manager.activate_straight_shape(kind)
+                tool = manager.active_tool
+                self.assertTrue(tool.place_sketch_point((1., 1., 0.)))
+                self.assertTrue(tool.place_sketch_point((4., 3., 0.)))
+                graph = manager.history_edit_graph
+                definition = graph.features[1].parameters
+                point_names = definition['entities'][0]['points']
+                self.assertEqual(len(definition['points']), 4)
+                self.assertEqual(point_names[0], point_names[-1])
+                constraints = definition['constraints']
+                self.assertEqual([item['kind'] for item in constraints].count('horizontal'), 2)
+                self.assertEqual([item['kind'] for item in constraints].count('vertical'), 2)
+                self.assertEqual(len(constraints), 4)
+                before = graph.results[sketch.id].constraint_status.points
+                self.assertEqual(len(manager.history_constraint_badges.labels), 4)
+                for index, name in enumerate(point_names[:-1]):
+                    point, _ = manager.history_constraint_labels[index]
+                    np.testing.assert_allclose(point[:2], before[name])
+                    actor = manager.history_constraint_badges.labels[index][0]
+                    self.assertFalse(actor.IsA('vtkTextActor'))
+                    bounds = manager.history_constraint_badges.bounds(index)
+                    center = bounds.center()
+                    self.assertEqual(manager.history_constraint_at((center.x(), center.y())), index)
+                # The icons really render at their pickable tile positions.
+                manager.plotter.set_background('white')
+                manager.plotter.render()
+                image = manager.plotter.screenshot()
+                x, y, width, height = map(round, bounds.getRect())
+                tile = image[image.shape[0] - y - height:image.shape[0] - y, x:x + width]
+                self.assertGreater(np.count_nonzero(np.all(tile[:, :, :3] < 130, axis=2)), 20)
+
+                restored = FeatureGraph.from_data(graph.to_data())
+                self.assertEqual(restored.features[1].parameters['constraints'], constraints)
+                for index in range(4):
+                    manager.set_history_selection([('constraint', index)])
+                    self.assertTrue(manager.delete_history_constraints())
+                    solved = manager.history_edit_graph.results[sketch.id]
+                    self.assertEqual(len(manager.history_constraint_badges.labels), 3)
+                    self.assertEqual(len(solved.profiles), 1)
+                    for name, point in before.items():
+                        np.testing.assert_allclose(solved.constraint_status.points[name], point)
+                    self.assertTrue(manager.undo_solid())
+                    self.assertEqual(len(manager.history_constraint_badges.labels), 4)
+
+    def test_closed_rectangle_alias_preserves_constraints_on_last_drawn_point(self):
+        from types import SimpleNamespace
+        from UI.model.sketch_capture import capture_sketch
+
+        tool = SimpleNamespace(kind='rectangle', type='line',
+                               points=[(0, 0, 0), (3, 0, 0), (3, 2, 0), (0, 2, 0), (0, 0, 0)])
+        data = {'sketch_func': [tool], 'constraints': [
+            Constraint('fixed', ('L1.P5',), (0, 0)),
+            Constraint('coincident', ('L1.P1', 'L1.P5')),
+        ]}
+        definition = capture_sketch(data, (0, 0, 0), (1, 0, 0), (0, 1, 0))
+        self.assertNotIn('L1.P5', definition['points'])
+        self.assertEqual(definition['constraints'][0]['entities'], ['L1.P1'])
+        self.assertFalse(any(item['kind'] == 'coincident' for item in definition['constraints']))
+
     def test_constraint_badges_mouse_selection_delete_and_draft_undo_redo(self):
         plane = Feature.create('Plane', 'datum_plane', {})
         sketch = Feature.create('Sketch', 'planar_sketch', {

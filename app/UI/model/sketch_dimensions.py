@@ -106,8 +106,52 @@ def measure_dimension(dimension, state):
     return math.degrees(math.atan2(_cross(u, v), np.dot(u, v)))
 
 
-def _angular_placement(origin, start, turn, radius, anchor, opposite=False):
-    """Use the cursor's angle without changing the solved, signed angle."""
+def _angle_geometry(refs, state):
+    first, second = refs
+    a, b = state.points[first[0]], state.points[second[0]]
+    u, v = _line_direction(state, first), _line_direction(state, second)
+    cross = _cross(u, v)
+    pivot = a + (_cross(b - a, v) / cross) * u if abs(cross) > 1e-7 else (a + b) / 2
+    size = min(np.linalg.norm(state.points[first[1]] - a), np.linalg.norm(state.points[second[1]] - b))
+    return pivot, size, u, v
+
+
+def _sector_for_pointer(u, v, ray, *, allow_supplement=True):
+    """Choose one ray from each line; the smaller arc spans the cursor's sector."""
+    pointer = math.atan2(ray[1], ray[0])
+    candidates = []
+    for i, j in ((1, 1), (-1, -1), (1, -1), (-1, 1)):
+        if not allow_supplement and i != j and abs(np.dot(u, v)) > 1e-8:
+            continue
+        a, b = i * u, j * v
+        start = math.atan2(a[1], a[0])
+        turn = math.atan2(_cross(a, b), np.dot(a, b))
+        separation = ((1 if turn >= 0 else -1) * (pointer - start)) % math.tau
+        if separation <= abs(turn) + 1e-9:
+            return i, j
+        candidates.append((max(np.dot(a, ray), np.dot(b, ray)), i, j))
+    return max(candidates, key=lambda candidate: candidate[0])[1:]
+
+
+def place_dimension(dimension, state, placement):
+    """Encode the selected sector in the ordered line references, not the solver."""
+    placed = {**dimension, 'placement': list(map(float, placement))}
+    if dimension['kind'] != 'angle':
+        return placed
+    first, second = dimension['entities']
+    pivot, _, u, v = _angle_geometry((first, second), state)
+    ray = np.asarray(placement) - pivot
+    if np.linalg.norm(ray) <= 1e-9 or abs(_cross(u, v)) <= 1e-8:
+        return placed
+    i, j = _sector_for_pointer(u, v, ray)
+    first, second = list(first[::i]), list(second[::j])
+    value = math.degrees(math.atan2(i * j * _cross(u, v), i * j * np.dot(u, v)))
+    # Preserve selection order so edits still prefer rotating the second line.
+    placed.update(entities=[first, second], value=value, angle_sector=True)
+    return placed
+
+
+def _angular_placement(origin, start, turn, radius, anchor, *, lines=()):
     def direction(angle):
         return np.array([math.cos(angle), math.sin(angle)])
 
@@ -115,28 +159,28 @@ def _angular_placement(origin, start, turn, radius, anchor, opposite=False):
     if anchor is not None and np.linalg.norm(anchor - origin) > 1e-9:
         ray = anchor - origin
         pointer = math.atan2(ray[1], ray[0])
-
-        def nearest_on_arc(angle):
-            sign = 1 if turn >= 0 else -1
-            if (sign * (pointer - angle)) % math.tau <= abs(turn) + 1e-9:
-                return pointer
-            return max((angle, angle + turn), key=lambda end: np.dot(direction(end), ray))
-
-        label_angle = nearest_on_arc(start)
-        if opposite:
-            alternate = nearest_on_arc(start + math.pi)
-            if np.dot(direction(alternate) - direction(label_angle), ray) > 1e-9:
-                start += math.pi
-                label_angle = alternate
+        sign = 1 if turn >= 0 else -1
+        if (sign * (pointer - start)) % math.tau <= abs(turn) + 1e-9:
+            label_angle = pointer
+        else:
+            label_angle = max((start, start + turn), key=lambda end: np.dot(direction(end), ray))
     angles = start + np.linspace(0, turn, 33)
     arc = origin + radius * np.column_stack((np.cos(angles), np.sin(angles)))
     point = origin + radius * direction(label_angle)
     if anchor is None:
         anchor = point
-    # Keep the text at the selected point even outside the measured
-    # sector, but don't draw a supplementary arc with the wrong value.
-    return anchor, [(origin, arc[0]), arc, (origin, arc[-1]), (point, anchor)]
 
+    def extension(endpoint, segment):
+        # The selected edge already marks the ray inside the actual segment.
+        a, b = segment
+        d = b - a
+        nearest = a + d * np.clip(np.dot(endpoint - a, d) / np.dot(d, d), 0., 1.)
+        return (nearest, endpoint)
+
+    guides = [extension(arc[index], segment) for index, segment in zip((0, -1), lines)]
+    if not guides:
+        guides = [(origin, arc[0]), (origin, arc[-1])]
+    return anchor, [guides[0], arc, guides[1], (point, anchor)]
 
 
 def dimension_annotation(constraint, state, variables, unit='mm'):
@@ -193,18 +237,20 @@ def dimension_annotation(constraint, state, variables, unit='mm'):
             size = np.linalg.norm(state.points[first[1]] - pivot)
             u, v = np.array([1., 0.]), _line_direction(state, first)
         else:
-            first, second = refs
-            a, b = state.points[first[0]], state.points[second[0]]
-            u, v = _line_direction(state, first), _line_direction(state, second)
-            cross = _cross(u, v)
-            pivot = a + (_cross(b - a, v) / cross) * u if abs(cross) > 1e-7 else (a + b) / 2
-            size = min(np.linalg.norm(state.points[first[1]] - a), np.linalg.norm(state.points[second[1]] - b))
+            pivot, size, u, v = _angle_geometry(refs, state)
+            # Old files can only choose sectors with the same magnitude.
+            # Newly placed dimensions already encode the exact selected rays.
+            if anchor is not None and not constraint.get('angle_sector'):
+                i, j = _sector_for_pointer(u, v, anchor - pivot, allow_supplement=False)
+                u, v = i * u, j * v
         cross = _cross(u, v)
         turn = math.radians(measure_dimension(constraint, state)) if kind == 'arc_sweep' else math.atan2(cross, np.dot(u, v))
         start = math.atan2(u[1], u[0])
         radius = np.linalg.norm(anchor - pivot) if anchor is not None else size * .65
-        radius = max(radius, size * .05)
-        anchor, paths = _angular_placement(pivot, start, turn, radius, anchor, opposite=kind == 'angle')
+        if radius < 1e-9:
+            radius, anchor = size * .65, None
+        lines = [tuple(state.points[name] for name in line) for line in refs] if kind == 'angle' else ()
+        anchor, paths = _angular_placement(pivot, start, turn, radius, anchor, lines=lines)
         prefix, suffix = '', '°'
     driven = constraint.get('driven', False)
     value = measure_dimension(constraint, state) if driven else constraint['value']

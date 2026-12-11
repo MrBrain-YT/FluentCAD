@@ -16,7 +16,7 @@ from UI.main.sketch_dimension_dialog import edit_sketch_dimension
 from UI.model.ActionManager import ActionManager
 from UI.model.constraints import arc_center_radius
 from UI.model.feature_graph import Feature, FeatureGraph
-from UI.model.sketch_dimensions import dimension_annotation, dimension_from_selection, update_sketch_dimension
+from UI.model.sketch_dimensions import dimension_annotation, dimension_from_selection, place_dimension, update_sketch_dimension
 
 
 class SketchDimensionsTest(unittest.TestCase):
@@ -124,18 +124,16 @@ class SketchDimensionsTest(unittest.TestCase):
         manager.start_sketch_dimension('auto', edit)
         self.assertEqual(manager.sketch_modifier.pending['kind'], 'diameter')
         preview = tuple(manager.sketch_modifier.preview)
-        label_data = manager.sketch_modifier.dimension_actors.label_data
+        label_anchor = manager.sketch_modifier.dimension_actors.label_anchor
         with patch.object(plotter, 'render', wraps=plotter.render) as render:
             point((4, center[1] + 3, 0))
             render.assert_called_once()
             point((4, center[1] + 3, 0))  # same pixel needs no second frame
             render.assert_called_once()
         self.assertEqual(tuple(manager.sketch_modifier.preview), preview)
-        self.assertIs(manager.sketch_modifier.dimension_actors.label_data, label_data)
-        np.testing.assert_allclose(label_data.points[0], [4, center[1] + 3, 0], atol=.05)
-        # Verify the rendering pipeline sees the same cloud, not a stale copy.
-        hierarchy = preview[1].GetMapper().GetInputAlgorithm()
-        self.assertEqual(hierarchy.GetInput().GetAddressAsString(''), label_data.GetAddressAsString(''))
+        self.assertIs(manager.sketch_modifier.dimension_actors.label_anchor, label_anchor)
+        np.testing.assert_allclose(label_anchor.GetValue(), [4, center[1] + 3, 0], atol=.05)
+        self.assertEqual(preview[1].GetInput().strip(), '⌀4')
         self.assertEqual(calls, [])
         manager._on_click()
         self.assertAlmostEqual(manager.history_edit_graph.results[extrude.id].volume, 18 * math.pi)
@@ -213,7 +211,7 @@ class SketchDimensionsTest(unittest.TestCase):
         session = manager.sketch_modifier
         renderer = plotter.renderer
 
-        for expected in ([4., -1.], [-1., 5.], [7., 4.]):
+        for expected in ([4., -1.], [-1., 5.], [7., 4.], [-4., -1.]):
             world = manager.get_global_pos_in_sketch(expected)
             renderer.SetWorldPoint(*world, 1.)
             renderer.WorldToDisplay()
@@ -223,7 +221,7 @@ class SketchDimensionsTest(unittest.TestCase):
             np.testing.assert_allclose(session.dimension_actors.label[0], world, atol=.09)
 
         self.assertTrue(session.apply())
-        np.testing.assert_allclose(placed[0], [7, 4], atol=.09)
+        np.testing.assert_allclose(placed[0], [-4, -1], atol=.09)
         rendered, _ = manager.history_dimension_labels[0]
         np.testing.assert_allclose(rendered, manager.get_global_pos_in_sketch(placed[0]), atol=1e-9)
 
@@ -243,9 +241,9 @@ class SketchDimensionsTest(unittest.TestCase):
                 anchor, paths, label = dimension_annotation(placed, state, {})
                 np.testing.assert_array_equal(anchor, placement)
                 self.assertEqual(label, '-90°')
-                # Opposite extensions can display the same signed angle.
-                ray_start, ray_end = (ray[-1] for ray in (paths[0], paths[2]))
+                ray_start, ray_end = paths[1][0], paths[1][-1]
                 self.assertAlmostEqual(np.dot(ray_start, ray_end), 0.)
+                np.testing.assert_allclose(paths[3][0], placement, atol=1e-8)
                 candidate = update_sketch_dimension(graph, sketch.id, placed, '-90')
                 restored = FeatureGraph.from_data(candidate.to_data())
                 saved = restored.features[1].parameters['constraints'][0]
@@ -257,6 +255,49 @@ class SketchDimensionsTest(unittest.TestCase):
         anchor, paths, _ = dimension_annotation({**linear, 'placement': [7., 2.]}, state, {})
         np.testing.assert_array_equal(anchor, [7., 2.])
         np.testing.assert_array_equal(paths[1][-1], anchor)
+
+    def test_pointer_selects_each_acute_or_obtuse_sector_and_keeps_real_value(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [-5, 0], 'b': [0, 0], 'c': [2, -2]},
+            'entities': [{'type': 'line', 'points': ['a', 'b', 'c']}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        state = graph.results[sketch.id].constraint_status
+        raw = dimension_from_selection('angle', [('line', ('a', 'b')), ('line', ('b', 'c'))], state)
+        for degrees, expected in ((-22, -45), (67, 135), (158, -45), (247, 135)):
+            with self.subTest(degrees=degrees):
+                placement = 3. * np.array([math.cos(math.radians(degrees)), math.sin(math.radians(degrees))])
+                placed = place_dimension(raw, state, placement)
+                self.assertAlmostEqual(placed['value'], expected)
+                anchor, paths, label = dimension_annotation(placed, state, {})
+                np.testing.assert_allclose(anchor, placement)
+                np.testing.assert_allclose(paths[3][0], placement, atol=1e-8)
+                self.assertEqual(label, f'{expected}°')
+                candidate = update_sketch_dimension(graph, sketch.id, placed, str(expected - 5))
+                restored = FeatureGraph.from_data(candidate.to_data())
+                saved = restored.features[1].parameters['constraints'][0]
+                self.assertEqual(dimension_annotation(saved, restored.results[sketch.id].constraint_status,
+                                                      {})[-1], f'{expected - 5}°')
+
+    def test_rendered_dimension_number_and_background_share_cursor_center(self):
+        from UI.model.sketch_dimension_session import DimensionActors
+        plotter = pv.Plotter(off_screen=True, window_size=(300, 240))
+        self.addCleanup(plotter.close)
+        manager = SimpleNamespace(plotter=plotter, get_global_pos_in_sketch=lambda p: [*p, 0.])
+        plotter.set_background('#354454')
+        actors = DimensionActors(manager, ([.3, .2], [([0., 0.], [.3, .2])], '12'), '#ae6217')
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        plotter.show(auto_close=False)
+        pixels = plotter.screenshot()
+        x, y = actors.label_anchor.GetComputedDisplayValue(plotter.renderer)
+        rows, columns = np.where(np.all(pixels[..., :3] > 160, axis=2))
+        self.assertGreater(len(rows), 8)
+        self.assertAlmostEqual((columns.min() + columns.max()) / 2, x, delta=3)
+        self.assertAlmostEqual(pixels.shape[0] - 1 - (rows.min() + rows.max()) / 2, y, delta=3)
+        region = pixels[rows.min() - 3:rows.max() + 4, columns.min() - 5:columns.max() + 6]
+        self.assertGreater(np.count_nonzero(np.all(region[..., :3] == [174, 98, 23], axis=2)), 20)
 
     def test_line_point_and_arc_dimension_types(self):
         plane = Feature.create('Plane', 'datum_plane', {})

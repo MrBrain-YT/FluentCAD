@@ -1,10 +1,10 @@
 """Viewport picking and annotations for sketch dimensions."""
 import numpy as np
 import pyvista as pv
-from vtkmodules.vtkCommonCore import vtkStringArray
+from vtkmodules.vtkRenderingCore import vtkTextActor
 
 from UI.model.sketch_dimensions import (
-    LINEAR, dimension_annotation, dimension_from_selection, measure_dimension, update_sketch_dimension,
+    LINEAR, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension, update_sketch_dimension,
 )
 from UI.model.sketch_constraints import segment_reference
 
@@ -28,8 +28,13 @@ def _dimension_geometry(manager, annotation):
     anchor, paths, label = annotation
     vertices, cells = [], []
     for path in paths:
+        # Keep a zero-length leader/extension from rendering as a square dot.
+        if len(path) == 2 and np.dot(delta := np.subtract(path[1], path[0]), delta) < 1e-18:
+            continue
         cells.extend([len(path), *range(len(vertices), len(vertices) + len(path))])
         vertices.extend(manager.get_global_pos_in_sketch(point) for point in path)
+    if not vertices:
+        vertices.append(manager.get_global_pos_in_sketch(anchor))
     return (np.asarray(vertices), np.asarray(cells, dtype=np.int64),
             manager.get_global_pos_in_sketch(anchor), label)
 
@@ -41,21 +46,29 @@ class DimensionActors:
         vertices, self.cells, world, label = _dimension_geometry(manager, annotation)
         self.mesh = pv.PolyData(vertices)
         self.mesh.lines = self.cells
-        self.label_data = pv.PolyData(np.asarray([world]))
-        # Use the same VTK UTF-8 path as add_point_labels(labels=[...]);
-        # PyVista's NumPy string conversion rejects degree/diameter glyphs.
-        self.text_array = vtkStringArray()
-        self.text_array.SetName('dimension_text')
-        self.text_array.InsertNextValue(label)
-        self.label_data.GetPointData().AddArray(self.text_array)
         self.label = world, label
         plotter = manager.plotter
         lines = plotter.add_mesh(self.mesh, color=color, line_width=2, pickable=False,
                                  reset_camera=False, render=False)
-        text = plotter.add_point_labels(self.label_data, 'dimension_text', font_size=round(13 * _pixel_ratio(plotter)),
-            justification_horizontal='center', justification_vertical='center',
-            text_color='white', shape_color=color, always_visible=True, show_points=False,
-            pickable=False, reset_camera=False, render=False)
+        # One native 2D prop paints both text and background with the same
+        # justification. LabelPlacementMapper offsets the two independently.
+        text = vtkTextActor()
+        text.GetProperty().SetDisplayLocationToForeground()
+        text.PickableOff()
+        text.UseBoundsOff()
+        self.label_anchor = text.GetPositionCoordinate()
+        self.label_anchor.SetCoordinateSystemToWorld()
+        self.label_anchor.SetValue(*world)
+        style = text.GetTextProperty()
+        style.SetFontFamilyToArial()
+        style.SetFontSize(11)
+        style.SetJustificationToCentered()
+        style.SetVerticalJustificationToCentered()
+        style.SetColor(1., 1., 1.)
+        style.SetBackgroundColor(*pv.Color(color).float_rgb)
+        style.SetBackgroundOpacity(1.)
+        text.SetInput(f' {label} ')
+        plotter.renderer.add_actor(text, reset_camera=False, render=False)
         self.actors = lines, text
 
     def update(self, manager, annotation):
@@ -68,10 +81,9 @@ class DimensionActors:
         if not np.array_equal(cells, self.cells):
             self.mesh.lines = self.cells = cells
         if not np.array_equal(world, self.label[0]):
-            self.label_data.points = np.asarray([world])
+            self.label_anchor.SetValue(*world)
         if label != self.label[1]:
-            self.text_array.SetValue(0, label)
-            self.label_data.Modified()
+            self.actors[1].SetInput(f' {label} ')
         self.label = world, label
 
 
@@ -208,7 +220,7 @@ class SketchDimensionSession:
         key = None if placement is None else tuple(map(float, placement))
         if self.dimension_actors is not None and key == self.placement_key:
             return
-        dimension = self.pending if key is None else {**self.pending, 'placement': list(key)}
+        dimension = self.pending if key is None else place_dimension(self.pending, state, key)
         annotation = dimension_annotation(dimension, state, {}, getattr(self.manager, 'document_units', 'mm'))
         if self.dimension_actors is None:
             self.clear_preview(render=False)
@@ -252,7 +264,7 @@ class SketchDimensionSession:
         state, params = self._sketch()
         try:
             if self.pending is not None:
-                dimension = {**self.pending, 'placement': list(map(float, self._placement()))}
+                dimension = place_dimension(self.pending, state, self._placement())
                 return self._edit(dimension)
             index = self.label_at_cursor()
             if index is not None and self.first is None:

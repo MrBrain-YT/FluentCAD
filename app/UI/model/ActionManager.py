@@ -2030,8 +2030,10 @@ class ActionManager():
         self.sketch_activity_callback()
 
     def publish_sketch_constraints(self, tool):
-        has_constraints = (getattr(tool, 'placed_precision', None) or getattr(tool, 'point_snaps', None)
-                           or getattr(tool, 'arc_start_support', None) or getattr(tool, 'tangent_lines', None))
+        from UI.model.sketch_capture import RECTANGLES
+        has_constraints = (getattr(tool, 'kind', None) in RECTANGLES or getattr(tool, 'placed_precision', None)
+                           or getattr(tool, 'point_snaps', None) or getattr(tool, 'arc_start_support', None)
+                           or getattr(tool, 'tangent_lines', None))
         if not has_constraints or (self.parametric_graph is None and self.current_part is not None):
             return
         try:
@@ -2115,7 +2117,7 @@ class ActionManager():
             actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
             actor.GetProperty().SetLineWidth(3 if selected or hover else 2)
             if (label := self.history_dimension_text.get(index)) is not None:
-                label.GetMapper().SetBackgroundColor(pv.Color(color).float_rgb)
+                label.GetTextProperty().SetBackgroundColor(*pv.Color(color).float_rgb)
 
     def _history_dimension_at(self, cursor=None):
         if 'constraint' in self.scene_filters and self.history_dimension_labels:
@@ -2388,6 +2390,8 @@ class ActionManager():
                 continue
             names = first if isinstance(first, (list, tuple)) else (first,)
             points = [state.points[name] for name in names if isinstance(name, str) and name in state.points]
+            if kind in ('horizontal', 'vertical') and len(points) == 2:
+                points = points[:1]   # Keep one orientation badge next to each starting corner.
             if not points:
                 continue
             world = self.get_global_pos_in_sketch(np.mean(points, axis=0))
@@ -2517,7 +2521,8 @@ class ActionManager():
         feature_id = self.history_edit_id
         candidate = FeatureGraph.from_data(self.history_edit_graph.to_data(), previous=self.history_edit_graph)
         draft = self.get_current_sketch_data()
-        new = capture_sketch(draft, self.active_center, self.u_axis, self.v_axis)
+        aliases = {}
+        new = capture_sketch(draft, self.active_center, self.u_axis, self.v_axis, point_aliases=aliases)
         if new['points'] or new['entities'] or new['constraints']:
             feature = next(item for item in candidate.features if item.id == feature_id)
             params = deepcopy(feature.parameters)
@@ -2537,6 +2542,7 @@ class ActionManager():
                 if isinstance(value, str): return mapping.get(value, value)
                 if isinstance(value, (tuple, list)): return [remap(item) for item in value]
                 return value
+            mapping.update({alias: mapping[corner] for alias, corner in aliases.items()})
             points.update({mapping[name]: point for name, point in new['points'].items()})
             state = candidate.results[feature_id].constraint_status
             old_points = state.points if state is not None else {}
@@ -2551,6 +2557,7 @@ class ActionManager():
                     snapped_names.add(constraint.entities[0])
                 elif constraint.kind == 'tangent_arc_arc':
                     snapped_names.add(constraint.entities[1])
+            snapped_names.update(aliases.get(name, name) for name in tuple(snapped_names))
             for name, point in new['points'].items():
                 if name in snapped_names:
                     continue

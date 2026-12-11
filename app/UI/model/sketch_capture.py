@@ -8,9 +8,13 @@ from UI.model.sketch_line_snap import line_point_name
 from UI.model.sketch_tangent_snap import arc_point_names, circle_center_name
 
 
+RECTANGLES = frozenset({'rectangle', 'center_rectangle', 'three_point_rectangle'})
+
+
 def _precision_constraints(tool, entity, entity_index, points):
-    entered = getattr(tool, 'placed_precision', {})
-    if not entered:
+    entered = getattr(tool, 'placed_precision', {}) or {}
+    kind = getattr(tool, 'kind', None)
+    if not entered and kind not in RECTANGLES:
         return []
     if entity['type'] == 'circle':
         values = entered.get(1, {})
@@ -44,8 +48,7 @@ def _precision_constraints(tool, entity, entity_index, points):
         if angle is not None:
             constraints.append({'kind': 'line_angle', 'entities': [axis], 'value': angle})
         return constraints
-    kind = getattr(tool, 'kind', None)
-    if kind in ('rectangle', 'center_rectangle', 'three_point_rectangle'):
+    if kind in RECTANGLES:
         width, height = names[:2], names[1:3]
         if kind == 'three_point_rectangle':
             constraints = [
@@ -55,10 +58,11 @@ def _precision_constraints(tool, entity, entity_index, points):
             ]
             dimensions = (('Width', entered.get(1, {}), width), ('Height', entered.get(2, {}), height))
         else:
-            constraints = [
-                {'kind': orientation, 'entities': [[names[i], names[(i + 1) % 4]]]}
-                for i, orientation in enumerate(('horizontal', 'vertical', 'horizontal', 'vertical'))
-            ]
+            edges = [[names[i], names[(i + 1) % 4]] for i in range(4)]
+            orientation = ['horizontal' if abs(points[a][0] - points[b][0]) > abs(points[a][1] - points[b][1])
+                           else 'vertical' for a, b in edges]
+            constraints = [{'kind': axis, 'entities': [edge]} for axis, edge in zip(orientation, edges)]
+            width, height = (edges[orientation.index(kind)] for kind in ('horizontal', 'vertical'))
             dimensions = (('Width', entered.get(1, {}), width), ('Height', entered.get(1, {}), height))
         for axis, (label, values, refs) in enumerate(dimensions):
             if label not in values:
@@ -80,9 +84,9 @@ def _precision_constraints(tool, entity, entity_index, points):
     return constraints
 
 
-def capture_sketch(sketch, origin, x_axis, y_axis):
+def capture_sketch(sketch, origin, x_axis, y_axis, *, point_aliases=None):
     origin, x_axis, y_axis = map(lambda v: np.asarray(v, dtype=float), (origin, x_axis, y_axis))
-    points, entities, dimensions, rectangle_joints = {}, [], [], []
+    points, entities, dimensions, aliases = {}, [], [], {}
     def local(point):
         delta = np.asarray(point, dtype=float) - origin
         return [float(np.dot(delta, x_axis)), float(np.dot(delta, y_axis))]
@@ -93,6 +97,11 @@ def capture_sketch(sketch, origin, x_axis, y_axis):
         if kind == 'line':
             if len(coords) < 2: continue
             names = [line_point_name(index - 1, i) for i in range(len(coords))]
+            if getattr(tool, 'kind', None) in RECTANGLES and len(names) == 5:
+                # The closing segment shares the first corner. Closing the wire
+                # does not create an extra, removable geometric restriction.
+                aliases[names[-1]] = names[0]
+                names[-1] = names[0]
             points.update({name: local(p) for name, p in zip(names, coords)})
             entity = {'type':'line', 'points':names}
         elif kind == 'circle':
@@ -142,8 +151,6 @@ def capture_sketch(sketch, origin, x_axis, y_axis):
         if kind == 'line' and not construction and getattr(tool, 'is_centerline', False):
             entity['centerline'] = True
         entered = _precision_constraints(tool, entity, len(entities), points)
-        if entered and getattr(tool, 'kind', None) in ('rectangle', 'center_rectangle', 'three_point_rectangle'):
-            rectangle_joints.append((names[0], names[-1]))
         dimensions.extend(entered)
         entities.append(entity)
     constraints = []
@@ -153,19 +160,26 @@ def capture_sketch(sketch, origin, x_axis, y_axis):
         if isinstance(value, np.generic):
             return value.item()
         return value
+    def canonical(value):
+        if isinstance(value, list):
+            return [canonical(ref) for ref in value]
+        return aliases.get(value, value) if isinstance(value, str) else value
+
     circle_radii = {entity['center']: circle_radius_name(index) for index, entity in enumerate(entities)
                     if entity['type'] == 'circle'}
     for constraint in (*sketch.get('constraints', []), *line_placement_constraints(sketch),
                        *arc_placement_constraints(sketch)):
         entry = {'kind':constraint.kind, 'entities':serializable(constraint.entities)}
+        entry['entities'] = canonical(entry['entities'])
+        if constraint.kind == 'coincident' and entry['entities'][0] == entry['entities'][1]:
+            continue
         if constraint.kind == 'tangent_line_circle' and len(entry['entities'][1]) == 1:
             center = entry['entities'][1][0]
             entry['entities'][1].append(circle_radii[center])
         if constraint.value is not None: entry['value'] = serializable(constraint.value)
         if constraint.driven: entry['driven'] = True
         constraints.append(entry)
-    coincidences = {frozenset(c['entities']) for c in constraints if c['kind'] == 'coincident'}
-    constraints.extend({'kind': 'coincident', 'entities': list(joint)}
-                       for joint in rectangle_joints if frozenset(joint) not in coincidences)
+    if point_aliases is not None:
+        point_aliases.update(aliases)
     constraints.extend(dimensions)
     return {'points':points, 'entities':entities, 'constraints':constraints}
