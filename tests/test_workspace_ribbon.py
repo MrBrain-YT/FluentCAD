@@ -363,12 +363,17 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def check_more_popup(self):
-        owner = self.workspace(950)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        settings = QtCore.QSettings(str(Path(folder.name) / 'layout.ini'), QtCore.QSettings.IniFormat)
+        settings.setValue('layout/data_panel_width', 560)
+        settings.setValue('layout/data_panel_visible', True)
+        owner = self.workspace(940, settings)
         solid = owner.tool_tabs_widgets['solid']
-        owner.data_panel.setFixedWidth(565)
-        owner.set_data_panel_visible(True)
         overflow = solid.ribbon_overflow
         QtTest.QTest.qWait(30)
+        self.assertTrue(owner.data_panel.isVisible())
+        self.assertEqual(owner.data_panel.width(), min(560, owner.data_panel.width_limit()))
         self.assertTrue(overflow.button.isVisible())
         folded = overflow.folded
         self.assertTrue(folded)
@@ -385,7 +390,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
         overflow.menu.setActiveAction(submenus[-1].menuAction())
         QtTest.QTest.keyClick(overflow.menu, QtCore.Qt.Key_Right)
         self.assertTrue(submenus[-1].isVisible())
-        owner.set_data_panel_visible(False)
+        owner.data_panel_toggle.setChecked(False)
         QtTest.QTest.qWait(30)
         self.assertFalse(submenus[-1].isVisible())
         self.assertFalse(overflow.menu.isVisible())
