@@ -65,7 +65,7 @@ from UI.main.closed_stitch_dialog import ClosedStitchDialog
 from UI.main.point_patch_dialog import PointPatchDialog
 from UI.main.unstitch_surface_dialog import UnstitchSurfaceDialog
 from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDialog
-from UI.main.trim_surface_dialog import TrimSurfaceDialog
+from UI.main.trim_surface_dialog import SplitTrimDialog, TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import ArcSweepSurfaceDialog, LoftSurfaceDialog, SweepSurfaceDialog
 from UI.main.offset_surface_dialog import (CylindricalOffsetDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
                                     OffsetSurfaceDialog, RevolveSurfaceDialog)
@@ -115,7 +115,8 @@ from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_sur
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND,
-                                   SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND,
+                                   SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
+                                   THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND,
                                    UNSTITCH_SURFACE_KIND, UNTRIM_KIND, SewnSurfaceBody, SurfaceBody,
                                    boundary_patch_references, interior_patch_point_id, rectangular_surface_edges,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
@@ -144,10 +145,12 @@ class LayoutManager:
         self.central_widget = central_widget
         self.settings = QtCore.QSettings('FluentCAD', 'FluentCAD')
         self.preferences = preference_values(self.settings)
+        self.default_document_units = self.preferences['units']
         self.theme_mode = self.preferences['theme']
         self.main_layout = self.get_main_layout()
         self.plotter: Union[QtInteractor, pv.Plotter] = None 
         self.action_manager = ActionManager(self.plotter)
+        self.action_manager.document_units = self.default_document_units
         stored_filters = self.settings.value('selection/types', None)
         if isinstance(stored_filters, (tuple, list)):
             self.action_manager.scene_filters = set(stored_filters) & (self.action_manager.scene_filters | {'body'})
@@ -550,9 +553,6 @@ class LayoutManager:
         self.theme_mode = settings['theme']
         self.default_document_units = settings['units']
         manager = self.action_manager
-        if (manager.current_part is None and manager.parametric_graph is None and not manager.sketch_editing
-                and not self.document_meshes() and getattr(getattr(self, 'canvas_images', None), 'image', None) is None):
-            manager.document_units = self.default_document_units
         manager.set_grid_visible(settings['grid'])
         self.view_controls.apply_sketch_increment(self.view_controls.sketch_snap_mm)
         manager.auto_look_at_sketch = settings.get('auto_look_at_sketch', True)
@@ -1191,6 +1191,9 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
         if feature.kind == THICKEN_KIND:
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
+        if feature.kind == 'cylindrical_joint_axis':
+            from UI.main.rigid_joint_dialog import edit_cylindrical_joint
+            return None if from_preview else lambda: edit_cylindrical_joint(self, feature.id)
         if feature.kind == 'slider_joint_axis':
             from UI.main.rigid_joint_dialog import edit_slider_joint
             return None if from_preview else lambda: edit_slider_joint(self, feature.id)
@@ -1629,7 +1632,8 @@ class LayoutManager:
         feature = graph.features[index]
         menu = QtWidgets.QMenu(self.timeline_widget)
         edit_label = {'revolute_joint_circle': 'Drive Revolute Joint…',
-                      'slider_joint_axis': 'Drive Slider Joint…'}.get(feature.kind, 'Edit Feature')
+                      'slider_joint_axis': 'Drive Slider Joint…',
+                      'cylindrical_joint_axis': 'Drive Cylindrical Joint…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
@@ -1925,12 +1929,15 @@ class LayoutManager:
                 and feature.kind not in ('extrude', 'revolve', 'sweep', 'loft', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
                                          'frozen_body', 'delete_body', 'remove_construction_plane', 'rigid_joint_as_built',
-                                         UNSTITCH_SURFACE_KIND, UNTRIM_KIND, PATCH_KIND))
+                                         SPLIT_TRIM_SURFACE_KIND, UNSTITCH_SURFACE_KIND, UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'cylindrical_joint_axis':
+            from UI.main.rigid_joint_dialog import edit_cylindrical_joint
+            return edit_cylindrical_joint(self, feature.id)
         if feature.kind == 'slider_joint_axis':
             from UI.main.rigid_joint_dialog import edit_slider_joint
             return edit_slider_joint(self, feature.id)
@@ -2412,6 +2419,9 @@ class LayoutManager:
         elif manager.selecting_sketch_plane or manager.profile_selection_callback is not None:
             manager.cancel_pending_selection()
             self.leave_sketch_workspace()
+        # Use the chosen units before any graph/display callbacks run.
+        # Only a new blank Design inherits the current application default.
+        manager.document_units = (getattr(self, 'default_document_units', 'mm') if fresh else state.get('units', 'mm'))
         self.isolated_visibility = None
         if (meshes := getattr(self, 'mesh_scene', None)) is not None:
             meshes.install(())
@@ -2455,7 +2465,6 @@ class LayoutManager:
         if active_component_creation(manager.parametric_graph, occurrence) is not None:
             manager.active_component_occurrence = occurrence
         manager.legacy_migration_redo = state.get('legacy_migration')
-        manager.document_units = state.get('units', getattr(self, 'default_document_units', 'mm'))
         manager.timeline_callback()
         self.sync_surface_bodies()
         if (visibility := state.get('visibility')) is not None:
@@ -3457,6 +3466,55 @@ class LayoutManager:
         self.report_status(translate('Exact rectangular extension updated. The original surface was kept.'))
         return True
 
+    def open_split_trim_surface(self, surface_id):
+        if not self._direct_model_allowed():
+            return False
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.split_surface_trim import choose_split_trim_side
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        try:
+            sketch_id, key = self._selected_saved_planar_profile(graph)
+            source = graph.results.get(surface_id)
+            reference = choose_split_trim_side(source, surface_id, graph.results[sketch_id], key)
+            common = {'profiles': [{'sketch_id': sketch_id, 'profile_key': key}], 'side_edge': reference}
+            steps = [Feature.create(translate(label), SPLIT_TRIM_SURFACE_KIND, {**common, 'piece': side}, surface_id)
+                     for label, side in (('Split Trim Near', 'near'), ('Split Trim Far', 'far'))]
+            candidate = graph.inserting(len(graph.features), steps)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+            return False
+
+        names = ('split-trim-near-preview', 'split-trim-far-preview')
+        dialog = SplitTrimDialog(graph.feature_name(surface_id), graph.feature_name(sketch_id),
+                                 self.window, translate=translate)
+        try:
+            for name, step, color in zip(names, steps, ('#f4a62a', '#eb76ad')):
+                actor = self.plotter.add_mesh(b123d_to_pro_mesh(candidate.results[step.id].face),
+                                              name=name, color=color, opacity=.7, pickable=False,
+                                              reset_camera=False, render=False)
+                mapper = actor.GetMapper()
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-6., -6.)
+            self.plotter.render()
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+            for name in names:
+                self.plotter.remove_actor(name, render=False)
+            self.plotter.render()
+        self.report_status(translate('Two exact rectangular surfaces were created. The original surface and sketch were kept.'))
+        return True
+
     def open_trim_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
@@ -3883,6 +3941,10 @@ class LayoutManager:
             manager.show_parametric_profiles(sketch.id, append=True)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
+
+    def create_cylindrical_joint(self):
+        from UI.main.rigid_joint_dialog import create_cylindrical_joint
+        return create_cylindrical_joint(self)
 
     def create_slider_joint(self):
         from UI.main.rigid_joint_dialog import create_slider_joint
@@ -5137,6 +5199,8 @@ class LayoutManager:
             return self.open_extend_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_extend:'):
             return self.open_extend_surface(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_split_trim:'):
+            return self.open_split_trim_surface(command.split(':', 1)[1])
         if command.startswith('surface_body_trim:'):
             return self.open_trim_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_trim:'):
@@ -6743,6 +6807,7 @@ class LayoutManager:
             ("rigid_joint_as_built", "As-Built Rigid Joint…", self.create_as_built_joint),
             ("revolute_joint_circle", "Revolute Joint…", self.create_revolute_joint),
             ("slider_joint_axis", "Slider Joint…", self.create_slider_joint),
+            ("cylindrical_joint_axis", "Cylindrical Joint…", self.create_cylindrical_joint),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 
@@ -7226,6 +7291,7 @@ class LayoutManager:
             ('project_face', 'Project faces', lambda: self.start_sketch_link_command('project', 'face')),
             ('project_silhouette', 'Project body silhouette', lambda: self.start_sketch_link_command('project', 'body')),
             ('project_curve', 'Project curves from another sketch', lambda: self.start_sketch_link_command('project', 'sketch_curve')),
+            ('project_surface', 'Project to Surface', self.start_sketch_surface_projection),
             ('include', 'Include 3D Geometry — Edges', lambda: self.start_sketch_link_command('include', 'edge')),
             ('include_curve', 'Include 3D Geometry — Sketch curves', lambda: self.start_sketch_link_command('include', 'sketch_curve')),
             ('intersect', 'Intersect bodies', lambda: self.start_sketch_link_command('intersect', 'body')),
@@ -7405,6 +7471,57 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             QtWidgets.QMessageBox.warning(self.window, title, str(exc))
 
+    def start_sketch_surface_projection(self):
+        from UI.main.sketch_tool_settings import SketchModifierPanel
+        from UI.model.project_to_surface import named_surface_projection_lines
+        self.disable_active_tool()
+        manager = self.action_manager
+        try:
+            if not manager.sketch_editing:
+                raise ValueError('Select a sketch plane first.')
+            graph = manager.history_edit_graph if manager.history_edit_id is not None else manager.parametric_graph
+            valid_sources = {item.id for item in manager.sketch_link_sources('sketch_curve')
+                             if named_surface_projection_lines(graph.results[item.id])}
+            if not valid_sources:
+                raise ValueError('Project to Surface needs an earlier sketch with uniquely named straight segments.')
+            source_id = self.choose_sketch_link_source('sketch_curve', 'Project to Surface', allowed=valid_sources)
+            if source_id is None:
+                return False
+            valid_targets = {item.id for item in manager.sketch_link_sources('face')
+                             if any(face.geom_type.name == 'PLANE' for face in graph.results[item.id].faces())}
+            if not valid_targets:
+                raise ValueError('Project to Surface needs an earlier solid with a planar face.')
+            target_id = self.choose_sketch_link_source('face', 'Project to Surface', allowed=valid_targets)
+            if target_id is None:
+                return False
+            panel = SketchModifierPanel('Project to Surface', 'Apply Projection', self.stop_sketch_modifier)
+            mode = QtWidgets.QComboBox()
+            mode.addItem('Face Normal', 'normal')
+            mode.addItem('Along Vector', 'vector')
+            panel.label_field('Direction', mode)
+            fields = tuple(panel.number(f'World {axis}', value, -1000000., 1000000.)
+                           for axis, value in zip(('X', 'Y', 'Z'), (0., 0., -1.)))
+            for field in fields:
+                field.setEnabled(False)
+            panel.action_button('Reselect Segment and Face', 'reset_selection')
+
+            def mode_changed():
+                for field in fields:
+                    field.setEnabled(mode.currentData() == 'vector')
+                panel.refresh()
+
+            mode.currentIndexChanged.connect(mode_changed)
+
+            def settings():
+                return tuple(field.value() for field in fields) if mode.currentData() == 'vector' else None
+
+            manager.start_sketch_surface_projection(source_id, target_id, settings)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        self.show_sketch_modifier_panel(panel)
+        return True
+
     def start_sketch_link_command(self, command, kind):
         self.disable_active_tool()
         manager = self.action_manager
@@ -7484,8 +7601,10 @@ class LayoutManager:
         entities.currentIndexChanged.connect(switch_entities)
         self.show_sketch_modifier_panel(panel)
 
-    def choose_sketch_link_source(self, kind, title):
+    def choose_sketch_link_source(self, kind, title, *, allowed=None):
         sources = self.action_manager.sketch_link_sources(kind)
+        if allowed is not None:
+            sources = [item for item in sources if item.id in allowed]
         label = 'Source sketch' if kind == 'sketch_curve' else 'Source solid feature'
         if not sources:
             raise ValueError(f'{label} must be available before this sketch in the Timeline.')

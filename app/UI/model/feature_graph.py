@@ -482,6 +482,15 @@ class FeatureGraph:
                 elif feature.kind == 'unstitch_surface_face':
                     from UI.model.surface_body import unstitch_surface_face
                     result = unstitch_surface_face(source, args)
+                elif feature.kind == 'trim_split_rectangular_surface':
+                    from UI.model.split_surface_trim import split_remove_strip, split_trim_profile
+                    sketch_id, _ = split_trim_profile(args)
+                    if not any(item.id == sketch_id and item.kind == 'planar_sketch' for item in features[:index]):
+                        raise ValueError('The split trim needs a saved strip sketch earlier in the Timeline.')
+                    if sketch_id not in results:
+                        blocked[feature.id] = 'The split trim sketch is suppressed or blocked.'
+                        continue
+                    result = split_remove_strip(source, feature.input_id, results[sketch_id], args)
                 elif feature.kind == 'trim_planar_surface':
                     from UI.model.surface_body import trim_planar_surface, trim_surface_profile
                     sketch_id, _ = trim_surface_profile(args)
@@ -664,6 +673,8 @@ class FeatureGraph:
                         raise ValueError('Sketch requires a datum plane.')
                     links = validate_sketch_links(args.get('links', []))
                     dependencies = {link['source_id'] for link in links}
+                    dependencies.update(link['target_face']['feature_id'] for link in links
+                                        if link['operation'] == 'project_surface')
                     if feature.id in dependencies or (dependencies & all_ids) - seen:
                         raise ValueError('A sketch link points to a later feature or creates a cycle.')
                     inactive = {link['source_id'] for link in links
@@ -674,6 +685,16 @@ class FeatureGraph:
                     linked = []
                     for link in links:
                         source_id = link['source_id']
+                        if link['operation'] == 'project_surface':
+                            from UI.model.project_to_surface import rebuild_surface_projection
+                            target_id = link['target_face']['feature_id']
+                            geometry = rebuild_surface_projection(
+                                link, results.get(source_id), results.get(target_id), body_names.get(target_id))
+                            # Cache only for an explicit future Break Link. A failed rebuild must
+                            # never substitute stale geometry that is no longer on the face.
+                            link['fallback'] = freeze_sketch_geometry(geometry, source)
+                            linked.append(geometry)
+                            continue
                         if link['kind'] == 'sketch_curve' and (prefixes := getattr(
                                 results.get(source_id), 'suppressed_pattern_instances', ())):
                             from UI.model.sketch_pattern import suppressed_pattern_edge

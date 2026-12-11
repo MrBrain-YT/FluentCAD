@@ -1168,13 +1168,16 @@ class PrimitiveDialog(ExtrudeDialog):
                   'torus': ('Major radius', 'Tube radius')}[kind]
         self.dimensions = []
         self.position = []
+        unit = getattr(manager, 'document_units', 'mm')
         for index, label in enumerate(labels):
             default = 0. if kind == 'cone' and index == 1 else 3. if kind == 'torus' and index == 1 else 10.
             control = self.number(default, 0., 1000000.)
+            control.set_length_unit(unit)
             self.dimensions.append(control)
             form.addRow(label, control)
         for label in ('Center X', 'Center Y', 'Center Z'):
             control = self.number(0., -1000000., 1000000.)
+            control.set_length_unit(unit)
             self.position.append(control)
             form.addRow(label, control)
         self.operation = QtWidgets.QComboBox()

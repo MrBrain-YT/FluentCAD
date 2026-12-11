@@ -106,12 +106,17 @@ def validate_sketch_links(links):
         identifier, source = link.get('id'), link.get('source_id')
         operation, kind = link.get('operation'), link.get('kind')
         if (not isinstance(identifier, str) or not identifier or len(identifier) > 128 or identifier in identifiers
-                or not isinstance(source, str) or not source or operation not in ('project', 'intersect', 'include')
+                or not isinstance(source, str) or not source or operation not in ('project', 'intersect', 'include', 'project_surface')
                 or kind not in ('edge', 'vertex', 'face', 'body', 'sketch_curve')
                 or (kind == 'vertex' and operation != 'project')
                 or (kind == 'sketch_curve' and operation == 'intersect')
                 or (operation == 'include' and kind not in ('edge', 'sketch_curve'))):
             raise ValueError('Invalid or duplicate sketch geometry link.')
+        if operation == 'project_surface':
+            if kind != 'sketch_curve':
+                raise ValueError('Project to Surface currently requires a named sketch curve.')
+            from UI.model.project_to_surface import validate_surface_projection
+            validate_surface_projection(link)
         anchors = link.get('anchors', [])
         if not isinstance(anchors, list) or len(anchors) > 1000:
             raise ValueError('Invalid linked geometry anchors.')

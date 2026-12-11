@@ -50,3 +50,26 @@ class TrimSurfaceDialog(QtWidgets.QDialog):
             self.message.setText(translated if separator and translated != reason else self.translate(message))
             return
         super().accept()
+
+
+class SplitTrimDialog(QtWidgets.QDialog):
+    """Review both already-validated pieces before committing one transaction."""
+
+    def __init__(self, source, strip, parent, *, translate=None):
+        super().__init__(parent)
+        text = translate or (lambda value: value)
+        self.setWindowTitle(text('Split Rectangular Surface by Strip'))
+        form = QtWidgets.QFormLayout(self)
+        for label, value in (('Surface', source), ('Remove strip profile', strip)):
+            field = QtWidgets.QLabel(value)
+            field.setTextFormat(QtCore.Qt.PlainText)
+            form.addRow(text(label), field)
+        note = QtWidgets.QLabel(text('Remove the crossing strip and create two separate exact rectangular '
+                                    'surfaces shown in the preview. The source surface and strip sketch are kept.'))
+        note.setWordWrap(True)
+        form.addRow(note)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        form.addRow(self.buttons)
+        self.resize(450, self.sizeHint().height())

@@ -20,7 +20,7 @@ from UI.main.content import LayoutManager
 from UI.main.document_tabs import Documents
 from UI.main.model_browser import ModelBrowser
 from UI.main.navigation_cube import NavigationCube
-from UI.main.preferences import preference_values
+from UI.main.preferences import PreferencesDialog, preference_values
 from UI.main.view_controls import ViewControls
 from UI.model.ActionManager import ActionManager
 from UI.model.document_view import validate_document_view
@@ -178,3 +178,95 @@ class ModelingOrientationTest(unittest.TestCase):
         self.assert_axes((0, 0, 1), (0, 1, 0))
         with self.assertRaisesRegex(ValueError, 'Invalid modeling orientation'):
             validate_document_view({'modeling_orientation': 'X up'})
+
+
+    def test_default_units_only_new_designs_and_native_primitive_uses_display_unit(self):
+        ui = self.ui
+        manager = ui.action_manager
+        ui.shortcut_registry = {}
+        ui.refresh_repeat_shortcut = Mock()
+        ui.selection_summary = Mock()
+        ui.mouse_navigation = Mock()
+        ui.sync_orbit_presentation = Mock()
+        ui.view_controls.graphics.apply_preferences = Mock()
+        ui.default_recovery_directory = self.folder
+        ui.default_font_size = 10.
+        ui.add_style = Mock()
+        ui.shell_language = Mock(text=lambda text: text)
+        ui.configure_ribbon_pins = Mock()
+        ui.update_ribbon_height = Mock()
+
+        class PrintingStub(QtWidgets.QWidget):
+            operation = None
+
+            def __init__(self, owner):
+                super().__init__(owner.window)
+
+            def text(self, label):
+                return label
+
+            def apply_transfer_policy(self):
+                pass
+
+        def apply_default(unit):
+            with patch('UI.main.slicer_preferences.SlicerPreferencesPage', PrintingStub):
+                dialog = PreferencesDialog(ui)
+            units = dialog.fields['units']
+            units.setCurrentIndex(units.findData(unit))
+            self.assertTrue(dialog.apply())
+            self.assertEqual(preference_values(ui.settings)['units'], unit)
+            dialog.deleteLater()
+
+        self.assertEqual(manager.document_units, 'mm')
+        apply_default('cm')
+        self.assertEqual(manager.document_units, 'mm')  # Already open, though blank.
+        observed = []
+        manager.timeline_callback = lambda: (observed.append(manager.document_units), ui.model_browser.refresh(manager))
+        self.assertTrue(ui.documents.new())
+        self.assertEqual(manager.document_units, 'cm')
+        self.assertTrue(observed and set(observed) == {'cm'})
+        ui.document_tabs.setCurrentIndex(0)
+        self.assertEqual(manager.document_units, 'mm')
+        ui.document_tabs.setCurrentIndex(1)
+        self.assertEqual(manager.document_units, 'cm')
+
+        # Use the actual parametric native command entry and confirmation.
+        manager.install_parametric_graph(FeatureGraph(), reset_history=True, allow_empty=True)
+        ui.tool_tabs = QtWidgets.QTabWidget(ui.window)
+        ui.operation_panel = QtWidgets.QWidget(ui.window)
+        ui.operation_content = QtWidgets.QWidget(ui.operation_panel)
+        group = QtWidgets.QVBoxLayout(ui.operation_content)
+        ui.show_operation_panel = lambda dialog: group.addWidget(dialog)
+        ui.shortcuts = []
+        self.assertTrue(ui.open_primitive_command('box'))
+        primitive = ui.active_operation_dialog
+        for field, text in zip(primitive.dimensions + primitive.position, ('2', '3', '4', '1', '-2', '3')):
+            self.assertEqual(field.suffix(), ' cm')
+            self.assertTrue(field.apply_input(text))
+        primitive.flush_preview()
+        ok = primitive.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertTrue(ok.isEnabled(), primitive.message.text())
+        QtTest.QTest.mouseClick(ok, QtCore.Qt.LeftButton)
+        self.assertIsNone(ui.active_operation_dialog)
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+        parameters = manager.parametric_graph.features[-1].parameters
+        self.assertEqual(parameters['dimensions'], [20., 30., 40.])
+        self.assertEqual(parameters['position'], [10., -20., 30.])
+        geometry = manager.current_part
+        camera = ui.camera_transition.snapshot()
+        apply_default('in')
+        self.assertEqual(manager.document_units, 'cm')
+        self.assertIs(manager.current_part, geometry)
+        self.assertEqual(ui.camera_transition.snapshot(), camera)
+        np.testing.assert_allclose(tuple(geometry.bounding_box().size), (20, 30, 40), atol=1e-8)
+
+        path = self.folder / 'cm-design.fcad'
+        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(path), '')):
+            self.assertTrue(ui.documents.save())
+        self.assertEqual(load_snapshot(path, include_units=True)[-1], 'cm')
+        ui.documents.close(1)
+        self.assertTrue(ui.documents.open_file(path=str(path)))
+        self.assertEqual(manager.document_units, 'cm')
+        np.testing.assert_allclose(tuple(manager.current_part.center()), (10, -20, 30), atol=1e-8)
+        self.assertTrue(ui.documents.new())
+        self.assertEqual(manager.document_units, 'in')

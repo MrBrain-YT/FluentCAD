@@ -2060,8 +2060,23 @@ class ActionManager():
     def preselected_sketch_link_source(self, kind, single=False):
         return self._preselected_sketch_link(kind, single)[0]
 
+    def start_sketch_surface_projection(self, source_id, target_id, settings):
+        from UI.model.sketch_surface_projection_session import SketchSurfaceProjectionSession
+        if not self.sketch_editing:
+            raise ValueError('Select a sketch plane first.')
+        if (not any(item.id == source_id for item in self.sketch_link_sources('sketch_curve'))
+                or not any(item.id == target_id for item in self.sketch_link_sources('face'))):
+            raise ValueError('Choose a source sketch and target solid earlier in the Timeline.')
+        if self.history_edit_id is None:
+            self.promote_current_sketch(allow_empty=True)
+        else:
+            self.flush_history_tools()
+        self.sketch_modifier = SketchSurfaceProjectionSession(self, source_id, target_id, settings)
+
     def start_sketch_link(self, command, kind, source_id=None, replace_id=None):
         from UI.model.sketch_link_session import SketchLinkSession
+        if command == 'project_surface':
+            raise ValueError('Use Project to Surface to choose both a source segment and a target face.')
         if not self.sketch_editing:
             raise ValueError('Select a sketch plane first.')
         if replace_id is not None:

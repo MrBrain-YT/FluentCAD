@@ -591,6 +591,18 @@ _RU = {
     'Thicken…': 'Придать толщину…', 'Thicken Surface': 'Придать толщину поверхности',
     'Untrim All Internal Holes…': 'Убрать все внутренние отверстия…',
     'Trim Planar Surface as Copy': 'Обрезать плоскую поверхность в копию',
+    'Split Rectangular Surface by Strip': 'Разделить прямоугольную поверхность полосой',
+    'Split Rectangular Surface by Strip…': 'Разделить прямоугольную поверхность полосой…',
+    'Split Trim Near': 'Обрезка: ближняя часть', 'Split Trim Far': 'Обрезка: дальняя часть',
+    'Remove strip profile': 'Профиль удаляемой полосы',
+    'Remove the crossing strip and create two separate exact rectangular '
+    'surfaces shown in the preview. The source surface and strip sketch are kept.':
+        'Удаляется проходящая насквозь полоса. Два прямоугольника из предпросмотра создаются отдельными '
+        'точными поверхностями. Исходная поверхность и эскиз полосы сохраняются.',
+    'Choose a rectangular strip crossing two opposite sides and leaving two rectangular pieces.':
+        'Выберите прямоугольную полосу, которая пересекает две противоположные стороны и оставляет две прямоугольные части.',
+    'Two exact rectangular surfaces were created. The original surface and sketch were kept.':
+        'Созданы две точные прямоугольные поверхности. Исходная поверхность и эскиз сохранены.',
     'Extend Rectangular Surface': 'Удлинить прямоугольную поверхность',
     'Stitch Planar Surfaces as Copy': 'Соединить плоские поверхности в копию',
     'Stitch Planar Surfaces as Copy…': 'Соединить плоские поверхности в копию…',

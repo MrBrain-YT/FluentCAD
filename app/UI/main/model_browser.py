@@ -460,7 +460,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 except ValueError:
                     pass
                 else:
-                    entries[0:0] = [('Stitch Two Faces with Gap Tolerance…', 'sew_tolerant'),
+                    entries[0:0] = [('Split Rectangular Surface by Strip…', 'split_trim'),
+                                    ('Stitch Two Faces with Gap Tolerance…', 'sew_tolerant'),
                                     ('Stitch Six Rectangles into a Solid…', 'closed_stitch'),
                                     ('Patch Rectangle to Interior Point…', 'point_patch'),
                                     ('Extend Rectangular Surface…', 'extend')]

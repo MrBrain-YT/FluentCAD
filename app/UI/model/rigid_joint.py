@@ -1,4 +1,4 @@
-"""Independent rigid, revolute, and slider poses on one assembly aggregate."""
+"""Independent rigid and constrained native poses on one assembly aggregate."""
 
 from dataclasses import replace
 from math import cos, isfinite, radians, remainder, sin
@@ -6,7 +6,8 @@ from math import cos, isfinite, radians, remainder, sin
 import build123d as cad
 
 from UI.model.as_built_pose import AS_BUILT_RELATIVE_POSE, capture_relative_pose, replay_relative_pose, validate_relative_pose
-from UI.model.component_graph import (AS_BUILT_JOINT_KIND, ASSEMBLY_JOINT_KINDS, MOTION_JOINT_KINDS, REVOLUTE_JOINT_KIND,
+from UI.model.component_graph import (AS_BUILT_JOINT_KIND, ASSEMBLY_JOINT_KINDS, CYLINDRICAL_JOINT_KIND,
+                                      MOTION_JOINT_KINDS, REVOLUTE_JOINT_KIND,
                                       RIGID_JOINT_KIND, SLIDER_JOINT_KIND, component_projection)
 from UI.model.component_placement import _component, _members, _preceding_solid
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, resolve_origin_frame
@@ -79,7 +80,7 @@ def validate_history(features):
             count += 1
             movers += feature.kind in MOTION_JOINT_KINDS
             if movers > 1:
-                return feature.id, 'Only one movable joint (Revolute or Slider) is supported per assembly.'
+                return feature.id, 'Only one movable joint (Revolute, Slider or Cylindrical) is supported per assembly.'
             if count > _MAX_INDEPENDENT_JOINTS:
                 return feature.id, 'An assembly can contain at most 16 independent joints.'
             active = active or not feature.suppressed
@@ -179,9 +180,9 @@ def _assembly_endpoints(args):
     return moving, stationary, component, occurrence, members
 
 
-def _raw_revolute_angle(value, label):
+def _raw_revolute_angle(value, label, *, joint_name='revolute'):
     if type(value) not in (int, float) or not -360. <= value <= 360.:
-        raise ValueError(f'The revolute {label} must be finite and within ±360 degrees.')
+        raise ValueError(f'The {joint_name} {label} must be finite and within ±360 degrees.')
     return float(value)
 
 
@@ -227,9 +228,9 @@ def revolute_arguments(args):
     return (*_assembly_endpoints(args), 'revolute')
 
 
-def validate_slider_distance(value):
+def validate_slider_distance(value, *, joint_name='Slider'):
     if type(value) not in (int, float) or not -MAX_JOINT_GAP_MM <= value <= MAX_JOINT_GAP_MM:
-        raise ValueError('Slider travel must be finite and within ±1,000,000 mm.')
+        raise ValueError(f'{joint_name} travel must be finite and within ±1,000,000 mm.')
     return float(value)
 
 
@@ -249,7 +250,18 @@ def as_built_arguments(args):
     return (*_assembly_endpoints(args), 'as_built')
 
 
+def cylindrical_arguments(args):
+    if (not isinstance(args, dict) or set(args) !=
+            {'moving', 'stationary', 'component', 'occurrence', 'members', SLIDER_DRIVE_DISTANCE, REVOLUTE_DRIVE_ANGLE}):
+        raise ValueError('A cylindrical joint only supports axial travel and rotation about that same axis.')
+    validate_slider_distance(args[SLIDER_DRIVE_DISTANCE], joint_name='Cylindrical')
+    _raw_revolute_angle(args[REVOLUTE_DRIVE_ANGLE], 'drive angle', joint_name='cylindrical')
+    return (*_assembly_endpoints(args), 'cylindrical')
+
+
 def _assembly_joint_arguments(feature):
+    if feature.kind == CYLINDRICAL_JOINT_KIND:
+        return cylindrical_arguments(feature.parameters)
     if feature.kind == AS_BUILT_JOINT_KIND:
         return as_built_arguments(feature.parameters)
     if feature.kind == REVOLUTE_JOINT_KIND:
@@ -268,23 +280,21 @@ def _validate_frames(mode, moving, stationary, first_pose, second_pose):
                for item in (moving, stationary)):
             label = 'As-Built Rigid' if mode == 'as_built' else 'Full orientation'
             raise ValueError(f'{label} needs two circle or planar face center origins with Body-Attached X enabled.')
-    elif mode == 'revolute':
+    elif mode in ('revolute', 'slider', 'cylindrical'):
+        circular = mode != 'slider'
         if any(item.body_x is None or item.center_normal is None or item.direction is not None
-               or item.reference.get('kind') != 'edge' or item.local_offset != _ZERO_OFFSET
+               or (circular and item.reference.get('kind') != 'edge') or item.local_offset != _ZERO_OFFSET
                for item in (moving, stationary)):
-            raise ValueError('Revolute joints need two circular-edge centers with Body-Attached X and zero origin offsets.')
-        if ((first_pose.origin - second_pose.origin).length > 1.e-8
-                or (first_pose.z_dir - second_pose.z_dir).length > 1.e-8):
-            raise ValueError('The circular centers must already coincide and their +Z axes must match; no snap or lift.')
-    elif mode == 'slider':
-        if any(item.body_x is None or item.center_normal is None or item.direction is not None
-               or item.local_offset != _ZERO_OFFSET for item in (moving, stationary)):
-            raise ValueError('Slider joints need circular or planar centers with Body-Attached X and zero origin offsets.')
+            geometry = 'two circular-edge centers' if circular else 'circular or planar centers'
+            raise ValueError(f'{mode.title()} joints need {geometry} with Body-Attached X and zero origin offsets.')
         axis = second_pose.z_dir
         separation = first_pose.origin - second_pose.origin
-        if ((first_pose.z_dir - axis).length > 1.e-8
-                or (separation - axis * separation.dot(axis)).length > 1.e-8):
-            raise ValueError('Slider centers must already lie on the same line with matching +Z axes; no lateral snap.')
+        same_direction = (first_pose.z_dir - axis).length <= 1.e-8
+        if mode == 'revolute':
+            if not same_direction or separation.length > 1.e-8:
+                raise ValueError('The circular centers must already coincide and their +Z axes must match; no snap or lift.')
+        elif not same_direction or (separation - axis * separation.dot(axis)).length > 1.e-8:
+            raise ValueError(f'{mode.title()} centers must already lie on the same line with matching +Z axes; no lateral snap.')
     else:
         raise ValueError('Invalid rigid joint mode.')
 
@@ -325,10 +335,11 @@ def prepare_revolute_joint(graph, moving, stationary, *, angle=0., limits=None):
 
 def require_movable_slot(features, requested):
     if any(feature.kind == requested for feature in features):
-        label = 'revolute' if requested == REVOLUTE_JOINT_KIND else 'slider'
+        label = {REVOLUTE_JOINT_KIND: 'revolute', SLIDER_JOINT_KIND: 'slider',
+                 CYLINDRICAL_JOINT_KIND: 'cylindrical'}[requested]
         raise ValueError(f'Only one {label} joint is supported per assembly.')
     if any(feature.kind in MOTION_JOINT_KINDS for feature in features):
-        raise ValueError('Only one movable joint (Revolute or Slider) is supported per assembly.')
+        raise ValueError('Only one movable joint (Revolute, Slider or Cylindrical) is supported per assembly.')
 
 
 def prepare_slider_joint(graph, moving, stationary, *, distance=0.):
@@ -336,6 +347,14 @@ def prepare_slider_joint(graph, moving, stationary, *, distance=0.):
     require_movable_slot(graph.features, SLIDER_JOINT_KIND)
     base, args = _prepare_pair(graph, moving, stationary, 'slider')
     return base, {**args, SLIDER_DRIVE_DISTANCE: distance}
+
+
+def prepare_cylindrical_joint(graph, moving, stationary, *, distance=0., angle=0.):
+    distance = validate_slider_distance(distance, joint_name='Cylindrical')
+    angle = _raw_revolute_angle(angle, 'drive angle', joint_name='cylindrical')
+    require_movable_slot(graph.features, CYLINDRICAL_JOINT_KIND)
+    base, args = _prepare_pair(graph, moving, stationary, 'cylindrical')
+    return base, {**args, SLIDER_DRIVE_DISTANCE: distance, REVOLUTE_DRIVE_ANGLE: angle}
 
 
 def _prepare_pair(graph, moving, stationary, mode):
@@ -402,6 +421,15 @@ def drive_slider_joint(graph, identity, distance):
     return _replace_joint_pose(graph, feature, args)
 
 
+def drive_cylindrical_joint(graph, identity, distance, angle):
+    feature = next((item for item in graph.features if item.id == identity and item.kind == CYLINDRICAL_JOINT_KIND), None)
+    if feature is None or feature.suppressed:
+        raise ValueError('Select one active cylindrical joint in the Timeline.')
+    args = {**feature.parameters, SLIDER_DRIVE_DISTANCE: validate_slider_distance(distance, joint_name='Cylindrical'),
+            REVOLUTE_DRIVE_ANGLE: _raw_revolute_angle(angle, 'drive angle', joint_name='cylindrical')}
+    return _replace_joint_pose(graph, feature, args)
+
+
 def _replace_joint_pose(graph, feature, args):
     if args == feature.parameters:
         return graph
@@ -449,6 +477,20 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
             # No axis-alignment snap, rotation, or lateral solution is applied.
             desired = cad.Plane(first_pose.origin + displacement, x_dir=first_pose.x_dir, z_dir=first_pose.z_dir)
             updated = original if distance == 0. else move_copy_bodies(original, indices, tuple(displacement))
+        elif mode == 'cylindrical':
+            distance = validate_slider_distance(feature.parameters[SLIDER_DRIVE_DISTANCE], joint_name='Cylindrical')
+            # Reduce only the physical transform; the saved signed angle stays exact.
+            angle = remainder(feature.parameters[REVOLUTE_DRIVE_ANGLE], 360.)
+            displacement = second_pose.z_dir * distance
+            twisted = _target_frame(first_pose, _ZERO_OFFSET, angle)
+            desired = cad.Plane(first_pose.origin + displacement, x_dir=twisted.x_dir, z_dir=first_pose.z_dir)
+            if angle == 0.:
+                updated = original if distance == 0. else move_copy_bodies(original, indices, tuple(displacement))
+            else:
+                # Both degrees of freedom use the same native stationary axis.
+                pivot = second_pose.location
+                placement = pivot * cad.Pos(0, 0, distance) * cad.Rot(0, 0, angle) * pivot.inverse()
+                updated = place_bodies(original, indices, placement)
         elif mode == 'as_built':
             desired = replay_relative_pose(second_pose, feature.parameters[AS_BUILT_RELATIVE_POSE])
             displacement = desired.origin - first_pose.origin
