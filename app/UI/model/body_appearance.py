@@ -3,7 +3,7 @@ from copy import deepcopy
 import re
 
 from UI.model.body_visibility import (
-    resolve_solid_body_reference, solid_body_reference, validate_body_reference,
+    describe_body, resolve_solid_body_reference, solid_body_reference, validate_body_reference,
 )
 
 
@@ -71,6 +71,10 @@ def _resolved_entries(entries, bodies, names, *, descriptions=None):
             if index is not None:
                 yield index, entry
         else:
+            if descriptions is None:
+                # The same immutable solids are searched for each legacy
+                # override. Measure them once, only when such an override exists.
+                descriptions = tuple(map(describe_body, bodies))
             try:
                 yield resolve_solid_body_reference(reference, bodies, names, descriptions=descriptions), entry
             except ValueError:

@@ -351,6 +351,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._colored_actor = None
         self._body_topology = None
         self._body_id_cache = None
+        self._body_description_cache = None
         self._appearance_display_enabled = True
         self._rendered_body_colors = {}
         self._rendered_body_opacities = {}
@@ -622,13 +623,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _resolved_body_labels(self, bodies, ids):
         resolved = {}
+        descriptions = None
         for entry in self.body_labels:
             if 'id' in entry:
                 if ids.count(entry['id']) == 1:
                     resolved[ids.index(entry['id'])] = entry
             else:
+                if descriptions is None:
+                    descriptions = self._body_descriptions(bodies)
                 try:
-                    resolved[resolve_body_reference(entry['reference'], bodies)] = entry
+                    index = resolve_body_reference(entry['reference'], bodies, descriptions=descriptions)
+                    resolved[index] = entry
                 except ValueError:
                     continue
         return resolved
@@ -942,7 +947,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 item.setCheckState(0, QtCore.Qt.Unchecked if index in self.hidden_bodies else QtCore.Qt.Checked)
         else:
             self._body_actor = self._body_mesh = None
-            self._colored_actor = self._body_topology = self._body_id_cache = None
+            self._colored_actor = self._body_topology = self._body_id_cache = self._body_description_cache = None
             self._rendered_body_colors = {}
             self._rendered_body_opacities = {}
             self.hidden_bodies.clear()
@@ -1050,6 +1055,16 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._body_topology = part, BodyTopology.from_part(part, list(part.solids()) if bodies is None else bodies)
         return self._body_topology[1]
 
+    def _body_descriptions(self, bodies):
+        # Labels, visibility and colors describe the same CAD bodies, not
+        # the currently visible subset of the display mesh. A new part or
+        # actor (including remeshing the same part) invalidates the batch.
+        part = self.manager.current_part
+        cached = self._body_description_cache
+        if cached is None or cached[0] is not part or cached[1] is not self._body_actor:
+            cached = self._body_description_cache = part, self._body_actor, tuple(map(describe_body, bodies))
+        return cached[2]
+
     def _resolve_hidden_bodies(self):
         self.hidden_bodies = set()
         if self.manager.current_part is None:
@@ -1061,21 +1076,20 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             matches = [i for i, candidate in enumerate(names) if candidate == name]
             if len(matches) == 1: self.hidden_bodies.add(matches[0])
             else: unresolved += 1
+        remaining = []
+        descriptions = self._body_descriptions(bodies) if self.hidden_body_refs else None
         for reference in self.hidden_body_refs:
             try:
-                self.hidden_bodies.add(resolve_body_reference(reference, bodies))
+                index = resolve_body_reference(reference, bodies, descriptions=descriptions)
             except ValueError:
                 unresolved += 1
-        remaining = []
-        for reference in self.hidden_body_refs:
-            try:
-                index = resolve_body_reference(reference, bodies)
+            else:
+                self.hidden_bodies.add(index)
                 name = names[index]
                 if name is not None and names.count(name) == 1:
-                    if name not in self.hidden_body_ids: self.hidden_body_ids.append(name)
+                    if name not in self.hidden_body_ids:
+                        self.hidden_body_ids.append(name)
                     continue
-            except ValueError:
-                pass
             remaining.append(reference)
         self.hidden_body_refs = remaining
         if unresolved:
@@ -1303,7 +1317,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         part = self.manager.current_part if self.manager is not None else None
         if entries and actor is not None and part is not None:
             bodies = list(part.solids())
-            styles = resolve_body_styles(entries, bodies, self._current_body_ids())
+            descriptions = self._body_descriptions(bodies) if any(isinstance(entry['body'], dict) for entry in entries) else None
+            styles = resolve_body_styles(entries, bodies, self._current_body_ids(), descriptions=descriptions)
             colors = {index: style['color'] for index, style in styles.items() if 'color' in style}
             opacities = {index: style['opacity'] for index, style in styles.items() if 'opacity' in style}
             if styles:

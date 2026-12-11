@@ -23,8 +23,8 @@ def _frame(shape):
     return minimum, span
 
 
-def _normalised(shape, point):
-    minimum, span = _frame(shape)
+def _normalised(frame, point):
+    minimum, span = frame
     return (np.asarray(tuple(point), dtype=float) - minimum) / span
 
 
@@ -42,22 +42,22 @@ def _interior_points(face, tolerance):
             yield point
 
 
-def _witness(shape, item, kind, anchor=None):
+def _witness(frame, item, kind, anchor=None):
     if kind == 'face' and item.geom_type == cad.GeomType.PLANE:
         point = cad.Vector(*anchor) if anchor is not None else None
         if point is None or item.distance_to(cad.Vertex(*point)) > 1.e-6:
             point = next(_interior_points(item, 1.e-7), None)
-        return [{'point': _normalised(shape, point).tolist()}] if point is not None else []
+        return [{'point': _normalised(frame, point).tolist()}] if point is not None else []
     if kind == 'edge':
         point = item.position_at(.5)
-        _, span = _frame(shape)
+        _, span = frame
         tangent = np.asarray(tuple(item.tangent_at(.5))) / span
-        return [{'point': _normalised(shape, point).tolist(), 'tangent': tangent.tolist()}]
+        return [{'point': _normalised(frame, point).tolist(), 'tangent': tangent.tolist()}]
     return []
 
 
-def _survivors(reference, shape, entities):
-    minimum, span = _frame(shape)
+def _survivors(reference, frame, entities):
+    minimum, span = frame
     tolerance = max(float(np.linalg.norm(span)) * 1.e-7, 1.e-7)
     matches = set()
     for witness in reference.get('witnesses', []):
@@ -81,11 +81,14 @@ def _survivors(reference, shape, entities):
     return matches
 
 
-def _descriptor(shape, item, kind):
-    result = {'geometry': item.geom_type.name, 'center': _normalised(shape, item.center()).tolist()}
+def _normalised_vertices(frame, item):
+    return sorted(tuple(_normalised(frame, vertex.center())) for vertex in item.vertices())
+
+
+def _descriptor(frame, item, kind):
+    result = {'geometry': item.geom_type.name, 'center': _normalised(frame, item.center()).tolist()}
     if kind == 'edge':
-        vertices = [tuple(_normalised(shape, vertex.center())) for vertex in item.vertices()]
-        result['vertices'] = [list(point) for point in sorted(vertices)]
+        result['vertices'] = [list(point) for point in _normalised_vertices(frame, item)]
     elif item.geom_type.name == 'PLANE':
         result['normal'] = list(tuple(item.normal_at()))
         result['boundary_edges'] = len(item.edges())
@@ -119,9 +122,10 @@ def make_reference(feature_id, shape, kind, index, body_names=None, *, body_fram
                         reference['body_frame'] = True
                     if resolve_reference(reference, shape, feature_id, body_names=body_names) == index:
                         return reference
+    frame = _frame(shape)
     reference = {'version': 2, 'feature_id': feature_id, 'kind': kind,
-                 'topology': _topology(shape), **_descriptor(shape, candidates[index], kind)}
-    witness = _witness(shape, candidates[index], kind, anchor)
+                 'topology': _topology(shape), **_descriptor(frame, candidates[index], kind)}
+    witness = _witness(frame, candidates[index], kind, anchor)
     if witness:
         reference['witnesses'] = witness
     if resolve_reference(reference, shape, feature_id) != index:
@@ -173,8 +177,10 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
     changed = version == 2 and reference.get('topology') != _topology(shape)
     if changed and not allow_topology:
         raise ValueError('Source topology changed; reselect the referenced geometry.')
+    frame = None
     if changed and reference.get('witnesses'):
-        survivors = _survivors(reference, shape, entities)
+        frame = _frame(shape)
+        survivors = _survivors(reference, frame, entities)
         if len(survivors) == 1:
             return survivors.pop()
         if survivors:
@@ -187,27 +193,31 @@ def resolve_reference(reference, shape, feature_id, tolerance=0.05, body_names=N
     for index, item in enumerate(entities):
         if item.geom_type.name != geometry:
             continue
-        descriptor = _descriptor(shape, item, kind)
-        if np.linalg.norm(_vector(descriptor['center'], 'center') - center) > tolerance:
+        # Computing an exact OCC bounding box can traverse the entire
+        # solid. The normalization frame is shared by every candidate.
+        if frame is None:
+            frame = _frame(shape)
+        delta = _vector(_normalised(frame, item.center()), 'center') - center
+        if np.linalg.norm(delta) > tolerance:
             continue
         if version == 2 and kind == 'edge':
-            expected, actual = reference.get('vertices'), descriptor['vertices']
+            expected, actual = reference.get('vertices'), _normalised_vertices(frame, item)
             if not isinstance(expected, list) or len(expected) != len(actual):
                 continue
             expected = sorted(tuple(_vector(point, 'vertex')) for point in expected)
             if any(np.linalg.norm(np.asarray(a) - np.asarray(b)) > tolerance for a, b in zip(expected, actual)):
                 continue
         if version == 2 and kind == 'face' and geometry == 'PLANE':
-            if not changed and reference.get('boundary_edges') != descriptor['boundary_edges']:
+            if not changed and reference.get('boundary_edges') != len(item.edges()):
                 continue
             normal = _vector(reference.get('normal'), 'normal')
-            if np.linalg.norm(normal - _vector(descriptor['normal'], 'normal')) > 1e-4:
+            if np.linalg.norm(normal - _vector(tuple(item.normal_at()), 'normal')) > 1e-4:
                 continue
-            if changed and abs(np.dot(_vector(descriptor['center'], 'center') - center, normal)) > 1e-4:
+            if changed and abs(np.dot(delta, normal)) > 1e-4:
                 continue
         matches.append(index)
     if not changed and allow_topology and len(matches) != 1 and reference.get('witnesses'):
-        survivors = _survivors(reference, shape, entities)
+        survivors = _survivors(reference, frame if frame is not None else _frame(shape), entities)
         if len(survivors) == 1:
             return survivors.pop()
     if not matches:

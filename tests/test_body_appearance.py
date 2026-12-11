@@ -75,6 +75,19 @@ class AppearanceDataTest(unittest.TestCase):
         graph_state = edit_body_appearances(entries, [first, second], ['solid', 'other'], {0}, BLUE)
         self.assertEqual(graph_state, [{'body': 'solid', 'color': BLUE}])
 
+    def test_legacy_descriptors_are_computed_once_and_named_only_styles_skip_them(self):
+        bodies = [Pos(7 * i, 0, 0) * Box(2, 3, 4) for i in range(5)]
+        entries = [{'body': describe_body(body), 'opacity': 55} for body in bodies]
+        entries.append({'body': 'named', 'color': BLUE})
+        names = [None, None, 'named', None, None]
+        with patch('UI.model.body_appearance.describe_body', wraps=describe_body) as measure:
+            self.assertEqual(resolve_body_styles(entries[-1:], bodies, names), {2: {'color': BLUE}})
+            measure.assert_not_called()
+            styles = resolve_body_styles(entries, bodies, names)
+            self.assertEqual(measure.call_count, len(bodies))
+            self.assertEqual(styles, {i: {'opacity': 55, **({'color': BLUE} if i == 2 else {})}
+                                      for i in range(len(bodies))})
+
     def test_document_schema_validates_ids_rgb_shape_and_duplicate_references(self):
         self.assertNotIn('body_appearances', validate_document_view({}))
         cases = [None, {}, [None], [{'body': ' ', 'color': RED}], [{'body': 'id', 'color': '#a0b'}],
@@ -230,6 +243,36 @@ class AppearancePanelTest(unittest.TestCase):
 
     def assert_colors(self, expected):
         self.assertEqual(self.browser._rendered_body_colors, expected)
+
+    def test_browser_shares_body_descriptors_between_labels_colors_and_visibility(self):
+        refs = [describe_body(body) for body in self.part.solids()]
+        self.browser.body_labels = [{'reference': refs[0], 'name': 'Legacy bracket'}]
+        self.browser.hidden_body_refs = [refs[1]]
+        with patch('UI.main.model_browser.describe_body', wraps=describe_body) as measure:
+            self.browser.refresh(self.manager)
+            self.browser.set_body_appearances([{'body': refs[0], 'color': RED}])
+            self.browser._resolve_hidden_bodies()
+            self.assertEqual(measure.call_count, len(refs))
+            self.assert_colors({0: RED})
+            self.assertEqual(self.browser.hidden_bodies, {1})
+            self.assertEqual(self.browser.object_rows[('body', 0)].text(0), 'Legacy bracket')
+
+            # A different actor for the same part may have been remeshed.
+            self.manager.plotter.actors['main_part'] = actor_for(self.part)
+            self.browser.refresh(self.manager)
+            self.assertEqual(measure.call_count, len(refs) * 2)
+            self.assert_colors({0: RED})
+
+            # A new document must not inherit the previous body's appearance.
+            part = Compound([Pos(20, 0, 0) * Box(2, 3, 4)])
+            self.manager.parametric_graph = None
+            self.manager.current_part = part
+            self.manager.plotter.actors['main_part'] = actor_for(part)
+            self.browser.refresh(self.manager)
+            self.assertEqual(measure.call_count, len(refs) * 2 + 1)
+            self.assert_colors({})
+            self.assertEqual(self.browser.hidden_bodies, set())
+            self.assertNotEqual(self.browser.object_rows[('body', 0)].text(0), 'Legacy bracket')
 
     def test_preview_cancel_and_confirm_do_not_edit_the_feature_graph(self):
         undo = self.manager.graph_undo.copy()
