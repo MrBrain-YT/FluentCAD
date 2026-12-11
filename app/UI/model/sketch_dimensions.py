@@ -29,7 +29,13 @@ def dimension_from_selection(mode, selected, state):
         return None
     geometry, refs = selected[0]
     if mode == 'auto':
-        mode = {'arc': 'radius', 'circle': 'diameter'}.get(geometry, 'distance')
+        if len(selected) == 2 and all(kind == 'line' for kind, _ in selected):
+            first, second = (_line_direction(state, line) for _, line in selected)
+            if abs(_cross(first, second)) <= 1e-8:
+                return None
+            mode = 'angle'
+        else:
+            mode = {'arc': 'radius', 'circle': 'diameter'}.get(geometry, 'distance')
     if mode in LINEAR:
         if geometry == 'point' and len(selected) == 2 and selected[1][0] == 'point':
             entities = [refs[0], selected[1][1][0]]
@@ -100,6 +106,39 @@ def measure_dimension(dimension, state):
     return math.degrees(math.atan2(_cross(u, v), np.dot(u, v)))
 
 
+def _angular_placement(origin, start, turn, radius, anchor, opposite=False):
+    """Use the cursor's angle without changing the solved, signed angle."""
+    def direction(angle):
+        return np.array([math.cos(angle), math.sin(angle)])
+
+    label_angle = start + turn / 2
+    if anchor is not None and np.linalg.norm(anchor - origin) > 1e-9:
+        ray = anchor - origin
+        pointer = math.atan2(ray[1], ray[0])
+
+        def nearest_on_arc(angle):
+            sign = 1 if turn >= 0 else -1
+            if (sign * (pointer - angle)) % math.tau <= abs(turn) + 1e-9:
+                return pointer
+            return max((angle, angle + turn), key=lambda end: np.dot(direction(end), ray))
+
+        label_angle = nearest_on_arc(start)
+        if opposite:
+            alternate = nearest_on_arc(start + math.pi)
+            if np.dot(direction(alternate) - direction(label_angle), ray) > 1e-9:
+                start += math.pi
+                label_angle = alternate
+    angles = start + np.linspace(0, turn, 33)
+    arc = origin + radius * np.column_stack((np.cos(angles), np.sin(angles)))
+    point = origin + radius * direction(label_angle)
+    if anchor is None:
+        anchor = point
+    # Keep the text at the selected point even outside the measured
+    # sector, but don't draw a supplementary arc with the wrong value.
+    return anchor, [(origin, arc[0]), arc, (origin, arc[-1]), (point, anchor)]
+
+
+
 def dimension_annotation(constraint, state, variables, unit='mm'):
     """Return label anchor, leader polylines and display value in sketch coordinates."""
     kind, refs = constraint['kind'], constraint['entities']
@@ -124,8 +163,14 @@ def dimension_annotation(constraint, state, variables, unit='mm'):
         if anchor is None:
             anchor = mid + perpendicular * max(.5, np.linalg.norm(b - a) * .25)
         p, q = (point + perpendicular * np.dot(anchor - point, perpendicular) for point in (a, b))
-        anchor = (p + q) / 2
-        paths = [(a, p), (p, q), (b, q)]
+        # Extend the dimension bar, not the measured geometry, when the
+        # label is placed beyond either extension line.
+        length = np.dot(q - p, direction)
+        along = np.dot(anchor - p, direction)
+        if length < 0:
+            along, length, direction = -along, -length, -direction
+        paths = [(a, p), (p + min(0., along) * direction, p, q,
+                          q + max(0., along - length) * direction), (b, q)]
         prefix, suffix = '', ''
     elif kind in SCALE:
         center, radius = _radial_geometry(kind, refs[0], state)
@@ -159,10 +204,7 @@ def dimension_annotation(constraint, state, variables, unit='mm'):
         start = math.atan2(u[1], u[0])
         radius = np.linalg.norm(anchor - pivot) if anchor is not None else size * .65
         radius = max(radius, size * .05)
-        angles = start + np.linspace(0, turn, 33)
-        arc = pivot + radius * np.column_stack((np.cos(angles), np.sin(angles)))
-        anchor = arc[len(arc) // 2]
-        paths = [(pivot, arc[0]), arc, (pivot, arc[-1])]
+        anchor, paths = _angular_placement(pivot, start, turn, radius, anchor, opposite=kind == 'angle')
         prefix, suffix = '', '°'
     driven = constraint.get('driven', False)
     value = measure_dimension(constraint, state) if driven else constraint['value']

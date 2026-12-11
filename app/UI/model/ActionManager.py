@@ -62,7 +62,7 @@ class ActionManager():
         
     def init_parameters(self):
         self.document_units = 'mm'
-        self.scene_filters = {'profile', 'plane', 'curve', 'point', 'vertex', 'edge', 'face'}
+        self.scene_filters = {'profile', 'plane', 'curve', 'point', 'vertex', 'edge', 'face', 'constraint'}
         self.selection_through = True
         self.selection_shape = 'window'
         self.scene_priority = 'auto'
@@ -103,7 +103,12 @@ class ActionManager():
         self.history_entity_actors = {}
         self.history_segment_actors = {}
         self.history_dimension_labels = {}
+        self.history_dimension_lines = {}
+        self.history_dimension_text = {}
         self.history_constraint_labels = {}
+        from UI.model.sketch_constraint_badges import ConstraintBadges
+        self.history_constraint_badges = ConstraintBadges(self.plotter)
+        self._constraint_removals, self._constraint_redos = [], []
         self.sketch_display = dict(points=True, dimensions=True, constraints=True, construction=True, projected=True, profiles=True)
         self.sketch_modifier = None
         self.history_selection_items = []
@@ -634,6 +639,9 @@ class ActionManager():
         return self._get_face_under_mouse(actor)[0]
 
     def update_plotter(self, plotter):
+        if self.history_constraint_badges.plotter is not plotter:
+            self.history_constraint_badges.close()
+            self.history_constraint_badges.plotter = plotter
         self.plotter: Union[QtInteractor, pv.Plotter] = plotter
         # Qt handles camera gestures. VTK still supplies selection and drawing events.
         self.plotter.iren.style = vtk.vtkInteractorStyleUser()
@@ -762,6 +770,7 @@ class ActionManager():
 
     def sketch_point_drag_at(self, cursor):
         return ('point' in self.scene_filters and self.sketch_editing and self.sketch_modifier is None and self._prepare_sketch_selection()
+                and self.history_constraint_at(cursor, include_dimensions=False) is None
                 and self._history_handle_at_cursor(cursor=cursor) is not None)
 
     def _scene_actors(self):
@@ -829,7 +838,7 @@ class ActionManager():
     def select_context_sketch_geometry(self):
         if not self.scene_selection_enabled() or not self._prepare_sketch_selection():
             return None
-        target = self._pick_history_selection(include_references=True, filtered=True)
+        target = self._pick_history_selection(include_references=True, filtered=True, constraints=True)
         if target is None or target[0] == 'radius':
             return None
         if target[0] == 'reference':
@@ -903,7 +912,7 @@ class ActionManager():
                 self.clear_scene_hover()
                 return
             target = (self._pick_history_selection(include_references=True, by_segment=self.sketch_modifier is None,
-                                                   filtered=True)
+                                                   filtered=True, constraints=self.sketch_modifier is None)
                       if self.scene_selection_enabled() and self._prepare_sketch_selection() else None)
             sketch_target = target is not None
             if target is None and self.sketch_modifier is None:
@@ -923,12 +932,17 @@ class ActionManager():
         self.plotter.render()
 
     def clear_scene_hover(self, render=True):
+        target = self.hover_target
+        badge_hover = target is not None and target[0] == 'constraint'
+        if badge_hover:
+            self._style_history_annotation(target[1], selected=target in self.history_selection_items)
         self.hover_target = None
         if self.hover_actor is not None:
             self.highlight_renderer.RemoveActor(self.hover_actor)
             self.hover_actor = None
-            if render:
-                self.plotter.render()
+            badge_hover = True
+        if render and badge_hover:
+            self.plotter.render()
 
     def _draw_scene_hover(self, kind, value, *, force=False):
         if kind in ('face', 'body'):
@@ -1609,6 +1623,8 @@ class ActionManager():
                 for actor in tool.render_obj['points']:
                     self.plotter.remove_actor(actor, render=False)
         self.history_edit_id, self.history_edit_graph = feature_id, candidate
+        self._constraint_removals.clear()
+        self._constraint_redos.clear()
         self.history_selection = None
         self.history_origin_is_new = is_new
         self.active_center = np.asarray(tuple(sketch.plane.origin), dtype=float)
@@ -1714,7 +1730,10 @@ class ActionManager():
         self.history_entity_actors = {}
         self.history_segment_actors = {}
         self.history_dimension_labels = {}
+        self.history_dimension_lines = {}
+        self.history_dimension_text = {}
         self.history_constraint_labels = {}
+        self.history_constraint_badges.close()
 
     def _prepare_named_sketch(self):
         if not self.sketch_editing:
@@ -1979,6 +1998,8 @@ class ActionManager():
         self.history_selected_segments = list(segments)
         selected = set(self.history_selection_items)
         active_segments = set(self._history_segment_selection())
+        for index in (*self.history_constraint_labels, *self.history_dimension_lines):
+            self._style_history_annotation(index, selected=('constraint', index) in selected)
         sketch = self.history_edit_graph.results[self.history_edit_id]
         tools = sketch.tools
         for actor, (index, segment, _, _) in self.history_segment_actors.items():
@@ -2085,11 +2106,45 @@ class ActionManager():
             return SELECTION_COLOR
         return '#1785ae' if state is None or name in state.movable_points else '#41a06b'
 
-    def _pick_history_selection(self, named_only=False, include_references=False, by_segment=False, *, filtered=False):
+    def _style_history_annotation(self, index, *, selected=False, hover=False):
+        if index in self.history_constraint_labels:
+            self.history_constraint_badges.style(index, selected=selected, hover=hover)
+        if (actor := self.history_dimension_lines.get(index)) is not None:
+            from UI.model.sketch_dimension_session import COLOR
+            color = SELECTION_COLOR if selected else HOVER_COLOR if hover else COLOR
+            actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
+            actor.GetProperty().SetLineWidth(3 if selected or hover else 2)
+            if (label := self.history_dimension_text.get(index)) is not None:
+                label.GetMapper().SetBackgroundColor(pv.Color(color).float_rgb)
+
+    def _history_dimension_at(self, cursor=None):
+        if 'constraint' in self.scene_filters and self.history_dimension_labels:
+            from UI.model.sketch_dimension_session import dimension_label_at
+            return dimension_label_at(self, cursor=cursor)
+        return None
+
+    def history_constraint_at(self, cursor=None, *, include_dimensions=True):
+        if 'constraint' not in self.scene_filters:
+            return None
+        if self.history_constraint_labels:
+            point = self.plotter.iren.get_event_position() if cursor is None else cursor
+            if (index := self.history_constraint_badges.hit(point)) is not None:
+                return index
+        return self._history_dimension_at(cursor) if include_dimensions else None
+
+    def _pick_history_selection(self, named_only=False, include_references=False, by_segment=False, *,
+                                filtered=False, constraints=False):
+        if constraints and (index := self.history_constraint_at(include_dimensions=False)) is not None:
+            return 'constraint', index
         points_ok = not filtered or 'point' in self.scene_filters
         name = self._history_handle_at_cursor(named_only=named_only) if points_ok else None
         if name is not None:
             return ('point' if isinstance(name, str) else 'radius', name)
+        # A floating number can overlap a point (for example a dimension
+        # placed at the midpoint of a neighbouring segment). Keep the point
+        # draggable; the rest of the text badge is still selectable.
+        if constraints and (index := self._history_dimension_at()) is not None:
+            return 'constraint', index
         if include_references and points_ok:
             picker = self._pick_actor([*self.history_reference_points, *self.history_mirror_point_actors], tolerance=.006)
             if picker is not None:
@@ -2116,6 +2171,9 @@ class ActionManager():
         if not force and kind == 'reference' and value in self.history_link_actors:
             if ('link', self.history_link_actors[value][0]) in selection:
                 return None
+        if kind == 'constraint':
+            self._style_history_annotation(value, selected=(kind, value) in selection, hover=True)
+            return None
         if kind == 'segment':
             if not force and value in self._history_segment_selection():
                 return None
@@ -2155,6 +2213,12 @@ class ActionManager():
                            and window.matches_actor(actor))
             targets = [target for target in targets if target[0] != 'entity']
             targets.extend(('segment', segment) for segment in segments)
+        if (not self._selecting_sketch_sources() and 'constraint' in self.scene_filters
+                and hasattr(window, 'matches_screen_rect')):
+            for index in self.history_constraint_badges.labels:
+                bounds = self.history_constraint_badges.bounds(index)
+                if bounds is not None and window.matches_screen_rect(bounds):
+                    targets.append(('constraint', index))
         self._apply_history_selection_hits(targets, extend, toggle=toggle, subtract=subtract)
 
     def _apply_history_selection_hits(self, hits, extend, *, toggle=False, subtract=False):
@@ -2296,7 +2360,7 @@ class ActionManager():
             self.history_edit_actors.append(actor)
             actor.SetVisibility(self.sketch_display['points'])
             self.history_point_actors[('radius', index, entity['center'])] = actor
-        glyphs, labels = [], []
+        badge_slots = {}
         variables = graph.values_for(self.history_edit_id)
         for index, constraint in enumerate(feature.parameters.get('constraints', [])):
             if state is not None and constraint.get('kind') in DIMENSION_NAMES:
@@ -2310,6 +2374,8 @@ class ActionManager():
                     actors, label = draw_dimension(self, annotation)
                     self.history_edit_actors.extend(actors)
                     self.history_dimension_labels[index] = label
+                    self.history_dimension_lines[index], self.history_dimension_text[index] = actors
+                    self._style_history_annotation(index, selected=('constraint', index) in selected_targets)
                     continue
             refs = constraint.get('entities', [])
             kind = constraint.get('kind', 'constraint')
@@ -2318,18 +2384,19 @@ class ActionManager():
                 first = refs[2]
             elif kind == 'tangent_arc_arc' and len(refs) == 4:
                 first = refs[1]
-            if isinstance(first, (list, tuple)) and first: first = first[0]
-            if state is None or not isinstance(first, str) or first not in state.points: continue
-            glyphs.append(self.get_global_pos_in_sketch(state.points[first]))
-            value = constraint.get('value')
+            if state is None or not self.sketch_display['constraints']:
+                continue
+            names = first if isinstance(first, (list, tuple)) else (first,)
+            points = [state.points[name] for name in names if isinstance(name, str) and name in state.points]
+            if not points:
+                continue
+            world = self.get_global_pos_in_sketch(np.mean(points, axis=0))
             label = 'Tangent' if kind in TANGENCY_SNAPS or kind == 'tangent_arc_arc' else kind
-            labels.append(label + (f' {value}' if value is not None else ''))
-            if self.sketch_display['constraints']:
-                self.history_constraint_labels[index] = glyphs[-1], labels[-1]
-        if glyphs and self.sketch_display['constraints'] and hasattr(self.plotter, 'add_point_labels'):
-            actor = self.plotter.add_point_labels(np.asarray(glyphs), labels, font_size=11,
-                show_points=False, shape=None, always_visible=True, pickable=False)
-            self.history_edit_actors.append(actor)
+            slot_key = tuple(np.round(world, 7))
+            slot = badge_slots.get(slot_key, 0)
+            badge_slots[slot_key] = slot + 1
+            self.history_constraint_labels[index] = world, label
+            self.history_constraint_badges.add(index, world, label, slot, ('constraint', index) in selected_targets)
         if self.sketch_display['profiles']:
             for profile in sketch.profiles:
                 actor = self.plotter.add_mesh(b123d_to_pro_mesh(profile), color='#579bcb', opacity=.15,
@@ -2341,12 +2408,13 @@ class ActionManager():
         self.plotter.render()
 
     def _begin_history_drag(self, extend=False, toggle=True):
-        target = self._pick_history_selection(named_only=extend, include_references=True, by_segment=True, filtered=True)
+        target = self._pick_history_selection(named_only=extend, include_references=True, by_segment=True,
+                                              filtered=True, constraints=True)
         if target and target[0] == 'reference' and target[1] in self.history_link_actors:
             target = 'link', self.history_link_actors[target[1]][0]
         self.history_drag_name = target[1] if not extend and target and target[0] in ('point', 'radius') else None
         self.history_drag_start = self.plotter.iren.get_event_position() if self.history_drag_name is not None else None
-        hits = [target] if target and target[0] in ('segment', 'point', 'link') else []
+        hits = [target] if target and target[0] in ('segment', 'point', 'link', 'constraint') else []
         self._apply_history_selection_hits(hits, extend, toggle=extend and toggle)
 
     def _history_handle_at_cursor(self, named_only=False, excluded=(), cursor=None):
@@ -2564,6 +2632,8 @@ class ActionManager():
         self.sketch_editing = False
         self.pending_sketch = False
         self.history_edit_id = self.history_edit_graph = None
+        self._constraint_removals.clear()
+        self._constraint_redos.clear()
         self._history_snap_cache = None
         self.history_selection = None
         self.history_origin_is_new = False
@@ -2594,6 +2664,8 @@ class ActionManager():
         self.activated_sketch_id = None
         self.sketch_editing = self.pending_sketch = False
         self.history_edit_id = self.history_edit_graph = self.history_drag_name = self.history_drag_start = None
+        self._constraint_removals.clear()
+        self._constraint_redos.clear()
         self._history_snap_cache = None
         self.history_selection = None
         self.history_origin_is_new = False
@@ -3787,7 +3859,55 @@ class ActionManager():
             self.plotter.remove_actor("main_part")
             self.plotter.render()
 
+    def delete_history_constraints(self, indices=None):
+        if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
+                or self.active_tool is not None or self.interaction_locked):
+            return False
+        if indices is None:
+            indices = [index for kind, index in self.history_selection_items if kind == 'constraint']
+        if not indices:
+            return False
+        from UI.model.sketch_drag import remove_sketch_constraints
+        before = self.history_edit_graph.to_data()
+        try:
+            candidate = remove_sketch_constraints(self.history_edit_graph, self.history_edit_id, indices,
+                                                  keep_solved_geometry=True)
+        except (ValueError, RuntimeError) as exc:
+            self.status_callback(str(exc))
+            return False
+        if self._constraint_removals and self._constraint_removals[-1][1] != before:
+            self._constraint_removals.clear()
+        self._constraint_removals.append((before, candidate.to_data()))
+        self._constraint_removals[:] = self._constraint_removals[-32:]
+        self._constraint_redos.clear()
+        self.history_selection = None
+        self.history_edit_graph = candidate
+        self.render_history_sketch()
+        self.status_callback('Selected sketch constraints removed.')
+        return True
+
+    def _restore_constraint_removal(self, *, redo=False):
+        source, target = ((self._constraint_redos, self._constraint_removals) if redo else
+                          (self._constraint_removals, self._constraint_redos))
+        if (not source or self.history_edit_id is None or self.active_tool is not None
+                or self.sketch_modifier is not None or self.interaction_locked):
+            return False
+        before, after = source[-1]
+        # Other draft tools do not share this history stack. A snapshot must
+        # never replace unrelated edits made after the last removal.
+        if self.history_edit_graph.to_data() != (before if redo else after):
+            return False
+        self.history_edit_graph = FeatureGraph.from_data(after if redo else before,
+                                                        previous=self.history_edit_graph)
+        target.append(source.pop())
+        self.history_selection = None
+        self.render_history_sketch()
+        self.status_callback('Constraint removal redone.' if redo else 'Constraint removal undone.')
+        return True
+
     def undo_solid(self):
+        if self.sketch_editing and self._restore_constraint_removal():
+            return True
         if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch:
             self.status_callback('Finish or cancel the current sketch before undo.')
             return False
@@ -3843,6 +3963,8 @@ class ActionManager():
         return True
 
     def redo_solid(self):
+        if self.sketch_editing and self._restore_constraint_removal(redo=True):
+            return True
         if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch:
             self.status_callback('Finish or cancel the current sketch before redo.')
             return False

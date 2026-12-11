@@ -105,6 +105,8 @@ class LayoutManager:
         stored_filters = self.settings.value('selection/types', None)
         if isinstance(stored_filters, (tuple, list)):
             self.action_manager.scene_filters = set(stored_filters) & (self.action_manager.scene_filters | {'body'})
+            if not self.settings.contains('selection/constraint_filter'):
+                self.action_manager.scene_filters.add('constraint')
         priority = self.settings.value('selection/priority', 'auto', type=str)
         if priority in ('auto', 'body', 'face', 'edge', 'vertex'):
             self.action_manager.scene_priority = priority
@@ -179,6 +181,7 @@ class LayoutManager:
         self.sketch_shortcuts.append(construction)
         self.register_design_shortcuts()
         self.register_visibility_shortcut()
+        self.register_constraint_delete_shortcut()
         self.update_tool_state()
         for name, key, callback in [('Undo', 'Ctrl+Z', self.action_manager.undo_solid),
                                     ('Redo', 'Ctrl+Y', self.action_manager.redo_solid),
@@ -277,6 +280,12 @@ class LayoutManager:
         if not (manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
                 or manager.selecting_sketch_plane):
             self.command_actions['fillet_selected'].trigger()
+
+    def register_constraint_delete_shortcut(self):
+        shortcut = self.register_shortcut('Delete selected sketch constraints', 'Delete',
+                                          self.action_manager.delete_history_constraints, parent=self.plotter)
+        shortcut.setContext(QtCore.Qt.WidgetShortcut)
+        self.shortcuts.append(shortcut)
 
     def register_visibility_shortcut(self):
         canvas = self.register_shortcut('Toggle Visibility', 'V', self.toggle_selected_visibility,
@@ -2065,7 +2074,8 @@ class LayoutManager:
         controls = {}
         filters = [('face', 'Solid faces'), ('edge', 'Solid edges'), ('vertex', 'Solid vertices'),
                    ('profile', 'Sketch profiles'), ('curve', 'Curves and axes'),
-                   ('point', 'Sketch and construction points'), ('plane', 'Planes'), ('body', 'Whole bodies')]
+                   ('point', 'Sketch and construction points'), ('constraint', 'Sketch dimensions and constraints'),
+                   ('plane', 'Planes'), ('body', 'Whole bodies')]
         for kind, label in filters:
             control = QtWidgets.QCheckBox(label)
             control.setChecked(kind in manager.scene_filters)
@@ -2099,6 +2109,7 @@ class LayoutManager:
         layout.addWidget(buttons)
         if self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted:
             manager.scene_filters = {kind for kind, control in controls.items() if control.isChecked()}
+            self.settings.setValue('selection/constraint_filter', 'constraint' in manager.scene_filters)
             manager.selection_through = through.isChecked()
             manager.scene_priority = priority.currentData()
             manager.selection_shape = selection_shape.currentData()
@@ -3146,7 +3157,7 @@ class LayoutManager:
         interactor.SetEventPosition(round(x), round(y))
         try:
             index = session.label_at_cursor()
-            constraint = session.label_at_cursor(manager.history_constraint_labels) if index is None else None
+            constraint = manager.history_constraint_at() if index is None else None
         finally:
             interactor.SetEventPosition(*previous)
         if index is None:
@@ -3172,14 +3183,7 @@ class LayoutManager:
         buttons.addButton('Remove Constraint', QtWidgets.QDialogButtonBox.DestructiveRole).clicked.connect(dialog.accept)
         layout.addWidget(buttons)
         if self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted:
-            parameters['constraints'].pop(index)
-            candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
-            try:
-                candidate.edit(feature.id, parameters=parameters)
-                manager.history_edit_graph = candidate
-                manager.render_history_sketch()
-            except ValueError as exc:
-                self.report_status(str(exc))
+            manager.delete_history_constraints([index])
         return True
 
     def set_objects_visible(self, keys, visible):
@@ -3653,6 +3657,10 @@ class LayoutManager:
     def add_sketch_context_items(self, menu):
         manager = self.action_manager
         selection = manager.history_selection
+        if any(kind == 'constraint' for kind, _ in manager.history_selection_items):
+            menu.addAction('Delete selected constraints', lambda: manager.delete_history_constraints())
+            if selection[0] == 'constraint':
+                return
         if any(kind in ('point', 'entity') for kind, _ in manager.history_selection_items):
             menu.addAction('Move / Copy', self.start_sketch_move_command)
         if manager.selected_sketch_links():

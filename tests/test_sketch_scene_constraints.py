@@ -38,6 +38,131 @@ class SketchSceneConstraintsTest(unittest.TestCase):
 
         return manager, hover
 
+    def test_constraint_badges_mouse_selection_delete_and_draft_undo_redo(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [-3, 0], 'b': [3, 2]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']}],
+            'constraints': [
+                {'kind': 'fixed', 'entities': ['a'], 'value': [-3, 0]},
+                {'kind': 'horizontal', 'entities': [['a', 'b']]},
+            ],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        manager, _ = self.viewport(sketch, graph)
+        before = graph.to_data()
+        plotter = manager.plotter
+        interactor = plotter.iren.interactor
+        badges = manager.history_constraint_badges
+
+        def click(index):
+            actor, _, _ = badges.labels[index]
+            x, y = actor.GetPositionCoordinate().GetComputedDoubleDisplayValue(plotter.renderer)
+            interactor.SetEventPosition(round(x + 4), round(y + 4))
+            self.assertEqual(manager.history_constraint_at(), index)
+            manager._on_click()
+
+        click(0)
+        self.assertEqual(manager.history_selection_items, [('constraint', 0)])
+        interactor.SetShiftKey(1)
+        click(1)
+        interactor.SetShiftKey(0)
+        self.assertEqual(manager.history_selection_items, [('constraint', 0), ('constraint', 1)])
+        self.assertIsNone(manager.history_drag_name)
+        # Go through the public Qt shortcut, not just its callback.
+        from tempfile import TemporaryDirectory
+        from PySide6 import QtCore, QtTest, QtWidgets
+        from UI.main.content import LayoutManager
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        canvas = QtWidgets.QWidget()
+        canvas.setFocusPolicy(QtCore.Qt.StrongFocus)
+        self.addCleanup(canvas.close)
+        layout = LayoutManager.__new__(LayoutManager)
+        layout.plotter, layout.action_manager = canvas, manager
+        layout.shortcuts, layout.shortcut_registry = [], {}
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        layout.settings = QtCore.QSettings(str(Path(folder.name) / 'settings.ini'), QtCore.QSettings.IniFormat)
+        layout.register_constraint_delete_shortcut()
+        canvas.show()
+        canvas.activateWindow()
+        canvas.setFocus()
+        app.processEvents()
+        QtTest.QTest.keyClick(canvas, QtCore.Qt.Key_Delete)
+        app.processEvents()
+        self.assertFalse(badges.labels)
+        self.assertEqual(manager.history_selection_items, [])
+        self.assertEqual(len(manager.history_edit_graph.features[-1].parameters['constraints']), 0)
+        for name, point in graph.results[sketch.id].constraint_status.points.items():
+            np.testing.assert_allclose(manager.history_edit_graph.results[sketch.id].constraint_status.points[name], point)
+        self.assertEqual(graph.to_data(), before)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(set(badges.labels), {0, 1})
+        self.assertTrue(manager.redo_solid())
+        self.assertFalse(badges.labels)
+
+    def test_window_selector_uses_the_badge_screen_bounds_not_its_world_anchor(self):
+        from UI.model.selection_window import SelectionWindow, LassoWindow
+
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [-3, 0], 'b': [3, 0]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']}],
+            'constraints': [{'kind': 'horizontal', 'entities': [['a', 'b']]}],
+        }, plane.id)
+        manager, _ = self.viewport(sketch, FeatureGraph([plane, sketch]))
+        manager.scene_filters = {'constraint'}
+        bounds = manager.history_constraint_badges.bounds(0).adjusted(-3, -3, 3, 3)
+        corners = [(p.x(), p.y()) for p in (bounds.topLeft(), bounds.topRight(),
+                                           bounds.bottomRight(), bounds.bottomLeft())]
+        for window in (SelectionWindow(manager.plotter.renderer, corners[0], corners[2], False),
+                       LassoWindow(manager.plotter.renderer, corners, crossing=False)):
+            manager._select_history_rectangle(window, False)
+            self.assertEqual(manager.history_selection_items, [('constraint', 0)])
+
+    def test_dimension_click_can_remove_it_with_labels_and_undo(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'o': [0, 0]},
+            'entities': [{'type': 'circle', 'center': 'o', 'radius': 2}],
+            'constraints': [{'kind': 'diameter', 'entities': [['o', '@circle:0']],
+                             'value': 4, 'placement': [5, -4]}],
+        }, plane.id)
+        manager, _ = self.viewport(sketch, FeatureGraph([plane, sketch]))
+        plotter = manager.plotter
+        renderer = plotter.renderer
+        point, _ = manager.history_dimension_labels[0]
+        renderer.SetWorldPoint(*point, 1.)
+        renderer.WorldToDisplay()
+        x, y, _ = renderer.GetDisplayPoint()
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+        manager._on_click()
+        self.assertEqual(manager.history_selection_items, [('constraint', 0)])
+        self.assertEqual(manager.history_dimension_lines[0].GetProperty().GetLineWidth(), 3.)
+        self.assertTrue(manager.delete_history_constraints())
+        self.assertFalse(manager.history_dimension_labels)
+        self.assertTrue(manager.undo_solid())
+        self.assertIn(0, manager.history_dimension_labels)
+
+    def test_deleting_a_reference_dimension_used_downstream_does_not_change_the_draft(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'o': [0, 0]},
+            'entities': [{'type': 'circle', 'center': 'o', 'radius': 2}],
+            'constraints': [{'kind': 'diameter', 'entities': [['o', '@circle:0']],
+                             'driven': True, 'parameter_name': 'diam', 'placement': [5, -4]}],
+        }, plane.id)
+        key, = FeatureGraph([plane, sketch]).results[sketch.id].profile_keys
+        extrude = Feature.create('Extrude', 'extrude', {'distance': 'diam', 'profile_key': key}, sketch.id)
+        graph = FeatureGraph([plane, sketch, extrude])
+        manager, _ = self.viewport(sketch, graph)
+        before = graph.to_data()
+        self.assertFalse(manager.delete_history_constraints([0]))
+        self.assertIs(manager.history_edit_graph, graph)
+        self.assertEqual(graph.to_data(), before)
+        self.assertIn(0, manager.history_dimension_labels)
+
     def test_palette_visibility_preserves_solves_and_independent_annotations(self):
         plane = Feature.create('Plane', 'datum_plane', {})
         sketch = Feature.create('Sketch', 'planar_sketch', {

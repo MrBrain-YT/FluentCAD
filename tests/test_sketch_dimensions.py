@@ -4,6 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pyvista as pv
@@ -122,10 +123,19 @@ class SketchDimensionsTest(unittest.TestCase):
         manager._on_click()
         manager.start_sketch_dimension('auto', edit)
         self.assertEqual(manager.sketch_modifier.pending['kind'], 'diameter')
-        first_preview = manager.sketch_modifier.preview[0]
-        point((4, center[1] + 3, 0))
-        self.assertEqual(len(manager.sketch_modifier.preview), 2)
-        self.assertIsNot(manager.sketch_modifier.preview[0], first_preview)
+        preview = tuple(manager.sketch_modifier.preview)
+        label_data = manager.sketch_modifier.dimension_actors.label_data
+        with patch.object(plotter, 'render', wraps=plotter.render) as render:
+            point((4, center[1] + 3, 0))
+            render.assert_called_once()
+            point((4, center[1] + 3, 0))  # same pixel needs no second frame
+            render.assert_called_once()
+        self.assertEqual(tuple(manager.sketch_modifier.preview), preview)
+        self.assertIs(manager.sketch_modifier.dimension_actors.label_data, label_data)
+        np.testing.assert_allclose(label_data.points[0], [4, center[1] + 3, 0], atol=.05)
+        # Verify the rendering pipeline sees the same cloud, not a stale copy.
+        hierarchy = preview[1].GetMapper().GetInputAlgorithm()
+        self.assertEqual(hierarchy.GetInput().GetAddressAsString(''), label_data.GetAddressAsString(''))
         self.assertEqual(calls, [])
         manager._on_click()
         self.assertAlmostEqual(manager.history_edit_graph.results[extrude.id].volume, 18 * math.pi)
@@ -161,7 +171,8 @@ class SketchDimensionsTest(unittest.TestCase):
         manager.render_history_sketch()
 
         cases = [('distance', [('point', 'a'), ('point', 'c')], [], ['a', 'c'], 5),
-                 ('angle', [('entity', 0)], [(0, 0), (0, 1)], [['a', 'b'], ['b', 'c']], 90)]
+                 ('angle', [('entity', 0)], [(0, 0), (0, 1)], [['a', 'b'], ['b', 'c']], 90),
+                 ('auto', [('entity', 0)], [(0, 0), (0, 1)], [['a', 'b'], ['b', 'c']], 90)]
         for mode, selection, segments, entities, value in cases:
             with self.subTest(mode=mode):
                 manager.set_history_selection(selection, segments=segments)
@@ -178,6 +189,74 @@ class SketchDimensionsTest(unittest.TestCase):
         self.assertIsNone(session.pending)
         self.assertEqual(session.first, ('point', ('b',)))
         self.assertEqual(len(session.preview), 1)
+
+    def test_angle_placement_on_a_rotated_plane_uses_the_click_not_the_bisector(self):
+        plane = Feature.create('Plane', 'datum_plane', {'origin': [7, 9, 2], 'normal': [0, 1, 0]})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [-5, 0], 'b': [0, 0], 'c': [0, -4]},
+            'entities': [{'type': 'line', 'points': ['a', 'b', 'c']}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        manager.start_history_sketch(sketch.id, draft_graph=graph)
+        manager.set_history_selection([('entity', 0)], segments=[(0, 0), (0, 1)])
+        plotter.show(auto_close=False)
+        placed = []
+
+        def accept(dimension, preview):
+            placed.append(dimension['placement'])
+            return preview(str(dimension['value']))
+
+        manager.start_sketch_dimension('angle', accept)
+        session = manager.sketch_modifier
+        renderer = plotter.renderer
+
+        for expected in ([4., -1.], [-1., 5.], [7., 4.]):
+            world = manager.get_global_pos_in_sketch(expected)
+            renderer.SetWorldPoint(*world, 1.)
+            renderer.WorldToDisplay()
+            x, y, _ = renderer.GetDisplayPoint()
+            plotter.iren.interactor.SetEventPosition(round(x), round(y))
+            session.hover()
+            np.testing.assert_allclose(session.dimension_actors.label[0], world, atol=.09)
+
+        self.assertTrue(session.apply())
+        np.testing.assert_allclose(placed[0], [7, 4], atol=.09)
+        rendered, _ = manager.history_dimension_labels[0]
+        np.testing.assert_allclose(rendered, manager.get_global_pos_in_sketch(placed[0]), atol=1e-9)
+
+    def test_linear_and_angular_labels_follow_their_placed_sketch_coordinates(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [-5, 0], 'b': [0, 0], 'c': [0, -4]},
+            'entities': [{'type': 'line', 'points': ['a', 'b', 'c']}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        state = graph.results[sketch.id].constraint_status
+        lines = [('line', ('a', 'b')), ('line', ('b', 'c'))]
+        dimension = dimension_from_selection('angle', lines, state)
+        for placement in ([6., -1.], [-1., 5.], [8., 4.], [-7., -3.]):
+            with self.subTest(placement=placement):
+                placed = {**dimension, 'placement': placement}
+                anchor, paths, label = dimension_annotation(placed, state, {})
+                np.testing.assert_array_equal(anchor, placement)
+                self.assertEqual(label, '-90°')
+                # Opposite extensions can display the same signed angle.
+                ray_start, ray_end = (ray[-1] for ray in (paths[0], paths[2]))
+                self.assertAlmostEqual(np.dot(ray_start, ray_end), 0.)
+                candidate = update_sketch_dimension(graph, sketch.id, placed, '-90')
+                restored = FeatureGraph.from_data(candidate.to_data())
+                saved = restored.features[1].parameters['constraints'][0]
+                self.assertEqual(saved['placement'], placement)
+                np.testing.assert_array_equal(dimension_annotation(
+                    saved, restored.results[sketch.id].constraint_status, {})[0], placement)
+
+        linear = dimension_from_selection('distance', lines[:1], state)
+        anchor, paths, _ = dimension_annotation({**linear, 'placement': [7., 2.]}, state, {})
+        np.testing.assert_array_equal(anchor, [7., 2.])
+        np.testing.assert_array_equal(paths[1][-1], anchor)
 
     def test_line_point_and_arc_dimension_types(self):
         plane = Feature.create('Plane', 'datum_plane', {})

@@ -47,7 +47,7 @@ class SelectionSummary(QtWidgets.QFrame):
         scale = LENGTH_UNITS[units]
         if manager.sketch_editing:
             groups = [(kind, sum(1 for item in manager.history_selection_items if item[0] == kind))
-                      for kind in ('point', 'entity', 'link')]
+                      for kind in ('point', 'entity', 'link', 'constraint')]
             measurement = ''
         else:
             groups = [('face', len(manager.selected_face_ids)), ('edge', len(manager.selected_edge_indices)),

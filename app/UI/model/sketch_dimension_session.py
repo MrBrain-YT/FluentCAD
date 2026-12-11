@@ -1,6 +1,7 @@
 """Viewport picking and annotations for sketch dimensions."""
 import numpy as np
 import pyvista as pv
+from vtkmodules.vtkCommonCore import vtkStringArray
 
 from UI.model.sketch_dimensions import (
     LINEAR, dimension_annotation, dimension_from_selection, measure_dimension, update_sketch_dimension,
@@ -14,26 +15,88 @@ CURVE_KINDS = {'auto': ('line', 'arc', 'circle'), 'angle': ('line',),
                'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc')}
 LINEAR_TARGETS = (('line',), ('point', 'point'))
 RADIAL_TARGETS = (('circle',), ('arc',))
-COMPLETE_TARGETS = {'auto': (*LINEAR_TARGETS, *RADIAL_TARGETS), 'angle': (('line', 'line'),),
+COMPLETE_TARGETS = {'auto': (*LINEAR_TARGETS, *RADIAL_TARGETS, ('line', 'line')), 'angle': (('line', 'line'),),
                     'radius': RADIAL_TARGETS, 'diameter': RADIAL_TARGETS}
 PLACE_PROMPT = 'Move the pointer to place the dimension, then click to enter its value.'
 
 
-def draw_dimension(manager, annotation, color=COLOR):
+def _pixel_ratio(plotter):
+    return max(1., float(getattr(plotter, 'devicePixelRatioF', lambda: 1.)()))
+
+
+def _dimension_geometry(manager, annotation):
     anchor, paths, label = annotation
     vertices, cells = [], []
     for path in paths:
         cells.extend([len(path), *range(len(vertices), len(vertices) + len(path))])
         vertices.extend(manager.get_global_pos_in_sketch(point) for point in path)
-    mesh = pv.PolyData(np.asarray(vertices))
-    mesh.lines = np.asarray(cells, dtype=np.int64)
-    world = manager.get_global_pos_in_sketch(anchor)
-    lines = manager.plotter.add_mesh(mesh, color=color, line_width=2, pickable=False,
-                                    reset_camera=False, render=False)
-    text = manager.plotter.add_point_labels(np.asarray([world]), [label], font_size=13,
-        text_color='white', shape_color=color, always_visible=True, show_points=False,
-        pickable=False, reset_camera=False, render=False)
-    return (lines, text), (world, label)
+    return (np.asarray(vertices), np.asarray(cells, dtype=np.int64),
+            manager.get_global_pos_in_sketch(anchor), label)
+
+
+class DimensionActors:
+    """One line mapper and one independent label mapper for the whole gesture."""
+
+    def __init__(self, manager, annotation, color):
+        vertices, self.cells, world, label = _dimension_geometry(manager, annotation)
+        self.mesh = pv.PolyData(vertices)
+        self.mesh.lines = self.cells
+        self.label_data = pv.PolyData(np.asarray([world]))
+        # Use the same VTK UTF-8 path as add_point_labels(labels=[...]);
+        # PyVista's NumPy string conversion rejects degree/diameter glyphs.
+        self.text_array = vtkStringArray()
+        self.text_array.SetName('dimension_text')
+        self.text_array.InsertNextValue(label)
+        self.label_data.GetPointData().AddArray(self.text_array)
+        self.label = world, label
+        plotter = manager.plotter
+        lines = plotter.add_mesh(self.mesh, color=color, line_width=2, pickable=False,
+                                 reset_camera=False, render=False)
+        text = plotter.add_point_labels(self.label_data, 'dimension_text', font_size=round(13 * _pixel_ratio(plotter)),
+            justification_horizontal='center', justification_vertical='center',
+            text_color='white', shape_color=color, always_visible=True, show_points=False,
+            pickable=False, reset_camera=False, render=False)
+        self.actors = lines, text
+
+    def update(self, manager, annotation):
+        vertices, cells, world, label = _dimension_geometry(manager, annotation)
+        # The actor stays in the renderer; updating its input never submits a
+        # blank intermediate frame. Replace connectivity only if the leaders
+        # change shape (e.g. at the end of an angular arc).
+        if not np.array_equal(vertices, self.mesh.points):
+            self.mesh.points = vertices
+        if not np.array_equal(cells, self.cells):
+            self.mesh.lines = self.cells = cells
+        if not np.array_equal(world, self.label[0]):
+            self.label_data.points = np.asarray([world])
+        if label != self.label[1]:
+            self.text_array.SetValue(0, label)
+            self.label_data.Modified()
+        self.label = world, label
+
+
+def dimension_label_at(manager, *, cursor=None, labels=None):
+    """Pick a visible label without changing the interactor position."""
+    x, y = manager.plotter.iren.get_event_position() if cursor is None else cursor
+    renderer = manager.plotter.renderer
+    nearest = None
+    best = float('inf')
+    ratio = _pixel_ratio(manager.plotter)
+    for index, (world, label) in (manager.history_dimension_labels if labels is None else labels).items():
+        renderer.SetWorldPoint(*world, 1.)
+        renderer.WorldToDisplay()
+        px, py, pz = renderer.GetDisplayPoint()
+        dx, dy = x - px, y - py
+        if 0 <= pz <= 1 and abs(dx) <= max(13., 5.5 * len(label) + 4.) * ratio and abs(dy) <= 14 * ratio:
+            distance = dx * dx + dy * dy
+            if distance < best:
+                nearest, best = index, distance
+    return nearest
+
+
+def draw_dimension(manager, annotation, color=COLOR):
+    dimension = DimensionActors(manager, annotation, color)
+    return dimension.actors, dimension.label
 
 
 class SketchDimensionSession:
@@ -48,6 +111,8 @@ class SketchDimensionSession:
         self.pending = None
         self.preview = []
         self.preview_key = None
+        self.dimension_actors = None
+        self.placement_key = None
         self.editing = False
 
     def prompt(self):
@@ -61,12 +126,14 @@ class SketchDimensionSession:
             return 'Select a line or two points, or click an existing dimension to edit it.'
         return 'Select a line, circle, arc or two points. Click an existing dimension to edit it.'
 
-    def clear_preview(self):
+    def clear_preview(self, *, render=True):
+        self.dimension_actors = self.placement_key = None
         for actor in self.preview:
             self.manager.plotter.remove_actor(actor, render=False)
         if self.preview:
             self.preview.clear()
-            self.manager.plotter.render()
+            if render:
+                self.manager.plotter.render()
         self.preview_key = None
 
     def close(self):
@@ -118,21 +185,7 @@ class SketchDimensionSession:
         return self._curve(entities, segment)
 
     def label_at_cursor(self, labels=None):
-        manager = self.manager
-        x, y = manager.plotter.iren.get_event_position()
-        renderer = manager.plotter.renderer
-        nearest = None
-        best = float('inf')
-        for index, (world, label) in (manager.history_dimension_labels if labels is None else labels).items():
-            renderer.SetWorldPoint(*world, 1.)
-            renderer.WorldToDisplay()
-            px, py, pz = renderer.GetDisplayPoint()
-            dx, dy = x - px, y - py
-            if 0 <= pz <= 1 and -4 <= dx <= 11 * len(label) + 5 and abs(dy) <= 16:
-                distance = dx * dx + dy * dy
-                if distance < best:
-                    nearest, best = index, distance
-        return nearest
+        return dimension_label_at(self.manager, labels=labels)
 
     def _sketch(self):
         graph, feature_id = self.manager.history_edit_graph, self.manager.history_edit_id
@@ -152,12 +205,19 @@ class SketchDimensionSession:
                 pickable=False, reset_camera=False, render=False))
 
     def _draw_pending(self, state, placement=None):
-        self.clear_preview()
-        dimension = self.pending if placement is None else {**self.pending, 'placement': list(map(float, placement))}
-        actors, _ = draw_dimension(self.manager, dimension_annotation(
-            dimension, state, {}, getattr(self.manager, 'document_units', 'mm')), PREVIEW)
-        self.preview.extend(actors)
-        self.manager.status_callback(PLACE_PROMPT)
+        key = None if placement is None else tuple(map(float, placement))
+        if self.dimension_actors is not None and key == self.placement_key:
+            return
+        dimension = self.pending if key is None else {**self.pending, 'placement': list(key)}
+        annotation = dimension_annotation(dimension, state, {}, getattr(self.manager, 'document_units', 'mm'))
+        if self.dimension_actors is None:
+            self.clear_preview(render=False)
+            self.dimension_actors = DimensionActors(self.manager, annotation, PREVIEW)
+            self.preview.extend(self.dimension_actors.actors)
+            self.manager.status_callback(PLACE_PROMPT)
+        else:
+            self.dimension_actors.update(self.manager, annotation)
+        self.placement_key = key
         self.manager.plotter.render()
 
     def hover(self):
@@ -174,7 +234,7 @@ class SketchDimensionSession:
             key = label, reference
             if key == self.preview_key:
                 return
-            self.clear_preview()
+            self.clear_preview(render=False)
             self.preview_key = key
             self._highlight(self.first, self.first_edge, state)
             if reference != self.first:
@@ -222,7 +282,7 @@ class SketchDimensionSession:
 
     def _edit(self, dimension, index=None):
         manager = self.manager
-        self.clear_preview()
+        self.clear_preview(render=False)
         self.first = self.first_edge = self.pending = None
         self.editing = True
         graph, feature_id = manager.history_edit_graph, manager.history_edit_id

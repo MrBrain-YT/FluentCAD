@@ -160,6 +160,10 @@ class SceneSelectionGesture(QtCore.QObject):
         if kind == QtCore.QEvent.MouseButtonPress:
             if (event.button() == QtCore.Qt.LeftButton and self.manager.scene_selection_enabled()
                     and not getattr(self.manager, 'viewport_navigation_mode', None)):
+                if getattr(self.manager, 'sketch_editing', False):
+                    # The gesture may consume the press before the native
+                    # viewport sees it. Keep Delete on the canvas after a box/lasso.
+                    self.viewport.setFocus(QtCore.Qt.MouseFocusReason)
                 shape = getattr(self.manager, 'selection_shape', 'window')
                 if shape != 'paint' and not event.modifiers() & (QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier):
                     if self.manager.sketch_point_drag_at(self._display_point(event.position())):

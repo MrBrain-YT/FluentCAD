@@ -10,6 +10,7 @@ class SelectionWindow:
     def __init__(self, renderer, start, end, crossing):
         bounds = np.sort((start, end), axis=0)
         bounds[1] = np.maximum(bounds[1], bounds[0] + 1)
+        self.screen_bounds = QtCore.QRectF(QtCore.QPointF(*bounds[0]), QtCore.QPointF(*bounds[1]))
         picker = vtk.vtkAreaPicker()
         picker.AreaPick(*bounds.ravel(), renderer)
         self.frustum = picker.GetFrustum()
@@ -17,6 +18,9 @@ class SelectionWindow:
         self.normals = vtk_to_numpy(self.frustum.GetNormals())
         origins = vtk_to_numpy(self.frustum.GetPoints().GetData())
         self.offsets = np.sum(origins * self.normals, axis=1)
+
+    def matches_screen_rect(self, rect):
+        return self.screen_bounds.intersects(rect) if self.crossing else self.screen_bounds.contains(rect)
 
     def points_inside(self, points):
         return np.all(points @ self.normals.T <= self.offsets + 1e-7, axis=1)
@@ -77,6 +81,9 @@ class LassoWindow(SelectionWindow):
         self.path = QtGui.QPainterPath()
         self.path.addPolygon(QtGui.QPolygonF([QtCore.QPointF(*point) for point in points]))
         self.path.closeSubpath()
+
+    def matches_screen_rect(self, rect):
+        return self.path.intersects(rect) if self.crossing else self.path.contains(rect)
 
     def _project(self, points):
         homogeneous = np.column_stack((points, np.ones(len(points))))

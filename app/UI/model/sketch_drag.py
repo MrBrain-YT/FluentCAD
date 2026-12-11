@@ -151,15 +151,35 @@ def add_sketch_constraint(graph, feature_id, constraint):
 
 
 def remove_sketch_constraint(graph, feature_id, index):
+    return remove_sketch_constraints(graph, feature_id, [index])
+
+
+def remove_sketch_constraints(graph, feature_id, indices, *, keep_solved_geometry=False):
     feature = next((item for item in graph.features if item.id == feature_id), None)
     if feature is None or feature.kind != 'planar_sketch':
         raise ValueError('Choose a parametric sketch.')
     params = deepcopy(feature.parameters)
     constraints = params.get('constraints', [])
-    if type(index) is not int or not 0 <= index < len(constraints):
+    if not indices or any(type(index) is not int or not 0 <= index < len(constraints) for index in indices):
         raise ValueError('Choose an existing constraint.')
-    constraints.pop(index)
-    result = FeatureGraph.from_data(graph.to_data())
+    removed = set(indices)
+    params['constraints'] = [item for index, item in enumerate(constraints) if index not in removed]
+    if keep_solved_geometry:
+        sketch = graph.results.get(feature_id)
+        state = sketch.constraint_status if sketch is not None else None
+        if state is not None:
+            # Release degrees of freedom without snapping back to the original
+            # unsolved pose. Parameter expressions remain authoritative.
+            for name, point in params.get('points', {}).items():
+                if name in state.points:
+                    params['points'][name] = [value if isinstance(value, str) else float(solved)
+                                             for value, solved in zip(point, state.points[name])]
+            for index, entity in enumerate(params.get('entities', [])):
+                if entity['type'] == 'circle' and not isinstance(entity['radius'], str):
+                    name = circle_radius_name(index)
+                    if name in state.radii:
+                        entity['radius'] = float(state.radii[name])
+    result = FeatureGraph.from_data(graph.to_data(), previous=graph)
     result.edit(feature_id, parameters=params)
     return result
 
