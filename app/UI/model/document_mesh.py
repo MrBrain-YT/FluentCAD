@@ -1,0 +1,281 @@
+"""Finite, bounded triangle meshes separate from OpenCascade solids and history."""
+
+from dataclasses import dataclass
+import io
+from pathlib import Path
+import re
+import struct
+from uuid import uuid4
+
+import numpy as np
+
+from UI.model.document_units import LENGTH_UNITS
+from UI.model.mesh_3mf import read_3mf_geometry
+
+MAX_MESHES = 24
+MAX_TRIANGLES = 500_000
+MAX_POINTS = MAX_TRIANGLES * 3
+MAX_INPUT_BYTES = 32 * 1024 * 1024
+MAX_MESH_BYTES = 64 * 1024 * 1024
+_MAX_COORDINATE = 1e9
+_MAX_LINE_BYTES = 16_384
+_ID = re.compile(r'[0-9a-f]{32}', re.ASCII)
+_HEADER = struct.Struct('<II')
+_STL_RECORD = np.dtype([('normal', '<f4', (3,)), ('points', '<f4', (3, 3)), ('flags', '<u2')])
+
+
+@dataclass(frozen=True)
+class TriangleGeometry:
+    coordinates: bytes  # float64 xyz triples in millimeters
+    indices: bytes      # uint32 face-index triples
+
+    def __post_init__(self):
+        if (type(self.coordinates) is not bytes or type(self.indices) is not bytes
+                or len(self.coordinates) % 24 or len(self.indices) % 12
+                or not 1 <= self.point_count <= MAX_POINTS
+                or not 1 <= self.triangle_count <= MAX_TRIANGLES):
+            raise ValueError('The mesh is empty or exceeds the supported geometry limits.')
+        if int(self.faces.max()) >= self.point_count:
+            raise ValueError('The mesh contains an invalid vertex index.')
+        points = self.points
+        if not np.all(np.isfinite(points)) or (np.abs(points) > _MAX_COORDINATE).any():
+            raise ValueError('The mesh coordinates must be finite and in range.')
+        faces = self.faces
+        if ((faces[:, 0] == faces[:, 1]) | (faces[:, 1] == faces[:, 2]) | (faces[:, 0] == faces[:, 2])).any():
+            raise ValueError('The mesh contains a degenerate triangle.')
+
+    @property
+    def point_count(self):
+        return len(self.coordinates) // 24
+
+    @property
+    def triangle_count(self):
+        return len(self.indices) // 12
+
+    @property
+    def points(self):
+        return np.frombuffer(self.coordinates, dtype='<f8').reshape(-1, 3)
+
+    @property
+    def faces(self):
+        return np.frombuffer(self.indices, dtype='<u4').reshape(-1, 3)
+
+    @property
+    def byte_size(self):
+        return len(self.coordinates) + len(self.indices)
+
+    def pack(self):
+        return _HEADER.pack(self.point_count, self.triangle_count) + self.coordinates + self.indices
+
+    @classmethod
+    def unpack(cls, data):
+        if len(data) < _HEADER.size:
+            raise ValueError('Invalid mesh geometry in snapshot.')
+        vertices, triangles = _HEADER.unpack_from(data)
+        split = _HEADER.size + vertices * 24
+        if (not 1 <= vertices <= MAX_POINTS or not 1 <= triangles <= MAX_TRIANGLES
+                or split + triangles * 12 != len(data)):
+            raise ValueError('Invalid mesh geometry in snapshot.')
+        return cls(data[_HEADER.size:split], data[split:])
+
+
+@dataclass(frozen=True)
+class MeshBody:
+    identity: str
+    name: str
+    geometry: TriangleGeometry
+    visible: bool = True
+
+    def __post_init__(self):
+        _validate_metadata(self.metadata())
+        if not isinstance(self.geometry, TriangleGeometry):
+            raise ValueError('Invalid mesh body.')
+
+    def metadata(self):
+        return {'id': self.identity, 'name': self.name, 'visible': self.visible}
+
+    @property
+    def entry(self):
+        return mesh_entry(self.identity)
+
+
+def mesh_entry(identity):
+    return f'meshes/{identity}.bin'
+
+
+def _validate_metadata(item):
+    if (not isinstance(item, dict) or set(item) != {'id', 'name', 'visible'}
+            or not isinstance(item['id'], str) or _ID.fullmatch(item['id']) is None
+            or not isinstance(item['name'], str) or not item['name'].strip() or len(item['name']) > 120
+            or not item['name'].isprintable() or type(item['visible']) is not bool):
+        raise ValueError('Invalid mesh body metadata.')
+
+
+def mesh_manifest(value):
+    if not isinstance(value, list) or len(value) > MAX_MESHES:
+        raise ValueError('Invalid mesh bodies in snapshot.')
+    seen = set()
+    for entry in value:
+        _validate_metadata(entry)
+        if entry['id'] in seen:
+            raise ValueError('Duplicate mesh body identity.')
+        seen.add(entry['id'])
+    return value
+
+
+def mesh_document(meshes):
+    meshes = tuple(meshes)
+    if (len(meshes) > MAX_MESHES or not all(isinstance(item, MeshBody) for item in meshes)
+            or len({item.identity for item in meshes}) != len(meshes)
+            or sum(item.geometry.byte_size for item in meshes) > MAX_MESH_BYTES):
+        raise ValueError('The document has too many mesh bodies or exceeds the mesh data limit.')
+    return meshes
+
+
+def _lines(data):
+    stream = io.BytesIO(data)
+    while line := stream.readline(_MAX_LINE_BYTES + 1):
+        if len(line) > _MAX_LINE_BYTES:
+            raise ValueError('A source mesh line exceeds the supported length.')
+        values = line.split(b'#', 1)[0].split()
+        if values:
+            yield values
+
+
+def _vertex(values):
+    coords = tuple(map(float, values))
+    if len(coords) != 3 or not np.isfinite(coords).all() or max(map(abs, coords)) > _MAX_COORDINATE:
+        raise ValueError('The mesh has an invalid vertex coordinate.')
+    return coords
+
+
+def _stl(data):
+    if len(data) >= 84:
+        count = struct.unpack_from('<I', data, 80)[0]
+        if len(data) == 84 + 50 * count:
+            if not 1 <= count <= MAX_TRIANGLES:
+                raise ValueError('The STL exceeds the supported triangle count.')
+            return np.frombuffer(data, dtype=_STL_RECORD, count=count, offset=84)['points'].reshape(-1, 3)
+    triangles, facet = [], None
+    opened = ended = False
+    for tokens in _lines(data):
+        tag = tokens[0].lower()
+        if tag == b'solid' and not opened:
+            opened = True
+        elif opened:
+            if tag == b'facet' and facet is None:
+                facet = []
+            elif tag == b'vertex' and facet is not None and len(facet) < 3:
+                facet.append(_vertex(tokens[1:]))
+            elif tag == b'endfacet' and facet is not None and len(facet) == 3:
+                triangles.extend(facet)
+                facet = None
+                if len(triangles) > 3 * MAX_TRIANGLES:
+                    raise ValueError('The STL exceeds the supported triangle count.')
+            elif tag in (b'outer', b'endloop') and facet is not None:
+                continue
+            elif tag == b'endsolid' and facet is None:
+                opened = False
+                ended = True
+            else:
+                raise ValueError('Malformed ASCII STL geometry.')
+        else:
+            raise ValueError('Invalid or truncated STL file.')
+    if not triangles or opened or not ended:
+        raise ValueError('Invalid or empty STL file.')
+    return np.asarray(triangles, dtype=float)
+
+
+def _convex_polygon(points, face):
+    vertices = np.asarray([points[index] for index in face], dtype=float)
+    relative = vertices - vertices[0]
+    normal = np.cross(relative[1], relative[2])
+    norm = np.linalg.norm(normal)
+    scale = np.linalg.norm(relative, axis=1).max()
+    if not norm or (abs(relative @ (normal / norm)) > scale * 1e-8).any():
+        raise ValueError('OBJ polygons must be planar and convex. Triangulate the source polygons first.')
+    unit = normal / norm
+    for index in range(len(face)):
+        following = (index + 1) % len(face)
+        cross = np.cross(vertices[following] - vertices[index], vertices - vertices[index]) @ unit
+        cross[[index, following]] = np.inf
+        if (cross <= scale * scale * 1e-12).any():
+            raise ValueError('OBJ polygons must be planar and convex. Triangulate the source polygons first.')
+
+
+def _obj(data):
+    points, faces = [], []
+    for tokens in _lines(data):
+        tag = tokens[0]
+        if tag == b'v':
+            if len(tokens) != 4:
+                raise ValueError('Only Cartesian OBJ vertices (v x y z) are supported.')
+            if len(points) >= MAX_POINTS:
+                raise ValueError('The OBJ exceeds the supported vertex count.')
+            points.append(_vertex(tokens[1:]))
+        elif tag == b'f':
+            if not 4 <= len(tokens) <= 65:
+                raise ValueError('An OBJ face must contain 3 to 64 vertices.')
+            if len(faces) + len(tokens) - 3 > MAX_TRIANGLES:
+                raise ValueError('The OBJ exceeds the supported triangle count.')
+            face = []
+            for token in tokens[1:]:
+                # Texture / normal indices are deliberately unused; never
+                # open mtllib, image textures, external files or includes.
+                index = int(token.split(b'/', 1)[0])
+                resolved = index - 1 if index > 0 else len(points) + index
+                if index == 0 or not 0 <= resolved < len(points):
+                    raise ValueError('The OBJ contains an invalid vertex index.')
+                face.append(resolved)
+            if len(set(face)) != len(face):
+                raise ValueError('The OBJ contains a repeated polygon vertex.')
+            if len(face) > 3:
+                _convex_polygon(points, face)
+            faces.extend((face[0], face[i], face[i + 1]) for i in range(1, len(face) - 1))
+        # Non-geometry records are ignored, including external references.
+    if not points or not faces:
+        raise ValueError('The OBJ does not contain polygonal geometry.')
+    return np.asarray(points, dtype=float), np.asarray(faces, dtype='<u4')
+
+
+def read_mesh(path, *, units='mm', center=False, ground=False):
+    """Read bounded STL, OBJ or 3MF, in world-space millimeters."""
+    path = Path(path)
+    suffix = path.suffix.casefold()
+    if suffix not in ('.stl', '.obj', '.3mf'):
+        raise ValueError('Choose an STL, OBJ, or 3MF mesh file.')
+    if suffix != '.3mf' and units not in LENGTH_UNITS:
+        raise ValueError('Choose valid source mesh units.')
+    with path.open('rb') as stream:
+        data = stream.read(MAX_INPUT_BYTES + 1)
+    if len(data) > MAX_INPUT_BYTES:
+        raise ValueError('The mesh file is larger than 32 MiB.')
+    if suffix == '.stl':
+        points = _stl(data)
+        if not np.isfinite(points).all() or (np.abs(points) > _MAX_COORDINATE).any():
+            raise ValueError('The mesh coordinates must be finite and in range.')
+        points, inverse = np.unique(points, axis=0, return_inverse=True)
+        faces = np.asarray(inverse.reshape(-1, 3), dtype='<u4')
+    elif suffix == '.obj':
+        points, faces = _obj(data)
+    else:
+        points, faces = read_3mf_geometry(data, point_limit=MAX_POINTS, triangle_limit=MAX_TRIANGLES)
+    points = np.asarray(points, dtype='<f8')
+    if suffix != '.3mf':
+        points *= LENGTH_UNITS[units]
+    # Bound and place only the vertices actually used by triangles.
+    triangle = points[faces]
+    normals = np.cross(triangle[:, 1] - triangle[:, 0], triangle[:, 2] - triangle[:, 0])
+    faces = faces[np.any(normals != 0., axis=1)]
+    if not len(faces):
+        raise ValueError('The mesh does not contain any non-degenerate triangles.')
+    used, remap = np.unique(faces, return_inverse=True)
+    points = points[used]
+    faces = np.asarray(remap.reshape(-1, 3), dtype='<u4')
+    if center:
+        points[:, :2] -= .5 * (points[:, :2].min(axis=0) + points[:, :2].max(axis=0))
+    if ground:
+        points[:, 2] -= points[:, 2].min()
+    geometry = TriangleGeometry(points.astype('<f8', copy=False).tobytes(), faces.tobytes())
+    name = ''.join(char for char in path.stem if char.isprintable()).strip()[:120] or 'Imported Mesh'
+    return MeshBody(uuid4().hex, name, geometry)

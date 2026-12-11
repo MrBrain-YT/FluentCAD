@@ -17,6 +17,8 @@ from UI.model.timeline import validate_timeline
 from UI.model.feature_graph import FeatureGraph
 from UI.model.document_units import validate_units
 from UI.model.document_view import validate_document_view
+from UI.model.document_mesh import (MAX_MESHES, MAX_MESH_BYTES, MeshBody, TriangleGeometry, mesh_document,
+                                    mesh_entry, mesh_manifest)
 
 MAX_ENTRY_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
@@ -51,9 +53,11 @@ def _read_shape(data):
 
 
 def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature_graph=None, graph_history=None,
-                  visibility=None, *, units='mm', sketch_draft=None, view=None):
+                  visibility=None, *, units='mm', sketch_draft=None, view=None, meshes=()):
+    meshes = mesh_document(meshes)
     if current is None:
-        if feature_graph is None and sketch_draft is None and not any(shape is not None for shape in (*undo, *redo)):
+        if not meshes and feature_graph is None and sketch_draft is None and not any(
+                shape is not None for shape in (*undo, *redo)):
             raise ValueError('Create a solid before saving a model snapshot.')
     elif not current.solids():
         raise ValueError('The current model does not contain a solid.')
@@ -65,6 +69,11 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
     manifest = {'format': 'FluentCAD-solid-snapshot', 'version': 1,
                 'undo': [x is not None for x in undo], 'redo': [x is not None for x in redo],
                 'planes': plane_data, 'timeline': timeline_data, 'units': validate_units(units)}
+    if meshes:
+        # Older versions must not silently open and resave a mesh document
+        # as geometry-free (or drop the mesh part of a mixed document).
+        manifest['version'] = 2
+        manifest['meshes'] = [mesh.metadata() for mesh in meshes]
     if visibility is not None:
         manifest['visibility'] = validate_visibility(visibility)
     if view is not None:
@@ -93,6 +102,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
             archive.writestr('manifest.json', payload)
             if current is not None:
                 archive.writestr('current.brep', _write_shape(current))
+            for mesh in meshes:
+                archive.writestr(mesh.entry, mesh.geometry.pack())
             for name, shapes in [('undo', undo), ('redo', redo)]:
                 for i, shape in enumerate(shapes):
                     if shape is not None:
@@ -240,7 +251,7 @@ def _snapshot_archive(path):
     try:
         with zipfile.ZipFile(path, 'r') as archive:
             entries = archive.infolist()
-            if (len(entries) > 2 * MAX_HISTORY + 2 or
+            if (len(entries) > 2 * MAX_HISTORY + 2 + MAX_MESHES or
                     sum(entry.file_size for entry in entries) > MAX_TOTAL_BYTES or
                     len({entry.filename for entry in entries}) != len(entries)):
                 raise ValueError('Snapshot archive is too large or contains duplicate entries.')
@@ -253,8 +264,16 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or manifest.get('version') != 1):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (1, 2)):
                 raise ValueError('Unsupported model snapshot format or version.')
+            if (manifest['version'] == 2) != ('meshes' in manifest):
+                raise ValueError('Invalid mesh data version in snapshot.')
+            meshes = mesh_manifest(manifest.get('meshes', []))
+            mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
+            actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}
+            if (mesh_entries != actual_mesh_entries
+                    or sum(archive.getinfo(name).file_size for name in mesh_entries) > MAX_MESH_BYTES + 8 * MAX_MESHES):
+                raise ValueError('Invalid or oversized embedded mesh geometry.')
             yield manifest, read, archive
     except (zipfile.BadZipFile, KeyError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ValueError('Invalid or damaged model snapshot.') from exc
@@ -288,7 +307,7 @@ def load_slicer_snapshot(path, *, include_appearance):
 
 def load_snapshot(path, include_planes=False, include_timeline=False, include_feature_graph=False,
                   include_graph_history=False, include_visibility=False, *, include_units=False,
-                  include_sketch_draft=False, include_view=False):
+                  include_sketch_draft=False, include_view=False, include_meshes=False):
     with _snapshot_archive(path) as (manifest, read, archive):
         plane_data = validate_planes(manifest.get('planes', []))
         current = _snapshot_current(manifest, read, archive)
@@ -311,7 +330,8 @@ def load_snapshot(path, include_planes=False, include_timeline=False, include_fe
         if not has_current:
             if graph is not None and (graph.latest_solid is not None or any(histories)):
                 raise ValueError('Inconsistent parametric document without a solid.')
-            if graph is None and draft is None and not any(shape is not None for history in histories for shape in history):
+            if (graph is None and draft is None and not manifest.get('meshes')
+                    and not any(shape is not None for history in histories for shape in history)):
                 raise ValueError('A snapshot without a solid must contain model history.')
         result = (current, histories[0], histories[1])
         if include_planes:
@@ -330,4 +350,8 @@ def load_snapshot(path, include_planes=False, include_timeline=False, include_fe
             result += (draft,)
         if include_view:
             result += (validate_document_view(manifest.get('view')),)
+        if include_meshes:
+            result += (mesh_document(MeshBody(item['id'], item['name'],
+                                             TriangleGeometry.unpack(read(mesh_entry(item['id']))), item['visible'])
+                                     for item in manifest.get('meshes', [])),)
         return result

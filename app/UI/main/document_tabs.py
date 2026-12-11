@@ -313,7 +313,8 @@ class Documents:
         self.tabs.setTabText(self.index, document.title + (' *' if document.dirty else ''))
         self.tabs.setTabToolTip(self.index, document.path or document.title)
         available = not (manager.sketch_editing or manager.selecting_sketch_plane or manager.interaction_locked)
-        empty = manager.current_part is None and manager.parametric_graph is None
+        empty = (manager.current_part is None and manager.parametric_graph is None
+                 and not (getattr(owner, 'mesh_scene', None) is not None and owner.document_meshes()))
         preferences = getattr(owner, 'preferences', {})
         automatic = (empty and preferences.get('home_auto_show', False)
                      and not getattr(self, 'home_dismissed', False))
@@ -552,7 +553,7 @@ class Documents:
         try:
             data = load_snapshot(path, include_planes=True, include_timeline=True, include_feature_graph=True,
                                  include_graph_history=True, include_visibility=True, include_units=True,
-                                 include_sketch_draft=True, include_view=True)
+                                 include_sketch_draft=True, include_view=True, include_meshes=True)
             state = owner.document_state_from_snapshot(data)
             restored = recover or state['draft'] is not None
             document = Document(None if restored else path, Path(path).stem, state, dirty=restored)
@@ -573,8 +574,9 @@ class Documents:
         if manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane or manager.interaction_locked:
             owner.report_status('Finish the sketch or operation before saving.')
             return False
-        if manager.current_part is None and manager.parametric_graph is None:
-            owner.report_status('Create a sketch or solid body before saving.')
+        if (manager.current_part is None and manager.parametric_graph is None
+                and not (getattr(owner, 'mesh_scene', None) is not None and owner.document_meshes())):
+            owner.report_status('Create a sketch, solid body, or mesh before saving.')
             return False
         path = self.current.path
         if not path or save_as:

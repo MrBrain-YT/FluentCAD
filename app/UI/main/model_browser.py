@@ -299,8 +299,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     tree_changed = QtCore.Signal()
     command_requested = QtCore.Signal(str)
     object_command_requested = QtCore.Signal(str, object)
+    mesh_visibility_requested = QtCore.Signal(str, bool)
     GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'folder'), ('Origin', 'folder'),
-              ('Bodies', 'folder'), ('Sketches', 'folder'), ('Construction planes', 'folder'),
+              ('Bodies', 'folder'), ('Mesh Bodies', 'folder'), ('Sketches', 'folder'), ('Construction planes', 'folder'),
               ('Analysis', 'folder'), ('Selection Sets', 'folder'))
     OBJECT_ROLE = QtCore.Qt.UserRole + 2
     body_visibility_changed = QtCore.Signal()
@@ -343,6 +344,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         for name in ('Isometric', 'Top', 'Bottom', 'Front', 'Back', 'Right', 'Left'):
             self._add_command('Named Views', name, name.lower(), 'view_menu')
         self.groups['Selection Sets'].setHidden(True)
+        self.groups['Mesh Bodies'].setHidden(True)
         self._section_rows = {}
         self._mass_rows = {}
         self._surface_rows = {}
@@ -773,6 +775,24 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.sync_scene_selection()
         self.tree_changed.emit()
 
+    def set_mesh_rows(self, meshes):
+        group = self.groups['Mesh Bodies']
+        with QtCore.QSignalBlocker(self):
+            empty = not group.childCount()
+            group.takeChildren()
+            for mesh in meshes:
+                row = self._add_item(group, mesh.name, 'box')
+                row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
+                row.setData(0, QtCore.Qt.UserRole, ('mesh', mesh.identity))
+                row.setToolTip(0, f'{mesh.geometry.triangle_count:,} triangles')
+                row.setCheckState(0, QtCore.Qt.Checked if mesh.visible else QtCore.Qt.Unchecked)
+            self._sync_group_visibility(group)
+            group.setHidden(not meshes)
+            if empty and meshes:
+                group.setExpanded(True)
+        self.filter_objects(self.query)
+        self.tree_changed.emit()
+
     @staticmethod
     def _sketch_annotation_row(kind):
         from UI.model.sketch_dimensions import DIMENSION_NAMES
@@ -946,7 +966,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 matches = not words or all(word in (label + ' ' + item.text(0)).casefold() for word in words)
                 item.setHidden(not matches)
                 any_visible |= matches
-            empty_geometry = label in ('Bodies', 'Sketches', 'Construction planes', 'Analysis', 'Selection Sets') and not group.childCount()
+            empty_geometry = label in ('Bodies', 'Mesh Bodies', 'Sketches', 'Construction planes', 'Analysis',
+                                       'Selection Sets') and not group.childCount()
             group.setHidden(not any_visible or empty_geometry)
             if words and any_visible:
                 group.setExpanded(True)
@@ -1390,21 +1411,32 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         visible = item.checkState(0) == QtCore.Qt.Checked
         target_state = QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked
         bodies_changed = False
+        mesh_changes = []
+
+        def apply(row):
+            role = row.data(0, QtCore.Qt.UserRole)
+            if role and role[0] == 'mesh':
+                mesh_changes.append(role[1])
+                return False
+            return self._set_geometry_visibility(row, visible, apply_body=False)
+
         with QtCore.QSignalBlocker(self):
             if item.parent() is self.document:
                 for child in self._visibility_children(item):
                     if child.checkState(0) != target_state:
                         child.setCheckState(0, target_state)
-                        if self._set_geometry_visibility(child, visible, apply_body=False):
+                        if apply(child):
                             bodies_changed = True
                 self._sync_group_visibility(item)
             else:
-                bodies_changed = self._set_geometry_visibility(item, visible, apply_body=False)
+                bodies_changed = apply(item)
                 self._sync_group_visibility(item.parent())
             if bodies_changed:
                 self._apply_body_visibility()
         if bodies_changed:
             self.body_visibility_changed.emit()
+        for identity in mesh_changes:
+            self.mesh_visibility_requested.emit(identity, visible)
         self.manager.plotter.render()
         self.sync_scene_selection()
 

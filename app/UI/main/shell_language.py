@@ -294,6 +294,14 @@ _RU = {
     'Faces, Edges, Vertices, Profiles': 'Грани, рёбра, вершины, профили', 'Profile': 'Профиль',
     'Physical Material': 'Физический материал', 'Physical Material…': 'Физический материал…',
     'Body Properties': 'Свойства тела', 'Material name': 'Название материала',
+    'Insert Mesh': 'Вставить сетку', 'Mesh Bodies': 'Сеточные тела',
+    'Mesh files (*.stl *.obj *.3mf)': 'Сеточные файлы (*.stl *.obj *.3mf)', 'Mesh source units': 'Единицы исходной сетки',
+    'From 3MF file': 'Из файла 3MF',
+    'Only 3MF geometry is imported, not colors or print settings.':
+        'Из 3MF импортируется только геометрия, без цветов и настроек печати.',
+    'Center in XY': 'Центрировать по XY', 'Move to Ground (Z = 0)': 'Опустить на плоскость (Z = 0)',
+    'Inserted as a separate mesh, not a solid body.': 'Сетка вставляется отдельно от твёрдых тел.',
+    'Inserted mesh: {name} ({count} triangles).': 'Сетка вставлена: {name}, треугольников: {count}.',
     'Density': 'Плотность', 'Surface Area': 'Площадь поверхности', 'Bounds': 'Габариты',
     'Remove Assignment': 'Снять назначение',
     'Selected bodies: {count}. Appearance is not changed.':

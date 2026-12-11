@@ -4,6 +4,7 @@ import math
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -85,6 +86,18 @@ class SketchSvgTest(unittest.TestCase):
                 import_sketch_svg(self.svg(svg))
 
     def test_file_command_dialog_places_on_saved_plane_and_undoes_in_one_step(self):
+        # Use a fresh Qt application for the native dialog fixture. A long
+        # EGL/Qt suite can leave deferred VTK widget destruction pending, and
+        # constructing or deleting the next window in that process is unsafe.
+        if os.environ.get('FLUENTCAD_SVG_QT_TEST_CHILD') != '1':
+            child = subprocess.run(
+                [sys.executable, '-X', 'faulthandler', '-m', 'unittest', '-v',
+                 'test_sketch_svg.SketchSvgTest.test_file_command_dialog_places_on_saved_plane_and_undoes_in_one_step'],
+                cwd=Path(__file__).parent, env={**os.environ, 'FLUENTCAD_SVG_QT_TEST_CHILD': '1'},
+                capture_output=True, text=True, timeout=90,
+            )
+            self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
+            return
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
         def close_window():

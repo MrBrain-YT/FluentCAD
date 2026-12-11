@@ -7,26 +7,64 @@ import zipfile
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.slicer_preferences import BackgroundTask
-from UI.model.snapshot import _read_shape
+from UI.model.document_mesh import TriangleGeometry, mesh_entry
+from UI.model.snapshot import _read_shape, _snapshot_archive
+
+
+_THUMB_TRIANGLES = 40000
+
+
+def saved_mesh_thumbnail_geometry(path, triangle_budget):
+    """Build a bounded software thumbnail from embedded mesh bytes, not source files."""
+    points, faces = [], []
+    with _snapshot_archive(path) as (manifest, read, _):
+        meshes = manifest.get('meshes', [])
+        featured = ([mesh for mesh in meshes if mesh['visible']] or meshes)[:triangle_budget]
+        if not featured:
+            return points, faces
+        remaining = triangle_budget
+        for index, record in enumerate(featured):
+            geometry = TriangleGeometry.unpack(read(mesh_entry(record['id'])))
+            budget = max(1, remaining // (len(featured) - index))
+            step = math.ceil(geometry.triangle_count / budget)
+            triangles = geometry.points[geometry.faces[::step]]
+            start = len(points)
+            points.extend(triangles.reshape(-1, 3).tolist())
+            faces.extend((vertex, vertex + 1, vertex + 2)
+                         for vertex in range(start, len(points), 3))
+            remaining -= len(triangles)
+    return points, faces
 
 
 def render_project_thumb(path):
-    """Render only the saved current solid; never rebuild history or open a document."""
+    """Render saved geometry only; never rebuild history or open a full document."""
     with zipfile.ZipFile(path) as archive:
-        entry = archive.getinfo('current.brep')
-        if not 0 < entry.file_size <= 12 * 1024 * 1024:
-            return QtGui.QImage()
-        shape = _read_shape(archive.read(entry))
-    bounds = shape.bounding_box().size
-    points, faces = shape.tessellate(max(bounds.X, bounds.Y, bounds.Z, 1.) / 90, 0.4)
-    if not points or not faces or len(faces) > 40000:
+        try:
+            entry = archive.getinfo('current.brep')
+        except KeyError:
+            entry = None
+        shape = (_read_shape(archive.read(entry)) if entry is not None
+                 and 0 < entry.file_size <= 12 * 1024 * 1024 else None)
+        has_mesh = any(name.startswith('meshes/') for name in archive.namelist())
+    points, faces = [], []
+    if shape is not None:
+        bounds = shape.bounding_box().size
+        points, faces = shape.tessellate(max(bounds.X, bounds.Y, bounds.Z, 1.) / 90, 0.4)
+        if len(faces) > _THUMB_TRIANGLES:
+            points, faces = [], []
+    if has_mesh and len(faces) < _THUMB_TRIANGLES:
+        mesh_points, mesh_faces = saved_mesh_thumbnail_geometry(path, _THUMB_TRIANGLES - len(faces))
+        offset = len(points)
+        points = [*points, *mesh_points]
+        faces = [*faces, *((a + offset, b + offset, c + offset) for a, b, c in mesh_faces)]
+    if not points or not faces:
         return QtGui.QImage()
 
     # Fixed isometric camera, orthographic fit and a small software painter.
     # This never touches the application's VTK/OpenGL viewport.
-    projected = [(0.707 * (v.X - v.Y),
-                  0.408 * (v.X + v.Y) - 0.816 * v.Z,
-                  0.577 * (v.X + v.Y + v.Z)) for v in points]
+    projected = [(0.707 * (x - y),
+                  0.408 * (x + y) - 0.816 * z,
+                  0.577 * (x + y + z)) for x, y, z in points]
     left = min(p[0] for p in projected)
     right = max(p[0] for p in projected)
     top = min(p[1] for p in projected)

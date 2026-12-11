@@ -59,6 +59,8 @@ from UI.main.press_pull_picker import PressPullPicker
 from UI.main.appearance_dialog import AppearanceDialog
 from UI.main.measure_dialog import MeasureDialog
 from UI.main.measure_overlay import MeasureOverlay
+from UI.main.mesh_import_dialog import MeshImportDialog
+from UI.main.mesh_scene import MeshScene
 from UI.main.physical_material_dialog import PhysicalMaterialDialog
 from UI.main.section_controller import SectionController
 from UI.main.section_dialog import SectionDialog
@@ -84,6 +86,7 @@ from UI.model.snapshot import save_snapshot, validate_display_name
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
 from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direct_model
 from UI.model.document_units import LENGTH_UNITS
+from UI.model.document_mesh import read_mesh
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
@@ -124,6 +127,8 @@ class LayoutManager:
         self.action_manager.sketch_activity_callback = self.update_tool_state
         self.add_workspace()
         self.add_3d_viewport()
+        self.mesh_scene = MeshScene(self.plotter)
+        self.model_browser.mesh_visibility_requested.connect(self.set_mesh_visibility)
         self.action_manager.sketch_annotations_callback = self.model_browser.set_sketch_annotations
         self.action_manager.sketch_pointer_callback = self.sketch_precision.cursor_changed
         self.action_manager.sketch_snap_hint_callback = self.sketch_snap_hint.show_snap
@@ -453,7 +458,8 @@ class LayoutManager:
         self.theme_mode = settings['theme']
         self.default_document_units = settings['units']
         manager = self.action_manager
-        if manager.current_part is None and manager.parametric_graph is None and not manager.sketch_editing:
+        if (manager.current_part is None and manager.parametric_graph is None and not manager.sketch_editing
+                and not self.document_meshes()):
             manager.document_units = self.default_document_units
         manager.set_grid_visible(settings['grid'])
         self.view_controls.apply_sketch_increment(self.view_controls.sketch_snap_mm)
@@ -2057,7 +2063,8 @@ class LayoutManager:
                                         manager.u_axis, manager.v_axis)
             draft = (manager.history_edit_graph, manager.history_edit_id, tuple(manager.active_center),
                      tuple(manager.active_normal), tuple(manager.u_axis), json.dumps(definition, sort_keys=True))
-        if draft is None and manager.current_part is None and manager.parametric_graph is None:
+        meshes = self.document_meshes()
+        if draft is None and manager.current_part is None and manager.parametric_graph is None and not meshes:
             return None
         view = self.view_controls.snapshot() if hasattr(self, 'view_controls') else {}
         view.pop('camera', None)
@@ -2070,15 +2077,16 @@ class LayoutManager:
                 manager.document_units, draft,
                 json.dumps(manager.construction_planes, sort_keys=True),
                 json.dumps(self.model_browser.export_visibility(), sort_keys=True),
-                json.dumps(view, sort_keys=True))
+                json.dumps(view, sort_keys=True), meshes)
 
     @staticmethod
     def document_state_from_snapshot(data):
-        current, undo, redo, planes, timeline, graph, history, visibility, units, draft, view = data
+        current, undo, redo, planes, timeline, graph, history, visibility, units, draft, view, *embedded = data
         if graph is not None and (undo or redo):
             raise ValueError('This parametric file contains incompatible legacy history.')
         return dict(current=current, undo=undo, redo=redo, planes=planes, timeline=timeline, graph=graph,
-                    history=history, visibility=visibility, units=units, draft=draft, view=view)
+                    history=history, visibility=visibility, units=units, draft=draft, view=view,
+                    meshes=embedded[0] if embedded else ())
 
     def capture_document_state(self):
         manager = self.action_manager
@@ -2092,7 +2100,8 @@ class LayoutManager:
                     history={'undo': manager.graph_undo.copy(), 'redo': manager.graph_redo.copy()},
                     visibility=self.model_browser.export_visibility(), units=manager.document_units, draft=draft,
                     view=self.view_controls.snapshot(), recovery=(self.recovery.path, self.recovery.last),
-                    legacy_sketches=manager.sketchs_data.copy(), legacy_migration=manager.legacy_migration_redo)
+                    legacy_sketches=manager.sketchs_data.copy(), legacy_migration=manager.legacy_migration_redo,
+                    meshes=self.document_meshes())
 
     def restore_document_state(self, state, path):
         operation = getattr(self, 'active_operation_dialog', None)
@@ -2117,6 +2126,9 @@ class LayoutManager:
             manager.cancel_pending_selection()
             self.leave_sketch_workspace()
         self.isolated_visibility = None
+        if (meshes := getattr(self, 'mesh_scene', None)) is not None:
+            meshes.install(())
+            self.model_browser.set_mesh_rows(())
         self.model_browser.reset_visibility()
         self.model_browser.set_body_appearances([])
         self.model_browser.set_appearance_palette([])
@@ -2152,7 +2164,13 @@ class LayoutManager:
         manager.timeline_callback()
         if (visibility := state.get('visibility')) is not None:
             self.model_browser.restore_visibility(manager, visibility)
+        if meshes is not None:
+            meshes.install(state.get('meshes', ()))
+            self.model_browser.set_mesh_rows(meshes.meshes)
         self.view_controls.restore(state.get('view') or {})
+        if meshes is not None and meshes.meshes:
+            manager.refresh_camera_clipping()
+            self.plotter.render()
         self.set_document_path(path)
         self.recovery.path, self.recovery.last = state.get('recovery', (None, None))
         if (draft := state.get('draft')) is not None:
@@ -2166,7 +2184,54 @@ class LayoutManager:
                       {'entries': manager.timeline.entries, 'cursor': manager.timeline.cursor}, manager.parametric_graph,
                       {'undo': manager.graph_undo, 'redo': manager.graph_redo}, self.model_browser.export_visibility(),
                       units=manager.document_units, sketch_draft=manager.recoverable_sketch(),
-                      view=self.view_controls.snapshot() if hasattr(self, 'view_controls') else None)
+                      view=self.view_controls.snapshot() if hasattr(self, 'view_controls') else None,
+                      meshes=self.document_meshes())
+
+    def document_meshes(self):
+        scene = getattr(self, 'mesh_scene', None)
+        return scene.meshes if scene is not None else ()
+
+    def open_mesh_import(self):
+        if not self._direct_model_allowed():
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self.window, translate('Insert Mesh'), '',
+                                                        translate('Mesh files (*.stl *.obj *.3mf)'))
+        if not path:
+            return False
+        manager = self.action_manager
+        dialog = MeshImportDialog(manager.document_units, self.window, translate=translate,
+                                  use_file_units=Path(path).suffix.casefold() == '.3mf')
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return False
+            mesh = read_mesh(path, **dialog.options())
+            only_mesh = not self.document_meshes() and manager.current_part is None
+            self.mesh_scene.append(mesh)
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        finally:
+            dialog.deleteLater()
+        self.model_browser.set_mesh_rows(self.document_meshes())
+        if only_mesh:
+            self.plotter.reset_camera(render=False)
+        manager.refresh_camera_clipping()
+        self.plotter.render()
+        if (documents := getattr(self, 'documents', None)) is not None:
+            documents.refresh()
+        self.report_status(translate('Inserted mesh: {name} ({count} triangles).')
+                           .format(name=mesh.name, count=mesh.geometry.triangle_count))
+        return True
+
+    def set_mesh_visibility(self, identity, visible):
+        if not self.mesh_scene.set_visible(identity, visible):
+            return False
+        self.action_manager.refresh_camera_clipping()
+        if (documents := getattr(self, 'documents', None)) is not None:
+            documents.refresh()
+        # Model Browser renders after applying all child visibility changes.
+        return True
 
     def choose_document_units(self):
         manager = self.action_manager
@@ -4707,6 +4772,7 @@ class LayoutManager:
             ("save_as_mesh", "Save As Mesh…", lambda: save_mesh_command(self)),
             ("capture_image", "Capture Image…", lambda: capture_image_command(self)),
             ("import", "Import STEP as new body", import_step),
+            ("insert_mesh", "Insert Mesh", self.open_mesh_import),
             ("export_dxf", "Export Sketch DXF", self.export_dxf),
             ("import_dxf", "Import Sketch DXF", self.import_dxf),
             ("insert_svg", "Insert SVG as Sketch…", self.insert_svg),
