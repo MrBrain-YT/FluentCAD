@@ -468,6 +468,9 @@ class FeatureGraph:
                     if args != {'remove': 'all_internal'}:
                         raise ValueError('Untrim supports All Internal Holes on one planar surface only.')
                     result = planar_untrim_internal_holes(source)
+                elif feature.kind == 'extend_opposite_planar_surface':
+                    from UI.model.surface_body import extend_opposite_surface_edges
+                    result = extend_opposite_surface_edges(source, feature.input_id, args, number)
                 elif feature.kind == 'extend_planar_surface':
                     from UI.model.surface_body import planar_extend_surface
                     result = planar_extend_surface(source, feature.input_id, args, number)

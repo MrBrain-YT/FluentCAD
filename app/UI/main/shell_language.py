@@ -620,6 +620,19 @@ _RU = {
     'Two exact rectangular surfaces were created. The original surface and sketch were kept.':
         'Созданы две точные прямоугольные поверхности. Исходная поверхность и эскиз сохранены.',
     'Extend Rectangular Surface': 'Удлинить прямоугольную поверхность',
+    'Extend Two Opposite Edges': 'Удлинить по двум противоположным рёбрам',
+    'Extend Two Opposite Edges…': 'Удлинить по двум противоположным рёбрам…',
+    'Edit Opposite Edge Extension…': 'Изменить удлинение по двум рёбрам…',
+    'First outward distance': 'Первое расстояние наружу', 'Second outward distance': 'Второе расстояние наружу',
+    'Select two opposite outer edges.': 'Выберите два противоположных наружных ребра.',
+    'Choose two opposite edges. Adjacent or duplicate edges are not supported.':
+        'Выберите два противоположных ребра. Смежные или повторные рёбра не поддерживаются.',
+    'Move two opposite straight edges outward by their own distances. '
+    'One separate rectangle is created on the same plane; the source is kept.':
+        'Два противоположных прямых ребра смещаются наружу на свои расстояния. '
+        'На той же плоскости создаётся отдельный прямоугольник; исходник сохраняется.',
+    'Both opposite edges extended. The original surface was kept.':
+        'Оба противоположных ребра удлинены. Исходная поверхность сохранена.',
     'Stitch Planar Surfaces as Copy': 'Соединить плоские поверхности в копию',
     'Stitch Planar Surfaces as Copy…': 'Соединить плоские поверхности в копию…',
     'Edit Planar Stitch…': 'Изменить соединение поверхностей…',

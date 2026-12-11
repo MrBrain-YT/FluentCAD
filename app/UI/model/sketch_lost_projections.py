@@ -1,8 +1,11 @@
 """List and transactionally manage unresolved ordinary sketch projections."""
 from dataclasses import dataclass
 
-from UI.model.feature_graph import FeatureGraph, feature_dependencies
+import build123d as cad
+
+from UI.model.feature_graph import FeatureGraph, feature_dependencies, sketch_profile_index
 from UI.model.sketch_links import restore_sketch_geometry
+from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
 @dataclass(frozen=True)
@@ -12,6 +15,20 @@ class LostProjection:
     source_name: str
     issue: str
     can_relink: bool
+    can_break: bool = False
+
+
+def _can_freeze(fallback, linked_edges):
+    if not isinstance(fallback, dict) or fallback.get('space', 'sketch') != 'sketch':
+        return False
+    edges, points = fallback.get('edges', []), fallback.get('points', [])
+    if not isinstance(edges, list) or not isinstance(points, list) or len(edges) + len(points) != 1:
+        return False
+    if points:
+        return len(points[0]) == 2
+    name = edges[0][0]
+    matches = [edge for key, edge in linked_edges if key == name]
+    return len(matches) == 1 and matches[0].geom_type in (cad.GeomType.LINE, cad.GeomType.CIRCLE)
 
 
 def lost_projections(graph, sketch_id):
@@ -35,7 +52,8 @@ def lost_projections(graph, sketch_id):
         single = len(fallback.get('edges', ())) + len(fallback.get('points', ())) == 1
         relink = single and link['kind'] in ('edge', 'vertex', 'sketch_curve')
         rows.append(LostProjection(identifier, link['kind'], source.name if source else 'Missing source',
-                                   issues[identifier], relink))
+                                   issues[identifier], relink,
+                                   _can_freeze(fallback, graph.results[sketch_id].linked_edges)))
     return tuple(rows)
 
 
@@ -46,6 +64,18 @@ def _current_lost_projection(graph, sketch_id, identifier):
     params = next(step.parameters for step in graph.features if step.id == sketch_id)
     index = next(i for i, link in enumerate(params['links']) if link['id'] == identifier)
     return row, params, index
+
+
+def _dependent_profile_selectors(graph, sketch_id):
+    for step in graph.features:
+        if sketch_id not in feature_dependencies(step):
+            continue
+        args = step.parameters
+        if step.kind == 'loft':
+            yield from (item for item in args.get('sections', ()) if item.get('sketch_id') == sketch_id)
+        elif step.input_id == sketch_id and step.kind in ('extrude', 'revolve', 'sweep') and not (
+                'curves' in args or 'profile_faces' in args):
+            yield from args.get('profiles', [args])
 
 
 def _preserve_dependent_profiles(graph, candidate, sketch_id):
@@ -62,19 +92,8 @@ def _preserve_dependent_profiles(graph, candidate, sketch_id):
         return (type(index) is not int or not 0 <= index < min(len(old), len(new))
                 or old[index] is None or old[index] != new[index])
 
-    for step in graph.features:
-        if sketch_id not in feature_dependencies(step):
-            continue
-        args = step.parameters
-        if step.kind == 'loft':
-            selectors = [item for item in args.get('sections', ()) if item.get('sketch_id') == sketch_id]
-        elif step.input_id == sketch_id and step.kind in ('extrude', 'revolve', 'sweep') and not (
-                'curves' in args or 'profile_faces' in args):
-            selectors = args.get('profiles', [args])
-        else:
-            selectors = ()
-        if any(unsafe(selector) for selector in selectors):
-            raise ValueError('A downstream feature still needs a profile from this projection.')
+    if any(unsafe(selector) for selector in _dependent_profile_selectors(graph, sketch_id)):
+        raise ValueError('A downstream feature still needs a profile from this projection.')
 
 
 def _checked_candidate(graph, sketch_id, identifier, params):
@@ -114,3 +133,56 @@ def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
         raise ValueError('That replacement is already projected into the sketch.')
     params['links'][index] = {**replacement, 'fallback': original['fallback']}
     return _checked_candidate(graph, sketch_id, identifier, params)
+
+
+def _prove_frozen_profile_geometry(graph, candidate, sketch_id):
+    before, after = graph.results[sketch_id], candidate.results[sketch_id]
+    checked = set()
+    for selector in _dependent_profile_selectors(graph, sketch_id):
+        old_index, new_index = sketch_profile_index(before, selector), sketch_profile_index(after, selector)
+        old_key, new_key = before.profile_keys[old_index], after.profile_keys[new_index]
+        if old_key is None or old_key != new_key:
+            raise ValueError('Breaking this link cannot preserve a unique downstream profile identity.')
+        pair = old_index, new_index
+        if pair in checked:
+            continue
+        checked.add(pair)
+        old, new = before.profiles[old_index], after.profiles[new_index]
+        common = old.intersect(new)
+        faces = common if isinstance(common, list) else common.faces() if common else ()
+        overlap = sum(item.area for item in faces if isinstance(item, cad.Face))
+        tolerance = max(1.e-8, old.area * 1.e-8)
+        if abs(old.area - new.area) > tolerance or abs(old.area - overlap) > tolerance:
+            raise ValueError('Breaking this link would change the geometry of a downstream profile.')
+
+
+def break_lost_projection(graph, sketch_id, identifier):
+    """Keep exactly the last cached planar edge/point under its original record and curve IDs."""
+    row, params, index = _current_lost_projection(graph, sketch_id, identifier)
+    if not row.can_break:
+        raise ValueError('Break Link here requires one saved planar line, circular curve or point.')
+    link = params['links'].pop(index)
+    saved = link['fallback']
+    before = graph.results[sketch_id]
+    geometry = restore_sketch_geometry(saved, before.plane, identifier)
+    params.setdefault('detached_links', []).append({'id': identifier, 'geometry': saved})
+    candidate = _checked_candidate(graph, sketch_id, identifier, params)
+    after = candidate.results[sketch_id]
+    # A detached record uses the same codec as the linked fallback. Verify
+    # that a downstream source can resolve the original token uniquely both
+    # before and after, instead of accidentally binding a coincident edge.
+    if geometry.edges:
+        name, frozen = geometry.edges[0]
+        identity = f'derived:{name}'
+        old = [edge for key, edge in projectable_sketch_curves(before) if key == identity]
+        new = [edge for key, edge in projectable_sketch_curves(after) if key == identity]
+        if (len(old) != 1 or len(new) != 1 or len([key for key, _ in after.detached_edges if key == name]) != 1
+                or any(edge.geom_type != frozen.geom_type or abs(edge.length - frozen.length) > 1.e-8
+                       or any((edge.position_at(t) - frozen.position_at(t)).length > 1.e-8 for t in (0., .5, 1.))
+                       for edge in (*old, *new))):
+            raise ValueError('Breaking this link cannot preserve the exact projected curve identity.')
+    else:
+        if not any((point - geometry.points[0]).length <= 1.e-8 for point in after.detached_points):
+            raise ValueError('Could not preserve the last saved projection point.')
+    _prove_frozen_profile_geometry(graph, candidate, sketch_id)
+    return candidate

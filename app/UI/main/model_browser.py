@@ -17,7 +17,7 @@ from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_join
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.restore_outer_trim import restorable_outer_trim_parent
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
                                    SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
@@ -33,6 +33,7 @@ _SURFACE_EDIT_COMMANDS = {
     BOUNDARY_PATCH_KIND: ('Replace Patch Boundary from Selected Edges', 'edit_boundary'),
     TRIM_SURFACE_KIND: ('Edit Planar Trim…', 'edit_trim'),
     EXTEND_SURFACE_KIND: ('Edit Surface Extension…', 'edit_extend'),
+    EXTEND_OPPOSITE_SURFACE_KIND: ('Edit Opposite Edge Extension…', 'edit_extend_opposite'),
     PLANAR_STITCH_KIND: ('Edit Planar Stitch…', 'edit_stitch'),
     OPEN_SHELL_STITCH_KIND: ('Edit Open Shell Stitch…', 'edit_sew'),
     TOLERANT_OPEN_SHELL_KIND: ('Edit Tolerant Stitch…', 'edit_sew_tolerant'),
@@ -465,7 +466,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                     ('Stitch Two Faces with Gap Tolerance…', 'sew_tolerant'),
                                     ('Stitch Six Rectangles into a Solid…', 'closed_stitch'),
                                     ('Patch Rectangle to Interior Point…', 'point_patch'),
-                                    ('Extend Rectangular Surface…', 'extend')]
+                                    ('Extend Rectangular Surface…', 'extend'),
+                                    ('Extend Two Opposite Edges…', 'extend_opposite')]
             if face is not None and face.geom_type == GeomType.PLANE and graph is not None:
                 step = next((item for item in graph.features if item.id == mesh[1]), None)
                 if step is not None:

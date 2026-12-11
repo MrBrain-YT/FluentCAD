@@ -11,6 +11,7 @@ import vtk
 
 from utils.utils import Picking
 from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, view_isometric
+from UI.model.seed_boundary import SeedBoundaryIncidenceCache
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.cad_face_cells import CADFaceCache
 from UI.model.cad_pick_locator import CADPickLocators
@@ -193,6 +194,7 @@ class ActionManager():
         self._face_cache = CADFaceCache()
         self._screen_edges = ScreenEdgeCache()
         self._selection_body_groups = None
+        self._seed_boundary_cache = SeedBoundaryIncidenceCache()
         self._canonical_body_mesh = None
         self.hover_target = None
         self.hover_actor = None
@@ -4310,6 +4312,7 @@ class ActionManager():
         self._hover_locators.clear()
         self._hover_cell_picker.InitializePickList()
         self._hover_cell_picker.RemoveAllLocators()
+        self._seed_boundary_cache.clear()
         self._selection_body_groups = None
         self._canonical_body_mesh = None
 

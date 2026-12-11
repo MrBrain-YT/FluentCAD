@@ -24,6 +24,7 @@ RESTORE_OUTER_TRIM_KIND = 'restore_outer_trim_surface'
 TRIM_SURFACE_KIND = 'trim_planar_surface'
 SPLIT_TRIM_SURFACE_KIND = 'trim_split_rectangular_surface'
 EXTEND_SURFACE_KIND = 'extend_planar_surface'
+EXTEND_OPPOSITE_SURFACE_KIND = 'extend_opposite_planar_surface'
 PLANAR_STITCH_KIND = 'stitch_planar_surfaces'
 OPEN_SHELL_STITCH_KIND = 'stitch_open_shell'
 TOLERANT_OPEN_SHELL_KIND = 'stitch_open_shell_with_tolerance'
@@ -36,7 +37,7 @@ REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 SWEEP_ARC_SURFACE_KIND = 'sweep_arc_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, CYLINDER_OFFSET_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND,
+SURFACE_KINDS = frozenset((SURFACE_KIND, CYLINDER_OFFSET_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTEND_OPPOSITE_SURFACE_KIND,
                           PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, PATCH_KIND, POINT_PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
                           SWEEP_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, LOFT_SURFACE_KIND))
@@ -558,29 +559,62 @@ def resolve_planar_extend_edge(surface, source_id, reference):
     return ordered, matches[0]
 
 
+def _extend_rectangle(surface, ordered, shifts, operation):
+    if any(not math.isfinite(distance) or not 1.e-7 <= distance <= _MAX_OFFSET_MM for _, distance in shifts):
+        raise ValueError('Surface Extend needs a finite positive outward distance.')
+    corners = [item.position_at(0) for item in ordered]
+    points = corners.copy()
+    center = (corners[0] + corners[2]) * .5
+    added_area = 0.
+    for index, distance in shifts:
+        following = (index + 1) % 4
+        outward = ((corners[index] + corners[following]) * .5 - center).normalized()
+        added_area += distance * ordered[index].length
+        for corner in (index, following):
+            points[corner] = corners[corner] + outward * distance
+    face = cad.Face(cad.Wire.make_polygon(points, close=True))
+    original = surface.face
+    edges = list(face.edges())
+    if (face.geom_type != cad.GeomType.PLANE or not face.is_valid or face.inner_wires()
+            or not face.outer_wire().is_closed or len(edges) != 4
+            or not math.isclose(face.area, original.area + added_area, rel_tol=1.e-9, abs_tol=1.e-9)):
+        raise ValueError('Could not extend the rectangle into one exact planar face.')
+    tolerance = 1.e-7
+    matched = set()
+    for a, b in zip(points, points[1:] + points[:1]):
+        matches = [i for i, edge in enumerate(edges) if edge.geom_type == cad.GeomType.LINE
+                   and any((edge.position_at(0) - p).length <= tolerance
+                           and (edge.position_at(1) - q).length <= tolerance for p, q in ((a, b), (b, a)))]
+        if len(matches) != 1 or matches[0] in matched:
+            raise ValueError('Could not verify all four exact extended boundary segments.')
+        matched.add(matches[0])
+    normal = original.normal_at()
+    if (face.normal_at().cross(normal).length > 1.e-10
+            or abs((face.center() - original.center()).dot(normal)) > tolerance):
+        raise ValueError('The extended rectangle did not stay in the original plane.')
+    if face.normal_at().dot(normal) < 0.:
+        face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
+    return SurfaceBody(face, operation)
+
+
 def planar_extend_surface(surface, source_id, selection, number):
     if set(selection) != {'edge', 'distance'}:
         raise ValueError('Choose one straight outer edge and an outward extension distance.')
     ordered, index = resolve_planar_extend_edge(surface, source_id, selection['edge'])
-    distance = number(selection['distance'])
-    if not math.isfinite(distance) or not 1.e-7 <= distance <= _MAX_OFFSET_MM:
-        raise ValueError('Surface Extend needs a finite positive outward distance.')
-    points = [item.position_at(0) for item in ordered]
-    following = (index + 1) % 4
-    outward = ((points[index] + points[following]) * .5 - (points[0] + points[2]) * .5).normalized()
-    edge_length = ordered[index].length
-    for corner in (index, following):
-        points[corner] = points[corner] + outward * distance
-    wire = cad.Wire.make_polygon(points, close=True)
-    face = cad.Face(wire)
-    original = surface.face
-    if (face.geom_type != cad.GeomType.PLANE or not face.is_valid or face.inner_wires()
-            or len(face.edges()) != 4
-            or not math.isclose(face.area, original.area + distance * edge_length, rel_tol=1.e-9, abs_tol=1.e-9)):
-        raise ValueError('Could not extend the rectangle into one exact planar face.')
-    if face.normal_at().dot(original.normal_at()) < 0.:
-        face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
-    return SurfaceBody(face, EXTEND_SURFACE_KIND)
+    return _extend_rectangle(surface, ordered, [(index, number(selection['distance']))], EXTEND_SURFACE_KIND)
+
+
+def extend_opposite_surface_edges(surface, source_id, selection, number):
+    if set(selection) != {'first_edge', 'second_edge', 'first_distance', 'second_distance'}:
+        raise ValueError('Choose two opposite straight outer edges and separate extension distances.')
+    ordered, first = resolve_planar_extend_edge(surface, source_id, selection['first_edge'])
+    # resolve_planar_extend_edge returns the same deterministic source wire
+    # orientation for both references: neither edge is interpreted by UI index.
+    _, second = resolve_planar_extend_edge(surface, source_id, selection['second_edge'])
+    if (first + 2) % 4 != second:
+        raise ValueError('Choose two opposite edges. Adjacent or duplicate edges are not supported.')
+    shifts = [(first, number(selection['first_distance'])), (second, number(selection['second_distance']))]
+    return _extend_rectangle(surface, ordered, shifts, EXTEND_OPPOSITE_SURFACE_KIND)
 
 
 def planar_stitch_second_id(parameters):

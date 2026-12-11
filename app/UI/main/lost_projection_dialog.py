@@ -30,8 +30,11 @@ class LostProjectionDialog(QtWidgets.QDialog):
         layout.addWidget(QtWidgets.QLabel('Highlight shows the last saved geometry, not a current projection.'))
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
         self.relink = buttons.addButton('Relink…', QtWidgets.QDialogButtonBox.ActionRole)
+        self.break_link = buttons.addButton('Break Link…', QtWidgets.QDialogButtonBox.ActionRole)
+        self.break_link.setToolTip('Keep the last saved geometry without its source.')
         self.remove = buttons.addButton('Remove Projection…', QtWidgets.QDialogButtonBox.ActionRole)
         self.relink.clicked.connect(lambda: self._choose('relink'))
+        self.break_link.clicked.connect(lambda: self._choose('break'))
         self.remove.clicked.connect(lambda: self._choose('remove'))
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -43,9 +46,12 @@ class LostProjectionDialog(QtWidgets.QDialog):
         row = self._rows.get(identifier)
         self.remove.setEnabled(row is not None)
         self.relink.setEnabled(row is not None and row.can_relink)
+        self.break_link.setEnabled(row is not None and row.can_break)
         message = row.issue if row else ''
         if row and not row.can_relink:
             message += '\nOnly single edges, vertices and sketch curves can be relinked here.'
+        if row and not row.can_break:
+            message += '\nBreak Link here requires one saved planar line, circular curve or point.'
         self.reason.setText(message)
         self._select_preview(identifier)
 
@@ -53,6 +59,7 @@ class LostProjectionDialog(QtWidgets.QDialog):
         item = self.table.currentItem()
         identifier = item.data(0, QtCore.Qt.UserRole) if item else None
         row = self._rows.get(identifier)
-        if row is not None and (action != 'relink' or row.can_relink):
+        if (row is not None and (action != 'relink' or row.can_relink)
+                and (action != 'break' or row.can_break)):
             self.action, self.identifier = action, identifier
             self.accept()

@@ -1,34 +1,92 @@
 """Exact bounded face regions on one solid's BRep, independent of tessellation."""
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
+from dataclasses import dataclass
+from types import MappingProxyType
+
+
+@dataclass(frozen=True, slots=True)
+class FaceIncidence:
+    """Canonical ID tables only; no geometry or visibility is cached."""
+    face_edges: MappingProxyType
+    incident_faces: MappingProxyType
+    non_manifold: bool
+
+    @classmethod
+    def build(cls, face_edges):
+        incidence = defaultdict(list)
+        face_edges = {face: frozenset(edges) for face, edges in face_edges.items()}
+        for face, edges in face_edges.items():
+            for edge in edges:
+                incidence[edge].append(face)
+        return cls(MappingProxyType(face_edges),
+                   MappingProxyType({edge: tuple(faces) for edge, faces in incidence.items()}),
+                   any(len(faces) > 2 for faces in incidence.values()))
+
+    def flood(self, seed, boundary_edges):
+        """Return the seed side of an exact complete, non-leaking cut."""
+        if seed not in self.face_edges or not boundary_edges:
+            raise ValueError('Select one solid face and Ctrl-click its boundary edges.')
+        incidence = self.incident_faces
+        if any(len(incidence.get(edge, ())) != 2 for edge in boundary_edges):
+            raise ValueError('Each boundary edge must join two faces of the seed body.')
+        if self.non_manifold:
+            raise ValueError('The seed body has non-manifold face adjacency.')
+
+        reached, queue = {seed}, deque([seed])
+        while queue:
+            face = queue.popleft()
+            for edge in self.face_edges[face] - boundary_edges:
+                for adjacent in incidence[edge]:
+                    if adjacent not in reached:
+                        reached.add(adjacent)
+                        queue.append(adjacent)
+        # A leak reconnects both sides, while an unrelated picked edge touches
+        # neither side. Every picked edge must separate the region and complement.
+        if any(sum(face in reached for face in incidence[edge]) != 1 for edge in boundary_edges):
+            raise ValueError('The boundary is open, leaks, or includes edges outside the seed region.')
+        return reached
 
 
 def flood_faces(seed, face_edges, boundary_edges):
-    """Return the seed side of an exact complete, non-leaking cut in one shell."""
-    if seed not in face_edges or not boundary_edges:
-        raise ValueError('Select one solid face and Ctrl-click its boundary edges.')
-    incidence = defaultdict(list)
-    for face, edges in face_edges.items():
-        for edge in edges:
-            incidence[edge].append(face)
-    if any(edge not in incidence or len(incidence[edge]) != 2 for edge in boundary_edges):
-        raise ValueError('Each boundary edge must join two faces of the seed body.')
-    if any(len(faces) > 2 for faces in incidence.values()):
-        raise ValueError('The seed body has non-manifold face adjacency.')
+    """One-off graph walk used when there is no canonical BRep snapshot."""
+    return FaceIncidence.build(face_edges).flood(seed, boundary_edges)
 
-    reached, queue = {seed}, deque([seed])
-    while queue:
-        face = queue.popleft()
-        for edge in face_edges[face] - boundary_edges:
-            for adjacent in incidence[edge]:
-                if adjacent not in reached:
-                    reached.add(adjacent)
-                    queue.append(adjacent)
-    # Every explicitly picked edge must separate the seed region from its
-    # complement. Leaks reconnect both sides; unrelated loops/edges touch
-    # neither side. Both are unsafe to silently accept.
-    if any(sum(face in reached for face in incidence[edge]) != 1 for edge in boundary_edges):
-        raise ValueError('The boundary is open, leaks, or includes edges outside the seed region.')
-    return reached
+
+def build_native_incidence(face_ids, canonical_faces, canonical_edge_ids):
+    # Exact native edge identity, not proximity or a triangle edge. Refuse
+    # the entire table if a modeled edge cannot be resolved unambiguously.
+    face_edges = {}
+    for face_id in face_ids:
+        indices = [canonical_edge_ids.get(edge) for edge in canonical_faces[face_id].edges()]
+        if any(index is None for index in indices):
+            raise ValueError('Some edges of the seed body have no unique selection identity.')
+        face_edges[face_id] = indices
+    return FaceIncidence.build(face_edges)
+
+
+class SeedBoundaryIncidenceCache:
+    """Bounded per-scene LRU scoped to the exact canonical topology and IDs."""
+
+    def __init__(self, capacity=4):
+        self.capacity = capacity
+        self._entries = OrderedDict()
+        self._source = ()
+
+    def clear(self):
+        self._entries.clear()
+        self._source = ()
+
+    def for_body(self, topology, owner, canonical_faces, canonical_edge_ids):
+        source = (topology, canonical_faces, canonical_edge_ids)
+        if len(self._source) != len(source) or any(a is not b for a, b in zip(self._source, source)):
+            self.clear()
+            self._source = source
+        if owner not in self._entries:
+            self._entries[owner] = build_native_incidence(topology[2][owner], canonical_faces, canonical_edge_ids)
+            if len(self._entries) > self.capacity:
+                self._entries.popitem(last=False)
+        self._entries.move_to_end(owner)
+        return self._entries[owner]
 
 
 def solid_region(manager, seed, boundary_edges, visible_faces):
@@ -39,17 +97,12 @@ def solid_region(manager, seed, boundary_edges, visible_faces):
     if seed not in visible_faces:
         raise ValueError('The seed face and its enclosed region must be visible.')
     manager._cache_body_topology()
-    # Build incidence from canonical native edge identity. Do not use
-    # coordinate proximity, triangle edges or an all-body adjacency search.
-    face_edges = {}
-    for face_id in topology[2][owner]:
-        exact = manager._body_faces[face_id].edges()
-        if any(edge not in manager._edge_ids for edge in exact):
-            raise ValueError('Some edges of the seed body have no unique selection identity.')
-        face_edges[face_id] = {manager._edge_ids[edge] for edge in exact}
-    faces = flood_faces(seed, face_edges, set(boundary_edges))
+    incidence = manager._seed_boundary_cache.for_body(topology, owner, manager._body_faces, manager._edge_ids)
+    faces = incidence.flood(seed, set(boundary_edges))
     if any(int(topology[1][face]) != owner for face in faces):
         raise ValueError('The enclosed region contains faces shared by more than one body.')
+    # Visibility and requested boundaries are never cached. A visibility
+    # change can't create a false cut or resurrect a formerly visible result.
     if not faces <= visible_faces:
         raise ValueError('The seed face and its enclosed region must be visible.')
     return faces

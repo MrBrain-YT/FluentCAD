@@ -2,8 +2,9 @@
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
@@ -12,11 +13,13 @@ import pyvista as pv
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from UI.main.content import LayoutManager
+from UI.main.model_browser import ModelBrowser
 from UI.main.scene_context_menu import build_scene_context_menu
 from UI.main.seed_boundary import select_seed_boundary
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
-from UI.model.seed_boundary import flood_faces, solid_region
+from UI.model.seed_boundary import build_native_incidence, flood_faces, solid_region
+from UI.model.snapshot import load_snapshot, save_snapshot
 
 
 class FaceFloodTest(unittest.TestCase):
@@ -159,3 +162,73 @@ class SeedBoundaryTest(unittest.TestCase):
         self.assertEqual(manager.selected_face_ids, self.member_faces - {self.top})
         self.assertFalse(manager.selected_edge_indices)
         self.assertEqual(owner.report_status.call_args.args[0], 'Faces inside boundary: 5')
+
+
+    def test_native_cache_reuses_only_incidence_between_canceled_boundaries_and_live_visibility(self):
+        manager, owner = self.manager, self.owner
+        browser = ModelBrowser(owner.window)
+        browser.refresh(manager)
+        summaries = []
+
+        def cancel(dialog):
+            summaries.append(dialog.findChild(QtWidgets.QLabel).text())
+            return QtWidgets.QDialog.Rejected
+
+        owner.panel_inputs.exec_dialog.side_effect = cancel
+        with patch('UI.model.seed_boundary.build_native_incidence', wraps=build_native_incidence) as build:
+            manager.selected_edge_indices = self.edges.copy()
+            for seed in (self.top, self.bottom, self.top):
+                manager.selected_face_ids = {seed}
+                self.assertFalse(select_seed_boundary(owner))
+                self.assertEqual(manager.selected_face_ids, {seed})
+                self.assertEqual(manager.selected_edge_indices, self.edges)
+            build.assert_called_once()
+            self.assertEqual(summaries, ['Faces inside boundary: 1', 'Faces inside boundary: 5',
+                                         'Faces inside boundary: 1'])
+            actor = self.scene.actors['main_part']
+            browser.set_object_visibility({('body', 0): False})
+            visible = manager._face_cache.present_faces(actor.mapper.dataset)
+            with self.assertRaisesRegex(ValueError, 'must be visible'):
+                solid_region(manager, self.top, self.edges, visible)
+            browser.set_object_visibility({('body', 0): True})
+            visible = manager._face_cache.present_faces(actor.mapper.dataset)
+            with self.assertRaisesRegex(ValueError, 'open, leaks'):
+                solid_region(manager, self.top, set(sorted(self.edges)[:-1]), visible)
+            self.assertEqual(solid_region(manager, self.bottom, self.edges, visible), self.member_faces - {self.top})
+            build.assert_called_once()
+
+    def test_native_incidence_invalidates_for_transformed_model_reopen_and_reindexed_edges(self):
+        manager = self.manager
+
+        def check_body():
+            members = manager.solid_body_face_ids(0)
+            manager._cache_body_topology()
+            top = max(members, key=lambda face: manager._body_faces[face].center().Z)
+            edges = set(manager._body_face_geometry(top)[0])
+            actor = self.scene.actors['main_part']
+            visible = manager._face_cache.present_faces(actor.mapper.dataset)
+            self.assertEqual(solid_region(manager, top, edges, visible), {top})
+            return manager._body_faces[top].center().Z
+
+        with patch('UI.model.seed_boundary.build_native_incidence', wraps=build_native_incidence) as build:
+            baseline = check_body()
+            self.assertEqual(check_body(), baseline)
+            self.assertEqual(build.call_count, 1)
+            feature = Feature.create('Move up', 'move', {'translation': [0, 0, 13.]},
+                                     self.graph.latest_solid_id)
+            moved = self.graph.inserting(len(self.graph.features), [feature])
+            manager.install_parametric_graph(moved)
+            self.assertAlmostEqual(check_body(), baseline + 13.)
+            self.assertEqual(build.call_count, 2)
+            # A canonical face/edge adapter can be rebuilt without changing
+            # the OCC part pointer. Its new ID tables must not reuse a cache.
+            manager._pick_part = None
+            self.assertAlmostEqual(check_body(), baseline + 13.)
+            self.assertEqual(build.call_count, 3)
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'saved.fcad'
+                save_snapshot(path, manager.current_part, [], [], feature_graph=manager.parametric_graph)
+                _, _, _, graph = load_snapshot(path, include_feature_graph=True)
+                manager.install_parametric_graph(graph, reset_history=True)
+                self.assertAlmostEqual(check_body(), baseline + 13.)
+                self.assertEqual(build.call_count, 4)

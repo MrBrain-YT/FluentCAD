@@ -67,6 +67,7 @@ from UI.main.unstitch_surface_dialog import UnstitchSurfaceDialog
 from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDialog
 from UI.main.trim_surface_dialog import RestoreOuterTrimDialog, SplitTrimDialog, TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import ArcSweepSurfaceDialog, LoftSurfaceDialog, SweepSurfaceDialog
+from UI.main.extend_opposite_dialog import ExtendOppositeDialog
 from UI.main.offset_surface_dialog import (CylindricalOffsetDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
                                     OffsetSurfaceDialog, RevolveSurfaceDialog)
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
@@ -113,7 +114,7 @@ from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND,
                                    RESTORE_OUTER_TRIM_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
                                    THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND,
@@ -1172,6 +1173,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_shell_stitch(edit_id=feature.id)
         if feature.kind == PLANAR_STITCH_KIND:
             return None if from_preview else lambda: self.open_planar_stitch(edit_id=feature.id)
+        if feature.kind == EXTEND_OPPOSITE_SURFACE_KIND:
+            return None if from_preview else lambda: self.open_extend_opposite(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extend_surface(edit_id=feature.id)
         if feature.kind == TRIM_SURFACE_KIND:
@@ -1194,6 +1197,9 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
         if feature.kind == THICKEN_KIND:
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
+        if feature.kind == 'planar_joint_face':
+            from UI.main.rigid_joint_dialog import edit_planar_joint
+            return None if from_preview else lambda: edit_planar_joint(self, feature.id)
         if feature.kind == 'pin_slot_joint_orthogonal':
             from UI.main.rigid_joint_dialog import edit_pin_slot_joint
             return None if from_preview else lambda: edit_pin_slot_joint(self, feature.id)
@@ -1640,7 +1646,8 @@ class LayoutManager:
         edit_label = {'revolute_joint_circle': 'Drive Revolute Joint…',
                       'slider_joint_axis': 'Drive Slider Joint…',
                       'cylindrical_joint_axis': 'Drive Cylindrical Joint…',
-                      'pin_slot_joint_orthogonal': 'Drive Pin-Slot Joint…'}.get(feature.kind, 'Edit Feature')
+                      'pin_slot_joint_orthogonal': 'Drive Pin-Slot Joint…',
+                      'planar_joint_face': 'Drive Planar Joint…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
@@ -1943,6 +1950,9 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'planar_joint_face':
+            from UI.main.rigid_joint_dialog import edit_planar_joint
+            return edit_planar_joint(self, feature.id)
         if feature.kind == 'pin_slot_joint_orthogonal':
             from UI.main.rigid_joint_dialog import edit_pin_slot_joint
             return edit_pin_slot_joint(self, feature.id)
@@ -1968,6 +1978,8 @@ class LayoutManager:
             return self.open_shell_stitch(edit_id=feature.id)
         if feature.kind == PLANAR_STITCH_KIND:
             return self.open_planar_stitch(edit_id=feature.id)
+        if feature.kind == EXTEND_OPPOSITE_SURFACE_KIND:
+            return self.open_extend_opposite(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
             return self.open_extend_surface(edit_id=feature.id)
         if feature.kind == TRIM_SURFACE_KIND:
@@ -3402,6 +3414,97 @@ class LayoutManager:
                 self.plotter.remove_actor(preview, render=True)
         return True
 
+    def open_extend_opposite(self, *, surface_id=None, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        features = graph.features
+        editing = None
+        selected, initial = (-1, -1), (10., 10.)
+        if edit_id is not None:
+            editing = next((item for item in features if item.id == edit_id and
+                            item.kind == EXTEND_OPPOSITE_SURFACE_KIND), None)
+            if editing is None or edit_id not in graph.results:
+                return False
+            surface_id = editing.input_id
+        scene = getattr(self, 'surface_body_scene', None)
+        source_actor = scene.actors.get(surface_id) if scene is not None else None
+        if source_actor is None or not source_actor.GetVisibility():
+            self.report_status(translate('Show the source surface in the Browser before selecting an edge.'))
+            return False
+        source = graph.results.get(surface_id)
+        try:
+            choices = planar_extend_edge_references(source, surface_id)
+            if editing is not None:
+                selected = tuple(resolve_planar_extend_edge(source, surface_id, editing.parameters[f'{side}_edge'])[1]
+                                 for side in ('first', 'second'))
+                initial = tuple(editing.parameters[f'{side}_distance'] for side in ('first', 'second'))
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+            return False
+
+        def candidate(params):
+            if editing is not None:
+                step = Feature(editing.id, editing.name, EXTEND_OPPOSITE_SURFACE_KIND, params, surface_id, editing.suppressed)
+                draft = graph.replacing(step)
+            else:
+                step = Feature.create(translate('Extend Two Opposite Edges'), EXTEND_OPPOSITE_SURFACE_KIND, params, surface_id)
+                draft = graph.inserting(len(features), [step])
+            return draft, draft.results[step.id].face
+
+        edge_names = ('opposite-extend-first-edge', 'opposite-extend-second-edge')
+        preview_name = 'opposite-extend-face-preview'
+        def show_edges(first, second):
+            for name, edge, color in zip(edge_names, (first, second), ('#f4a62a', '#eb76ad')):
+                self.plotter.remove_actor(name, render=False)
+                if edge is not None:
+                    actor = self.plotter.add_mesh(manager.sketch_edge_mesh(edge), name=name, color=color,
+                                                  line_width=6., reset_camera=False, pickable=False, render=False)
+                    mapper = actor.GetMapper()
+                    mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                    mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-6., -6.)
+            self.plotter.render()
+
+        def preview(face):
+            self.plotter.remove_actor(preview_name, render=False)
+            if face is not None:
+                actor = self.plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_name, color='#f4a62a',
+                                              opacity=.65, pickable=False, reset_camera=False, render=False)
+                mapper = actor.GetMapper()
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-5., -5.)
+            self.plotter.render()
+
+        unit = manager.document_units
+        scale = LENGTH_UNITS[unit]
+        labels = [(translate('Edge {index} at ({point})').format(
+                    index=i, point=', '.join(f'{value / scale:.5g}' for value in edge.center())), edge, ref)
+                  for i, (edge, ref) in enumerate(choices, 1)]
+        dialog = ExtendOppositeDialog(candidate, graph.feature_name(surface_id), labels, selected, initial,
+                                      unit, show_edges, preview, self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+            for name in (*edge_names, preview_name):
+                self.plotter.remove_actor(name, render=False)
+            self.plotter.render()
+        self.report_status(translate('Both opposite edges extended. The original surface was kept.'))
+        return True
+
     def open_extend_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
@@ -3999,6 +4102,10 @@ class LayoutManager:
             manager.show_parametric_profiles(sketch.id, append=True)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
+
+    def create_planar_joint(self):
+        from UI.main.rigid_joint_dialog import create_planar_joint
+        return create_planar_joint(self)
 
     def create_pin_slot_joint(self):
         from UI.main.rigid_joint_dialog import create_pin_slot_joint
@@ -5257,6 +5364,10 @@ class LayoutManager:
             return self.open_planar_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_stitch:'):
             return self.open_planar_stitch(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_extend_opposite:'):
+            return self.open_extend_opposite(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_extend_opposite:'):
+            return self.open_extend_opposite(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_extend:'):
             return self.open_extend_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_extend:'):
@@ -6879,6 +6990,7 @@ class LayoutManager:
             ("slider_joint_axis", "Slider Joint…", self.create_slider_joint),
             ("cylindrical_joint_axis", "Cylindrical Joint…", self.create_cylindrical_joint),
             ("pin_slot_joint_orthogonal", "Pin-Slot Joint…", self.create_pin_slot_joint),
+            ("planar_joint_face", "Planar Joint…", self.create_planar_joint),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 
@@ -7506,7 +7618,7 @@ class LayoutManager:
 
     def manage_lost_projections(self, initial_id=None):
         from UI.main.lost_projection_dialog import LostProjectionDialog
-        from UI.model.sketch_lost_projections import lost_projections, remove_lost_projection
+        from UI.model.sketch_lost_projections import break_lost_projection, lost_projections, remove_lost_projection
 
         manager = self.action_manager
         if not manager.sketch_editing or manager.history_edit_id is None:
@@ -7552,10 +7664,18 @@ class LayoutManager:
                     return False
                 manager.start_sketch_link('project', row.kind, source_id, replace_id=identifier, repair_lost=True)
                 return True
-            candidate = remove_lost_projection(graph, sketch_id, identifier)
+            if action == 'break':
+                candidate = break_lost_projection(graph, sketch_id, identifier)
+                title = 'Break Lost Projection Link'
+                message = 'Keep the last saved geometry as independent sketch geometry? It will not update from the source.'
+                status = 'Lost link broken. The last saved geometry remains.'
+            else:
+                candidate = remove_lost_projection(graph, sketch_id, identifier)
+                title = 'Remove Lost Projection'
+                message = 'Remove this projection and its last saved geometry from the sketch?'
+                status = 'Lost projection removed.'
             choice = QtWidgets.QMessageBox.question(
-                self.window, 'Remove Lost Projection',
-                'Remove this projection and its last saved geometry from the sketch?',
+                self.window, title, message,
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel, QtWidgets.QMessageBox.Cancel)
             if choice != QtWidgets.QMessageBox.Yes or not current():
                 return False
@@ -7563,7 +7683,7 @@ class LayoutManager:
             manager.history_edit_graph = candidate
             manager.history_selection = None
             manager.render_history_sketch()
-            self.report_status('Lost projection removed.')
+            self.report_status(status)
             return True
         except (ValueError, RuntimeError) as exc:
             self.report_status(f'Lost projection unchanged: {exc}')

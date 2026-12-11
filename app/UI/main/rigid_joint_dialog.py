@@ -6,10 +6,11 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.joint_origin import live_joint_frame
 from UI.model.rigid_joint import (AS_BUILT_JOINT_KIND, CYLINDRICAL_JOINT_KIND, JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM, PIN_SLOT_JOINT_KIND,
+                                  PLANAR_DRIVE_XY, PLANAR_JOINT_KIND,
                                   REVOLUTE_DRIVE_ANGLE, REVOLUTE_JOINT_KIND, REVOLUTE_LIMITS, RIGID_JOINT_KIND,
                                   SLIDER_DRIVE_DISTANCE, SLIDER_JOINT_KIND,
-                                  drive_cylindrical_joint, drive_pin_slot_joint, drive_revolute_joint, drive_slider_joint, edit_rigid_joint_target,
-                                  prepare_cylindrical_joint, prepare_pin_slot_joint, prepare_revolute_joint,
+                                  drive_cylindrical_joint, drive_pin_slot_joint, drive_planar_joint, drive_revolute_joint, drive_slider_joint, edit_rigid_joint_target,
+                                  prepare_cylindrical_joint, prepare_pin_slot_joint, prepare_planar_joint, prepare_revolute_joint,
                                   prepare_as_built_joint, prepare_rigid_joint, prepare_slider_joint, require_movable_slot, validate_revolute_limits)
 
 
@@ -17,15 +18,17 @@ _PREVIEW_ACTOR = 'rigid_joint_adjustment_preview'
 
 
 class RigidJointDialog(QtWidgets.QDialog):
-    def __init__(self, graph, parent=None, *, editing=None, manager=None, revolute=False, slider=False, as_built=False, cylindrical=False, pin_slot=False):
+    def __init__(self, graph, parent=None, *, editing=None, manager=None, revolute=False, slider=False, as_built=False, cylindrical=False, pin_slot=False, planar=False):
         super().__init__(parent)
         self.graph, self.editing, self.manager = graph, editing, manager
         self.revolute, self.slider, self.as_built = revolute, slider, as_built
-        self.cylindrical, self.pin_slot = cylindrical, pin_slot
+        self.cylindrical, self.pin_slot, self.planar = cylindrical, pin_slot, planar
         self.candidate = self.preview_feature = None
         self._preview_visible = False
         if as_built:
             self.setWindowTitle('As-Built Rigid Joint')
+        elif planar:
+            self.setWindowTitle('Drive Planar Joint' if editing else 'Planar Joint')
         elif pin_slot:
             self.setWindowTitle('Drive Pin-Slot Joint' if editing else 'Pin-Slot Joint')
         elif cylindrical:
@@ -41,6 +44,10 @@ class RigidJointDialog(QtWidgets.QDialog):
             description = ('Choose two body-attached circular or planar center origins. This captures their current '
                            'relative pose without moving either component. Subsequent stationary frame changes '
                            'carry the moving component with them.')
+        elif planar:
+            description = ('Choose two planar-face center origins in one plane, with matching +Z and Body-Attached X. '
+                           'Travel uses stationary X and Y. Twist is about the moving center’s normal; '
+                           'three zero values preserve the modeled in-plane location and roll.')
         elif pin_slot:
             description = ('Choose a moving circular pin center and a stationary planar slot center, both with '
                            'Body-Attached X. Stationary +X is travel; its Frame Angle sets the slot direction. '
@@ -69,7 +76,7 @@ class RigidJointDialog(QtWidgets.QDialog):
         layout.addWidget(explanation)
         form = QtWidgets.QFormLayout()
         self.mode = None
-        if not (revolute or slider or as_built or cylindrical or pin_slot):
+        if not (revolute or slider or as_built or cylindrical or pin_slot or planar):
             self.mode = QtWidgets.QComboBox()
             self.mode.addItem('Align Position (Axes Already Match)', 'aligned')
             self.mode.addItem('Align Position + Orientation', 'full')
@@ -79,10 +86,11 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.moving.addItem('Choose Joint Origin…', None)
         self.stationary.addItem('Choose Joint Origin…', None)
         for feature in graph.features:
-            if revolute or slider or as_built or cylindrical or pin_slot:
+            if revolute or slider or as_built or cylindrical or pin_slot or planar:
                 origin = graph.results.get(feature.id)
                 if (getattr(origin, 'center_normal', None) is None or origin.body_x is None
                         or ((revolute or cylindrical) and origin.reference.get('kind') != 'edge')
+                        or (planar and origin.reference.get('kind') != 'face')
                         or (not as_built and origin.local_offset != (0., 0., 0.))):
                     continue
             if live_joint_frame(graph, feature.id) is not None:
@@ -104,9 +112,14 @@ class RigidJointDialog(QtWidgets.QDialog):
                 control.setEnabled(False)
         units = manager.document_units if manager is not None else 'mm'
         self.factor = LENGTH_UNITS[units]
-        self._saved_offset = () if revolute or slider or as_built or cylindrical or pin_slot else tuple(original.get(JOINT_TARGET_OFFSET, (0., 0., 0.)))
+        if planar:
+            axes, self._saved_offset = 'XY', tuple(original.get(PLANAR_DRIVE_XY, (0., 0.)))
+        elif self.mode is not None:
+            axes, self._saved_offset = 'XYZ', tuple(original.get(JOINT_TARGET_OFFSET, (0., 0., 0.)))
+        else:
+            axes, self._saved_offset = '', ()
         self.offsets = []
-        for axis, value in zip('' if revolute or slider or as_built or cylindrical or pin_slot else 'XYZ', self._saved_offset, strict=True):
+        for axis, value in zip(axes, self._saved_offset, strict=True):
             control = QtWidgets.QDoubleSpinBox()
             limit = MAX_JOINT_GAP_MM / self.factor
             control.setDecimals(9)
@@ -115,9 +128,9 @@ class RigidJointDialog(QtWidgets.QDialog):
             control.setSuffix(' ' + units)
             control.setKeyboardTracking(False)
             self.offsets.append(control)
-            form.addRow(f'Stationary {axis} offset', control)
+            form.addRow(f'Drive travel along stationary {axis}' if planar else f'Stationary {axis} offset', control)
         self._initial_offset = tuple(control.value() for control in self.offsets)
-        self._saved_angle = original.get(REVOLUTE_DRIVE_ANGLE if revolute or cylindrical or pin_slot else JOINT_TARGET_ANGLE, 0.)
+        self._saved_angle = original.get(REVOLUTE_DRIVE_ANGLE if revolute or cylindrical or pin_slot or planar else JOINT_TARGET_ANGLE, 0.)
         self._requested_rest = None
         self.angle = self.travel = None
         if slider or cylindrical or pin_slot:
@@ -140,7 +153,8 @@ class RigidJointDialog(QtWidgets.QDialog):
             self.angle.setSuffix('°')
             self.angle.setKeyboardTracking(False)
             self._initial_angle = self.angle.value()
-            angle_label = ('Drive angle around pin Z' if pin_slot else 'Drive angle around stationary Z'
+            angle_label = ('Drive twist around plane normal' if planar else 'Drive angle around pin Z' if pin_slot
+                           else 'Drive angle around stationary Z'
                            if revolute or cylindrical else 'Angle around stationary Z')
             form.addRow(angle_label, self.angle)
         self.limit_fields = {}
@@ -242,7 +256,7 @@ class RigidJointDialog(QtWidgets.QDialog):
         angle = 0.
         if self.revolute and self._requested_rest is not None:
             angle = self._requested_rest
-        elif self.revolute or self.cylindrical or self.pin_slot or self.mode.currentData() == 'full':
+        elif self.revolute or self.cylindrical or self.pin_slot or self.planar or self.mode.currentData() == 'full':
             angle = self._saved_angle if self.angle.value() == self._initial_angle else self.angle.value()
         return offset, angle
 
@@ -259,11 +273,12 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.preview.setEnabled(False)
         if self.rest_button is not None:
             self.rest_button.setEnabled(False)
-        mode = ('as_built' if self.as_built else 'pin_slot' if self.pin_slot else 'cylindrical' if self.cylindrical
+        mode = ('as_built' if self.as_built else 'planar' if self.planar else 'pin_slot' if self.pin_slot
+                else 'cylindrical' if self.cylindrical
                 else 'slider' if self.slider
                 else 'revolute' if self.revolute else self.mode.currentData())
         if self.angle is not None:
-            self.angle.setEnabled(mode in ('full', 'revolute', 'cylindrical', 'pin_slot'))
+            self.angle.setEnabled(mode in ('full', 'revolute', 'cylindrical', 'pin_slot', 'planar'))
         moving, stationary = self.moving.currentData(), self.stationary.currentData()
         if moving is None or stationary is None:
             self.message.setText('Choose one origin on the moving component and a different stationary origin.')
@@ -274,7 +289,9 @@ class RigidJointDialog(QtWidgets.QDialog):
             if self.rest_button is not None:
                 self.rest_button.setEnabled('rest' in limits)
             if self.editing:
-                if self.pin_slot:
+                if self.planar:
+                    graph = drive_planar_joint(self.graph, self.editing.id, offset, angle)
+                elif self.pin_slot:
                     graph = drive_pin_slot_joint(self.graph, self.editing.id, self.travel_value(), angle)
                 elif self.cylindrical:
                     graph = drive_cylindrical_joint(self.graph, self.editing.id, self.travel_value(), angle)
@@ -289,6 +306,9 @@ class RigidJointDialog(QtWidgets.QDialog):
                 if self.as_built:
                     source, args = prepare_as_built_joint(self.graph, moving, stationary)
                     feature = Feature.create('As-Built Rigid Joint', AS_BUILT_JOINT_KIND, args, source)
+                elif self.planar:
+                    source, args = prepare_planar_joint(self.graph, moving, stationary, xy=offset, angle=angle)
+                    feature = Feature.create('Planar Joint', PLANAR_JOINT_KIND, args, source)
                 elif self.pin_slot:
                     source, args = prepare_pin_slot_joint(self.graph, moving, stationary,
                                                          distance=self.travel_value(), angle=angle)
@@ -369,10 +389,10 @@ class RigidJointDialog(QtWidgets.QDialog):
         super().done(result)
 
 
-def _run_dialog(owner, graph, editing=None, *, revolute=False, slider=False, as_built=False, cylindrical=False, pin_slot=False):
+def _run_dialog(owner, graph, editing=None, *, revolute=False, slider=False, as_built=False, cylindrical=False, pin_slot=False, planar=False):
     manager = owner.action_manager
     dialog = RigidJointDialog(graph, owner.window, editing=editing, manager=manager, revolute=revolute, slider=slider,
-                              as_built=as_built, cylindrical=cylindrical, pin_slot=pin_slot)
+                              as_built=as_built, cylindrical=cylindrical, pin_slot=pin_slot, planar=planar)
     try:
         change = dialog.exec() == QtWidgets.QDialog.Accepted and manager.parametric_graph is graph
     finally:
@@ -381,7 +401,7 @@ def _run_dialog(owner, graph, editing=None, *, revolute=False, slider=False, as_
         return False
     if dialog.candidate is not graph:
         manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
-        label = ('As-Built Rigid Joint' if as_built else 'Pin-Slot Joint' if pin_slot else
+        label = ('As-Built Rigid Joint' if as_built else 'Planar Joint' if planar else 'Pin-Slot Joint' if pin_slot else
                  'Cylindrical Joint' if cylindrical else
                  'Slider Joint' if slider else
                  'Revolute Joint' if revolute else 'Rigid Joint')
@@ -438,7 +458,8 @@ def _create_movable_joint(owner, kind):
         owner.report_status(str(exc))
         return False
     return _run_dialog(owner, graph, revolute=kind == REVOLUTE_JOINT_KIND, slider=kind == SLIDER_JOINT_KIND,
-                       cylindrical=kind == CYLINDRICAL_JOINT_KIND, pin_slot=kind == PIN_SLOT_JOINT_KIND)
+                       cylindrical=kind == CYLINDRICAL_JOINT_KIND, pin_slot=kind == PIN_SLOT_JOINT_KIND,
+                       planar=kind == PLANAR_JOINT_KIND)
 
 
 def create_revolute_joint(owner):
@@ -506,3 +527,20 @@ def edit_pin_slot_joint(owner, feature_id):
         owner.report_status('Select an active Pin-Slot Joint in the Timeline.')
         return False
     return _run_dialog(owner, graph, feature, pin_slot=True)
+
+
+
+def create_planar_joint(owner):
+    return _create_movable_joint(owner, PLANAR_JOINT_KIND)
+
+
+def edit_planar_joint(owner, feature_id):
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if not owner._direct_model_allowed() or graph is None or graph.latest_solid is not manager.current_part:
+        return False
+    feature = next((item for item in graph.features if item.id == feature_id and item.kind == PLANAR_JOINT_KIND), None)
+    if feature is None or feature_id not in graph.results:
+        owner.report_status('Select an active Planar Joint in the Timeline.')
+        return False
+    return _run_dialog(owner, graph, feature, planar=True)
