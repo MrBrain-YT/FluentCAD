@@ -781,8 +781,9 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertEqual(dialog.selected_body, moving)
         self.assertTrue(ok.isEnabled())
         self.assertEqual(manager.selected_face_id, -1)
-        self.assertEqual(sorted(round(body.center().X, 4) for body in dialog.result_shape.solids()),
-                         sorted([round(min(xs), 4), round(max(xs) + 5, 4)]))
+        self.assertIsNone(dialog.result_shape)
+        moving_preview = dialog._move_display.actors['moving']
+        self.assertAlmostEqual(moving_preview.GetUserMatrix().GetElement(0, 3), 5.)
         self.assertIs(manager.current_part, original)
 
         field = dialog.controls['dX']
@@ -802,6 +803,47 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertEqual(sorted(round(body.center().X, 4) for body in manager.current_part.solids()),
                          sorted(round(x, 4) for x in xs))
+
+    def test_move_handle_drag_reuses_display_mesh_and_only_builds_exact_result_on_accept(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.current_part
+        from UI.main.extrude_handle import MoveAxisHandles, ParameterHandles
+        with patch('UI.main.extrude_dialog.MoveAxisHandles', MoveAxisHandles), \
+                patch('UI.main.extrude_dialog.ParameterHandles', ParameterHandles):
+            self.press_m(owner.plotter)
+            dialog = owner.active_operation_dialog
+            dialog.scope.setCurrentIndex(dialog.scope.findData('all'))
+        handle, rotation = dialog.handle.handles
+        with patch.object(dialog, 'build_shape', wraps=dialog.build_shape) as exact, \
+                patch.object(dialog, 'preview_mesh', wraps=dialog.preview_mesh) as mesh:
+            handle._pointer_position = (50, 50)
+            handle.start_drag('X')
+            _, start, _, (a, b, _length) = handle.drag_start
+            self.assertGreater(math.dist(a[:2], b[:2]), 3)
+            for fraction in (.2, .4, .6):
+                handle._pointer_position = tuple(origin + (right - left) * fraction
+                                                 for origin, left, right in zip(start, a, b))
+                handle.drag('X')
+                dialog.finish_move_drag()
+                self.assertIs(manager.current_part, original)
+                self.assertIsNone(dialog.result_shape)
+            handle.end_drag()
+            moving = dialog._move_display.actors['moving']
+            dataset = moving.GetMapper().GetInput()
+            before = moving.GetUserMatrix().GetElement(0, 0)
+            dialog.controls['rZ'].setValue(23.)
+            rotation.end_drag()
+            self.assertIs(dialog._move_display.actors['moving'], moving)
+            self.assertIs(moving.GetMapper().GetInput(), dataset)
+            self.assertNotEqual(moving.GetUserMatrix().GetElement(0, 0), before)
+            exact.assert_not_called()
+            mesh.assert_not_called()
+            dialog.accept()
+            exact.assert_called_once()
+            mesh.assert_not_called()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertFalse(any(key.startswith('fluent_move_preview_') for key in manager.plotter.actors))
 
     def test_move_all_is_explicit_and_abort_does_not_change_model(self):
         owner, manager = self.owner, self.setup_two_bodies()
@@ -843,6 +885,76 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertEqual(len(manager.graph_undo), 1)
         self.assertTrue(manager.undo_solid())
         self.assertEqual(len(manager.current_part.solids()), 2)
+
+    def test_move_subset_keeps_other_bodies_and_history_after_reopen(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        graph = manager.parametric_graph
+        third = Feature.create('Third', 'primitive', {
+            'type': 'box', 'dimensions': [2, 4, 6], 'position': [40, 0, 0],
+        }, graph.latest_solid_id)
+        manager.install_parametric_graph(graph.inserting(len(graph.features), [third]), reset_history=True)
+        graph = manager.parametric_graph
+        originals = graph.body_names[graph.latest_solid_id]
+        part = manager.current_part
+        xs = [round(body.center().X) for body in part.solids()]
+        indices = tuple(index for index, x in enumerate(xs) if x != 20)
+        faces = [next(i for i, _ in enumerate(part.faces()) if body_index_for_face(part, i) == body)
+                 for body in indices]
+        # Preselection enters Move with both bodies, not just the primary face.
+        manager.selected_face_ids.update(faces)
+        manager.selected_face_id = faces[0]
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.move_target_indices(), indices)
+        self.assertEqual(len(dialog.move_target_shape().solids()), 2)
+        dialog.controls['dY'].setValue(7)
+        dialog.flush_preview()
+        actual = [round(body.center().Y, 4) for body in dialog.result_shape.solids()]
+        self.assertEqual(actual, [7 if index in indices else 0 for index in range(3)])
+        dialog.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        graph = manager.parametric_graph
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertEqual(graph.features[-1].parameters['body_targets'], [originals[index] for index in indices])
+        self.assertEqual(graph.body_names[graph.latest_solid_id], originals)
+        reopened = FeatureGraph.from_data(graph.to_data())
+        self.assertEqual([round(body.center().Y, 4) for body in reopened.latest_solid.solids()], actual)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual([round(body.center().Y, 4) for body in manager.current_part.solids()], [0, 0, 0])
+
+    def test_move_picker_can_toggle_multiple_targets_then_copy_only_those(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        graph = manager.parametric_graph
+        third = Feature.create('Third', 'primitive', {
+            'type': 'box', 'dimensions': [2, 4, 6], 'position': [40, 0, 0],
+        }, graph.latest_solid_id)
+        manager.install_parametric_graph(graph.inserting(len(graph.features), [third]), reset_history=True)
+        graph = manager.parametric_graph
+        originals = graph.body_names[graph.latest_solid_id]
+        part = manager.current_part
+        faces = [next(i for i, _ in enumerate(part.faces()) if body_index_for_face(part, i) == body)
+                 for body in range(3)]
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.body_button.click()
+        for i in [0, 1, 2, 1]:
+            manager._get_face_under_mouse = Mock(return_value=(faces[i], None))
+            manager._on_click()
+        self.assertTrue(dialog.picking_geometry)
+        self.assertEqual(dialog.move_target_indices(), (0, 2))
+        dialog.body_button.click()
+        self.assertFalse(dialog.picking_geometry)
+        dialog.controls['dY'].setValue(9)
+        dialog.controls['copy'].setChecked(True)
+        dialog.flush_preview()
+        self.assertEqual(len(dialog.result_shape.solids()), 5)
+        dialog.accept()
+        graph, move = manager.parametric_graph, manager.parametric_graph.features[-1]
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertEqual(graph.body_names[move.id], (*originals, *(f'{originals[i]}/copy:{move.id}' for i in (0, 2))))
+        self.assertEqual([round(body.center().Y, 4) for body in manager.current_part.solids()], [0, 0, 0, 9, 9])
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 3)
 
     def test_move_uses_sketch_action_and_leaves_text_input_alone(self):
         owner = self.owner

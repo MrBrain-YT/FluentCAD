@@ -1,0 +1,111 @@
+"""Rigid Move / Copy preview: transform display actors, not BRep or mesh points."""
+import build123d as cad
+import numpy as np
+import pyvista as pv
+import vtk
+
+
+def move_display_matrix(translation, rotation, pivot):
+    """Use exactly the same OCC location and Euler convention as move_copy."""
+    p = tuple(pivot)
+    placement = cad.Pos(*(a + b for a, b in zip(p, translation))) * cad.Rot(*rotation)
+    transform = (placement * cad.Pos(*(-value for value in p))).wrapped.Transformation()
+    matrix = vtk.vtkMatrix4x4()
+    for row in range(3):
+        for col in range(4):
+            matrix.SetElement(row, col, transform.Value(row + 1, col + 1))
+    return matrix
+
+
+class MoveDisplayPreview:
+    def __init__(self, manager):
+        self.manager = manager
+        self.plotter = manager.plotter
+        self.source = None
+        self.source_visibility = False
+        self.key = None
+        self.last = None
+        self.actors = {}
+        self.highlights = {}
+
+    def _add(self, key, source, mesh):
+        mapper = source.GetMapper().NewInstance()
+        mapper.ShallowCopy(source.GetMapper())
+        mapper.SetInputData(mesh)
+        actor = vtk.vtkActor()
+        actor.SetMapper(mapper)
+        actor.GetProperty().DeepCopy(source.GetProperty())
+        actor.SetPickable(False)
+        actor.SetUserMatrix(source.GetMatrix())
+        self.plotter.add_actor(actor, name='fluent_move_preview_' + key, pickable=False, reset_camera=False, render=False)
+        self.actors[key] = actor
+
+    def _prepare(self, source, indices, copying):
+        self.close()
+        if source is None or not source.GetVisibility():
+            return False
+        source_mesh = source.GetMapper().GetInput()
+        if not isinstance(source_mesh, vtk.vtkPolyData) or not source_mesh.GetNumberOfCells():
+            return False
+        mesh = pv.wrap(source_mesh)
+        if 'face_id' not in mesh.cell_data:
+            return False
+        topology = self.manager._cached_solid_topology()
+        if topology is None:
+            return False
+        _part, _owners, groups, _last = topology
+        indices = tuple(indices)
+        if not indices:
+            return False
+        moving_ids = set().union(*(groups[index] for index in indices))
+        active = np.isin(mesh.cell_data['face_id'], list(moving_ids))
+        if not np.any(active):
+            return False
+        try:
+            self._add('moving', source, mesh if active.all() else
+                      mesh.extract_cells(active).extract_surface(algorithm='dataset_surface'))
+            if not copying:
+                stationary_ids = set().union(*(group for index, group in enumerate(groups) if index not in indices))
+                # Duplicate the common boundary in both groups. After moving
+                # they both still need their formerly coincident faces.
+                stationary = ~active | np.isin(mesh.cell_data['face_id'], list(moving_ids & stationary_ids))
+                if stationary.any():
+                    self._add('stationary', source, mesh.extract_cells(stationary).extract_surface(algorithm='dataset_surface'))
+        except Exception:
+            self.close()
+            raise
+        self.source, self.source_visibility = source, bool(source.GetVisibility())
+        self.key = source, indices, copying
+        if not copying:
+            source.SetVisibility(False)
+        for actor in self.manager.shared_selection_geometry().values():
+            self.highlights[actor] = bool(actor.GetVisibility())
+            actor.SetVisibility(False)
+        return True
+
+    def update(self, source, indices, translation, rotation, pivot, copying):
+        indices = tuple(indices)
+        if self.key != (source, indices, copying) and not self._prepare(source, indices, copying):
+            return False
+        stamp = tuple(translation), tuple(rotation), tuple(pivot)
+        if self.last != stamp:
+            transform = move_display_matrix(translation, rotation, pivot)
+            vtk.vtkMatrix4x4.Multiply4x4(transform, source.GetMatrix(), transform)
+            self.actors['moving'].SetUserMatrix(transform)
+            self.last = stamp
+            self.manager.refresh_camera_clipping()
+        return True
+
+    def close(self):
+        was_active = self.source is not None
+        for key in self.actors:
+            self.plotter.remove_actor('fluent_move_preview_' + key, render=False)
+        self.actors.clear()
+        if self.source is not None:
+            self.source.SetVisibility(self.source_visibility)
+        for actor, visible in self.highlights.items():
+            actor.SetVisibility(visible)
+        self.highlights.clear()
+        self.source = self.key = self.last = None
+        if was_active:
+            self.manager.refresh_camera_clipping()

@@ -720,7 +720,10 @@ class LayoutManager:
             parameters['Axis geometry'] = dialog.axis_label
         if getattr(dialog, 'target_label', None) and dialog.extent.currentData() == 'to_object':
             parameters['Target geometry'] = dialog.target_label
-        if getattr(dialog, 'selected_body', None) is not None and getattr(dialog, 'scope', None) is not None and dialog.scope.currentData() == 'selected':
+        if (isinstance(dialog, TransformDialog) and dialog.kind == 'move'
+                and dialog.scope.currentData() == 'selected' and len(indices := dialog.move_target_indices()) > 1):
+            parameters['Selected body indices'] = ', '.join(str(index + 1) for index in indices)
+        elif getattr(dialog, 'selected_body', None) is not None and getattr(dialog, 'scope', None) is not None and dialog.scope.currentData() == 'selected':
             parameters['Selected body index'] = dialog.selected_body + 1
         if getattr(dialog, 'face_index', -1) >= 0:
             parameters['Selected face index'] = dialog.face_index + 1
@@ -4195,7 +4198,8 @@ class LayoutManager:
             if manager.current_part is None:
                 QtWidgets.QMessageBox.information(self.window, "Modify", "Create or import a solid body first.")
                 return
-            dialog = TransformDialog(manager, kind, self.window)
+            translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+            dialog = TransformDialog(manager, kind, self.window, translate=translate)
             self.show_scene_operation(dialog, "Modify")
 
         def solid_feature(kind):

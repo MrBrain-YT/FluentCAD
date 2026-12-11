@@ -97,6 +97,14 @@ _RU = {
     'Draft': 'Уклон', 'Combine': 'Объединить', 'Press Pull': 'Нажать / вытянуть', 'Offset Face': 'Смещение грани',
     'Trim': 'Обрезать', 'Extend': 'Удлинить', 'Offset': 'Смещение', 'Mirror': 'Отразить',
     'One body': 'Одно тело', 'All bodies': 'Все тела', 'Create Copy': 'Создать копию',
+    'Selected bodies': 'Выбранные тела', 'Select bodies': 'Выбрать тела',
+    'Done selecting': 'Завершить выбор', 'Done selecting ({count})': 'Завершить выбор ({count})',
+    'Body {body} · Change': 'Тело {body} · Изменить',
+    '{count} bodies selected · Change': 'Выбрано тел: {count} · Изменить',
+    'Click bodies to add or remove them; click Done selecting when finished.':
+        'Нажимайте на тела для добавления или снятия выбора, затем завершите выбор.',
+    'Click one body, or use Select bodies for multiple.':
+        'Нажмите на тело или выберите «Выбрать тела» для нескольких тел.',
     'Move / Copy': 'Переместить / копировать', 'Scale': 'Масштаб', 'Dimension': 'Размер',
     'Sketch Dimension': 'Размер эскиза', 'Split Face': 'Разделить грань', 'Split Body': 'Разделить тело',
     'Zoom to fit': 'Вписать модель', 'Undo': 'Отменить действие', 'Redo': 'Повторить действие',

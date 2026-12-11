@@ -1,4 +1,5 @@
 """Translate scene operation controls into rebuildable history features."""
+from UI.model.body_visibility import solid_body_reference
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.geometry_references import make_reference
 
@@ -103,7 +104,19 @@ def commit_parametric_operation(manager, dialog):
         params = dialog.feature_parameters(tuple(body_names or ()))
     else:
         raise ValueError(f'Unsupported parametric operation: {kind}')
-    if selected_body:
+    if kind == 'move' and selected_body and hasattr(dialog, 'move_target_indices'):
+        indices = dialog.move_target_indices()
+        if not indices:
+            raise ValueError('Select one or more bodies to move or copy.')
+        selected_face = getattr(dialog, 'target_face_index', -1)
+        if len(indices) == 1 and dialog.move_body_at_face(selected_face) == indices[0]:
+            # Keep existing single-body features compatible with face repair.
+            params['body_face'] = make_reference(source.id, shape, 'face', selected_face, body_names)
+        else:
+            bodies = list(shape.solids())
+            params['body_targets'] = [solid_body_reference(bodies, tuple(body_names or ()), index)
+                                      for index in indices]
+    elif selected_body:
         if kind not in ('move', 'scale', 'mirror', 'rectangular_pattern', 'circular_pattern', 'offset', 'shell', 'hole'):
             raise ValueError('This operation cannot yet target a single body in parametric history.')
         selected_face = getattr(dialog, 'target_face_index', manager.selected_face_id)

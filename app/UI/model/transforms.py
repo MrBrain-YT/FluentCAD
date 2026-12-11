@@ -29,14 +29,35 @@ def _copies(shapes):
     return result
 
 
-def move_copy(shape, translation=(0, 0, 0), rotation=(0, 0, 0), pivot=(0, 0, 0), copy=False):
-    _require_solid(shape)
+def _move_placement(translation, rotation, pivot):
     translation = _vector(translation, 'Translation')
     rotation = _vector(rotation, 'Rotation')
     pivot = _vector(pivot, 'Pivot')
-    placement = cad.Pos(*(pivot + translation)) * cad.Rot(*rotation) * cad.Pos(*(-pivot))
-    transformed = copy_shape(shape).move(placement)
+    return cad.Pos(*(pivot + translation)) * cad.Rot(*rotation) * cad.Pos(*(-pivot))
+
+
+def move_copy(shape, translation=(0, 0, 0), rotation=(0, 0, 0), pivot=(0, 0, 0), copy=False):
+    _require_solid(shape)
+    transformed = copy_shape(shape).move(_move_placement(translation, rotation, pivot))
     return _copies([shape, transformed]) if copy else transformed
+
+
+def move_copy_bodies(shape, indices, translation=(0, 0, 0), rotation=(0, 0, 0), pivot=(0, 0, 0), copy=False):
+    """Move a subset about a shared pivot, keeping other solids and their order."""
+    _require_solid(shape)
+    bodies = list(shape.solids())
+    indices = tuple(indices)
+    if (not indices or any(type(index) is not int or not 0 <= index < len(bodies) for index in indices)
+            or len(set(indices)) != len(indices)):
+        raise ValueError('Select one or more valid bodies to move or copy.')
+    placement = _move_placement(translation, rotation, pivot)
+    if copy:
+        output = [*bodies, *(copy_shape(bodies[index]).move(placement) for index in sorted(indices))]
+    else:
+        output = bodies
+        for index in indices:
+            output[index] = copy_shape(output[index]).move(placement)
+    return _copies(output)
 
 
 def scale_model(shape, factor, center=(0, 0, 0), copy=False):

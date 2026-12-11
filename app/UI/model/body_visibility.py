@@ -54,3 +54,14 @@ def resolve_solid_body_reference(reference, bodies, names, *, descriptions=None)
         except ValueError as exc:
             raise ValueError('A selected body is missing or ambiguous.') from exc
     raise ValueError('A selected body is missing or ambiguous.')
+
+
+def resolve_body_targets(references, bodies, names):
+    if not isinstance(references, list) or not 1 <= len(references) <= len(bodies):
+        raise ValueError('Select one or more valid bodies to move or copy.')
+    descriptions = tuple(map(describe_body, bodies)) if any(isinstance(ref, dict) for ref in references) else None
+    indices = tuple(resolve_solid_body_reference(ref, bodies, names, descriptions=descriptions)
+                    for ref in references)
+    if len(set(indices)) != len(indices):
+        raise ValueError('The same body was selected more than once.')
+    return tuple(sorted(indices))

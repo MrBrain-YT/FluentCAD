@@ -3,7 +3,7 @@ import numpy as np
 import build123d as cad
 import hashlib
 import json
-from UI.model.body_visibility import describe_body, resolve_body_reference, resolve_solid_body_reference, validate_body_reference
+from UI.model.body_visibility import describe_body, resolve_body_targets, resolve_body_reference, resolve_solid_body_reference, validate_body_reference
 from UI.model.expressions import evaluate_expression
 
 
@@ -44,6 +44,15 @@ def body_names_for_feature(feature, result, results, names, parameters):
         if len(output) <= len(inputs) or not all(a.is_same(b) for a, b in zip(output, inputs)):
             raise ValueError('Imported project did not preserve the existing bodies.')
         return (*input_names, *(f'body:{feature.id}:{index + 1}' for index in range(len(output) - len(inputs))))
+    if feature.kind == 'move' and 'body_targets' in feature.parameters:
+        # The subset transform retains original ordering and appends any
+        # copies in input order. No positional guess is needed at overlaps.
+        indices = resolve_body_targets(feature.parameters['body_targets'], inputs, input_names)
+        originals = tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
+        if feature.parameters.get('copy', False):
+            return (*originals, *(f'{originals[index]}/copy:{feature.id}' if originals[index] else None
+                                  for index in indices))
+        return originals
     if feature.kind == 'draft' and 'draft_type' in feature.parameters and len(output) == len(input_names):
         return input_names
     if feature.kind == 'shell' and 'target' in feature.parameters and len(output) == len(input_names):

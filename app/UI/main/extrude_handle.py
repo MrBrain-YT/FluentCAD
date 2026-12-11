@@ -32,7 +32,10 @@ def apply_handle_drag(handle, field, initial, delta, *, angular=False, dimension
         field.setValue(target)
     finally:
         handle.updating = False
-    schedule_handle_sync(handle)
+    # Move / Copy submits one frame containing both the handles and the
+    # transformed display actor. Do not schedule a second, handle-only frame.
+    if not getattr(handle, 'move_preview_managed', False):
+        schedule_handle_sync(handle)
     return True
 
 
@@ -395,6 +398,9 @@ class MoveAxisHandles:
             from UI.main.arrow_hit_filter import ArrowHitFilter
             self.hit_filter = ArrowHitFilter(self)
         self.drag_start, self.updating = None, False
+        self.move_preview_managed = hasattr(dialog, 'finish_move_drag')
+        self._target_stamp = None
+        self._target_center = None
         colors = {'X': (0.88, 0.25, 0.22), 'Y': (0.25, 0.72, 0.35), 'Z': (0.22, 0.47, 0.9)}
         for axis in 'XYZ':
             representation = vtk.vtkPointHandleRepresentation3D()
@@ -418,14 +424,18 @@ class MoveAxisHandles:
         if self.updating:
             return
         shape = self.dialog.manager.current_part
-        if self.dialog.scope.currentData() == 'selected':
-            shape = list(shape.solids())[self.dialog.selected_body]
-        bounds = shape.bounding_box()
-        center = np.array([(bounds.min.X + bounds.max.X) / 2,
-                           (bounds.min.Y + bounds.max.Y) / 2,
-                           (bounds.min.Z + bounds.max.Z) / 2])
-        translation = np.array([self.dialog.controls['d' + axis].value() for axis in 'XYZ'])
-        center += translation
+        stamp = id(shape), self.dialog.move_target_indices()
+        if self._target_stamp != stamp:
+            target = self.dialog.move_target_shape()
+            if target is None:
+                return
+            bounds = target.bounding_box()
+            self._target_center = np.asarray(tuple((bounds.min + bounds.max) / 2))
+            self._target_stamp = stamp
+        from UI.main.move_display_preview import move_display_matrix
+        translation, rotation, pivot, _copy = self.dialog._move_values()
+        pose = move_display_matrix(translation, rotation, pivot)
+        center = np.asarray(pose.MultiplyPoint((*self._target_center, 1.))[:3])
         height = self.plotter.ren_win.GetSize()[1]
         length = max(world_per_pixel(self.plotter.camera, height, center) * 80, 1e-6)
         colors = {'X': '#e54138', 'Y': '#40b95a', 'Z': '#3878e5'}
@@ -455,7 +465,10 @@ class MoveAxisHandles:
 
     def end_drag(self):
         self.drag_start = None
-        finish_handle_drag(self)
+        if self.move_preview_managed:
+            self.dialog.finish_move_drag()
+        else:
+            finish_handle_drag(self)
 
     def close(self):
         stop_handle_sync(self)
@@ -476,6 +489,7 @@ class ParameterHandles:
         self.keys = 'XYZ' if mode == 'rotate' else 'S'
         self.widgets, self.representations = {}, {}
         self.drag_start, self.updating = None, False
+        self.move_preview_managed = mode == 'rotate' and hasattr(dialog, 'finish_move_drag')
         self.colors = {'X': (.58, .62, .65), 'Y': (.58, .62, .65),
                        'Z': (.58, .62, .65), 'S': (.22, .56, .8)}
         for key in self.keys:
@@ -573,7 +587,10 @@ class ParameterHandles:
     def end_drag(self):
         self.drag_start = None
         self._ring_last_cursor = None
-        finish_handle_drag(self)
+        if getattr(self, 'move_preview_managed', False):
+            self.dialog.finish_move_drag()
+        else:
+            finish_handle_drag(self)
 
     def close(self):
         stop_handle_sync(self)

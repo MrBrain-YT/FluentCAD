@@ -15,10 +15,10 @@ import build123d as cad
 
 from UI.model.expressions import evaluate_expression
 from UI.model.solid_operations import build_primitive, build_extrusion, build_revolution
-from UI.model.transforms import move_copy, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
+from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.timeline_timing import record_feature_timing
 from UI.model.geometry_references import resolve_reference
-from UI.model.body_visibility import describe_body, resolve_body_reference, resolve_solid_body_reference
+from UI.model.body_visibility import describe_body, resolve_body_targets, resolve_body_reference, resolve_solid_body_reference
 from UI.model.operation_geometry import affected_bodies, extrusion_target, revolution_axis, revolution_limit, thin_sketch_chains
 from UI.model.sketch_links import freeze_sketch_geometry, rebuild_sketch_link, restore_sketch_geometry, validate_sketch_links
 from UI.model.parametric_sketch import ParametricSketch, build_sketch
@@ -709,9 +709,18 @@ class FeatureGraph:
                         args.get('operation', 'new_body'), source)
                 elif feature.kind == 'move':
                     if source is None: raise ValueError('Move requires an input feature.')
-                    result = move_copy(source, [number(x) for x in args.get('translation', (0, 0, 0))],
-                        [number(x) for x in args.get('rotation', (0, 0, 0))],
-                        [number(x) for x in args.get('pivot', (0, 0, 0))], bool(args.get('copy', False)))
+                    translation = [number(x) for x in args.get('translation', (0, 0, 0))]
+                    rotation = [number(x) for x in args.get('rotation', (0, 0, 0))]
+                    pivot = [number(x) for x in args.get('pivot', (0, 0, 0))]
+                    copying = bool(args.get('copy', False))
+                    if 'body_targets' in args:
+                        if body_index is not None:
+                            raise ValueError('Choose a single body-selection method for Move.')
+                        indices = resolve_body_targets(args['body_targets'], list(source.solids()),
+                                                       body_names.get(feature.input_id, ()))
+                        result = move_copy_bodies(source, indices, translation, rotation, pivot, copying)
+                    else:
+                        result = move_copy(source, translation, rotation, pivot, copying)
                 elif feature.kind == 'scale':
                     if source is None: raise ValueError('Scale requires an input feature.')
                     result = scale_model(source, number(args['factor']),
