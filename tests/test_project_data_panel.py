@@ -12,7 +12,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from build123d import Box
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.document_tabs import Documents
 from UI.main.preferences import preference_values
@@ -31,7 +31,9 @@ class ProjectDataPanelTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name).resolve()
+        self.owner = self.build_owner()
 
+    def build_owner(self):
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
         self.addCleanup(owner.window.close)
@@ -59,7 +61,7 @@ class ProjectDataPanelTest(unittest.TestCase):
         owner.window.resize(1000, 620)
         owner.window.show()
         self.app.processEvents()
-        self.owner = owner
+        return owner
 
     def snapshot(self, folder, x):
         path = self.directory / folder / 'Bracket.fcad'
@@ -85,6 +87,68 @@ class ProjectDataPanelTest(unittest.TestCase):
         icons = [listing.item(row).icon().cacheKey() for row in range(listing.count())]
         self.assertEqual(len(set(icons)), 4)
         self.assertEqual(listing.currentRow(), 0)
+
+    def drag_panel_edge(self, panel, dx):
+        grip = panel.resize_grip
+        self.assertTrue(grip.isVisible())
+        self.assertEqual(grip.cursor().shape(), QtCore.Qt.SizeHorCursor)
+        start = grip.rect().center()
+        global_start = grip.mapToGlobal(start)
+        for kind, delta, button, buttons in (
+                (QtCore.QEvent.MouseButtonPress, 0, QtCore.Qt.LeftButton, QtCore.Qt.LeftButton),
+                (QtCore.QEvent.MouseMove, dx, QtCore.Qt.NoButton, QtCore.Qt.LeftButton),
+                (QtCore.QEvent.MouseButtonRelease, dx, QtCore.Qt.LeftButton, QtCore.Qt.NoButton)):
+            point = global_start + QtCore.QPoint(delta, 0)
+            event = QtGui.QMouseEvent(kind, QtCore.QPointF(grip.mapFromGlobal(point)),
+                                     QtCore.QPointF(point), button, buttons, QtCore.Qt.NoModifier)
+            self.app.sendEvent(grip, event)
+            self.app.processEvents()
+
+    def test_session_remembers_open_closed_and_last_width(self):
+        owner = self.owner
+        panel = owner.data_panel
+        path = self.snapshot('resume', 6)
+        owner.data_panel_toggle.click()
+        self.drag_panel_edge(panel, 123)
+        expected = panel.DEFAULT_WIDTH + 123
+        self.assertEqual(panel.width(), expected)
+        owner.window.close()
+        owner.settings.sync()
+        reopened = self.build_owner()
+        self.assertTrue(reopened.data_panel_toggle.isChecked())
+        self.assertTrue(reopened.data_panel.isVisible())
+        self.assertEqual(reopened.data_panel.width(), expected)
+        self.assertEqual(reopened.data_panel.projects.item(0).toolTip(), str(path))
+
+        reopened.data_panel.findChild(QtWidgets.QToolButton, 'projectDataClose').click()
+        reopened.window.close()
+        reopened.settings.sync()
+        hidden = self.build_owner()
+        self.assertFalse(hidden.data_panel_toggle.isChecked())
+        self.assertTrue(hidden.data_panel.isHidden())
+        hidden.data_panel_toggle.click()
+        self.app.processEvents()
+        self.assertEqual(hidden.data_panel.width(), expected)
+
+    def test_edge_resizes_both_ways_and_clamps_without_changing_visibility(self):
+        self.owner.data_panel_toggle.click()
+        panel = self.owner.data_panel
+        self.app.processEvents()
+        self.drag_panel_edge(panel, -1000)
+        self.assertEqual(panel.width(), panel.MIN_WIDTH)
+        self.assertEqual(panel.actions.layout().direction(), QtWidgets.QBoxLayout.TopToBottom)
+        self.drag_panel_edge(panel, 1000)
+        self.assertEqual(panel.width(), min(panel.MAX_WIDTH, panel.width_limit()))
+        self.assertEqual(panel.actions.layout().direction(), QtWidgets.QBoxLayout.LeftToRight)
+        self.assertTrue(panel.isVisible())
+        saved_width = panel.preferred_width
+        self.owner.window.resize(760, 620)
+        self.app.processEvents()
+        self.assertLessEqual(panel.width(), panel.width_limit())
+        self.assertEqual(panel.preferred_width, saved_width)
+        self.owner.window.resize(1000, 620)
+        self.app.processEvents()
+        self.assertEqual(panel.width(), saved_width)
 
     def test_application_button_and_close_reflow_the_workspace(self):
         owner = self.owner

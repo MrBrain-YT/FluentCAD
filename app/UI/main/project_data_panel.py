@@ -166,13 +166,31 @@ class ProjectFileList(QtWidgets.QListWidget):
 
 
 class ProjectDataPanel(QtWidgets.QFrame):
+    VISIBLE_SETTING = 'layout/data_panel_visible'
+    WIDTH_SETTING = 'layout/data_panel_width'
+    DEFAULT_WIDTH = 256
+    MIN_WIDTH = 210
+    MAX_WIDTH = 560
+    MIN_WORKSPACE_WIDTH = 380
+
     def __init__(self, owner):
-        super().__init__()
+        super().__init__(getattr(owner, 'central_widget', None))
         self.owner = owner
+        self.settings = getattr(owner, 'settings', None)
+        self.preferred_width = self.DEFAULT_WIDTH
+        if self.settings is not None:
+            try:
+                self.preferred_width = self.clamp_width(
+                    self.settings.value(self.WIDTH_SETTING, self.DEFAULT_WIDTH, type=int))
+            except (TypeError, ValueError):
+                pass
+        self.resize_origin = None
+        self.workspace_parent = None
+        self.startup_refresh = False
         self.examples = None
         self.setObjectName('projectDataPanel')
         self.setAccessibleName('Data Panel')
-        self.setFixedWidth(256)
+        self.setFixedWidth(self.preferred_width)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(10, 7, 10, 8)
         layout.setSpacing(6)
@@ -249,7 +267,101 @@ class ProjectDataPanel(QtWidgets.QFrame):
         self.empty.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
         layout.addWidget(self.empty, 1)
         self.workspace.currentIndexChanged.connect(self.refresh)
-        self.hide()
+        self.resize_grip = QtWidgets.QFrame(self)
+        self.resize_grip.setObjectName('projectDataResizeGrip')
+        self.resize_grip.setCursor(QtCore.Qt.SizeHorCursor)
+        self.resize_grip.setToolTip('Drag to resize the project panel')
+        self.resize_grip.setAccessibleName('Resize project panel')
+        self.resize_grip.installEventFilter(self)
+        self.resize_grip.raise_()
+
+        visible = self.settings is not None and self.settings.value(self.VISIBLE_SETTING, False, type=bool)
+        self.startup_refresh = visible
+        toggle = owner.data_panel_toggle
+        with QtCore.QSignalBlocker(toggle):
+            toggle.setChecked(visible)
+        toggle.toggled.connect(self.persist_visibility)
+        self.setVisible(visible)
+
+    @classmethod
+    def clamp_width(cls, width):
+        return min(cls.MAX_WIDTH, max(cls.MIN_WIDTH, width))
+
+    def width_limit(self):
+        parent = self.parentWidget()
+        if parent is None:
+            return self.MAX_WIDTH
+        return self.clamp_width(parent.width() - self.MIN_WORKSPACE_WIDTH)
+
+    def apply_width(self):
+        width = min(self.preferred_width, self.width_limit())
+        if self.minimumWidth() != width or self.maximumWidth() != width:
+            self.setFixedWidth(width)
+
+    def persist_visibility(self, visible):
+        if self.settings is not None:
+            self.settings.setValue(self.VISIBLE_SETTING, visible)
+
+    def persist_width(self):
+        if self.settings is not None:
+            self.settings.setValue(self.WIDTH_SETTING, self.preferred_width)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        parent = self.parentWidget()
+        if parent is not None and parent is not self.workspace_parent:
+            if self.workspace_parent is not None:
+                self.workspace_parent.removeEventFilter(self)
+            self.workspace_parent = parent
+            parent.installEventFilter(self)
+        self.apply_width()
+        if self.startup_refresh and getattr(self.owner, 'documents', None) is not None:
+            self.startup_refresh = False
+            self.refresh()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'resize_grip'):
+            self.resize_grip.setGeometry(self.width() - 7, 0, 7, self.height())
+        if hasattr(self, 'actions'):
+            controls = self.actions.layout()
+            natural = sum(controls.itemAt(i).widget().sizeHint().width() for i in range(controls.count()))
+            margins = self.layout().contentsMargins()
+            compact = self.width() - margins.left() - margins.right() < natural + max(0, controls.spacing())
+            direction = QtWidgets.QBoxLayout.TopToBottom if compact else QtWidgets.QBoxLayout.LeftToRight
+            if controls.direction() != direction:
+                controls.setDirection(direction)
+        if hasattr(self, 'folder') and self.folder.toolTip():
+            self.folder.setText(self.folder.fontMetrics().elidedText(
+                self.folder.toolTip(), QtCore.Qt.ElideMiddle, max(1, self.width() - 23)))
+
+    def eventFilter(self, watched, event):
+        if watched is self.workspace_parent and event.type() == QtCore.QEvent.Resize:
+            self.apply_width()
+        if watched is getattr(self, 'resize_grip', None):
+            kind = event.type()
+            if kind == QtCore.QEvent.MouseButtonDblClick and event.button() == QtCore.Qt.LeftButton:
+                self.resize_origin = None
+                self.preferred_width = self.DEFAULT_WIDTH
+                self.apply_width()
+                self.persist_width()
+                return True
+            if kind == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
+                self.resize_origin = (event.globalPosition().x(), self.width())
+                return True
+            if kind == QtCore.QEvent.MouseMove and self.resize_origin is not None:
+                x, width = self.resize_origin
+                new_width = min(self.width_limit(), self.clamp_width(round(width + event.globalPosition().x() - x)))
+                self.preferred_width = new_width
+                self.apply_width()
+                return True
+            if (self.resize_origin is not None
+                    and (kind in (QtCore.QEvent.UngrabMouse, QtCore.QEvent.Hide)
+                         or kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton)):
+                self.resize_origin = None
+                self.persist_width()
+                return True
+        return super().eventFilter(watched, event)
 
     def showing_examples(self):
         return self.workspace.currentData() == 'example'

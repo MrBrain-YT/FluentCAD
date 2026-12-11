@@ -266,6 +266,8 @@ def apply_theme(window, dark, high_contrast=False):
             border-radius: 2px; min-width: 17px; min-height: 20px; padding: 1px;
         }}
         QFrame#projectDataPanel {{ background: {c['panel']}; border-right: 1px solid {c['border']}; }}
+        QFrame#projectDataResizeGrip {{ background: transparent; }}
+        QFrame#projectDataResizeGrip:hover {{ background: {c['hover']}; border-right: 2px solid {c['border']}; }}
         QLabel#projectDataHeading {{ font-size: 15px; font-weight: 600; }}
         QLabel#projectDataSubheading {{ font-weight: 600; }}
         QLabel#projectDataEmpty {{ color: {c['muted']}; padding: 6px 3px; }}

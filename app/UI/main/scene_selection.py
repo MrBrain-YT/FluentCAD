@@ -45,6 +45,42 @@ class SelectionBand(QtWidgets.QFrame):
             painter.drawPolygon(QtGui.QPolygon(self.path))
 
 
+class SelectionMarquee(QtWidgets.QWidget):
+    """Composite the selection once with the desktop, not into the VTK surface."""
+
+    FILL = QtGui.QColor(66, 161, 255, 54)
+    BORDER = QtGui.QColor('#1684e8')
+
+    def __init__(self, viewport):
+        super().__init__(viewport, QtCore.Qt.ToolTip | QtCore.Qt.FramelessWindowHint
+                         | QtCore.Qt.NoDropShadowWindowHint
+                         | QtCore.Qt.WindowDoesNotAcceptFocus | QtCore.Qt.WindowTransparentForInput)
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
+        self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
+        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.crossing = False
+
+    def show_region(self, start, end):
+        crossing = end.x() < start.x()
+        changed = crossing != self.crossing
+        self.crossing = crossing
+        self.setGeometry(QtCore.QRect(start, end).normalized())
+        if self.isHidden():
+            self.show()
+        elif changed:
+            self.update()
+
+    def paintEvent(self, _event):
+        painter = QtGui.QPainter(self)
+        # Replace the pixels rather than mixing into a previous translucent
+        # fill while resizing; the OS blends the single layer over the scene.
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
+        painter.fillRect(self.rect(), self.FILL)
+        painter.setPen(QtGui.QPen(self.BORDER, 1, QtCore.Qt.DashLine if self.crossing
+                                  else QtCore.Qt.SolidLine))
+        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+
 class SceneSelectionGesture(QtCore.QObject):
     def __init__(self, viewport, manager):
         super().__init__(viewport)
@@ -61,6 +97,7 @@ class SceneSelectionGesture(QtCore.QObject):
         self.band = SelectionBand(viewport)
         self.band.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.band.hide()
+        self.marquee = SelectionMarquee(viewport)
         viewport.installEventFilter(self)
 
     def cancel(self, *, render=True):
@@ -76,6 +113,7 @@ class SceneSelectionGesture(QtCore.QObject):
         self.shape = None
         self.band.path = None
         self.band.hide()
+        self.marquee.hide()
         return active
 
     def _bounded_point(self, point):
@@ -160,15 +198,7 @@ class SceneSelectionGesture(QtCore.QObject):
                 self.band.show()
                 self.band.update()
                 return True
-            crossing = end.x() < start.x()
-            style = ('border: 1px dashed #54d6a3; background: rgba(63, 200, 147, 42);' if crossing else
-                     'border: 1px solid #71bcff; background: rgba(58, 156, 244, 42);')
-            if style != self.band.styleSheet():
-                self.band.setStyleSheet(style)
-            self.band.setGeometry(QtCore.QRect(start, end).normalized())
-            if self.band.isHidden():
-                self.band.raise_()
-                self.band.show()
+            self.marquee.show_region(self.viewport.mapToGlobal(start), self.viewport.mapToGlobal(end))
             return True
         if kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
             press, dragging = self.press, self.dragging
