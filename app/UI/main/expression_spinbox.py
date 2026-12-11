@@ -84,6 +84,14 @@ class ExpressionSpinBox(QtWidgets.QDoubleSpinBox):
         locale = self.locale()
         return locale.toString(value / scale, 'f', 8).replace(locale.groupSeparator(), '').rstrip('0').rstrip(locale.decimalPoint())
 
+    def apply_input(self, text):
+        """Apply validated text, retaining a named expression even if its value is unchanged."""
+        if self.validate(text, len(text))[0] != QtGui.QValidator.Acceptable:
+            return False
+        self.setValue(self.valueFromText(text))
+        self.lineEdit().setText(self.prefix() + self.textFromValue(self.value()) + self.suffix())
+        return True
+
     def set_length_unit(self, unit):
         self.length_scale = LENGTH_UNITS[unit]
         self.setSuffix(f' {unit}' if unit != 'mm' else '')

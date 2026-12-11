@@ -153,7 +153,10 @@ def apply_theme(window, dark, high_contrast=False):
         QMenu::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
             background: {c['selection']}; color: #ffffff;
         }}
-        QFrame#sceneValueEditor, QFrame#sketchPrecisionEditor {{
+        QFrame#sceneValueEditor {{
+            background: {c['panel']}; border: 1px solid {c['border']};
+        }}
+        QFrame#sketchPrecisionEditor {{
             background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 6px;
         }}
         QFrame#viewportNavigation {{

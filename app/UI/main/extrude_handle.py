@@ -267,7 +267,8 @@ class ExtrudeHandle:
         if hasattr(self.plotter, 'devicePixelRatioF'):
             from UI.main.scene_value_editor import SceneValueEditor
             self.value_editors = {'primary': SceneValueEditor(self.plotter, dialog.distance),
-                                  'opposite': SceneValueEditor(self.plotter, dialog.second_distance)}
+                                  'opposite': SceneValueEditor(self.plotter, dialog.second_distance,
+                                                               name='Opposite distance', opposite=True)}
         self.widgets, self.representations = {}, {}
         self.hit_filter = None
         if hasattr(self.plotter, 'installEventFilter'):
@@ -316,8 +317,8 @@ class ExtrudeHandle:
         for key, enabled in visible.items():
             self.widgets[key].SetEnabled(enabled)
             show_editor = enabled and (key == 'primary' or direction_mode == 'two')
-            if key in editors:
-                editors[key].setVisible(show_editor)
+            if key in editors and not show_editor:
+                editors[key].set_point(None)
             if not enabled:
                 remove_outline_arrow(self.plotter, 'extrude_arrow_' + key)
                 continue
@@ -334,13 +335,18 @@ class ExtrudeHandle:
             if getattr(self, 'hit_filter', None) is not None:
                 self.hit_filter.segments[key] = (self.anchor + self.normal * offset, point)
             if key in editors and show_editor:
-                editors[key].set_point(point)
-        if self.drag_start is not None and hasattr(self.dialog, 'update_distance_drag_preview'):
+                primary_editor = editors.get('primary') if key == 'opposite' else None
+                avoid = primary_editor.geometry() if primary_editor is not None and not primary_editor.isHidden() else None
+                editors[key].set_point(point, avoid=avoid)
+        if hasattr(self.dialog, 'update_distance_drag_preview') and self.drag_start is not None:
             self.dialog.update_distance_drag_preview()
         if render:
             self.plotter.render()
 
     def start_drag(self, key='primary'):
+        for editor in self.value_editors.values():
+            editor.finish_edit(commit=True)
+            editor.set_dragging(True)
         field = self.dialog.second_distance if key == 'opposite' and self.dialog.direction.currentData() == 'two' else self.dialog.distance
         direction = self.normal if key == 'primary' else -self.normal
         point = np.asarray(self.representations[key].GetWorldPosition())
@@ -360,6 +366,8 @@ class ExtrudeHandle:
 
     def end_drag(self, *args):
         self.drag_start = None
+        for editor in self.value_editors.values():
+            editor.set_dragging(False)
         stop_handle_sync(self)
         if not hasattr(self.dialog, 'end_distance_drag') or not self.dialog.end_distance_drag():
             finish_handle_drag(self)

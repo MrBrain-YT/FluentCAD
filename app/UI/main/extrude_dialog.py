@@ -262,6 +262,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
                        'pX', 'pY', 'pZ', 'width', 'height', 'length', 'radius', 'radius2', 'cx', 'cy', 'cz'}
             if name in lengths and isinstance(field, ExpressionSpinBox):
                 field.set_length_unit(unit)
+        for editor in getattr(getattr(self, 'handle', None), 'value_editors', {}).values():
+            editor.sync_field()
 
     def configure_expressions(self):
         graph = getattr(self.manager, 'parametric_graph', None)
