@@ -40,12 +40,16 @@ class ProjectListDragTests(unittest.TestCase):
         with patch.object(QtWidgets.QWidget, 'mouseGrabber', return_value=self.list.viewport()), \
                 patch('UI.main.project_data_panel.QtGui.QDrag') as ole:
             self.list.startDrag(QtCore.Qt.CopyAction)
+            self.assertTrue(self.list.drag_card.isVisible())
+            self.assertTrue(self.list.drag_card.timer.isActive())
             for x in range(300, 801):
                 self.list.mouseMoveEvent(self.pointer(QtCore.QEvent.MouseMove, x, QtCore.Qt.NoButton, QtCore.Qt.LeftButton))
             self.assertEqual(self.drops.count(), 0)
             self.list.mouseReleaseEvent(self.pointer(QtCore.QEvent.MouseButtonRelease, 800,
                                                      QtCore.Qt.LeftButton, QtCore.Qt.NoButton))
             ole.assert_not_called()
+        self.assertFalse(self.list.drag_card.isVisible())
+        self.assertFalse(self.list.drag_card.timer.isActive())
         self.assertEqual(self.overlay.count(), 0)
         self.assertEqual(self.drops.count(), 1)
         paths, point = self.drops.at(0)
@@ -68,7 +72,9 @@ class ProjectListDragTests(unittest.TestCase):
         self.list.internal_drop_available = lambda: False
         self.list.internal_drop_target = lambda point: True
         with patch('UI.main.project_data_panel.QtGui.QDrag') as ole:
+            ole.return_value.exec.side_effect = lambda _: self.assertTrue(self.list.drag_card.isVisible())
             self.list.startDrag(QtCore.Qt.CopyAction)
             ole.return_value.exec.assert_called_once_with(QtCore.Qt.CopyAction)
+        self.assertFalse(self.list.drag_card.isVisible())
         self.assertEqual(self.overlay.count(), 1)
         self.assertEqual(self.drops.count(), 0)

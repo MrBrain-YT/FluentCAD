@@ -1,5 +1,7 @@
 """Saved transfer policy and a one-time format picker for the slicer."""
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from UI.main.slicer_transfer_art import format_art
 
 
 TRANSFER_FORMATS = (
@@ -47,6 +49,57 @@ class FormatDropButton(QtWidgets.QPushButton):
             self.files_dropped.emit(paths)
 
 
+class FormatCard(FormatDropButton):
+    """One full-card drop target with cached sample art and a hover outline."""
+
+    def __init__(self, mode, label, parent=None):
+        super().__init__(label, parent)
+        self.mode = mode
+        self.setAccessibleName(label)
+        self.preview = format_art(mode)
+        self.badge = '3MF' if mode == 'color' else 'STEP'
+        self.accent = QtGui.QColor('#66dfd4' if mode == 'color' else '#a7c8f4')
+
+    def paintEvent(self, _event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHints(QtGui.QPainter.Antialiasing | QtGui.QPainter.SmoothPixmapTransform)
+        area = QtCore.QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+        active = self.isDown()
+        gradient = QtGui.QLinearGradient(area.topLeft(), area.bottomRight())
+        gradient.setColorAt(0, QtGui.QColor('#203d52' if active else '#263950'))
+        gradient.setColorAt(1, QtGui.QColor('#102b3b' if active else '#172339'))
+        painter.setBrush(gradient)
+        painter.setPen(QtGui.QPen(self.accent if active else QtGui.QColor('#405570'),
+                                  2 if active else 1))
+        painter.drawRoundedRect(area, 12, 12)
+
+        font = self.font()
+        font.setBold(True)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        badge_width = metrics.horizontalAdvance(self.badge) + 14
+        badge = QtCore.QRectF(area.left() + 10, area.top() + 9, badge_width, metrics.height() + 4)
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(QtGui.QColor('#193b4a' if self.mode == 'color' else '#283f5c'))
+        painter.drawRoundedRect(badge, 5, 5)
+        painter.setPen(self.accent)
+        painter.drawText(badge, QtCore.Qt.AlignCenter, self.badge)
+
+        text = metrics.elidedText(self.text(), QtCore.Qt.ElideRight, max(1, int(area.width() - 12)))
+        footer = QtCore.QRectF(area.left() + 6, area.bottom() - metrics.height() - 8,
+                              area.width() - 12, metrics.height())
+        image_space = area.adjusted(6, max(24, metrics.height() + 11), -6, -metrics.height() - 10)
+        if image_space.height() > 0 and image_space.width() > 0:
+            factor = min(image_space.width() / self.preview.width(), image_space.height() / self.preview.height())
+            size = QtCore.QSizeF(self.preview.width() * factor, self.preview.height() * factor)
+            target = QtCore.QRectF(QtCore.QPointF(), size)
+            target.moveCenter(image_space.center())
+            painter.drawImage(target, self.preview)
+        painter.setPen(QtGui.QColor('#f0f6ff'))
+        painter.drawText(footer, QtCore.Qt.AlignCenter, text)
+        painter.end()
+
+
 class TransferDropPanel(QtWidgets.QFrame):
     """Frameless drop choices centred over, but not part of, the foreign HWND."""
 
@@ -59,23 +112,35 @@ class TransferDropPanel(QtWidgets.QFrame):
         self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
         self.setObjectName('transferDropPanel')
         self.setAccessibleName(text('Transfer format'))
-        self.setFrameShape(QtWidgets.QFrame.StyledPanel)
-        self.setAutoFillBackground(True)
+        self.setStyleSheet('''
+            QFrame#transferDropPanel { background: #101b2c; border: 1px solid #4a607d; }
+            QLabel#transferDropHeading { background: transparent; color: #f0f6ff; font-weight: bold; }
+            QLabel#transferDropHint { background: transparent; color: #bdcfe4; }
+            QPushButton#transferDropSettings { background: transparent; border: none; color: #a7c8f4; }
+            QPushButton#transferDropSettings:pressed { color: #ffffff; background: #263d58; }
+        ''')
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 8)
+        layout.setContentsMargins(14, 10, 14, 8)
         layout.setSpacing(6)
+        self.heading = QtWidgets.QLabel(text('Transfer model'), self)
+        self.heading.setObjectName('transferDropHeading')
+        layout.addWidget(self.heading)
+        self.hint = QtWidgets.QLabel(text('Drop the project into either card'), self)
+        self.hint.setObjectName('transferDropHint')
+        layout.addWidget(self.hint)
         cards = QtWidgets.QHBoxLayout()
-        cards.setSpacing(8)
+        cards.setSpacing(9)
         layout.addLayout(cards)
         self.settings = FormatDropButton(text('Do not show this window again'), self)
         self.settings.setFlat(True)
+        self.settings.setObjectName('transferDropSettings')
         self.settings.setToolTip(text('Open the transfer format setting.'))
         self.settings.clicked.connect(self.settings_requested)
         self.settings.files_dropped.connect(lambda _: self.settings_requested.emit())
         layout.addWidget(self.settings, 0, QtCore.Qt.AlignRight)
         self.targets = {}
         for mode, title, details in TRANSFER_FORMATS:
-            button = FormatDropButton(text(title), self)
+            button = FormatCard(mode, text(title.split(' (')[0]), self)
             button.setToolTip(text(details))
             button.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
             button.setFocusPolicy(QtCore.Qt.NoFocus)
@@ -86,6 +151,7 @@ class TransferDropPanel(QtWidgets.QFrame):
     def show_over(self, viewport):
         width = min(viewport.width(), 640, max(320, round(viewport.width() * .46)))
         height = min(viewport.height(), 330, max(135, round(viewport.height() * .44)))
+        self.hint.setVisible(height >= 172)
         center = viewport.mapToGlobal(viewport.rect().center())
         bounds = QtCore.QRect(center.x() - width // 2, center.y() - height // 2, width, height)
         if self.geometry() != bounds:

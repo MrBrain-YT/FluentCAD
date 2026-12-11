@@ -35,7 +35,8 @@ def main():
 
     os.environ['QT_QPA_PLATFORM'] = 'windows'
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
-    from PySide6 import QtTest, QtWidgets
+    from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+    from UI.main.project_drag_preview import ProjectDragCard
     from UI.main.slicer_host import NativeSlicerHost
     from UI.main.slicer_shutdown import SlicerShutdown, WindowsSlicerProcesses
     from UI.main.slicer_transfer_format import TransferDropPanel
@@ -197,6 +198,18 @@ sys.exit(app.exec())
         )
         assert (native_picker.right - native_picker.left) < host_client.right
         assert (native_picker.bottom - native_picker.top) < host_client.bottom
+        ghost = ProjectDragCard(parent)
+        ghost.begin(('Fixture.fcad',), QtGui.QImage(), QtGui.QIcon(),
+                    translated - QtCore.QPoint(61, 58))
+        app.processEvents()
+        native_ghost = win.RECT()
+        assert host.backend.rect(int(ghost.winId()), ctypes.byref(native_ghost))
+        assert native_ghost.left < x < native_ghost.right and native_ghost.top < y < native_ghost.bottom
+        through_ghost = screen_hit(win.POINT(x, y))
+        assert through_ghost and host.backend.ancestor(through_ghost, 2) == int(picker.winId()), (
+            'The animated project card intercepts the format drop target'
+        )
+        ghost.stop()
         picker.hide()
         assert not shutdown.may_close(), 'FluentCAD did not wait for the owned fixture'
         assert host.session is None and not host.backend.parent(session.handle), 'The fixture did not detach'

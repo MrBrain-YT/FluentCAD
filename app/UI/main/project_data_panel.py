@@ -4,6 +4,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.icons import tool_icon
+from UI.main.project_drag_preview import ProjectDragCard, ProjectThumbnails
 from UI.main.workspace_controls import chrome_button
 from UI.main.project_workspaces import ExampleWorkspace, new_project_file, rename_project_file, trash_project_file
 
@@ -21,11 +22,42 @@ class ProjectFileList(QtWidgets.QListWidget):
         self.internal_drop_target = None
         self._internal_drag_paths = ()
         self._internal_drag_accepted = None
+        self.drag_card = None
+        self.thumbnails = ProjectThumbnails(self)
+        self.thumbnails.ready.connect(self._set_preview)
+        self.currentItemChanged.connect(self._warm_preview)
         QtWidgets.QApplication.instance().applicationStateChanged.connect(self._stop_inactive_drag)
+
+    def _warm_preview(self, current, _previous):
+        if current is not None and (path := current.data(QtCore.Qt.UserRole)):
+            self._set_preview(path, self.thumbnails.request(path))
+
+    def _set_preview(self, path, image):
+        if self.drag_card is not None:
+            self.drag_card.set_preview(path, image)
+        if image.isNull():
+            return
+        pixmap = QtGui.QPixmap.fromImage(image)
+        for row in range(self.count()):
+            item = self.item(row)
+            if item.data(QtCore.Qt.UserRole) == path:
+                item.setIcon(QtGui.QIcon(pixmap))
+
+    def _start_card(self, paths, *, poll_cursor):
+        if self.drag_card is None:
+            self.drag_card = ProjectDragCard(self.window())
+            self.destroyed.connect(self.drag_card.deleteLater)
+        self.drag_card.begin(paths, self.thumbnails.request(paths[0]), tool_icon('document'),
+                             QtGui.QCursor.pos(), poll_cursor=poll_cursor)
+
+    def _stop_card(self):
+        if self.drag_card is not None:
+            self.drag_card.stop()
 
     def _stop_inactive_drag(self, state):
         if state != QtCore.Qt.ApplicationActive:
             self._finish_internal_drag()
+            self._stop_card()
 
     def _try_internal_drag(self, paths):
         if (not self.internal_drop_available or not self.internal_drop_target
@@ -39,10 +71,13 @@ class ProjectFileList(QtWidgets.QListWidget):
         if QtWidgets.QWidget.mouseGrabber() is not viewport:
             return False
         self._internal_drag_paths = tuple(paths)
+        self._start_card(self._internal_drag_paths, poll_cursor=False)
         self._update_internal_drag(QtGui.QCursor.pos())
         return True
 
     def _update_internal_drag(self, point):
+        if self.drag_card is not None:
+            self.drag_card.set_pointer(point)
         accepted = bool(self.internal_drop_target(point))
         if accepted != self._internal_drag_accepted:
             self._internal_drag_accepted = accepted
@@ -53,6 +88,7 @@ class ProjectFileList(QtWidgets.QListWidget):
             return
         paths, self._internal_drag_paths = self._internal_drag_paths, ()
         self._internal_drag_accepted = None
+        self._stop_card()
         viewport = self.viewport()
         viewport.unsetCursor()
         if QtWidgets.QWidget.mouseGrabber() is viewport:
@@ -97,6 +133,8 @@ class ProjectFileList(QtWidgets.QListWidget):
     def viewportEvent(self, event):
         if event.type() in (QtCore.QEvent.UngrabMouse, QtCore.QEvent.Hide):
             self._finish_internal_drag()
+        if event.type() == QtCore.QEvent.Hide and hasattr(self, 'drag_card'):
+            self._stop_card()
         return super().viewportEvent(event)
 
     def startDrag(self, supported_actions):
@@ -112,10 +150,12 @@ class ProjectFileList(QtWidgets.QListWidget):
             mime.setUrls(urls)
             drag = QtGui.QDrag(self)
             drag.setMimeData(mime)
+            self._start_card(tuple(url.toLocalFile() for url in urls), poll_cursor=True)
             self.project_drag_started.emit()
             try:
                 drag.exec(QtCore.Qt.CopyAction)
             finally:
+                self._stop_card()
                 self.project_drag_finished.emit()
 
 
