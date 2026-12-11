@@ -119,10 +119,14 @@ class FusionQuickActionsTest(unittest.TestCase):
                                 shell_language=SimpleNamespace(text=lambda t: t))
         owner.scene_selection = gesture = SceneSelectionGesture(
             viewport, manager, select_other=lambda point: show_select_other(owner, point))
-        gesture.hold_timer.setInterval(15)
-        anchor = viewport.rect().center()
-        QtTest.QTest.mousePress(viewport, QtCore.Qt.LeftButton, pos=anchor)
-        QtTest.QTest.qWait(35)
+        anchor = QtCore.QPointF(viewport.rect().center())
+        press = QtGui.QMouseEvent(QtCore.QEvent.MouseButtonPress, anchor, anchor,
+                                  QtCore.Qt.LeftButton, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+        self.app.sendEvent(viewport, press)
+        self.assertTrue(gesture.hold_timer.isActive())
+        # Exercise the native Qt signal and real VTK selection, not the
+        # compositor's cursor-enter timing or a short sleep in the full suite.
+        gesture.hold_timer.timeout.emit()
         menu = viewport.findChild(QtWidgets.QMenu, 'selectOtherMenu')
         self.assertIsNotNone(menu)
         self.assertEqual(len(menu.actions()), 2)

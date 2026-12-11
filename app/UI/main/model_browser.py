@@ -452,7 +452,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def _show_object_menu(self, position):
         item = self.itemAt(position)
-        menu = self._section_menu(item) or self._named_view_menu(item) or self._object_menu(item)
+        menu = (self._section_menu(item) or self._named_view_menu(item)
+                or self._selection_set_menu(item) or self._object_menu(item))
         if menu is not None:
             try:
                 menu.exec(self.viewport().mapToGlobal(position))
@@ -686,8 +687,30 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._add_command('Named Views', name, f'view:{name}', 'view_menu')
         self.tree_changed.emit()
 
+    def _selection_set_menu(self, item):
+        if item is None or item.parent() is not self.groups['Selection Sets']:
+            return None
+        command = item.data(0, QtCore.Qt.UserRole + 1)
+        if not command or not command.startswith('selection_set:'):
+            return None
+        menu = QtWidgets.QMenu(self)
+        select = menu.addAction('Select Set')
+        update = menu.addAction('Update with Current Selection')
+        manager = self.manager
+        idle = manager is not None and not (
+            manager.interaction_locked or manager.sketch_editing or manager.selecting_sketch_plane)
+        select.setEnabled(idle)
+        update.setEnabled(bool(idle and manager.project_selection.keys()))
+        select.triggered.connect(lambda: self.command_requested.emit(command))
+        update.triggered.connect(lambda: self.command_requested.emit('update_' + command))
+        return menu
+
     def set_selection_sets(self, sets):
         group = self.groups['Selection Sets']
+        commands = [group.child(index).data(0, QtCore.Qt.UserRole + 1)
+                    for index in range(group.childCount())]
+        if commands == [f'selection_set:{name}' for name in sets]:
+            return
         group.takeChildren()
         for name in sets:
             self._add_command('Selection Sets', name, f'selection_set:{name}', 'folder')

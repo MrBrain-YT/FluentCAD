@@ -14,7 +14,9 @@ import math
 import build123d as cad
 
 from UI.model.expressions import evaluate_expression
+from UI.model.parameter_annotations import ParameterExpressions
 from UI.model.solid_operations import build_primitive, build_extrusion, build_revolution
+from UI.model.move_points import reference_translation
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.timeline_timing import record_feature_timing
 from UI.model.geometry_references import resolve_reference
@@ -183,7 +185,7 @@ def feature_dependencies(feature):
 class FeatureGraph:
     def __init__(self, features=(), parameters=None, *, previous=None):
         self._features = tuple(deepcopy(tuple(features)))
-        self._parameters = deepcopy(parameters or {})
+        self._parameters = ParameterExpressions(parameters if parameters is not None else {})
         self.results = {}
         self.blocked = {}
         self.rebuild(previous=previous)
@@ -236,6 +238,27 @@ class FeatureGraph:
     def replacing(self, feature):
         return FeatureGraph([feature if saved.id == feature.id else saved for saved in self._features],
                             self._parameters, previous=self)
+
+    def with_dimension_placement(self, feature_id, index, placement):
+        """Copy display metadata; placement is not an input to any solved result."""
+        from UI.model.sketch_dimensions import DIMENSION_NAMES
+        xy = tuple(map(float, placement))
+        if len(xy) != 2 or not all(math.isfinite(value) for value in xy):
+            raise ValueError('Dimension placement needs two finite coordinates.')
+        feature = next((item for item in self._features if item.id == feature_id), None)
+        if feature is None or feature.kind != 'planar_sketch':
+            raise ValueError('Choose an active sketch dimension.')
+        params = deepcopy(feature.parameters)
+        constraints = params.get('constraints', [])
+        if not 0 <= index < len(constraints) or constraints[index]['kind'] not in DIMENSION_NAMES:
+            raise ValueError('Choose an active sketch dimension.')
+        constraints[index]['placement'] = list(xy)
+        candidate = copy(self)
+        candidate._features = tuple(replace(feature, parameters=params) if item is feature else item
+                                    for item in self._features)
+        for key in ('results', 'body_names', 'blocked', 'link_issues', 'measurements'):
+            setattr(candidate, key, getattr(self, key).copy())
+        return candidate
 
     @property
     def latest_solid_id(self):
@@ -716,10 +739,16 @@ class FeatureGraph:
                     if 'body_targets' in args:
                         if body_index is not None:
                             raise ValueError('Choose a single body-selection method for Move.')
-                        indices = resolve_body_targets(args['body_targets'], list(source.solids()),
-                                                       body_names.get(feature.input_id, ()))
+                        names = body_names.get(feature.input_id, ())
+                        indices = resolve_body_targets(args['body_targets'], list(source.solids()), names)
+                        if 'move_origin' in args:
+                            if any(key in args for key in ('translation', 'rotation', 'pivot')):
+                                raise ValueError('A point-based Move cannot include a free transform.')
+                            translation = reference_translation(source, feature.input_id, names, indices, args, number)
                         result = move_copy_bodies(source, indices, translation, rotation, pivot, copying)
                     else:
+                        if 'move_origin' in args:
+                            raise ValueError('Point-based Move requires explicit body targets.')
                         result = move_copy(source, translation, rotation, pivot, copying)
                 elif feature.kind == 'scale':
                     if source is None: raise ValueError('Scale requires an input feature.')
@@ -962,7 +991,8 @@ class FeatureGraph:
         return self.results
 
     def _commit(self, features, parameters):
-        features, parameters = tuple(deepcopy(features)), deepcopy(parameters)
+        features = tuple(deepcopy(features))
+        parameters = self._parameters.with_expressions(parameters)
         results, blocked, body_names, link_issues, measurements = self._build(features, parameters, self)
         self._features, self._parameters = features, parameters
         self.results, self.blocked, self.body_names = results, blocked, body_names
@@ -970,10 +1000,13 @@ class FeatureGraph:
         self.measurements = measurements
 
     def to_data(self):
-        return {'version': 1, 'parameters': deepcopy(self._parameters),
+        data = {'version': 1, 'parameters': deepcopy(dict(self._parameters)),
                 'features': [dict(id=item.id, name=item.name, kind=item.kind,
                                   parameters=deepcopy(item.parameters), input_id=item.input_id,
                                   suppressed=item.suppressed) for item in self._features]}
+        if annotations := self._parameters.annotations:
+            data['parameter_annotations'] = annotations
+        return data
 
     @classmethod
     def from_data(cls, data, *, previous=None):
@@ -993,7 +1026,7 @@ class FeatureGraph:
                 (value['input_id'] is not None and not isinstance(value['input_id'], str))):
                 raise ValueError('Invalid feature data.')
             items.append(Feature(**deepcopy(value)))
-        return cls(items, parameters, previous=previous)
+        return cls(items, ParameterExpressions(parameters, data.get('parameter_annotations', {})), previous=previous)
 
     def set_parameters(self, parameters):
         self._commit(self.features, parameters)

@@ -12,9 +12,17 @@ from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkCommonDataModel import vtkDataSet
 
 _MODES = {
-    'geometry': frozenset(('face', 'edge', 'vertex')),
-    **{kind: frozenset((kind,)) for kind in ('face', 'edge', 'vertex', 'body')},
+    'geometry': frozenset(('face', 'edge', 'vertex', 'profile')),
+    **{kind: frozenset((kind,)) for kind in ('face', 'edge', 'vertex', 'body', 'profile')},
 }
+
+
+def visible_profile_actors(manager):
+    """Return only real, displayed Sketch profile actors (not tool temporaries)."""
+    actors = manager.plotter.actors
+    return {actor: index for index, profile in enumerate(getattr(manager, 'profiles', ()))
+            if not profile.get('temporary') and (actor := actors.get(profile['name'])) is not None
+            and actor.GetVisibility() and actor.GetPickable()}
 
 
 @dataclass(frozen=True)
@@ -40,6 +48,10 @@ class MeasureSelection:
         self._snap_view = None
 
     def _index(self, kind, value):
+        if kind == 'profile':
+            if self.manager.current_part is not self.source:
+                return None
+            return MeasureTarget(kind, value, self.manager.profiles[value]['face'])
         if self.source is None or self.manager.current_part is not self.source:
             return None
         if kind == 'vertex':
@@ -137,9 +149,15 @@ class MeasureSelection:
 
     def preselected(self, mode='geometry'):
         manager = self.manager
-        if not self.current:
-            return []
         kinds = _MODES[mode]
+        profiles = []
+        if 'profile' in kinds:
+            selected = set(getattr(manager, 'selected_profile_indices', ()))
+            selected.add(getattr(manager, 'selected_profile_index', None))
+            profiles = self._distinct(('profile', index) for index in visible_profile_actors(manager).values()
+                                      if index in selected)
+        if not self.current:
+            return profiles
         if mode == 'body':
             if getattr(manager, 'project_selection', None) is None:
                 return []
@@ -155,7 +173,7 @@ class MeasureSelection:
             *(('face', identity) for identity in faces),
         ]
         targets = self._distinct((kind, value) for kind, value in candidates if kind in kinds)
-        return self._visible_preselection(targets)
+        return profiles + self._visible_preselection(targets)
 
     def clear_snap(self):
         self._snap_face = None
@@ -214,13 +232,20 @@ class MeasureSelection:
         if mode not in _MODES:
             raise ValueError('Choose a supported measurement selection filter.')
         actor = self._actor()
-        if actor is None:
-            self.clear_snap()
-            return None, ()
         plotter = manager.plotter
         renderer, interactor = getattr(plotter, 'renderer', None), getattr(plotter, 'iren', None)
         cursor = interactor.get_event_position() if interactor is not None else None
         if renderer is not None and cursor is not None and not renderer.IsInViewport(*cursor):
+            self.clear_snap()
+            return None, ()
+        if 'profile' in _MODES[mode] and self.manager.current_part is self.source:
+            profiles = visible_profile_actors(manager)
+            if profiles:
+                picker = manager._pick_actor([*profiles, actor], tolerance=.006)
+                if picker is not None and (profile := profiles.get(picker.GetActor())) is not None:
+                    self.clear_snap()
+                    return self._index('profile', profile), ()
+        if actor is None or mode == 'profile':
             self.clear_snap()
             return None, ()
         points, face = (), None
@@ -266,10 +291,17 @@ class MeasureSelection:
 
     def display_geometry(self, target):
         """Use the displayed mesh, not a second tessellation of the BREP."""
+        kind, identity = target.kind, target.identity
+        if kind == 'profile':
+            for actor, index in visible_profile_actors(self.manager).items():
+                if index == identity:
+                    mapper = actor.GetMapper()
+                    mesh = mapper.GetInput() if mapper is not None else None
+                    return pv.wrap(mesh) if mesh is not None else None
+            return None
         actor = self._actor()
         if actor is None:
             return None
-        kind, identity = target.kind, target.identity
         if kind == 'vertex':
             return pv.PolyData(np.asarray([identity], dtype=float))
         if kind == 'edge':

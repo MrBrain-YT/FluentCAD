@@ -35,6 +35,20 @@ class SelectionSets:
         self.sets[label] = list(self._records(keys))
         self.refresh()
 
+    def update(self, name):
+        owner = self.owner
+        manager = owner.action_manager
+        if name not in self.sets or (manager.interaction_locked or manager.sketch_editing
+                                     or manager.selecting_sketch_plane):
+            return False
+        records = list(self._records(manager.project_selection.keys()))
+        if not records or records == self.sets[name]:
+            return False
+        self.sets[name] = records
+        self.refresh()
+        owner.report_status(f'Updated selection set: {name}')
+        return True
+
     def select(self, name):
         owner = self.owner
         graph = owner.action_manager.parametric_graph

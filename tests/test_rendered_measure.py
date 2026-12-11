@@ -1,6 +1,7 @@
 """Drive the real Measure panel with CAD picks in a native VTK renderer."""
 import os
 from pathlib import Path
+import math
 import sys
 import tempfile
 import unittest
@@ -235,6 +236,19 @@ class RenderedMeasureTest(unittest.TestCase):
         manager._on_click()
         self.assertAlmostEqual(dialog.measurement.angle_deg, 90.)
         self.assertAlmostEqual(dialog.measurement.distance_mm, 0.)
+        angle_row = dialog.results.topLevelItem(0).child(1)
+        original_opacity = self.native.actors['measure_selection_0'].GetProperty().GetOpacity()
+        dialog.results.itemEntered.emit(angle_row, 0)
+        labels = [prop for prop in self.native.renderer.GetViewProps()
+                  if prop.IsA('vtkBillboardTextActor3D') and prop.GetInput() == '90.000°']
+        self.assertEqual(len(labels), 1)
+        label = labels[0]
+        self.assertFalse(label.GetPickable())
+        self.assertFalse(label.GetUseBounds())
+        self.assertGreater(self.native.actors['measure_selection_0'].GetProperty().GetOpacity(), original_opacity)
+        self.app.sendEvent(dialog.results.viewport(), QtCore.QEvent(QtCore.QEvent.Leave))
+        self.assertFalse(self.native.renderer.HasViewProp(label))
+        self.assertEqual(self.native.actors['measure_selection_0'].GetProperty().GetOpacity(), original_opacity)
         scene.sync()
         for pane in scene.secondary.values():
             actor = pane.mirror.actor('measure_selection_0')
@@ -245,6 +259,47 @@ class RenderedMeasureTest(unittest.TestCase):
         scene.sync()
         self.assertTrue(all(pane.mirror.actor('measure_selection_0') is None
                             for pane in scene.secondary.values()))
+
+    def test_profile_only_document_measures_an_annulus_without_mutating_the_sketch(self):
+        layout, manager = self.layout, self.manager
+        datum = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Ring', 'planar_sketch', {'entities': [
+            {'type': 'circle', 'center': [0, 0], 'radius': 4.},
+            {'type': 'circle', 'center': [0, 0], 'radius': 2.},
+        ]}, datum.id)
+        graph = FeatureGraph([datum, sketch])
+        manager.install_parametric_graph(graph, allow_empty=True, reset_history=True)
+        self.assertIsNone(manager.current_part)
+        manager.show_parametric_profiles(sketch.id)
+        self.native.reset_camera_clipping_range()
+        self.native.show(auto_close=False)
+        profile_index = next(i for i, profile in enumerate(manager.profiles)
+                             if len(profile['face'].wires()) == 2)
+        self.move((3., 0., 0.))
+        manager._on_click()
+        self.assertEqual(manager.selected_profile_indices, [profile_index])
+        self.assertTrue(layout.open_measure())
+        dialog = layout.active_operation_dialog
+        self.assertEqual(dialog.targets[0].kind, 'profile')
+        self.assertEqual(dialog.targets[0].identity, profile_index)
+        self.assertIn(f'Loop Length: {12. * math.pi:.3f} mm', dialog._copy_text)
+        self.assertIn(f'Area: {12. * math.pi:.3f} mm²', dialog._copy_text)
+        self.assertIn('measure_selection_0', self.native.actors)
+        dialog.mode.setCurrentIndex(dialog.mode.findData('profile'))
+        dialog.clear_slot(0)
+        actor = self.native.actors[manager.profiles[profile_index]['name']]
+        actor.SetVisibility(False)
+        manager._on_click()
+        self.assertFalse(any(dialog.targets))
+        actor.SetVisibility(True)
+        manager._on_hover()
+        self.assertIn('measure_hover', self.native.actors)
+        manager._on_click()
+        self.assertEqual(dialog.targets[0].identity, profile_index)
+        layout.cancel_selection()
+        self.assertEqual(manager.selected_profile_indices, [profile_index])
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertFalse(manager.graph_undo or manager.undo_stack)
 
     def test_hidden_model_geometry_cannot_be_measured(self):
         self.native.show(auto_close=False)

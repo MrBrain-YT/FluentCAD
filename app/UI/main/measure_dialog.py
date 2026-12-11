@@ -42,9 +42,9 @@ class MeasureDialog(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
         self.mode = QtWidgets.QComboBox()
-        self.mode.addItem(self._text('Faces, Edges, Vertices'), 'geometry')
+        self.mode.addItem(self._text('Faces, Edges, Vertices, Profiles'), 'geometry')
         self.mode.addItem(self._text('Bodies'), 'body')
-        for label, key in (('Faces', 'face'), ('Edges', 'edge'), ('Vertices', 'vertex')):
+        for label, key in (('Faces', 'face'), ('Edges', 'edge'), ('Vertices', 'vertex'), ('Profiles', 'profile')):
             self.mode.addItem(self._text(label), key)
         form.addRow(self._text('Selection Filter'), self.mode)
         self.precision = QtWidgets.QSpinBox()
@@ -218,7 +218,13 @@ class MeasureDialog(QtWidgets.QDialog):
             return None
         return self._value_text(GeometryQuantity('minimum', self.measurement.distance_mm, 'length'))
 
+    def canvas_angle(self):
+        if self.measurement is None or self.measurement.angle_deg is None:
+            return None
+        return self._value_text(GeometryQuantity('angle', self.measurement.angle_deg, 'angle'))
+
     def populate_results(self, *_):
+        self.hover_measurement.emit(None)
         self.results.clear()
         labels = []
         pairs = self._result_quantities

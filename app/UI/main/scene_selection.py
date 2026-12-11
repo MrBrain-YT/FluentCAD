@@ -87,6 +87,7 @@ class SceneSelectionGesture(QtCore.QObject):
         self.viewport = viewport
         self.manager = manager
         self.press = None
+        self.dimension_drag = None
         self.dragging = False
         self.points = None
         self.shape = None
@@ -108,6 +109,9 @@ class SceneSelectionGesture(QtCore.QObject):
     def cancel(self, *, render=True):
         self.hold_timer.stop()
         active = self.press is not None
+        if self.dimension_drag is not None:
+            self.dimension_drag.cancel(render=render)
+            self.dimension_drag = None
         if self.shape == 'paint':
             self.manager.clear_scene_paint_preview(render=render)
             self.paint_position = None
@@ -182,8 +186,11 @@ class SceneSelectionGesture(QtCore.QObject):
                     self.viewport.setFocus(QtCore.Qt.MouseFocusReason)
                 shape = getattr(self.manager, 'selection_shape', 'window')
                 if shape != 'paint' and not event.modifiers() & (QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier):
-                    if self.manager.sketch_point_drag_at(self._display_point(event.position())):
+                    cursor = self._display_point(event.position())
+                    if self.manager.sketch_point_drag_at(cursor):
                         return False
+                    if getattr(self.manager, 'sketch_editing', False):
+                        self.dimension_drag = self.manager.begin_placed_dimension_drag(cursor)
                 self.press = event.clone()
                 self.shape = shape
                 if self.shape in ('lasso', 'paint'):
@@ -210,6 +217,9 @@ class SceneSelectionGesture(QtCore.QObject):
                 self.hold_timer.stop()
                 self.manager.clear_scene_hover()
                 self.dragging = True
+            if self.dimension_drag is not None:
+                self.dimension_drag.update(self._display_point(end))
+                return True
             if self.points is not None:
                 if self.shape == 'paint':
                     self.sample_paint(end, preview=True)
@@ -229,6 +239,11 @@ class SceneSelectionGesture(QtCore.QObject):
             press, dragging = self.press, self.dragging
             points, shape = self.points, self.shape
             end = self._bounded_point(event.position())
+            if dragging and self.dimension_drag is not None:
+                drag, self.dimension_drag = self.dimension_drag, None
+                self.cancel(render=False)
+                drag.commit(self._display_point(end))
+                return True
             if dragging and shape == 'paint':
                 self.sample_paint(end, preview=False)
                 painted = tuple(self.paint_hits)

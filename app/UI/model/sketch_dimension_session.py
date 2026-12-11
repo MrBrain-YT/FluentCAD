@@ -228,6 +228,12 @@ class DimensionProjection:
         self.stamp = self._stamp()
         return dimension.actors, dimension.label
 
+    def update_annotation(self, index, annotation):
+        dimension, _ = self.dimensions[index]
+        dimension.update(self.manager, annotation)
+        self.dimensions[index] = dimension, annotation
+        self.manager.history_dimension_labels[index] = dimension.label
+
     def _stamp(self):
         renderer = self.renderer
         camera = renderer.GetActiveCamera()
@@ -253,6 +259,76 @@ class DimensionProjection:
     def close(self):
         self.renderer.RemoveObserver(self.observer)
         self.dimensions.clear()
+
+
+class PlacedDimensionDrag:
+    """Preview placement by updating the existing VTK actors, not solving CAD."""
+
+    def __init__(self, manager, index, cursor):
+        self.manager, self.index = manager, index
+        self.graph, self.feature_id = manager.history_edit_graph, manager.history_edit_id
+        self.projection = manager.history_dimension_projection
+        feature = next(item for item in self.graph.features if item.id == self.feature_id)
+        self.dimension = feature.parameters['constraints'][index]
+        self.state = self.graph.results[self.feature_id].constraint_status
+        self.variables = self.graph.values_for(self.feature_id)
+        self.original = self.projection.dimensions[index][1]
+        self.anchor = np.asarray(self.original[0])
+        self.pointer_offset = self.anchor - self._local(cursor)
+        self.placement = None
+
+    def _local(self, cursor):
+        manager = self.manager
+        world = manager._screen_to_drawing_plane(manager.active_center, manager.active_normal, cursor=cursor)
+        return manager.get_local_pos_in_sketch(world)
+
+    def _owns_projection(self):
+        manager = self.manager
+        return (manager.sketch_editing and manager.history_edit_id == self.feature_id
+                and manager.history_edit_graph is self.graph and manager.history_dimension_projection is self.projection)
+
+    def is_active(self):
+        manager = self.manager
+        return (self._owns_projection() and manager.sketch_modifier is None and manager.active_tool is None
+                and not manager.interaction_locked and not getattr(manager, 'viewport_navigation_mode', None))
+
+    def update(self, cursor):
+        if not self.is_active():
+            return False
+        manager = self.manager
+        try:
+            position = self._local(cursor) + self.pointer_offset
+            draft = {**self.dimension, 'placement': list(map(float, position))}
+            annotation = dimension_annotation(draft, self.state, self.variables, manager.document_units)
+        except (ValueError, RuntimeError):
+            return False
+        if self.placement is not None and np.array_equal(position, self.placement):
+            return True
+        self.placement = position
+        self.projection.update_annotation(self.index, annotation)
+        manager.plotter.render()
+        return True
+
+    def cancel(self, *, render=True):
+        if self.placement is not None and self._owns_projection():
+            self.projection.update_annotation(self.index, self.original)
+            if render:
+                self.manager.plotter.render()
+        self.placement = None
+
+    def commit(self, cursor):
+        manager = self.manager
+        if not self.update(cursor):
+            self.cancel()
+            return False
+        if np.allclose(self.anchor, self.placement, rtol=0., atol=1e-8):
+            self.cancel()
+            return False
+        candidate = self.graph.with_dimension_placement(self.feature_id, self.index, self.placement)
+        manager.record_sketch_constraint_change(candidate)
+        manager.history_edit_graph = candidate
+        manager.status_callback('Dimension moved. Its value and geometry are unchanged.')
+        return True
 
 
 class SketchDimensionSession:

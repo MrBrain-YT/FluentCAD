@@ -19,7 +19,14 @@ def commit_parametric_operation(manager, dialog):
     value = lambda key: c[key].value()
     point = lambda prefix: [value(prefix + axis) for axis in 'XYZ']
     if kind == 'move':
-        params = {'translation': point('d'), 'rotation': point('r'), 'pivot': point('p'), 'copy': c['copy'].isChecked()}
+        anchors = dialog.move_anchor_parameters(source.id, shape, body_names) if hasattr(dialog, 'move_anchor_parameters') else {}
+        if anchors:
+            bodies = list(shape.solids())
+            params = {**anchors, 'copy': c['copy'].isChecked(),
+                      'body_targets': [solid_body_reference(bodies, tuple(body_names or ()), index)
+                                       for index in dialog.move_target_indices()]}
+        else:
+            params = {'translation': point('d'), 'rotation': point('r'), 'pivot': point('p'), 'copy': c['copy'].isChecked()}
     elif kind == 'scale':
         factor = dialog.scale_parameters() if hasattr(dialog, 'scale_parameters') else value('factor')
         params = {'factors' if isinstance(factor, list) else 'factor': factor,
@@ -106,7 +113,9 @@ def commit_parametric_operation(manager, dialog):
         params = dialog.feature_parameters(tuple(body_names or ()))
     else:
         raise ValueError(f'Unsupported parametric operation: {kind}')
-    if kind == 'move' and selected_body and hasattr(dialog, 'move_target_indices'):
+    if kind == 'move' and 'move_origin' in params:
+        pass  # Point-based moves already saved ordered body targets, including explicit All.
+    elif kind == 'move' and selected_body and hasattr(dialog, 'move_target_indices'):
         indices = dialog.move_target_indices()
         if not indices:
             raise ValueError('Select one or more bodies to move or copy.')

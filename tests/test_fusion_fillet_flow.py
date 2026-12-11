@@ -817,6 +817,115 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertEqual(len(manager.current_part.solids()), 3)
 
+    def pick_move_vertex(self, part, expected_x):
+        manager = self.owner.action_manager
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (20, 0, 100), (20, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 18
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        face_id, face = next((i, face) for i, face in enumerate(part.faces()) if
+                             math.isclose(face.center().X, expected_x))
+        point = tuple(max(face.vertices(), key=lambda vertex: vertex.center().Z).center())
+        body = part.solids()[body_index_for_face(part, face_id)]
+        toward = tuple(body.center())
+        renderer = plotter.renderer
+
+        def project(p):
+            renderer.SetWorldPoint(*p, 1.)
+            renderer.WorldToDisplay()
+            return renderer.GetDisplayPoint()[:2]
+
+        hit, inner = project(point), project(toward)
+        distance = math.dist(hit, inner)
+        cursor = [round(a + 2. * (b - a) / distance) for a, b in zip(hit, inner)]
+        plotter.iren.interactor.SetEventPosition(*cursor)
+        picked, _ = manager._get_face_under_mouse()
+        self.assertGreaterEqual(picked, 0)
+        self.assertEqual(manager._vertex_on_face(picked), point)
+        manager._on_click()
+        return point
+
+    def test_move_point_to_point_three_bodies_and_history_recompute(self):
+        from dataclasses import replace
+        owner, manager = self.owner, self.setup_two_bodies()
+        graph = manager.parametric_graph
+        third = Feature.create('Third', 'primitive', {
+            'type': 'box', 'dimensions': [2, 4, 6], 'position': [40, 0, 0],
+        }, graph.features[-1].id)
+        manager.install_parametric_graph(FeatureGraph([*graph.features, third]), reset_history=True)
+        original = manager.current_part
+        manager.selected_face_ids.update(i for i, face in enumerate(original.faces()) if abs(face.center().X) < 30)
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertEqual(len(dialog.move_target_indices()), 2)
+        dialog.move_mode.setCurrentIndex(dialog.move_mode.findData('points'))
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertFalse(ok.isEnabled())
+        dialog.move_anchor_buttons['origin'].click()
+        origin = self.pick_move_vertex(original, -5.)
+        self.assertEqual(dialog.move_anchor_pick, 'destination')
+        self.pick_move_vertex(original, 18.5)
+        self.assertIn('stationary', dialog.message.text())
+        self.assertFalse(ok.isEnabled())
+        target = self.pick_move_vertex(original, 39.)
+        self.assertTrue(ok.isEnabled())
+        delta = [b - a for a, b in zip(origin, target)]
+        preview = dialog._move_display.actors['moving'].GetUserMatrix()
+        self.assertEqual([preview.GetElement(i, 3) for i in range(3)], delta)
+        self.assertIs(manager.current_part, original)
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.parameters['move_origin']['kind'], 'vertex')
+        self.assertEqual(feature.parameters['move_destination']['kind'], 'vertex')
+        self.assertNotIn('translation', feature.parameters)
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertFalse(dialog.move_anchor_actors)
+        reference = FeatureGraph.from_data(result.to_data())
+        self.assertEqual(reference.body_names[feature.id], result.body_names[third.id])
+
+        def centers(current):
+            return sorted(tuple(round(axis, 6) for axis in body.center())
+                          for body in current.results[feature.id].solids())
+
+        expected = sorted([tuple(delta), (20 + delta[0], delta[1], delta[2]), (40., 0., 0.)])
+        self.assertEqual(centers(reference), expected)
+        moved_target = replace(third, parameters={**third.parameters, 'position': [47, 0, 0]})
+        updated = reference.replacing(moved_target)
+        self.assertEqual(centers(updated), [(x + 7, y, z) for x, y, z in expected])
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.parametric_graph.features), 3)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(centers(manager.parametric_graph), expected)
+
+    def test_move_point_to_world_position_copy(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.current_part
+        manager.selected_face_id = next(i for i, face in enumerate(original.faces()) if face.center().X > 15)
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.move_mode.setCurrentIndex(dialog.move_mode.findData('position'))
+        dialog.move_anchor_buttons['origin'].click()
+        self.assertTrue(dialog.cancel_geometry_pick())
+        self.assertIsNone(dialog.move_anchor_pick)
+        dialog.move_anchor_buttons['origin'].click()
+        origin = self.pick_move_vertex(original, 18.5)
+        goal = (100., 10., -4.)
+        for axis, value in zip('XYZ', goal):
+            dialog.controls['t' + axis].setValue(value)
+        dialog.controls['copy'].setChecked(True)
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.parameters['position'], list(goal))
+        self.assertNotIn('move_destination', feature.parameters)
+        self.assertEqual(len(manager.current_part.solids()), 3)
+        centers = sorted(tuple(round(axis, 5) for axis in body.center()) for body in manager.current_part.solids())
+        self.assertEqual(centers[-1], tuple(a + b - c for a, b, c in zip((20., 0., 0.), goal, origin)))
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

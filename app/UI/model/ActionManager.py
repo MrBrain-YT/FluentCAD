@@ -2209,6 +2209,20 @@ class ActionManager():
             return dimension_label_at(self, cursor=cursor)
         return None
 
+    def begin_placed_dimension_drag(self, cursor):
+        if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
+                or self.active_tool is not None or self.interaction_locked or self.history_dimension_projection is None
+                or self.history_constraint_at(cursor, include_dimensions=False) is not None):
+            return None
+        index = self._history_dimension_at(cursor)
+        if index is None or index not in self.history_dimension_projection.dimensions:
+            return None
+        from UI.model.sketch_dimension_session import PlacedDimensionDrag
+        try:
+            return PlacedDimensionDrag(self, index, cursor)
+        except ValueError:
+            return None
+
     def history_constraint_at(self, cursor=None, *, include_dimensions=True):
         if 'constraint' not in self.scene_filters:
             return None
@@ -2605,8 +2619,8 @@ class ActionManager():
     def _screen_to_sketch_plane(self):
         return self._screen_to_drawing_plane(self.active_center, self.active_normal)
 
-    def _screen_to_drawing_plane(self, origin, normal):
-        x, y = self.plotter.iren.get_event_position()
+    def _screen_to_drawing_plane(self, origin, normal, *, cursor=None):
+        x, y = self.plotter.iren.get_event_position() if cursor is None else cursor
         renderer = self.plotter.renderer
         points = []
         for depth in (0., 1.):
@@ -3933,6 +3947,18 @@ class ActionManager():
         if solid is None and self.current_part is not None and not allow_empty:
             raise ValueError('The graph has no active solid result.')
         previous = self.parametric_graph.to_data() if self.parametric_graph is not None else None
+        if previous is not None and not reset_history and solid is self.current_part:
+            data = graph.to_data()
+            if (previous.get('parameter_annotations') != data.get('parameter_annotations')
+                    and previous['parameters'] == data['parameters'] and previous['features'] == data['features']):
+                # These fields do not affect OCC results, selections, or display. Keep the
+                # existing scene live for comments/favorites, including their Undo/Redo.
+                self.parametric_graph = graph
+                if record:
+                    self.graph_undo.append(previous)
+                    self.graph_redo.clear()
+                self.timeline_callback()
+                return
         visible_spatial = []
         visible_datums = () if reset_history else tuple(self.visible_datum_planes)
         if not preserve_camera:

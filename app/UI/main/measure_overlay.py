@@ -54,6 +54,8 @@ class MeasureOverlay:
         self.snap_actor = None
         self.snap_points = ()
         self.label = None
+        self.angle_label = None
+        self.selection_styles = {}
         self.last = None
 
     def clear(self, *, render=True):
@@ -64,12 +66,14 @@ class MeasureOverlay:
 
     def _clear_measurement(self):
         changed = self._remove_hover() or bool(self.actors) or self.label is not None
+        changed = self._remove_angle_label() or changed
         if self.label is not None:
             self.plotter.renderer.RemoveViewProp(self.label)
             self.label = None
         for actor in self.actors.values():
             self.plotter.remove_actor(actor, render=False)
         self.actors.clear()
+        self.selection_styles.clear()
         self.last = None
         return changed
 
@@ -108,6 +112,8 @@ class MeasureOverlay:
                 actor = self._draw_target(f'selection_{index}', target, _ENDPOINT[index])
                 if actor is not None:
                     self.actors[f'selection_{index}'] = actor
+                    prop = actor.GetProperty()
+                    self.selection_styles[f'selection_{index}'] = prop.GetOpacity(), prop.GetLineWidth()
         if result is None:
             for index, target in enumerate(targets):
                 if target is not None and target.kind == 'vertex':
@@ -179,7 +185,7 @@ class MeasureOverlay:
             return None
         actor = self.plotter.add_mesh(
             mesh, name=f'measure_{key}', color=color, lighting=False,
-            opacity=(.24 if hover else .38) if target.kind in ('body', 'face') else 1.,
+            opacity=(.24 if hover else .38) if target.kind in ('body', 'face', 'profile') else 1.,
             point_size=self._point_size(), line_width=3. if hover else 4.,
             pickable=False, reset_camera=False, render=False)
         actor.UseBoundsOff()
@@ -212,9 +218,52 @@ class MeasureOverlay:
         self._bias_overlay(actor)
         self.actors[key] = actor
 
-    def emphasize(self, key):
-        change = False
+    def _remove_angle_label(self):
+        if self.angle_label is None:
+            return False
+        self.plotter.renderer.RemoveViewProp(self.angle_label)
+        self.angle_label = None
+        return True
+
+    def _emphasize_angle(self, text):
+        if not text or self.last is None:
+            return self._remove_angle_label()
+        _selected, result, _delta = self.last
+        if result is None or result.angle_deg is None:
+            return self._remove_angle_label()
+        if self.angle_label is not None and self.angle_label.GetInput() == text:
+            return False
+        if self.angle_label is None:
+            label = self.angle_label = vtkBillboardTextActor3D()
+            label.PickableOff()
+            label.UseBoundsOff()
+            label.SetDisplayOffset(0, 40 if self.label is not None else 10)
+            label.SetPosition(*(0.5 * (a + b) for a, b in zip(result.first_point, result.second_point)))
+            prop = label.GetTextProperty()
+            prop.SetFontSize(15)
+            prop.SetColor(1., .87, .55)
+            prop.SetBackgroundColor(.10, .15, .20)
+            prop.SetBackgroundOpacity(.9)
+            prop.SetJustificationToCentered()
+            prop.BoldOn()
+            self.plotter.renderer.AddViewProp(label)
+        self.angle_label.SetInput(text)
+        return True
+
+    def emphasize(self, key, *, angle_text=None):
+        angle = key == 'angle' and angle_text is not None
+        change = self._emphasize_angle(angle_text if angle else None)
         for name, actor in self.actors.items():
+            if name in self.selection_styles:
+                prop = actor.GetProperty()
+                opacity, width = self.selection_styles[name]
+                desired_opacity = min(1., opacity + .24) if angle else opacity
+                desired_width = width + 2. if angle else width
+                if prop.GetOpacity() != desired_opacity or prop.GetLineWidth() != desired_width:
+                    prop.SetOpacity(desired_opacity)
+                    prop.SetLineWidth(desired_width)
+                    change = True
+                continue
             if name not in ('minimum', 'center_distance', 'dx', 'dy', 'dz'):
                 continue
             prop = actor.GetProperty()

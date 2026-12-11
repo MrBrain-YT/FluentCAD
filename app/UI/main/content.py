@@ -26,6 +26,7 @@ from UI.model.timeline_dependencies import describe_timeline_dependencies
 from UI.model.timeline_timing import profile_timeline
 from UI.main.mouse_navigation import MouseNavigation
 from UI.main.mesh_export import save_mesh_command
+from UI.main.capture_image import capture_image_command
 from UI.main.scene_selection import SceneSelectionGesture
 from UI.main.marking_menu import MarkingGesture
 from UI.main.scene_context_menu import build_scene_context_menu, show_select_other, sketch_level_available
@@ -45,6 +46,7 @@ from UI.main.project_data_panel import ProjectDataPanel
 from UI.main.preferences import PreferencesDialog, preference_values
 from UI.main.shell_language import ShellLanguage
 from UI.main.selection_sets import SelectionSets
+from UI.main.select_named import select_named_command
 from UI.main.workspace_controls import ViewportNavigation, chrome_button
 from UI.main.document_recovery import DocumentRecovery
 from UI.main.interference_dialog import InterferenceDialog
@@ -83,6 +85,7 @@ from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direc
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
+from UI.model.measure_selection import visible_profile_actors
 from UI.model.profiles import sketch_edges
 from UI.main.ActionManager import ActionManagerUI
 
@@ -1836,9 +1839,9 @@ class LayoutManager:
         if dialog.exec() != QtWidgets.QDialog.Accepted:
             return
         try:
-            candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
-            candidate.set_parameters(dialog.parameters)
-            self.action_manager.install_parametric_graph(candidate)
+            candidate = FeatureGraph(graph.features, dialog.parameters, previous=graph)
+            if candidate.to_data() != graph.to_data():
+                manager.install_parametric_graph(candidate, preserve_camera=True)
         except Exception as exc:
             if not self.offer_reference_repair(exc):
                 QtWidgets.QMessageBox.warning(self.window, 'Parametric rebuild', str(exc))
@@ -3151,6 +3154,8 @@ class LayoutManager:
             self.view_controls.apply_view(command[5:])
         elif command.startswith('selection_set:'):
             self.selection_sets.select(command.removeprefix('selection_set:'))
+        elif command.startswith('update_selection_set:'):
+            self.selection_sets.update(command.removeprefix('update_selection_set:'))
         else:
             self.set_standard_view(command)
 
@@ -4009,8 +4014,8 @@ class LayoutManager:
 
     def open_measure(self):
         manager = self.action_manager
-        if not self._direct_model_allowed() or manager.current_part is None:
-            self.report_status('Open a solid model and finish the active operation before using Measure.')
+        if not self._direct_model_allowed() or (manager.current_part is None and not visible_profile_actors(manager)):
+            self.report_status('Finish the active operation and show a solid or a sketch profile before using Measure.')
             return False
         language = getattr(getattr(self, 'shell_language', None), 'text', None)
         display = {'precision': self.settings.value('measure/precision', 3, type=int),
@@ -4040,7 +4045,7 @@ class LayoutManager:
                 self.settings.setValue(f'measure/{key}', value if value is not None else '')
 
         dialog.display_changed.connect(refresh_overlay)
-        dialog.hover_measurement.connect(overlay.emphasize)
+        dialog.hover_measurement.connect(lambda key: overlay.emphasize(key, angle_text=dialog.canvas_angle()))
         dialog.hover_target.connect(overlay.hover)
         dialog.snap_candidates.connect(overlay.show_snap_points)
         dialog.finished.connect(finish)
@@ -4491,6 +4496,7 @@ class LayoutManager:
             ("document_units", "Document Units", self.choose_document_units),
             ("export", "Export STEP / STL", export_model),
             ("save_as_mesh", "Save As Mesh…", lambda: save_mesh_command(self)),
+            ("capture_image", "Capture Image…", lambda: capture_image_command(self)),
             ("import", "Import STEP as new body", import_step),
             ("export_dxf", "Export Sketch DXF", self.export_dxf),
             ("import_dxf", "Import Sketch DXF", self.import_dxf),
@@ -4573,6 +4579,8 @@ class LayoutManager:
         self.ribbon_group(top_layout, 'select', "Select", [
             ("clear_selection", "Clear selection", lambda: self.action_manager.clear_scene_selection()),
             ("selection_filters", "Selection Filters", self.edit_selection_filters),
+            ("select_by_name", "Select by Name…", lambda: select_named_command(self, 'name')),
+            ("select_by_size", "Select by Size…", lambda: select_named_command(self, 'size')),
             ("save_selection_set", "Save Selection Set…", lambda: self.selection_sets.save_selected()),
             ("manage_selection_sets", "Manage Selection Sets…", lambda: self.selection_sets.manage()),
         ], {"clear_selection"})
