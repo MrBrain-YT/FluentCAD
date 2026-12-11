@@ -339,9 +339,17 @@ class FeatureGraph:
                         raise ValueError('Invalid construction plane deletion.')
                     continue
                 elif feature.kind == 'frozen_body':
-                    if source is not None: raise ValueError('Frozen body cannot have an input.')
                     from UI.model.legacy_conversion import decode_body
-                    result = decode_body(args['brep'])
+                    if args.get('imported_project') is True:
+                        if set(args) != {'brep', 'imported_project'} or (
+                                source is not None and not hasattr(source, 'solids')):
+                            raise ValueError('Invalid imported project.')
+                        from UI.model.solid_operations import combine_solid
+                        result = combine_solid(decode_body(args['brep']), 'new_body', source)
+                    else:
+                        if source is not None:
+                            raise ValueError('Frozen body cannot have an input.')
+                        result = decode_body(args['brep'])
                 elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point') and 'method' in args:
                     from UI.model.construction_geometry import build_construction
                     references = args.get('references', ())

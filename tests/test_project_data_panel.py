@@ -19,7 +19,8 @@ from UI.main.preferences import preference_values
 from UI.main.project_workspaces import ExampleWorkspace, project_filename, rename_project_file
 from UI.main.theme import apply_theme
 from UI.model.ActionManager import ActionManager
-from UI.model.snapshot import save_snapshot
+from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.snapshot import load_snapshot, save_snapshot
 
 
 class ProjectDataPanelTest(unittest.TestCase):
@@ -47,6 +48,7 @@ class ProjectDataPanelTest(unittest.TestCase):
         owner.add_timeline = Mock()
         owner.add_workspace()
         owner.viewport = owner.render_container
+        owner.plotter = owner.viewport
         owner.recovery = Mock(directory=None)
         owner.panel_inputs = Mock(active_dialog=None)
         owner.document_fingerprint = lambda: owner.action_manager.current_part is not None
@@ -149,6 +151,78 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.owner.window.resize(1000, 620)
         self.app.processEvents()
         self.assertEqual(panel.width(), saved_width)
+
+    def drop_paths(self, target, *paths):
+        mime = QtCore.QMimeData()
+        mime.setUrls([QtCore.QUrl.fromLocalFile(str(path)) for path in paths])
+        enter = QtGui.QDragEnterEvent(QtCore.QPoint(12, 12), QtCore.Qt.CopyAction,
+                                     mime, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+        self.app.sendEvent(target, enter)
+        drop = QtGui.QDropEvent(QtCore.QPointF(12, 12), QtCore.Qt.CopyAction,
+                                mime, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+        self.app.sendEvent(target, drop)
+        self.app.processEvents()
+        return enter.isAccepted(), drop.isAccepted()
+
+    def test_tab_drop_opens_separate_project_and_keeps_source_file(self):
+        owner = self.owner
+        first = self.snapshot('first_doc', 2)
+        second = self.snapshot('second_doc', 5)
+        source = second.read_bytes()
+        self.assertTrue(owner.documents.open_file(path=str(first)))
+        self.assertEqual(self.drop_paths(owner.document_tabs, second), (True, True))
+        self.assertEqual(owner.document_tabs.count(), 2)
+        self.assertEqual(owner.documents.current.path, str(second))
+        self.assertEqual(owner.documents.documents[0].path, str(first))
+        self.assertEqual(second.read_bytes(), source)
+
+    def test_viewport_drop_adds_separate_parametric_bodies_one_undo_and_reopens(self):
+        owner, manager = self.owner, self.owner.action_manager
+        first = self.snapshot('insert_one', 3)
+        second = self.snapshot('insert_two', 5)
+        original_files = [path.read_bytes() for path in (first, second)]
+        seed = Feature.create('Existing box', 'primitive', {'type': 'box', 'dimensions': [2, 2, 2]})
+        graph = FeatureGraph([seed])
+        manager.parametric_graph = graph
+        manager.current_part = graph.latest_solid
+        manager.plotter = Mock(actors={})
+        manager.display_result = lambda part, **_: setattr(manager, 'current_part', part)
+        self.assertEqual(self.drop_paths(owner.plotter, first, second), (True, True))
+        self.assertEqual(owner.document_tabs.count(), 1)
+        self.assertEqual(len(manager.graph_undo), 1)
+        volumes = [round(body.volume) for body in manager.current_part.solids()]
+        self.assertEqual(volumes, [8, 18, 30])  # Overlap must not fuse the models.
+        ids = manager.parametric_graph.body_names[manager.parametric_graph.latest_solid_id]
+        self.assertEqual(ids[0], graph.body_names[seed.id][0])
+        self.assertEqual(len(set(ids)), 3)
+        saved = self.directory / 'Combined.fcad'
+        save_snapshot(saved, manager.current_part, [], [], feature_graph=manager.parametric_graph,
+                      graph_history={'undo': manager.graph_undo, 'redo': []})
+        stored, _, _, restored = load_snapshot(saved, include_feature_graph=True)
+        self.assertEqual([round(solid.volume) for solid in stored.solids()], volumes)
+        self.assertEqual(restored.body_names[restored.latest_solid_id], ids)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 1)
+        self.assertAlmostEqual(manager.current_part.volume, 8.)
+        self.assertEqual([path.read_bytes() for path in (first, second)], original_files)
+
+    def test_viewport_drop_keeps_snapshot_history_and_blocks_when_rolling_back(self):
+        owner, manager = self.owner, self.owner.action_manager
+        source = self.snapshot('insert_legacy', 3)
+        manager.current_part = Box(1, 1, 1)
+        manager.plotter = Mock(actors={})
+        manager.display_result = lambda part, **_: setattr(manager, 'current_part', part)
+        owner.timeline_preview = object()
+        self.assertEqual(self.drop_paths(owner.plotter, source), (False, False))
+        self.assertEqual(self.drop_paths(owner.document_tabs, source), (False, False))
+        self.assertEqual(len(manager.undo_stack), 0)
+        owner.timeline_preview = None
+        self.assertEqual(self.drop_paths(owner.plotter, source), (True, True))
+        self.assertEqual(manager.timeline.cursor, 1)
+        self.assertEqual(len(manager.current_part.solids()), 2)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 1)
+        self.assertAlmostEqual(manager.current_part.volume, 1.)
 
     def test_application_button_and_close_reflow_the_workspace(self):
         owner = self.owner

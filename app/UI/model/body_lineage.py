@@ -38,6 +38,12 @@ def body_names_for_feature(feature, result, results, names, parameters):
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
+    if feature.kind == 'frozen_body' and feature.parameters.get('imported_project') is True:
+        # This operation appends the stored solids without rebuilding or
+        # reordering the parent's bodies, even when two bodies overlap.
+        if len(output) <= len(inputs) or not all(a.is_same(b) for a, b in zip(output, inputs)):
+            raise ValueError('Imported project did not preserve the existing bodies.')
+        return (*input_names, *(f'body:{feature.id}:{index + 1}' for index in range(len(output) - len(inputs))))
     if feature.kind == 'draft' and 'draft_type' in feature.parameters and len(output) == len(input_names):
         return input_names
     if feature.kind == 'shell' and 'target' in feature.parameters and len(output) == len(input_names):
