@@ -33,11 +33,18 @@ def body_names_for_feature(feature, result, results, names, parameters):
         return ()
     output = list(result.solids())
     parent_id = feature.input_id
-    if feature.kind in ('extrude', 'revolve', 'sweep', 'loft'):
+    if feature.kind in ('extrude', 'revolve', 'sweep', 'loft', 'thicken_surface'):
         parent_id = feature.parameters.get('base_id')
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
+    if feature.kind == 'thicken_surface':
+        # New Body appends the exact prism. Overlapping or coincident solids
+        # must not cause another body's material/visibility/owner to migrate.
+        if len(output) != len(inputs) + 1 or not all(a.is_same(b) for a, b in zip(output, inputs)):
+            raise ValueError('Thicken did not preserve the existing solid bodies.')
+        originals = tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
+        return (*originals, f'body:{feature.id}')
     if feature.kind == 'frozen_body' and feature.parameters.get('imported_project') is True:
         # This operation appends the stored solids without rebuilding or
         # reordering the parent's bodies, even when two bodies overlap.

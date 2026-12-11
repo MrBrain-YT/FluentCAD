@@ -63,6 +63,7 @@ class ActionManager():
     def init_parameters(self):
         self.document_units = 'mm'
         self.dimension_precision = (3, 3)
+        self.auto_look_at_sketch = True
         self.scene_filters = {'profile', 'plane', 'curve', 'point', 'vertex', 'edge', 'face', 'constraint'}
         self.selection_through = True
         self.selection_shape = 'window'
@@ -1670,7 +1671,8 @@ class ActionManager():
                 self._insert_sketch_body = self.plotter.add_mesh(
                     b123d_to_pro_mesh(reference_solid), name='history_sketch_reference',
                     color='#9aa9b9', opacity=.35, pickable=False, reset_camera=False, render=False)
-            self.align_camera_to_normal(self.active_normal)
+            if self.auto_look_at_sketch:
+                self.align_camera_to_normal(self.active_normal)
             self.update_grid_lod()
             self.render_history_sketch()
         except Exception:
@@ -3337,7 +3339,8 @@ class ActionManager():
         self.selected_profile_indices.clear()
         self._clear_highlight()
         self.active_center = np.asarray(center, dtype=float)
-        self.align_camera_to_normal(normal)
+        if self.auto_look_at_sketch:
+            self.align_camera_to_normal(normal)
         central_point = self.active_center
 
         self.activated_sketch_id = len(self.sketchs_data.keys()) + 1

@@ -190,6 +190,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
             elif isinstance(entity, dict) and entity.get('type') == 'composite_path_slot':
                 descriptors = path_descriptors(entity.get('curves'))
                 parsed.extend(Constraint('composite_path_joint', tuples([a, b])) for a, b in zip(descriptors, descriptors[1:]))
+        arc_centers = None
         for entry in constraints or []:
             if not isinstance(entry, dict) or not isinstance(entry.get('kind'), str) or not isinstance(entry.get('entities'), list):
                 raise ValueError('Invalid sketch constraint.')
@@ -198,6 +199,20 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 raise ValueError('Only sketch dimensions can be reference measurements.')
             value = entry.get('value')
             constraint_entities = entry['entities']
+            if entry['kind'] == 'center_distance':
+                if arc_centers is None:
+                    native = [item['points'] for item in entities if isinstance(item, dict)
+                              and item.get('type') == 'arc' and isinstance(item.get('points'), list)
+                              and len(item['points']) == 3 and all(isinstance(ref, str) for ref in item['points'])]
+                    arc_centers = {tuple(ref) for ref in native} | {(b, a, m) for a, b, m in native}
+                def valid_center(operand):
+                    if isinstance(operand, str):
+                        return operand in named_points
+                    return (isinstance(operand, list) and len(operand) == 3
+                            and all(isinstance(name, str) for name in operand)
+                            and tuple(operand) in arc_centers)
+                if len(constraint_entities) != 2 or not all(map(valid_center, constraint_entities)):
+                    raise ValueError('Center distance requires a named point or a native arc center on each end.')
             if entry['kind'] in ('tangent_arc_ellipse', 'curvature_arc_ellipse',
                                   'tangent_spline_ellipse', 'curvature_spline_ellipse'):
                 if len(constraint_entities) != 3 or type(constraint_entities[2]) is not int:

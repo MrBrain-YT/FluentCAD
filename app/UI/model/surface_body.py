@@ -9,6 +9,7 @@ from UI.model.geometry_references import make_reference, resolve_reference
 
 
 SURFACE_KIND = 'offset_surface'
+THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
 
 
@@ -28,6 +29,27 @@ def planar_offset(face, distance):
     # all outer and inner wires. Never rebuild its boundary from triangulation.
     delta = face.normal_at() * distance
     return SurfaceBody(face.moved(cad.Pos(*tuple(delta))))
+
+
+def planar_thicken(surface, thickness, symmetric=False):
+    """Extrude the complete trimmed planar face into one exact OCC solid."""
+    if not isinstance(surface, SurfaceBody) or surface.face.geom_type != cad.GeomType.PLANE:
+        raise ValueError('Thicken New Body requires a planar surface body.')
+    if (type(thickness) not in (int, float) or not math.isfinite(thickness)
+            or not 1.e-7 <= abs(thickness) <= _MAX_OFFSET_MM):
+        raise ValueError('Thickness must be finite and non-zero.')
+    if type(symmetric) is not bool or (symmetric and thickness < 0.):
+        raise ValueError('Symmetric Thicken needs a positive total thickness.')
+    face = surface.face
+    if not face.is_valid or face.area <= 0.:
+        raise ValueError('The source surface is invalid.')
+    normal = face.normal_at()
+    profile = face.moved(cad.Pos(*tuple(normal * (-.5 * thickness)))) if symmetric else face
+    solid = cad.Solid.extrude(profile, normal * thickness)
+    if (not solid.is_valid or len(solid.solids()) != 1 or solid.volume <= 0.
+            or not math.isclose(solid.volume, face.area * abs(thickness), rel_tol=1.e-7, abs_tol=1.e-9)):
+        raise ValueError('Thicken could not produce a valid solid with the requested thickness.')
+    return solid
 
 
 def planar_face_reference(graph, face_index):

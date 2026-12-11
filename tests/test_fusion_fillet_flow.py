@@ -1496,6 +1496,75 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertIn(feature.id, manager.parametric_graph.results)
 
+    def test_plane_through_two_real_model_edges_construct_rebuild_and_undo(self):
+        from dataclasses import replace
+        from build123d import GeomType
+        from UI.model.geometry_references import resolve_reference
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        graph = manager.parametric_graph
+        part = manager.current_part
+        edges = list(part.edges())
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (10, 0, 70), (10, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 15
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        indices = []
+        manager.scene_priority = 'edge'
+        interactor = scene.iren.interactor
+        for x_target, y_target, z_target in ((0., 4., 3.), (20., 1.5, 1.5)):
+            index = next(i for i, edge in enumerate(edges) if edge.geom_type == GeomType.LINE and
+                         math.dist(tuple(edge.center()), (x_target, y_target, z_target)) < 1e-7)
+            renderer.SetWorldPoint(x_target, y_target - .08, z_target, 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            interactor.SetEventPosition(round(x), round(y))
+            interactor.SetControlKey(bool(indices))
+            self.assertEqual(manager._edge_at_cursor(straight_only=True), index)
+            manager._on_click()
+            indices.append(index)
+            if len(indices) == 1:
+                owner.command_actions['plane_two_edges'].trigger()
+                self.assertEqual(len(manager.parametric_graph.features), 2)
+                self.assertIn('Ctrl-click', owner.report_status.call_args.args[0])
+        interactor.SetControlKey(0)
+        self.assertEqual(manager.selected_edge_indices, set(indices))
+        owner.command_actions['plane_two_edges'].trigger()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.name, 'Plane Through Two Edges')
+        refs = feature.parameters['references']
+        self.assertTrue(all(ref['body_frame'] for ref in refs))
+        self.assertEqual(len({ref['body_id'] for ref in refs}), 2)
+        self.assertIn(feature.id, manager.visible_datum_planes)
+        self.assertEqual(len(manager.graph_undo), 1)
+
+        def check(candidate):
+            source = result.features[-2].id
+            shape, plane = candidate.results[source], candidate.results[feature.id]
+            for ref in refs:
+                i = resolve_reference(ref, shape, source, body_names=candidate.body_names[source])
+                for end in (0, 1):
+                    point = shape.edges()[i].position_at(end)
+                    self.assertLess(abs((point - plane.origin).dot(plane.z_dir)), 1e-8)
+            return plane
+
+        reopened = FeatureGraph.from_data(result.to_data())
+        initial = check(reopened)
+        second = graph.features[-1]
+        updated = reopened.replacing(replace(second, parameters={**second.parameters, 'position': [20, 0, 5]}))
+        moved = check(updated)
+        self.assertLess(abs(initial.z_dir.dot(moved.z_dir)), .9)
+        self.assertEqual(len(updated.results[second.id].solids()), 2)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.parametric_graph.features), 2)
+        self.assertTrue(manager.redo_solid())
+        self.assertIn(feature.id, manager.parametric_graph.results)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

@@ -9,16 +9,19 @@ from UI.model.sketch_dimensions import (
     ANGULAR_DIMENSIONS, LINEAR, PERPENDICULAR_DIMENSIONS, SCALE, SLOT_DIMENSIONS, dimension_annotation, dimension_from_selection, measure_dimension, place_dimension, update_sketch_dimension,
 )
 from UI.model.sketch_constraints import segment_reference
+from UI.model.constraints import center_dimension_location
 
 
 PREVIEW = '#ae6217'
 CURVE_KINDS = {'auto': ('line', 'arc', 'circle'), 'angle': ('line',),
-               'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc'), 'axis_diameter': ('line',)}
+               'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc'), 'axis_diameter': ('line',), 'center_distance': ('circle', 'arc')}
 LINEAR_TARGETS = (('line',), ('point', 'point'))
 RADIAL_TARGETS = (('circle',), ('arc',))
 COMPLETE_TARGETS = {'auto': (*LINEAR_TARGETS, *RADIAL_TARGETS, ('line', 'line'), ('point', 'line'), ('line', 'point'), ('circle', 'circle')), 'angle': (('line', 'line'),),
                     'radius': RADIAL_TARGETS, 'diameter': RADIAL_TARGETS,
-                    'axis_diameter': (('axis', 'point'), ('point', 'axis'))}
+                    'axis_diameter': (('axis', 'point'), ('point', 'axis')),
+                    'center_distance': (('point', 'point'), ('point', 'arc_center'),
+                                        ('arc_center', 'point'), ('arc_center', 'arc_center'))}
 PLACE_PROMPT = 'Move the pointer to place the dimension, then click to enter its value.'
 
 
@@ -57,7 +60,7 @@ def _dimension_geometry(manager, annotation, kind):
     paths = [tuple(np.asarray(point, dtype=float) for point in path) for path in raw_paths]
     vertices, cells, faces, arrows = [], [], [], []
     angle = 0.
-    if kind in LINEAR or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind == 'radial_gap':
+    if kind in LINEAR or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind in ('radial_gap', 'center_distance'):
         first, last = paths[1][1:3]
         arrows = [_arrowhead(manager, first, last), _arrowhead(manager, last, first)]
         projected = _display_point(manager, last) - _display_point(manager, first)
@@ -354,6 +357,9 @@ class SketchDimensionSession:
         self.editing = False
 
     def prompt(self):
+        if self.mode == 'center_distance':
+            which = 'another' if self.first is not None else 'a'
+            return f'Select {which} circle, arc, or sketch point.'
         if self.mode == 'axis_diameter':
             if self.first is not None:
                 return ('Select the named sketch point.' if self.first[0] == 'axis'
@@ -392,6 +398,10 @@ class SketchDimensionSession:
                 if not entities[index].get('centerline') or entities[index].get('construction'):
                     return None, None
                 reference = 'axis', reference[1]
+            if self.mode == 'center_distance':
+                if reference[0] == 'circle':
+                    return ('point', (reference[1][0],)), None
+                reference = 'arc_center', reference[1]
             return reference, edge
         return None, None
 
@@ -404,15 +414,16 @@ class SketchDimensionSession:
         entities = params.get('entities', [])
         targets = dict(self._curve(entities, manager.history_segment_actors[actor]) for actor in actors)
         targets.pop(None, None)
-        if self.mode in ('auto', 'axis_diameter') or self.mode in LINEAR:
+        if self.mode in ('auto', 'axis_diameter', 'center_distance') or self.mode in LINEAR:
             handles = {name for _, refs in targets for name in refs}
             targets.update((('point', (name,)), None) for name in points if name in state.points and name not in handles)
         kinds = tuple(kind for kind, _ in targets)
         if kinds in COMPLETE_TARGETS.get(self.mode, LINEAR_TARGETS):
             self.pending = dimension_from_selection(self.mode, list(targets), state)
-        elif kinds in (('point',), ('axis',)) or self.mode == 'angle' and kinds == ('line',):
-            self.first, self.first_edge = next(iter(targets.items()))
-            self._highlight(self.first, self.first_edge, state)
+        elif kinds in (('point',), ('axis',), ('arc_center',)) or self.mode == 'angle' and kinds == ('line',):
+            first, edge = next(iter(targets.items()))
+            self._highlight(first, edge, state)
+            self.first, self.first_edge = first, edge
         if self.pending is not None:
             if self.mode == 'auto' and kinds in (('line',), ('circle',)):
                 self.optional_curve = next(iter(targets))
@@ -424,11 +435,11 @@ class SketchDimensionSession:
 
     def _selection(self, entities):
         manager = self.manager
-        if self.mode in ('auto', 'axis_diameter') or self.mode in LINEAR:
+        if self.mode in ('auto', 'axis_diameter', 'center_distance') or self.mode in LINEAR:
             point = manager._history_handle_at_cursor(named_only=True)
             if point is not None:
                 return ('point', (point,)), None
-            if self.first is not None and self.mode not in ('auto', 'axis_diameter'):
+            if self.first is not None and self.mode not in ('auto', 'axis_diameter', 'center_distance'):
                 return None, None
         picker = manager._pick_actor(manager.history_segment_actors, tolerance=.006)
         segment = manager.history_segment_actors.get(picker.GetActor()) if picker is not None else None
@@ -449,10 +460,15 @@ class SketchDimensionSession:
 
     def _highlight(self, reference, edge, state):
         manager = self.manager
+        center = None
+        if self.mode == 'center_distance' and reference is not None:
+            ref = reference[1] if reference[0] == 'arc_center' else reference[1][0]
+            center = center_dimension_location(ref, state.points.__getitem__)
         if edge is not None:
             self.preview.append(manager.draw_sketch_edge(edge, PREVIEW, 4, pickable=False))
-        elif reference is not None:
-            world = manager.get_global_pos_in_sketch(state.points[reference[1][0]])
+        if center is not None or (reference is not None and edge is None):
+            point = center if center is not None else state.points[reference[1][0]]
+            world = manager.get_global_pos_in_sketch(point)
             self.preview.append(manager.plotter.add_points(world, color=PREVIEW, point_size=15,
                 pickable=False, reset_camera=False, render=False))
 
@@ -533,10 +549,12 @@ class SketchDimensionSession:
             reference, edge = self._selection(params.get('entities', []))
             if reference is None or reference == self.first:
                 return False
+            if reference[0] == 'arc_center':
+                center_dimension_location(reference[1], state.points.__getitem__)
             selected = [reference] if self.first is None else [self.first, reference]
             dimension = dimension_from_selection(self.mode, selected, state)
             if dimension is None:
-                if self.first is None and (self.mode == 'angle' or reference[0] in ('point', 'axis')):
+                if self.first is None and (self.mode == 'angle' or reference[0] in ('point', 'axis', 'arc_center')):
                     self.first, self.first_edge = reference, edge
                     self.preview_key = None
                     self.hover()

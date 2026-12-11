@@ -14,6 +14,7 @@ _RU = {
     'Unpin project': 'Открепить проект', 'Remove from recent projects': 'Убрать из недавних',
     'Browser': 'Дерево проекта', 'Project browser': 'Дерево проекта', 'Find in project': 'Поиск в проекте', 'New Project': 'Новый проект',
     'Open Project…': 'Открыть проект…', 'Save model': 'Сохранить', 'Save model as…': 'Сохранить как…',
+    'Save Recovery Snapshot': 'Сохранить для восстановления',
     'Open model': 'Открыть', 'Recover model': 'Восстановить проект', 'Recover…': 'Восстановить…',
     'Preferences…': 'Настройки…', 'FluentCAD Preferences': 'Настройки FluentCAD',
     'Find a command': 'Поиск команды', 'Search commands': 'Поиск команд', 'Play': 'Воспроизвести',
@@ -166,6 +167,12 @@ _RU = {
     'Click straight edge…': 'Щёлкните прямое ребро…', 'Edge selected · Change': 'Ребро выбрано · Изменить',
     'Select straight edge': 'Выбрать прямое ребро', 'Click a straight pattern edge.': 'Щёлкните прямое ребро оси массива.',
     'Select a straight edge or construction axis.': 'Выберите прямое ребро или вспомогательную ось.',
+    'Plane Through Two Edges': 'Плоскость через два ребра',
+    'Ctrl-click two straight model edges before starting this command.':
+        'Перед запуском команды выберите два прямых ребра с помощью Ctrl.',
+    'Select two straight model edges.': 'Выберите два прямых ребра модели.',
+    'Collinear edges do not define a unique plane.': 'Рёбра на одной прямой не определяют единственную плоскость.',
+    'The selected edges are skew and do not lie in one plane.': 'Выбранные рёбра скрещиваются и не лежат в одной плоскости.',
     'Tangent Plane': 'Касательная плоскость',
     'Angle from the middle of the cylindrical face (°)': 'Угол от середины цилиндрической грани (°)',
     'Select one cylindrical face for the tangent plane.': 'Выберите одну цилиндрическую грань для касательной плоскости.',
@@ -347,6 +354,16 @@ _RU = {
     'From 3MF file': 'Из файла 3MF',
     'Mesh Properties': 'Свойства сетки', 'Mesh Properties…': 'Свойства сетки…',
     'Surface Bodies': 'Поверхностные тела', 'Offset Surface': 'Смещение поверхности',
+    'Thicken…': 'Придать толщину…', 'Thicken Surface': 'Придать толщину поверхности',
+    'One Side (signed)': 'В одну сторону (со знаком)',
+    'Symmetric (total thickness)': 'Симметрично (полная толщина)',
+    'A negative one-sided thickness reverses the direction.':
+        'Отрицательная толщина меняет направление односторонней операции.',
+    'Only planar surfaces and New Body are supported. The source surface stays unchanged.':
+        'Поддерживаются только плоские поверхности и операция «Новое тело». Исходная поверхность не меняется.',
+    'Thicken New Body requires a planar surface body.': 'Выберите плоскую поверхность для создания нового тела.',
+    'Thicken updated the separate solid. The source surface was not changed.':
+        'Отдельное твёрдое тело обновлено. Исходная поверхность не изменена.',
     'Offset Surface…': 'Сместить поверхность…', 'Edit Offset Surface…': 'Изменить смещение поверхности…',
     'Positive offsets follow the face normal. Use zero to extract the same trimmed surface.':
         'Положительное смещение идёт вдоль нормали грани. Ноль создаёт копию поверхности без сдвига.',

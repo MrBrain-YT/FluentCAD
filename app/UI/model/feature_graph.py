@@ -298,11 +298,15 @@ class FeatureGraph:
         return self.solid_id_at(len(self._features))
 
     def solid_id_at(self, step):
-        for feature in reversed(self._features[:step]):
-            result = self.results.get(feature.id)
+        return self._solid_id(self._features, self.results, step)
+
+    @staticmethod
+    def _solid_id(features, results, step):
+        for feature in reversed(features[:step]):
+            result = results.get(feature.id)
             if hasattr(result, 'solids') and result.solids():
                 return feature.id
-            if feature.kind == 'delete_body' and feature.id in self.results:
+            if feature.kind == 'delete_body' and feature.id in results:
                 break
         return None
 
@@ -398,6 +402,23 @@ class FeatureGraph:
                     from UI.model.surface_body import rebuild_surface_body
                     result = rebuild_surface_body(source, feature.input_id, args,
                                                   body_names.get(feature.input_id, ()), number)
+                elif feature.kind == 'thicken_surface':
+                    from UI.model.solid_operations import combine_solid
+                    from UI.model.surface_body import planar_thicken
+
+                    if set(args) != {'base_id', 'thickness', 'symmetric'}:
+                        raise ValueError('Thicken supports New Body from a planar surface only.')
+                    base_id = args['base_id']
+                    if base_id is not None:
+                        if not isinstance(base_id, str) or base_id == feature.id or base_id not in seen:
+                            raise ValueError('The Thicken base is missing or comes later in the timeline.')
+                        if base_id not in results:
+                            blocked[feature.id] = 'The Thicken base is suppressed or blocked.'
+                            continue
+                    if base_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('The Thicken base no longer matches the active solid at this timeline position.')
+                    tool = planar_thicken(source, number(args['thickness']), args['symmetric'])
+                    result = combine_solid(tool, 'new_body', results.get(base_id))
                 elif feature.kind == 'delete_body':
                     bodies = list(source.solids()) if hasattr(source, 'solids') else []
                     if set(args) == {'body_id'} and isinstance(args['body_id'], str):

@@ -38,11 +38,15 @@ class DocumentRecovery(QtCore.QObject):
                 self.timer.start()
         return super().eventFilter(watched, event)
 
-    def capture(self):
+    def capture(self, *, force=False):
         try:
             fingerprint = self.fingerprint()
-            if self.directory is None or fingerprint is None or fingerprint == self.last:
-                return
+            if self.directory is None or fingerprint is None:
+                if force:
+                    self.report('No recoverable model is available right now.')
+                return None
+            if not force and fingerprint == self.last:
+                return None
             self.directory.mkdir(parents=True, exist_ok=True)
             if self.path is None:
                 date = datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
@@ -53,6 +57,14 @@ class DocumentRecovery(QtCore.QObject):
             self.report(f'Could not write recovery snapshot. {exc}')
         else:
             self.last = fingerprint
+            return self.path
+        return None
+
+    def save_now(self):
+        path = self.capture(force=True)
+        if path is not None:
+            self.report('Recovery snapshot saved. Use File → Recover model to open it.')
+        return path
 
     def prune(self):
         if self.limit <= 0 or self.directory is None:

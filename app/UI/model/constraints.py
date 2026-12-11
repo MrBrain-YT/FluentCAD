@@ -13,7 +13,7 @@ from UI.model.expressions import evaluate_expression
 AXIAL_DIMENSIONS = {'horizontal_distance': 0, 'vertical_distance': 1}
 PERPENDICULAR_DIMENSIONS = {'point_line_distance', 'parallel_line_distance', 'axis_diameter'}
 DRIVING_DIMENSIONS = {*AXIAL_DIMENSIONS, *PERPENDICULAR_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
-                      'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length', 'radial_gap'}
+                      'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length', 'radial_gap', 'center_distance'}
 
 
 def is_joint_constraint(kind):
@@ -53,6 +53,18 @@ def arc_center_radius(start, end, middle):
     center = a + np.array([(rhs_u * v[1] - rhs_v * u[1]) / determinant,
                            (u[0] * rhs_v - v[0] * rhs_u) / determinant])
     return center, float(np.linalg.norm(center - a))
+
+
+def center_dimension_location(ref, point):
+    """Named sketch point or exact circumcenter of a native circular arc."""
+    if isinstance(ref, str):
+        return point(ref)
+    a, b, m = (point(name) for name in ref)
+    u, v = b - a, m - a
+    scale = max(np.linalg.norm(u), np.linalg.norm(v), 1e-12)
+    if abs(u[0] * v[1] - u[1] * v[0]) <= 1e-7 * scale**2:
+        raise ValueError('This arc is too shallow to dimension its center reliably.')
+    return arc_center_radius(a, b, m)[0]
 
 
 def arc_sweep_degrees(points):
@@ -148,6 +160,23 @@ def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor
             else:
                 a -= change / 2
                 b += change / 2
+        elif kind == 'center_distance':
+            first, second = entities
+            a, b = (center_dimension_location(ref, point) for ref in entities)
+            direction = b - a
+            length = np.linalg.norm(direction)
+            if length <= 1e-9:
+                continue
+            groups = [{ref} if isinstance(ref, str) else set(ref) for ref in (first, second)]
+            delta = direction * (target(constraint) / length - 1)
+            # Resize by translating the second operand if possible, keeping
+            # every selected arc's exact start/end/through shape.
+            if not groups[1] & (fixed | groups[0]):
+                for name in groups[1]:
+                    point(name)[:] += delta
+            elif not groups[0] & (fixed | groups[1]):
+                for name in groups[0]:
+                    point(name)[:] -= delta
         elif kind in PERPENDICULAR_DIMENSIONS:
             base, subject = entities
             moving = set(subject) if kind == 'parallel_line_distance' else {subject}
@@ -681,6 +710,12 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 for a, b in pairs:
                     result.extend((cross(u, (a + b) / 2 - origin), np.dot(b - a, u)))
             elif kind == 'distance': result.append(np.linalg.norm(p(e[0]) - p(e[1])) - target(c))
+            elif kind == 'center_distance':
+                a, b = (center_dimension_location(ref, p) for ref in e)
+                value = target(c)
+                if value <= 1e-7:
+                    raise ValueError('Enter a positive center distance.')
+                result.append(np.linalg.norm(b - a) - value)
             elif kind in PERPENDICULAR_DIMENSIONS:
                 origin, _, normal, end = perpendicular_dimension_geometry(kind, e, p)
                 diameter = kind == 'axis_diameter'
@@ -857,7 +892,7 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                            'underconstrained', 0., False, frozenset(point_names), movable_radii=frozenset(radius_names))
     start = x0
     if np.max(np.abs(initial_residual)) > tolerance and any(
-            c.kind in AXIAL_DIMENSIONS or c.kind in PERPENDICULAR_DIMENSIONS or c.kind in ('distance', 'angle', 'line_angle', 'arc_radius', 'arc_diameter')
+            c.kind in AXIAL_DIMENSIONS or c.kind in PERPENDICULAR_DIMENSIONS or c.kind in ('distance', 'center_distance', 'angle', 'line_angle', 'arc_radius', 'arc_diameter')
             for c in active):
         try:
             proposed = _dimension_seed(x0, pmap, active, target)

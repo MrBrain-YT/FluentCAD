@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from UI.model.constraints import (PERPENDICULAR_DIMENSIONS, arc_center_radius, arc_sweep_degrees,
-                                  is_joint_constraint, perpendicular_dimension_geometry, slot_dimensions)
+                                  center_dimension_location, is_joint_constraint, perpendicular_dimension_geometry, slot_dimensions)
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
 from UI.model.parametric_sketch import circle_radius_name
@@ -13,7 +13,7 @@ from UI.model.document_units import LENGTH_UNITS
 
 
 DIMENSION_NAMES = {
-    'distance': 'Distance', 'point_line_distance': 'Point to line distance',
+    'distance': 'Distance', 'center_distance': 'Circle / arc center distance', 'point_line_distance': 'Point to line distance',
     'parallel_line_distance': 'Parallel line distance', 'axis_diameter': 'Centerline diameter', 'horizontal_distance': 'Horizontal distance',
     'vertical_distance': 'Vertical distance', 'angle': 'Angle', 'line_angle': 'Angle',
     'radius': 'Radius', 'diameter': 'Diameter', 'radial_gap': 'Radial gap',
@@ -34,6 +34,13 @@ def dimension_from_selection(mode, selected, state):
     if not selected:
         return None
     geometry, refs = selected[0]
+    if mode == 'center_distance':
+        if len(selected) != 2 or any(kind not in ('arc_center', 'point') for kind, _ in selected):
+            return None
+        centers = [list(refs) if kind == 'arc_center' else refs[0] for kind, refs in selected]
+        a, b = (center_dimension_location(ref, state.points.__getitem__) for ref in centers)
+        value = float(np.linalg.norm(b - a))
+        return {'kind': mode, 'entities': centers, 'value': value} if value > 1e-7 else None
     if mode == 'axis_diameter':
         if len(selected) != 2 or {kind for kind, _ in selected} != {'axis', 'point'}:
             return None
@@ -130,6 +137,9 @@ def measure_dimension(dimension, state):
     kind, refs = dimension['kind'], dimension['entities']
     if kind == 'radial_gap':
         return abs(float(state.radii[refs[1][1]] - state.radii[refs[0][1]]))
+    if kind == 'center_distance':
+        a, b = (center_dimension_location(ref, state.points.__getitem__) for ref in refs)
+        return float(np.linalg.norm(b - a))
     if kind in LINEAR:
         start, end = (state.points[name] for name in refs)
         delta = end - start
@@ -238,7 +248,7 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
     anchor = np.asarray(placement, dtype=float) if placement is not None else None
     if anchor is not None and (anchor.shape != (2,) or not np.isfinite(anchor).all()):
         raise ValueError('Dimension placement must contain two finite coordinates.')
-    if kind in LINEAR or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS:
+    if kind in LINEAR or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind == 'center_distance':
         if kind in PERPENDICULAR_DIMENSIONS:
             origin, tangent, direction, b = perpendicular_dimension_geometry(
                 kind, refs, state.points.__getitem__)
@@ -273,6 +283,11 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
             else:
                 center = (a + b) / 2
                 a, b, direction = center - normal * radius, center + normal * radius, normal
+        elif kind == 'center_distance':
+            a, b = (center_dimension_location(ref, state.points.__getitem__) for ref in refs)
+            delta = b - a
+            length = np.linalg.norm(delta)
+            direction = delta / length if length > 1e-9 else np.array([1., 0.])
         else:
             a, b = (state.points[name] for name in refs)
             direction = _line_direction(state, refs) if kind == 'distance' else (
@@ -406,7 +421,7 @@ def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, d
     else:
         text = text.strip()
         value = evaluate_expression(text, graph.values_for(feature_id))
-        if (kind in SCALE or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind in ('distance', 'radial_gap')) and value <= 1e-7:
+        if (kind in SCALE or kind in SLOT_DIMENSIONS or kind in PERPENDICULAR_DIMENSIONS or kind in ('distance', 'radial_gap', 'center_distance')) and value <= 1e-7:
             raise ValueError('Enter a positive dimension.')
         if kind == 'angle' and not -180 <= value <= 180:
             raise ValueError('Enter an angle between −180° and 180°.')

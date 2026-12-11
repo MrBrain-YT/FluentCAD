@@ -83,6 +83,44 @@ def tangent_plane(face, angle):
     return cad.Plane(origin, x_dir=direction, z_dir=normal)
 
 
+def plane_through_edges(first, second, frames=(None, None)):
+    """Construct from coplanar linear B-rep edges, including separated parallels."""
+    directions, centers, lengths = [], [], []
+    for edge, frame in zip((first, second), frames):
+        if not isinstance(edge, cad.Edge) or edge.geom_type != cad.GeomType.LINE:
+            raise ValueError('Select two straight model edges.')
+        start, end = edge.position_at(0), edge.position_at(1)
+        delta = end - start
+        if delta.length <= 1e-8:
+            raise ValueError('A selected edge is too short to define a plane.')
+        # Use the edge midpoint as datum origin, and orient axes in body-local
+        # coordinates so an OCC reordering/reversal of the same edge is harmless.
+        order = delta
+        if frame is not None:
+            inverse = frame.inverse()
+            order = cad.Vertex(*end).moved(inverse).center() - cad.Vertex(*start).moved(inverse).center()
+        components = tuple(order)
+        dominant = max(range(3), key=lambda index: abs(components[index]))
+        directions.append(delta.normalized() * (1 if components[dominant] > 0 else -1))
+        centers.append((start + end) * .5)
+        lengths.append(delta.length)
+    direction, other_direction = directions
+    center, other_center = centers
+    connector = other_center - center
+    tolerance = max(1e-8, 1e-10 * max(*lengths, connector.length))
+    normal = direction.cross(other_direction)
+    if normal.length <= 1e-10:
+        normal = direction.cross(connector)
+        if normal.length <= tolerance:
+            raise ValueError('Collinear edges do not define a unique plane.')
+    normal = normal.normalized()
+    # Check both endpoints, including almost-parallel lines whose tiny angular
+    # mismatch may still make the actual finite edges non-coplanar.
+    if any(abs((second.position_at(end) - center).dot(normal)) > tolerance for end in (0, 1)):
+        raise ValueError('The selected edges are skew and do not lie in one plane.')
+    return cad.Plane(center, x_dir=direction, z_dir=normal)
+
+
 def build_construction(kind, args, results, names, number):
     refs = args.get('references', ())
     method = args.get('method')
@@ -113,6 +151,23 @@ def build_construction(kind, args, results, names, number):
         plane = plane_from_selection(refs[0], results, names)
         return cad.Plane(plane.origin + plane.z_dir * number(args.get('offset', 0)),
                          x_dir=plane.x_dir, z_dir=plane.z_dir)
+    if method == 'two_edges':
+        if kind != 'datum_plane' or len(refs) != 2:
+            raise ValueError('Select two straight model edges.')
+        edges, frames = [], []
+        for ref in refs:
+            if not isinstance(ref, dict) or ref.get('kind') != 'edge':
+                raise ValueError('The plane requires two associative straight-edge references.')
+            source_id = ref.get('feature_id')
+            shape, body_names = results.get(source_id), names.get(source_id, ())
+            if shape is None or not hasattr(shape, 'edges'):
+                raise ValueError('A selected edge is unavailable.')
+            index = resolve_reference(ref, shape, source_id, body_names=body_names)
+            edges.append(list(shape.edges())[index])
+            body_id = ref.get('body_id')
+            frames.append(shape.solids()[body_names.index(body_id)].location
+                          if body_id is not None and body_names.count(body_id) == 1 else None)
+        return plane_through_edges(*edges, frames=frames)
     if method == 'tangent':
         if kind != 'datum_plane' or len(refs) != 1 or not isinstance(refs[0], dict) or refs[0].get('kind') != 'face':
             raise ValueError('Select one cylindrical face for the tangent plane.')

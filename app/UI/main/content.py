@@ -58,6 +58,7 @@ from UI.main.surface_controller import SurfaceController
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
 from UI.main.offset_surface_dialog import OffsetSurfaceDialog
+from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
 from UI.main.press_pull_picker import PressPullPicker
 from UI.main.appearance_dialog import AppearanceDialog
@@ -97,7 +98,7 @@ from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direc
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
-from UI.model.surface_body import SURFACE_KIND, SurfaceBody, planar_face_reference
+from UI.model.surface_body import SURFACE_KIND, THICKEN_KIND, SurfaceBody, planar_face_reference
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
@@ -235,6 +236,7 @@ class LayoutManager:
                               ('Previous document', 'Ctrl+Shift+Tab', lambda: self.document_tabs.setCurrentIndex(
                                   (self.document_tabs.currentIndex() - 1) % self.document_tabs.count())),
                               ('Save Project As', 'Ctrl+Shift+S', lambda: self.documents.save(save_as=True)),
+                              ('Save Recovery Snapshot', 'Ctrl+Alt+Shift+S', self.command_actions['recovery_save'].trigger),
                               ('Next document', 'Ctrl+Tab', lambda: self.document_tabs.setCurrentIndex(
                                   (self.document_tabs.currentIndex() + 1) % self.document_tabs.count())),
                               ('Toggle browser', 'Ctrl+Alt+B', self.browser_toggle.toggle),
@@ -479,6 +481,7 @@ class LayoutManager:
             manager.document_units = self.default_document_units
         manager.set_grid_visible(settings['grid'])
         self.view_controls.apply_sketch_increment(self.view_controls.sketch_snap_mm)
+        manager.auto_look_at_sketch = settings.get('auto_look_at_sketch', True)
         manager.snap_to_grid = settings['snap_grid']
         manager.snap_to_points = settings['snap_points']
         manager.selection_through = settings['select_through']
@@ -1072,6 +1075,8 @@ class LayoutManager:
             return None
         if feature.kind == SURFACE_KIND:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
+        if feature.kind == THICKEN_KIND:
+            return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
         if feature.kind == 'loft':
             return lambda: self.edit_loft(feature.id)
         if SplitFaceDialog.can_edit(graph, feature):
@@ -1739,6 +1744,8 @@ class LayoutManager:
             raise ValueError('Finish or cancel the current tool first.')
         if feature.kind == SURFACE_KIND:
             return self.open_offset_surface(edit_id=feature.id)
+        if feature.kind == THICKEN_KIND:
+            return self.open_thicken_surface(edit_id=feature.id)
         if DraftDialog.can_edit(manager.parametric_graph, feature):
             self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature), 'Edit Draft')
         elif ShellDialog.can_edit(manager.parametric_graph, feature):
@@ -2356,6 +2363,53 @@ class LayoutManager:
         self.report_status(translate('Exact planar surface updated. The solid was not changed.'))
         return True
 
+    def open_thicken_surface(self, *, surface_id=None, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None or graph.latest_solid is not manager.current_part:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        features = graph.features
+        editing = None
+        if edit_id is not None:
+            editing = next((item for item in features if item.id == edit_id and item.kind == THICKEN_KIND), None)
+            if editing is None or edit_id not in graph.results:
+                return False
+            surface_id = editing.input_id
+        source = next((item for item in features if item.id == surface_id), None)
+        if source is None or not isinstance(graph.results.get(surface_id), SurfaceBody):
+            self.report_status(translate('Thicken New Body requires a planar surface body.'))
+            return False
+        settings = (editing.parameters if editing is not None else {
+            'base_id': graph.latest_solid_id, 'thickness': LENGTH_UNITS[manager.document_units], 'symmetric': False,
+        })
+
+        def candidate(thickness, symmetric):
+            params = {**settings, 'thickness': thickness, 'symmetric': symmetric}
+            if editing is not None:
+                updated = Feature(editing.id, editing.name, THICKEN_KIND, params, surface_id, editing.suppressed)
+                return graph.replacing(updated)
+            feature = Feature.create(translate('Thicken Surface'), THICKEN_KIND, params, surface_id)
+            return graph.inserting(len(features), [feature])
+
+        dialog = ThickenSurfaceDialog(candidate, manager.document_units, source.name, settings['thickness'],
+                                      settings['symmetric'], self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+        self.report_status(translate('Thicken updated the separate solid. The source surface was not changed.'))
+        return True
+
     def show_mesh_properties(self, identity):
         if not self._direct_model_allowed() or (scene := getattr(self, 'mesh_scene', None)) is None:
             return False
@@ -2610,6 +2664,9 @@ class LayoutManager:
         if method == 'tangent':
             self.create_tangent_plane(graph)
             return
+        if method == 'two_edges':
+            self.create_plane_through_two_edges(graph)
+            return
         from UI.model.construction_geometry import selected_construction_references
         try:
             points, planes, axes = selected_construction_references(manager)
@@ -2638,6 +2695,30 @@ class LayoutManager:
             self.add_construction_feature(feature)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
+
+    def create_plane_through_two_edges(self, graph):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
+            return
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        try:
+            from build123d import GeomType
+            from UI.model.geometry_references import make_reference
+
+            source_id = graph.latest_solid_id
+            shape = graph.results.get(source_id)
+            indices = sorted(manager.selected_edge_indices)
+            if shape is None or shape is not manager.current_part or len(indices) != 2:
+                raise ValueError('Ctrl-click two straight model edges before starting this command.')
+            edges = list(shape.edges())
+            if any(not 0 <= index < len(edges) or edges[index].geom_type != GeomType.LINE for index in indices):
+                raise ValueError('Select two straight model edges.')
+            names = graph.body_names.get(source_id)
+            refs = [make_reference(source_id, shape, 'edge', index, names, body_frame=True) for index in indices]
+            self.add_construction_feature(Feature.create('Plane Through Two Edges', 'datum_plane',
+                                                         {'method': 'two_edges', 'references': refs}))
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
 
     def create_tangent_plane(self, graph):
         manager = self.action_manager
@@ -3017,7 +3098,8 @@ class LayoutManager:
             self.workspace_ribbon_row.addWidget(self.printing_workspace.toolbar, 1)
         if self.printing_workspace.isHidden():
             # Window-scoped CAD commands must not edit a hidden model.
-            available = {'Cancel', 'Open Project', 'Save Project', 'Save Project As', 'New Project',
+            available = {'Cancel', 'Open Project', 'Save Project', 'Save Project As',
+                         'Save Recovery Snapshot', 'New Project',
                          'Close document tab', 'Previous document', 'Next document', 'Toggle Data Panel', 'Full Screen'}
             self._printing_shortcuts = tuple((shortcut, shortcut.isEnabled()) for name, (shortcut, _) in
                                              getattr(self, 'shortcut_registry', {}).items() if name not in available)
@@ -3505,6 +3587,8 @@ class LayoutManager:
         if command.startswith('translate_component:'):
             from UI.main.component_commands import translate_component
             return translate_component(self, command.removeprefix('translate_component:'))
+        if command.startswith('surface_body_thicken:'):
+            return self.open_thicken_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit:'):
@@ -4962,6 +5046,7 @@ class LayoutManager:
         self.ribbon_group(top_layout, 'construct', "Construct", [
             ("plane", "Offset plane", create_offset_plane),
             ("plane_three_points", "Plane Through Three Points", lambda: self.create_construction('three_points')),
+            ("plane_two_edges", "Plane Through Two Edges", lambda: self.create_construction('two_edges')),
             ("plane_midplane", "Midplane", lambda: self.create_construction('midplane')),
             ("plane_angle", "Plane at Angle", lambda: self.create_construction('angle')),
             ("plane_tangent", "Tangent Plane", lambda: self.create_construction('tangent')),
@@ -5034,6 +5119,7 @@ class LayoutManager:
             ("save", "Save model", save_model_snapshot),
             ("save_as", "Save model as…", lambda: self.documents.save(save_as=True)),
             ("open", "Open model", open_model_snapshot),
+            ("recovery_save", "Save Recovery Snapshot", lambda: self.recovery.save_now()),
             ("recover", "Recover model", lambda: open_model_snapshot(recover=True)),
             ("document_units", "Document Units", self.choose_document_units),
             ("export", "Export STEP / STL", export_model),
@@ -5442,6 +5528,7 @@ class LayoutManager:
             ('dimension_radius', 'Radius', lambda: start_dimension('radius')),
             ('dimension_diameter', 'Diameter', lambda: start_dimension('diameter')),
             ('dimension_axis_diameter', 'Centerline Diameter', lambda: start_dimension('axis_diameter')),
+            ('dimension_center_distance', 'Circle / Arc Center Distance', lambda: start_dimension('center_distance')),
         ], {'dimension'})
 
         def start_link(command, kind):

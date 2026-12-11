@@ -43,6 +43,7 @@ PREFERENCES = {
         ('units', 'New project length units', 'mm', tuple(LENGTH_UNITS)),
         ('decimals', 'Length precision (decimal places)', 3, (0, 8)),
         ('angular_decimals', 'Angle precision (decimal places)', 3, (0, 8)),
+        ('auto_look_at_sketch', 'Automatically look at the active sketch plane', True, None),
         ('grid', 'Sketch grid', True, None),
         ('grid_step', 'Sketch grid step (mm)', 1., (.001, 100000.)),
         ('snap_grid', 'Snap to grid', True, None),

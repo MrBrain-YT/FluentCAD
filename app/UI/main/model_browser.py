@@ -403,7 +403,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         mesh = item.data(0, QtCore.Qt.UserRole) if item is not None else None
         if isinstance(mesh, (tuple, list)) and len(mesh) == 2 and mesh[0] == 'surface_body':
             menu = QtWidgets.QMenu(self)
-            for label, verb in (('Edit Offset Surface…', 'edit'), ('Offset Surface…', 'offset')):
+            for label, verb in (('Edit Offset Surface…', 'edit'), ('Offset Surface…', 'offset'),
+                                ('Thicken…', 'thicken')):
                 action = menu.addAction(label)
                 action.setEnabled(self.visibility_editable())
                 action.triggered.connect(lambda _checked=False, key=verb: self.command_requested.emit(

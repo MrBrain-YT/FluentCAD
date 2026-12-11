@@ -179,9 +179,11 @@ def capture_sketch_selection(graph, sketch_id, selection, segments=()):
             continue
         kind = original['kind']
         line_indices = range(len(refs)) if kind == 'polygon' else LINE_REFERENCES.get(kind, ())
+        arc_indices = ([i for i, ref in enumerate(refs) if isinstance(ref, list)]
+                       if kind == 'center_distance' else ARC_REFERENCES.get(kind, ()))
         if (any(not isinstance(refs[i], list) or frozenset(refs[i]) not in lines for i in line_indices)
                 or any(not isinstance(refs[i], list) or frozenset(refs[i]) not in arcs
-                       for i in ARC_REFERENCES.get(kind, ()))):
+                       for i in arc_indices)):
             omitted += 1
             continue
         entry = deepcopy(original)
