@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 import numpy as np
 import pyvista as pv
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from UI.main.camera_transition import CameraTransition
 from UI.main.content import LayoutManager
@@ -270,3 +270,133 @@ class ModelingOrientationTest(unittest.TestCase):
         np.testing.assert_allclose(tuple(manager.current_part.center()), (10, -20, 30), atol=1e-8)
         self.assertTrue(ui.documents.new())
         self.assertEqual(manager.document_units, 'in')
+
+
+    def _cube_menu_click(self, action):
+        ui = self.ui
+        cube = ui.navigation_cube
+        local = cube.rect().center()
+        event = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Mouse, local, cube.mapToGlobal(local))
+        self.app.sendEvent(cube, event)
+        self.app.processEvents()
+        menu = ui.view_controls.cube_menu
+        self.assertTrue(menu.isVisible())
+        self.assertTrue(action.isEnabled())
+        target = menu.actionGeometry(action).center()
+        QtTest.QTest.mouseClick(menu, QtCore.Qt.LeftButton, pos=target)
+        menu.hide()
+
+    def test_z_up_assign_front_in_native_cube_and_rotate_canonical_navigation(self):
+        ui = self.ui
+        feature = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [4, 7, 11]})
+        graph = FeatureGraph([feature])
+        ui.action_manager.install_parametric_graph(graph)
+        original = ui.action_manager.current_part
+        ui.plotter.enable_parallel_projection()
+        ui.set_standard_view('right')
+        original_pose = ui.camera_transition.snapshot()
+        prior_home = ui.camera_transition.home_pose = dict(original_pose)
+        ui.view_controls.named['Pinned world camera'] = dict(original_pose)
+
+        self._cube_menu_click(ui.view_controls.set_front_action)
+        self.assertEqual(ui.action_manager.cube_front, 1)
+        self.assertEqual(ui.camera_transition.snapshot(), original_pose)
+        self.assertEqual(ui.camera_transition.home_pose, prior_home)
+        self.assertEqual(ui.view_controls.named['Pinned world camera'], original_pose)
+        self.assertIs(ui.action_manager.current_part, original)
+        self.assertFalse(ui.action_manager.graph_undo)
+        ui.set_standard_view('front')
+        self.assert_axes((1, 0, 0), (0, 0, 1))
+        cube = ui.navigation_cube
+        center = QtCore.QRectF(cube.canvas).center().toPoint()
+        self.assertEqual(cube._target_at(QtCore.QPointF(center)), ((1, 0, 0), 'Front'))
+        hit = QtTest.QSignalSpy(cube.viewRequested)
+        QtTest.QTest.mouseClick(cube, QtCore.Qt.LeftButton, pos=center)
+        self.assertEqual(hit.count(), 1)
+        self.assertEqual(hit.at(0)[0], (1, 0, 0))
+        ui.set_standard_view('right')
+        self.assert_axes((0, 1, 0), (0, 0, 1))
+        ui.set_standard_view('top')
+        self.assert_axes((0, 0, 1), (-1, 0, 0))
+        self.assertEqual(cube._target_at(QtCore.QPointF(center)), ((0, 0, 1), 'Top'))
+
+        scene = ui.view_controls.viewport_scene
+        scene.set_layout('quad')
+        self.assert_axes((1, 0, 0), (0, 0, 1), scene.cameras['front'])
+        self.assert_axes((0, 1, 0), (0, 0, 1), scene.cameras['right'])
+        self.assert_axes((0, 0, 1), (-1, 0, 0), scene.cameras['top'])
+        ui.camera_transition.home()
+        self.assert_axes((1, 0, 0), (0, 0, 1))  # explicit Home unchanged
+        ui.view_controls.reset_home()
+        ui.camera_transition.home()
+        np.testing.assert_allclose(ui.plotter.camera.GetDirectionOfProjection(),
+                                   -np.array((-1., 1., 1.)) / np.sqrt(3), atol=1e-8)
+        before_reset = ui.camera_transition.snapshot()
+        self._cube_menu_click(ui.view_controls.reset_front_action)
+        self.assertEqual(ui.action_manager.cube_front, 0)
+        self.assertEqual(ui.camera_transition.snapshot(), before_reset)
+        self.assertNotIn('cube_front', ui.view_controls.snapshot())
+        self.assertTrue(scene.reset_from_current())
+        self.assert_axes((0, -1, 0), (0, 0, 1), scene.cameras['front'])
+
+    def test_y_up_front_saved_per_tab_and_unsupported_camera_poses_stay_unchanged(self):
+        ui = self.ui
+        ui.set_standard_view('front')  # Existing tab A remains Z up/default Front.
+        ui.preferences['modeling_orientation'] = 'Y up'
+        self.assertTrue(ui.documents.new())
+        feature = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [4, 5, 7]})
+        ui.action_manager.install_parametric_graph(FeatureGraph([feature]))
+        for name in ('top', 'isometric'):
+            ui.set_standard_view(name)
+            self.assertFalse(ui.view_controls.set_current_view_as_front())
+        ui.set_standard_view('right')
+        ui.plotter.disable_parallel_projection()
+        self.assertFalse(ui.view_controls.set_current_view_as_front())
+        ui.plotter.enable_parallel_projection()
+        ui.camera_transition.roll(1)
+        self.assertFalse(ui.view_controls.set_current_view_as_front())
+        self.assertEqual(ui.action_manager.cube_front, 0)
+        ui.set_standard_view('back')
+        self._cube_menu_click(ui.view_controls.set_front_action)
+        self.assertEqual(ui.action_manager.cube_front, 2)
+        ui.set_standard_view('front')
+        self.assert_axes((0, 0, -1), (0, 1, 0))
+        ui.set_standard_view('right')
+        self.assert_axes((-1, 0, 0), (0, 1, 0))
+        ui.set_standard_view('top')
+        self.assert_axes((0, 1, 0), (0, 0, 1))
+        ui.document_tabs.setCurrentIndex(0)
+        self.assertEqual(ui.action_manager.cube_front, 0)
+        self.assert_axes((0, -1, 0), (0, 0, 1))
+        ui.document_tabs.setCurrentIndex(1)
+        self.assertEqual(ui.action_manager.cube_front, 2)
+        self.assert_axes((0, 1, 0), (0, 0, 1))
+
+        path = self.folder / 'custom-front.fcad'
+        with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(path), '')):
+            self.assertTrue(ui.documents.save())
+        forged = self.folder / 'older-custom-front.fcad'
+        with ZipFile(path) as archive, ZipFile(forged, 'w') as output:
+            for name in archive.namelist():
+                value = archive.read(name)
+                if name == 'manifest.json':
+                    manifest = json.loads(value)
+                    self.assertEqual(manifest['version'], 28)
+                    manifest['version'] = 20  # otherwise valid Y-up camera schema
+                    value = json.dumps(manifest)
+                output.writestr(name, value)
+        with self.assertRaisesRegex(ValueError, 'ViewCube Front or cylindrical Extend'):
+            load_snapshot(forged)  # even on a bare load, without include_view
+        *_, view = load_snapshot(path, include_view=True)
+        self.assertEqual(view['cube_front'], 2)
+        self.assertEqual(view['modeling_orientation'], 'Y up')
+        ui.documents.close(1)
+        self.assertTrue(ui.documents.open_file(path=str(path)))
+        self.assertEqual(ui.action_manager.cube_front, 2)
+        ui.set_standard_view('front')
+        self.assert_axes((0, 0, -1), (0, 1, 0))
+        self.assertAlmostEqual(ui.action_manager.current_part.volume, 140.)
+        self.assertEqual(validate_document_view({'cube_front': 0}).get('cube_front'), None)
+        for invalid in (True, -1, 4, 1.5, '2'):
+            with self.assertRaisesRegex(ValueError, 'Invalid ViewCube front direction'):
+                validate_document_view({'cube_front': invalid})

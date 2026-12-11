@@ -17,38 +17,66 @@ def validate_modeling_orientation(value):
     return value
 
 
-def to_world(vector, orientation):
-    """Map the historical Z-up camera basis to the document's world axes."""
+def validate_cube_front(value):
+    if type(value) is not int or not 0 <= value <= 3:
+        raise ValueError('Invalid ViewCube front direction.')
+    return value
+
+
+def _yaw(vector, turns):
     x, y, z = vector
+    return ((x, y, z), (-y, x, z), (-x, -y, z), (y, -x, z))[turns]
+
+
+def to_world(vector, orientation, front=0):
+    """Map canonical cube coordinates through its yaw and document up axis."""
+    x, y, z = _yaw(vector, front) if front else vector
     return (x, z, -y) if orientation == 'Y up' else (x, y, z)
 
 
-def from_world(vector, orientation):
+def from_world(vector, orientation, front=0):
     x, y, z = vector
-    return (x, -z, y) if orientation == 'Y up' else (x, y, z)
+    local = (x, -z, y) if orientation == 'Y up' else (x, y, z)
+    return _yaw(local, (-front) % 4) if front else local
 
 
 def world_up(orientation):
+    # Custom Front never changes the physical modeling up axis.
     return to_world((0, 0, 1), orientation)
 
 
-def view_up_for_direction(outward, orientation):
-    x, y, _ = from_world(outward, orientation)
-    return to_world((0, 0, 1) if x or y else (0, 1, 0), orientation)
+def view_up_for_direction(outward, orientation, front=0):
+    x, y, _ = from_world(outward, orientation, front)
+    return to_world((0, 0, 1) if x or y else (0, 1, 0), orientation, front)
 
 
-def standard_axes(name, orientation):
+def standard_axes(name, orientation, front=0):
     if name not in _STANDARD_AXES:
         raise ValueError('Unknown standard view.')
-    return tuple(to_world(vector, orientation) for vector in _STANDARD_AXES[name])
+    return tuple(to_world(vector, orientation, front) for vector in _STANDARD_AXES[name])
 
 
-def view_isometric(plotter, orientation, *, render=True):
-    if orientation == DEFAULT_MODELING_ORIENTATION:
+def front_from_camera(camera, orientation):
+    """Return the yaw of an upright, cardinal orthographic side view."""
+    if not camera.GetParallelProjection():
+        return None
+    outward = tuple(-x for x in camera.GetDirectionOfProjection())
+    actual_up = camera.GetViewUp()
+    if not all(abs(a-b) <= 1e-8 for a, b in zip(actual_up, world_up(orientation))):
+        return None
+    for turn in range(4):
+        direction, _ = standard_axes('front', orientation, turn)
+        if all(abs(a-b) <= 1e-8 for a, b in zip(outward, direction)):
+            return turn
+    return None
+
+
+def view_isometric(plotter, orientation, *, front=0, render=True):
+    if orientation == DEFAULT_MODELING_ORIENTATION and not front:
         if render:
             plotter.view_isometric()
         else:
             plotter.view_isometric(render=False)
     else:
-        vector, up = standard_axes('isometric', orientation)
+        vector, up = standard_axes('isometric', orientation, front)
         plotter.view_vector(vector, viewup=up, render=render)

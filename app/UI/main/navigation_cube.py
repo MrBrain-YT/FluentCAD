@@ -302,6 +302,7 @@ class NavigationCube(QtWidgets.QFrame):
         self._camera = camera
         self.scene = CubeScene()
         self.modeling_orientation = DEFAULT_MODELING_ORIENTATION
+        self.cube_front = 0
         self.canvas = QtCore.QRect(6, 24, 130, 122)
         self.mask_state = None
         self._sync_face_controls()
@@ -314,6 +315,11 @@ class NavigationCube(QtWidgets.QFrame):
             self.modeling_orientation = orientation
             self._end_drag()
             self._hover(None, '')
+
+    def set_cube_front(self, front):
+        if self.cube_front != front:
+            self.cube_front = front
+            self._end_drag()
 
     def set_cube_size(self, size, *, automatic=False):
         self.configured_size = size
@@ -389,10 +395,10 @@ class NavigationCube(QtWidgets.QFrame):
         ratio = self.devicePixelRatioF()
         size = round(self.canvas.width() * ratio), round(self.canvas.height() * ratio)
         dark = self.palette().color(QtGui.QPalette.Window).lightness() < 125
-        mode = self.modeling_orientation
-        direction = from_world(np.round(self._camera.GetDirectionOfProjection(), 12), mode)
-        up = from_world(np.round(self._camera.GetViewUp(), 12), mode)
-        hovered = from_world(self.hovered, mode) if self.hovered is not None else None
+        mode, front = self.modeling_orientation, self.cube_front
+        direction = from_world(np.round(self._camera.GetDirectionOfProjection(), 12), mode, front)
+        up = from_world(np.round(self._camera.GetViewUp(), 12), mode, front)
+        hovered = from_world(self.hovered, mode, front) if self.hovered is not None else None
         return self.scene.render(size, direction, up, dark, hovered)
 
     def _target_at(self, point):
@@ -402,7 +408,7 @@ class NavigationCube(QtWidgets.QFrame):
         x = (point.x() - self.canvas.x()) * image.width() / self.canvas.width()
         y = image.height() - 1 - (point.y() - self.canvas.y()) * image.height() / self.canvas.height()
         direction, label = self.scene.pick(x, y)
-        return (to_world(direction, self.modeling_orientation) if direction is not None else None), label
+        return (to_world(direction, self.modeling_orientation, self.cube_front) if direction is not None else None), label
 
     def paintEvent(self, event):
         super().paintEvent(event)

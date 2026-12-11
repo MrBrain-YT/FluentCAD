@@ -142,6 +142,7 @@ class ActionManager():
         self.sketch_annotations_callback = lambda _feature: None
         self.active_component_occurrence = None
         self.modeling_orientation = DEFAULT_MODELING_ORIENTATION
+        self.cube_front = 0
         self.project_selection = ProjectSelection(self, SELECTION_COLOR)
         self.sketch_editing = False
         self.pending_sketch = False
@@ -1906,7 +1907,7 @@ class ActionManager():
         from UI.model.sketch_break_session import SketchBreakSession
         self._prepare_named_sketch()
         self.sketch_modifier = SketchBreakSession(self)
-        self.status_callback('Break: hover over a straight segment or arc and click where to split.')
+        self.sketch_modifier.preselect(self._selected_sketch_segment_actors())
 
     def start_sketch_blend(self):
         from UI.model.sketch_blend_session import SketchBlendSession
@@ -4608,7 +4609,7 @@ class ActionManager():
         self.plotter.renderer.SetTwoSidedLighting(True)
         
         if fit_camera:
-            view_isometric(self.plotter, self.modeling_orientation)
+            view_isometric(self.plotter, self.modeling_orientation, front=self.cube_front)
             self.plotter.reset_camera()
         else:
             self.refresh_camera_clipping()

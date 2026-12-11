@@ -78,6 +78,7 @@ class MultiViewScene:
         self._observer = None
         self._show_chrome = show_chrome
         self.modeling_orientation = modeling_orientation
+        self.cube_front = 0
         self.chrome = {}
 
     def _active_pane(self):
@@ -101,7 +102,7 @@ class MultiViewScene:
         source = read_pane_camera(self.primary_camera)
         poses = viewport_camera_defaults('quad', source, aspect=max(width, 1) / max(height, 1),
                                        horizontal_angle=bool(self.primary_camera.GetUseHorizontalViewAngle()),
-                                       modeling_orientation=self.modeling_orientation)
+                                       modeling_orientation=self.modeling_orientation, cube_front=self.cube_front)
         return {key: self._new_camera(pose) for key, pose in poses.items()}
 
     def _new_camera(self, pose):

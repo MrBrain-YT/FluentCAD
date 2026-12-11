@@ -26,7 +26,7 @@ from UI.model.display_styles import DEFAULT_EDGE_STRENGTH, DISPLAY_LABELS, DISPL
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
 from UI.model.named_views import NamedViewDraft
 from UI.model.object_visibility import CATEGORY_LABELS
-from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION
+from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, front_from_camera
 from UI.model.view_projection import project_camera
 
 
@@ -141,6 +141,10 @@ class ViewControls:
             self.cube_menu.addSeparator()
             self.cube_home_options = self._add_home_commands(self.cube_menu)
             self.cube_menu.addSeparator()
+            self.set_front_action = self.cube_menu.addAction('Set Current View as Front', self.set_current_view_as_front)
+            self.reset_front_action = self.cube_menu.addAction('Reset Front View', self.reset_front_view)
+            self.cube_menu.setToolTipsVisible(True)
+            self.cube_menu.addSeparator()
             presets = self.cube_menu.addMenu('ViewCube Size')
             size_group = QtGui.QActionGroup(presets)
             self.cube_sizes = {}
@@ -214,6 +218,7 @@ class ViewControls:
                                              excluded_geometry=[part[0] for part in LayoutGridOverlay.PARTS],
                                              show_chrome=True, modeling_orientation=getattr(
                                                  owner.action_manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION))
+        self.viewport_scene.cube_front = getattr(owner.action_manager, 'cube_front', 0)
         # Installed last so press/wheel reaches the existing gesture and CAD
         # input handlers only after the pane has its proper canonical renderer.
         self.viewport_focus = ViewportFocus(owner.plotter, self.viewport_scene, self._camera_commands_allowed)
@@ -711,11 +716,49 @@ class ViewControls:
     def _sync_cube_menu(self):
         self.sync_projection()
         self._sync_home_commands(self.cube_home_options)
-        self.cube_menu.actions()[0].setEnabled(self._camera_commands_allowed())
+        allowed = self._camera_commands_allowed()
+        self.cube_menu.actions()[0].setEnabled(allowed)
+        picked = self._camera_front()
+        self.set_front_action.setEnabled(allowed and picked is not None and picked != self._current_front())
+        self.reset_front_action.setEnabled(allowed and self._current_front() != 0)
+        translate = getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
+        self.set_front_action.setToolTip(translate('Use an upright orthographic side view to set Front.'))
         cube = self.owner.navigation_cube
         selected = None if cube.automatic_size else cube.configured_size
         for size, action in self.cube_sizes.items():
             action.setChecked(size == selected)
+
+    def _current_front(self):
+        return getattr(self.owner.action_manager, 'cube_front', 0)
+
+    def _camera_front(self):
+        manager = self.owner.action_manager
+        if (animation := getattr(self.camera, 'animation', None)) is not None and animation.state() == QtCore.QAbstractAnimation.Running:
+            return None
+        return front_from_camera(self.owner.plotter.camera,
+                                 getattr(manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION))
+
+    def set_current_view_as_front(self):
+        if not self._camera_commands_allowed():
+            return False
+        front = self._camera_front()
+        if front is None or front == self._current_front():
+            return False
+        return self._set_front(front, 'Current side view is now Front.')
+
+    def reset_front_view(self):
+        if not self._camera_commands_allowed() or not self._current_front():
+            return False
+        return self._set_front(0, 'Default Front restored.')
+
+    def _set_front(self, front, message):
+        self.camera.stop()
+        self.owner.set_document_cube_front(front)
+        translate = getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
+        self.owner.report_status(translate(message))
+        if (documents := getattr(self.owner, 'documents', None)) is not None:
+            documents.refresh()
+        return True
 
     def set_cube_size(self, size):
         cube = self.owner.navigation_cube
@@ -847,6 +890,8 @@ class ViewControls:
                 'layout_grid': self.layout_grid.copy(),
                 'timeline_groups': deepcopy(self.owner.timeline_groups), 'axes': self.axes_action.isChecked(),
                 'sets': deepcopy(self.owner.selection_sets.sets)}
+        if front := self._current_front():
+            result['cube_front'] = front
         orientation = getattr(self.owner.action_manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION)
         if orientation != DEFAULT_MODELING_ORIENTATION:
             result['modeling_orientation'] = orientation

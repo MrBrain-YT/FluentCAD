@@ -79,7 +79,8 @@ class CameraTransition(QtCore.QObject):
         if not self._can_rotate():
             return
         start = _Pose.read(self.camera)
-        up = view_up_for_direction(direction, getattr(self.manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION))
+        up = view_up_for_direction(direction, getattr(self.manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION),
+                                   getattr(self.manager, 'cube_front', 0))
         target = _Pose(_orientation(direction, up), start.center, start.distance, start.scale)
         self._start(start, target)
 
@@ -131,7 +132,7 @@ class CameraTransition(QtCore.QObject):
         self._applying = True
         try:
             view_isometric(self.plotter, getattr(self.manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION),
-                           render=False)
+                           front=getattr(self.manager, 'cube_front', 0), render=False)
             target = _Pose.read(self.camera)
         finally:
             self.camera.DeepCopy(saved)

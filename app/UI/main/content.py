@@ -18,7 +18,7 @@ from UI.main.sketch_tool_settings import SketchToolSettings
 from UI.main.ribbon_group import RibbonGroup, highlight_ribbon_control
 from UI.main.ribbon_group import CONSTRAINT_RIBBON_HELP
 from UI.model.modeling_orientation import (DEFAULT_MODELING_ORIENTATION, standard_axes,
-                                            validate_modeling_orientation, view_isometric)
+                                            validate_cube_front, validate_modeling_orientation, view_isometric)
 from UI.main.navigation_cube import NavigationCube
 from UI.main.camera_transition import CameraTransition
 from UI.main.timeline_preview import TimelinePreview
@@ -68,7 +68,7 @@ from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDi
 from UI.main.trim_surface_dialog import RestoreOuterTrimDialog, SplitTrimDialog, TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import ArcSweepSurfaceDialog, LoftSurfaceDialog, SweepSurfaceDialog
 from UI.main.extend_opposite_dialog import ExtendOppositeDialog
-from UI.main.offset_surface_dialog import (CylindricalOffsetDialog, CylindricalThickenDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
+from UI.main.offset_surface_dialog import (CylindricalExtendDialog, CylindricalOffsetDialog, CylindricalThickenDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
                                     OffsetSurfaceDialog, RevolveSurfaceDialog)
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
@@ -113,10 +113,11 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
+from UI.model.cylindrical_surface_extend import cylindrical_extend_rims, cylindrical_extension_band
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
 from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KIND, CYLINDRICAL_THICKEN_KINDS,
                                                SYMMETRIC_CYLINDRICAL_THICKEN_KIND, cylindrical_thicken_source)
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND,
                                    RESTORE_OUTER_TRIM_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
                                    THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND,
@@ -822,10 +823,11 @@ class LayoutManager:
             self.action_manager.status_callback("Finish the sketch before changing the viewing direction.")
             return
         orientation = getattr(self.action_manager, 'modeling_orientation', DEFAULT_MODELING_ORIENTATION)
+        front = getattr(self.action_manager, 'cube_front', 0)
         if name == 'isometric':
-            view_isometric(self.plotter, orientation)
+            view_isometric(self.plotter, orientation, front=front)
         else:
-            vector, up = standard_axes(name, orientation)
+            vector, up = standard_axes(name, orientation, front)
             self.plotter.view_vector(vector, viewup=up)
 
     def set_document_orientation(self, orientation):
@@ -837,6 +839,15 @@ class LayoutManager:
         controls = getattr(self, 'view_controls', None)
         if (scene := getattr(controls, 'viewport_scene', None)) is not None:
             scene.modeling_orientation = orientation
+
+    def set_document_cube_front(self, front):
+        front = validate_cube_front(front)
+        self.action_manager.cube_front = front
+        if (cube := getattr(self, 'navigation_cube', None)) is not None:
+            cube.set_cube_front(front)
+        controls = getattr(self, 'view_controls', None)
+        if (scene := getattr(controls, 'viewport_scene', None)) is not None:
+            scene.cube_front = front
 
     def _look_at_allowed(self):
         manager = self.action_manager
@@ -1179,6 +1190,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_planar_stitch(edit_id=feature.id)
         if feature.kind == EXTEND_OPPOSITE_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extend_opposite(edit_id=feature.id)
+        if feature.kind == CYLINDER_EXTEND_KIND:
+            return None if from_preview else lambda: self.open_extend_cylinder(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extend_surface(edit_id=feature.id)
         if feature.kind == TRIM_SURFACE_KIND:
@@ -2000,6 +2013,8 @@ class LayoutManager:
             return self.open_planar_stitch(edit_id=feature.id)
         if feature.kind == EXTEND_OPPOSITE_SURFACE_KIND:
             return self.open_extend_opposite(edit_id=feature.id)
+        if feature.kind == CYLINDER_EXTEND_KIND:
+            return self.open_extend_cylinder(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
             return self.open_extend_surface(edit_id=feature.id)
         if feature.kind == TRIM_SURFACE_KIND:
@@ -2452,6 +2467,7 @@ class LayoutManager:
         mode = (getattr(self, 'preferences', {}).get('modeling_orientation', DEFAULT_MODELING_ORIENTATION)
                 if fresh else view.get('modeling_orientation', DEFAULT_MODELING_ORIENTATION))
         self.set_document_orientation(mode)
+        self.set_document_cube_front(view.get('cube_front', 0))
         self._insert_sketch_return = None
         self.history_preview_action.setChecked(False)
         self.set_navigation_mode(None)
@@ -3541,6 +3557,89 @@ class LayoutManager:
                 self.plotter.remove_actor(name, render=False)
             self.plotter.render()
         self.report_status(translate('Both opposite edges extended. The original surface was kept.'))
+        return True
+
+    def open_extend_cylinder(self, *, surface_id=None, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        editing = None
+        if edit_id is not None:
+            editing = next((feature for feature in graph.features
+                            if feature.id == edit_id and feature.kind == CYLINDER_EXTEND_KIND), None)
+            if editing is None or edit_id not in graph.results:
+                return False
+            surface_id = editing.input_id
+        scene = getattr(self, 'surface_body_scene', None)
+        actor = scene.actors.get(surface_id) if scene is not None else None
+        if actor is None or not actor.GetVisibility():
+            self.report_status(translate('Show the source surface in the Browser before selecting an edge.'))
+            return False
+        surface = graph.results.get(surface_id)
+        try:
+            rims = dict(cylindrical_extend_rims(surface))
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+            return False
+
+        def candidate(rim, distance):
+            params = {'rim': rim, 'distance': distance}
+            if editing is not None:
+                feature = Feature(editing.id, editing.name, CYLINDER_EXTEND_KIND, params, surface_id, editing.suppressed)
+                result = graph.replacing(feature)
+            else:
+                feature = Feature.create(translate('Extend Cylindrical Surface'), CYLINDER_EXTEND_KIND, params, surface_id)
+                result = graph.inserting(len(graph.features), [feature])
+            return result, cylindrical_extension_band(surface, result.results[feature.id], rim)
+
+        rim_actor, preview_actor = 'extend-cylinder-rim-preview', 'extend-cylinder-band-preview'
+
+        def highlight(rim):
+            self.plotter.remove_actor(rim_actor, render=False)
+            if (edge := rims.get(rim)) is not None:
+                line = pv.lines_from_points(np.asarray([tuple(edge.position_at(t)) for t in np.linspace(0., 1., 181)]))
+                highlighted = self.plotter.add_mesh(line, name=rim_actor, color='#f4a62a', line_width=5.,
+                                                   lighting=False, pickable=False, reset_camera=False, render=False)
+                mapper = highlighted.GetMapper()
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-6., -6.)
+            self.plotter.render()
+
+        def preview(face):
+            self.plotter.remove_actor(preview_actor, render=False)
+            if face is not None:
+                self.plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_actor, color='#f4a62a',
+                                      opacity=.72, pickable=False, reset_camera=False, render=False)
+            self.plotter.render()
+
+        scale = LENGTH_UNITS[manager.document_units]
+        choices = [(translate('Rim {index} at ({point})').format(
+            index=i + 1, point=', '.join(f'{value / scale:.5g}' for value in edge.arc_center)), key)
+            for i, (key, edge) in enumerate(rims.items())]
+        dialog = CylindricalExtendDialog(candidate, manager.document_units, graph.feature_name(surface_id),
+                                         editing.parameters['distance'] if editing else scale, self.window,
+                                         choices=choices, selected=editing.parameters['rim'] if editing else None,
+                                         highlight=highlight, preview=preview, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+            self.plotter.remove_actor(preview_actor, render=False)
+            highlight(None)
+        self.report_status(translate('Exact cylindrical extension updated. The original surface was kept.'))
         return True
 
     def open_extend_surface(self, *, surface_id=None, edit_id=None):
@@ -5531,6 +5630,10 @@ class LayoutManager:
             return self.open_planar_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_stitch:'):
             return self.open_planar_stitch(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_extend_cylinder:'):
+            return self.open_extend_cylinder(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_extend_cylinder:'):
+            return self.open_extend_cylinder(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_extend_opposite:'):
             return self.open_extend_opposite(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_extend_opposite:'):

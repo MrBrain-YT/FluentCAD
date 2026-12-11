@@ -17,7 +17,7 @@ from UI.model.timeline import validate_timeline
 from UI.model.feature_graph import FeatureGraph
 from UI.model.sketch_blend import has_sketch_line_blend_manifest
 from UI.model.document_units import validate_units
-from UI.model.surface_body import (CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, RESTORE_OUTER_TRIM_KIND, EXTEND_OPPOSITE_SURFACE_KIND, TWO_POINT_PATCH_KIND,
+from UI.model.surface_body import (CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, RESTORE_OUTER_TRIM_KIND, EXTEND_OPPOSITE_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    has_surface_manifest)
 from UI.model.project_to_surface import has_sketch_surface_projection_manifest
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
@@ -86,6 +86,13 @@ def _uses_v26_data(manifest):
 def _uses_v27_data(manifest):
     return (has_component_manifest(manifest, (CYLINDRICAL_THICKEN_CUT_KIND,))
             or has_sketch_text_frame_alignment_manifest(manifest))
+
+
+def _uses_v28_data(manifest):
+    view = manifest.get('view')
+    front = view.get('cube_front') if isinstance(view, dict) else None
+    return (has_component_manifest(manifest, (CYLINDER_EXTEND_KIND,))
+            or type(front) is int and front in (1, 2, 3))
 
 
 def _write_shape(shape):
@@ -270,6 +277,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 26
     if _uses_v27_data(manifest):
         manifest['version'] = 27
+    if _uses_v28_data(manifest):
+        manifest['version'] = 28
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -443,7 +452,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 28)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 29)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -501,8 +510,10 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid Rigid Group data version or cylindrical Thicken data version in snapshot.')
             if version < 27 and (version == 26) != _uses_v26_data(manifest):
                 raise ValueError('Invalid Text Frame or symmetric cylindrical Thicken data version in snapshot.')
-            if (version == 27) != _uses_v27_data(manifest):
+            if version < 28 and (version == 27) != _uses_v27_data(manifest):
                 raise ValueError('Invalid Text Frame alignment or cylindrical Thicken Cut data version in snapshot.')
+            if (version == 28) != _uses_v28_data(manifest):
+                raise ValueError('Invalid ViewCube Front or cylindrical Extend data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

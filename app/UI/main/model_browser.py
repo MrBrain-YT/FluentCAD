@@ -17,13 +17,14 @@ from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_join
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.restore_outer_trim import restorable_outer_trim_parent
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
                                    SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
 
 _SURFACE_EDIT_COMMANDS = {
     SURFACE_KIND: ('Edit Offset Surface…', 'edit'),
+    CYLINDER_EXTEND_KIND: ('Edit Cylindrical Extension…', 'edit_extend_cylinder'),
     CYLINDER_OFFSET_KIND: ('Edit Cylindrical Offset…', 'edit_cylinder_offset'),
     EXTRUDE_SURFACE_KIND: ('Edit Extrude Surface…', 'edit_extrude'),
     REVOLVE_SURFACE_KIND: ('Edit Revolve Surface…', 'edit_revolve'),
@@ -488,7 +489,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 else:
                     entries = [('Offset Cylindrical Surface…', 'offset_cylinder')]
                     if full:
-                        entries.append(('Thicken…', 'thicken'))
+                        entries.extend((('Extend Cylindrical Surface…', 'extend_cylinder'), ('Thicken…', 'thicken')))
             elif face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
             elif face is not None:

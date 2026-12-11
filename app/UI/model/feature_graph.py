@@ -473,6 +473,9 @@ class FeatureGraph:
                 elif feature.kind == 'extend_opposite_planar_surface':
                     from UI.model.surface_body import extend_opposite_surface_edges
                     result = extend_opposite_surface_edges(source, feature.input_id, args, number)
+                elif feature.kind == 'extend_cylindrical_surface':
+                    from UI.model.cylindrical_surface_extend import rebuild_cylindrical_extend
+                    result = rebuild_cylindrical_extend(source, args, number)
                 elif feature.kind == 'extend_planar_surface':
                     from UI.model.surface_body import planar_extend_surface
                     result = planar_extend_surface(source, feature.input_id, args, number)

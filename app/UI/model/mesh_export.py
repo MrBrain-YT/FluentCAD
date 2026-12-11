@@ -1,14 +1,20 @@
-"""Mesh export from independent B-rep copies, never the active display mesh."""
+"""Prepare export meshes from independent copies, never the live display mesh."""
 
-from functools import partial
+from dataclasses import dataclass
 from math import isfinite, pi
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import build123d as cad
+import numpy as np
+from OCP.BRep import BRep_Tool
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.StlAPI import StlAPI_Writer
+from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopLoc import TopLoc_Location
+from OCP.TopoDS import TopoDS
 
 from UI.model.body_appearance import DEFAULT_BODY_COLOR
 from UI.model.slicer_color_3mf import _mesh, write_slicer_color_3mf
@@ -17,6 +23,24 @@ from UI.model.slicer_color_3mf import _mesh, write_slicer_color_3mf
 # Absolute surface deviation (millimeters), normal deviation (degrees).
 MESH_REFINEMENT = {'standard': (0.1, 15.0), 'high': (0.025, 5.0)}
 MESH_SUFFIXES = {'stl-binary': '.stl', 'stl-ascii': '.stl', '3mf': '.3mf'}
+MAX_PREVIEW_TRIANGLES = 1_000_000
+
+
+@dataclass(frozen=True)
+class MeshGeometry:
+    points: np.ndarray
+    facets: np.ndarray
+
+
+@dataclass(frozen=True)
+class PreparedMesh:
+    part: object
+    key: tuple
+    stl_shapes: tuple = ()
+    meshes_3mf: tuple = ()
+    preview: tuple = ()
+    triangle_count: int = 0
+    source_face_count: int = 0
 
 
 def mesh_output_paths(path, body_indices, *, separate=False, format_name='stl-binary'):
@@ -30,46 +54,134 @@ def mesh_output_paths(path, body_indices, *, separate=False, format_name='stl-bi
                  for index in body_indices)
 
 
-def save_mesh(part, path, body_indices, *, format_name='stl-binary', separate=False,
-              deviation=0.1, normal_angle=15.0, names=(), colors=None):
-    """Export the chosen solids at their world placement in model millimeters."""
+def _request(part, body_indices, format_name, separate, deviation, normal_angle):
     if format_name not in MESH_SUFFIXES:
         raise ValueError('Unsupported export format.')
     bodies = tuple(part.solids()) if part is not None else ()
     indices = tuple(body_indices)
     if not indices or any(type(index) is not int or not 0 <= index < len(bodies) for index in indices):
         raise ValueError('Select one or more valid solid bodies to export.')
-    indices = tuple(sorted(set(indices)))
-    if not (isfinite(deviation) and deviation >= 0.0001 and isfinite(normal_angle)
-            and 0.1 <= normal_angle <= 90):
+    if not (type(deviation) in (float, int) and isfinite(deviation) and deviation >= 0.0001
+            and type(normal_angle) in (float, int) and isfinite(normal_angle) and 0.1 <= normal_angle <= 90):
         raise ValueError('Surface deviation must be at least 0.0001 mm; normal deviation must be 0.1–90°.')
+    return bodies, (tuple(sorted(set(indices))), format_name, bool(separate), deviation, normal_angle)
+
+
+def _groups(indices, separate):
+    return tuple((index,) for index in indices) if separate else (indices,)
+
+
+def _geometry(points, triangles, *, dtype):
+    points = np.ascontiguousarray(points, dtype=dtype)
+    triangles = np.ascontiguousarray(triangles, dtype=np.int64)
+    if (points.ndim != 2 or points.shape[1] != 3 or not len(points) or not np.all(np.isfinite(points))
+            or triangles.ndim != 2 or triangles.shape[1] != 3 or not len(triangles)
+            or np.any(triangles < 0) or np.any(triangles >= len(points))):
+        raise ValueError('The export contains an invalid or empty triangulation.')
+    points.setflags(write=False)
+    triangles.setflags(write=False)
+    return MeshGeometry(points, triangles)
+
+
+def _stl_triangulations(shape):
+    faces = TopExp_Explorer(shape, TopAbs_FACE)
+    while faces.More():
+        face = TopoDS.Face_s(faces.Current())
+        faces.Next()
+        loc = TopLoc_Location()
+        mesh = BRep_Tool.Triangulation_s(face, loc)
+        if mesh is not None and mesh.NbTriangles():
+            yield mesh, loc, face.Orientation() == TopAbs_REVERSED
+
+
+def _stl_geometry(meshes, dtype):
+    points, facets = [], []
+    for mesh, loc, reversed_face in meshes:
+        offset = len(points)
+        transform = None if loc.IsIdentity() else loc.Transformation()
+        for index in range(1, mesh.NbNodes() + 1):
+            point = mesh.Node(index)
+            if transform is not None:
+                point.Transform(transform)
+            points.append(point.Coord())
+        for index in range(1, mesh.NbTriangles() + 1):
+            a, b, c = (i - 1 + offset for i in mesh.Triangle(index).Get())
+            facets.append((a, c, b) if reversed_face else (a, b, c))
+    return _geometry(points, facets, dtype=dtype)
+
+
+def prepare_mesh(part, body_indices, *, format_name='stl-binary', separate=False,
+                 deviation=0.1, normal_angle=15.0, include_preview=False):
+    """Return reusable export data. An opt-in preview adds no IO or CAD edits."""
+    bodies, key = _request(part, body_indices, format_name, separate, deviation, normal_angle)
+    indices = key[0]
+    source_faces = sum(len(bodies[index].faces()) for index in indices) if include_preview else 0
     angle = normal_angle * pi / 180
-    groups = ((index,) for index in indices) if separate else (indices,)
+    if format_name == '3mf':
+        count = 0
+        meshes = []
+        for index in indices:
+            copy = cad.Solid(BRepBuilderAPI_Copy(bodies[index].wrapped, True, False).Shape())
+            points, triangles = _mesh(copy, deviation=deviation, normal_angle=angle)
+            count += len(triangles)
+            if include_preview and count > MAX_PREVIEW_TRIANGLES:
+                raise ValueError('Too many triangles for the interactive preview. You can still save the mesh.')
+            meshes.append(_geometry(points, triangles, dtype=np.float64))
+        meshes = tuple(meshes)
+        return PreparedMesh(part, key, meshes_3mf=meshes,
+                            preview=meshes if include_preview else (), triangle_count=count,
+                            source_face_count=source_faces)
+
+    shapes, preview, count = [], [], 0
+    for group in _groups(indices, separate):
+        exact = bodies[group[0]] if len(group) == 1 else cad.Compound([bodies[index] for index in group])
+        copy = BRepBuilderAPI_Copy(exact.wrapped, True, False).Shape()
+        tessellation = BRepMesh_IncrementalMesh(copy, deviation, False, angle, True)
+        if not tessellation.IsDone():
+            raise ValueError('Could not mesh the selected solids.')
+        shapes.append(copy)
+        if include_preview:
+            meshes = tuple(_stl_triangulations(copy))
+            count += sum(mesh.NbTriangles() for mesh, _, _ in meshes)
+            if count > MAX_PREVIEW_TRIANGLES:
+                raise ValueError('Too many triangles for the interactive preview. You can still save the mesh.')
+            preview.append(_stl_geometry(meshes, np.float32 if format_name == 'stl-binary' else np.float64))
+    return PreparedMesh(part, key, stl_shapes=tuple(shapes), preview=tuple(preview), triangle_count=count,
+                        source_face_count=source_faces)
+
+
+def save_mesh(part, path, body_indices, *, format_name='stl-binary', separate=False,
+              deviation=0.1, normal_angle=15.0, names=(), colors=None, prepared=None):
+    """Export the chosen solids at their world placement in model millimeters."""
+    if prepared is None:
+        prepared = prepare_mesh(part, body_indices, format_name=format_name, separate=separate,
+                                deviation=deviation, normal_angle=normal_angle)
+    else:
+        _, key = _request(part, body_indices, format_name, separate, deviation, normal_angle)
+        if not isinstance(prepared, PreparedMesh) or prepared.part is not part or prepared.key != key:
+            raise ValueError('The preview is stale; prepare the current export settings again.')
+    indices = prepared.key[0]
     paths = mesh_output_paths(path, indices, separate=separate, format_name=format_name)
     colors = colors or {}
-    # Stage all geometry/IO before replacing requested destinations. A failed
-    # tessellation does not overwrite existing exports or leave partial files.
+    meshes = dict(zip(indices, prepared.meshes_3mf, strict=True)) if format_name == '3mf' else {}
+    # Stage all IO before replacing requested destinations.
     with TemporaryDirectory(prefix='.fluentcad-mesh-', dir=paths[0].parent) as directory:
         staged = []
-        for output, group in zip(paths, groups, strict=True):
+        for ordinal, (output, group) in enumerate(zip(paths, _groups(indices, separate), strict=True)):
             target = Path(directory) / output.name
             if format_name == '3mf':
-                records = tuple(
-                    (cad.Solid(BRepBuilderAPI_Copy(bodies[index].wrapped, True, False).Shape()),
-                     names[index] if index < len(names) else f'Body {index + 1}',
-                     colors.get(index, DEFAULT_BODY_COLOR))
-                    for index in group)
-                write_slicer_color_3mf(target, records, output.stem, vendor=None, bed_placement=False,
-                                       tessellate=partial(_mesh, deviation=deviation, normal_angle=angle))
+                records = tuple((index, names[index] if index < len(names) else f'Body {index + 1}',
+                                 colors.get(index, DEFAULT_BODY_COLOR)) for index in group)
+
+                def tessellate(index):
+                    mesh = meshes[index]
+                    return mesh.points, mesh.facets
+
+                write_slicer_color_3mf(target, records, output.stem, vendor=None, bed_placement=False, tessellate=tessellate)
             else:
-                exact = bodies[group[0]] if len(group) == 1 else cad.Compound([bodies[index] for index in group])
-                copy = BRepBuilderAPI_Copy(exact.wrapped, True, False).Shape()
-                tessellation = BRepMesh_IncrementalMesh(copy, deviation, False, angle, True)
-                if not tessellation.IsDone():
-                    raise ValueError(f'Could not mesh {output.name}.')
                 writer = StlAPI_Writer()
                 writer.ASCIIMode = format_name == 'stl-ascii'
-                if not writer.Write(copy, str(target)):
+                if not writer.Write(prepared.stl_shapes[ordinal], str(target)):
                     raise OSError(f'Could not write {output.name}.')
             staged.append(target)
         for temporary, output in zip(staged, paths, strict=True):

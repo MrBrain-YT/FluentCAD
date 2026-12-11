@@ -34,6 +34,45 @@ def _arc_xy(sketch, edge, fraction):
     return np.array([local.X, local.Y])
 
 
+BREAK_INTERSECTION_TOLERANCE = 1.e-6
+BREAK_INTERSECTION_TYPES = frozenset((cad.GeomType.LINE, cad.GeomType.CIRCLE))
+
+
+def break_intersections(sketch, index, segment, edge, boundaries):
+    """Isolated finite intersections on a native Break target, in sketch coordinates."""
+    tolerance = BREAK_INTERSECTION_TOLERANCE
+    local = sketch.plane.to_local_coords(edge)
+    points = []
+    for boundary in boundaries:
+        if boundary.geom_type not in BREAK_INTERSECTION_TYPES:
+            continue
+        other = sketch.plane.to_local_coords(boundary)
+        bbox = other.bounding_box()
+        if max(abs(bbox.min.Z), abs(bbox.max.Z)) > tolerance:
+            continue
+        try:
+            hits = list(local.intersect(other) or ())
+        except (ValueError, RuntimeError):
+            continue
+        if any(isinstance(hit, cad.Edge) for hit in hits):
+            # An overlapping interval is not a unique intersection to snap to.
+            continue
+        for hit in hits:
+            if not isinstance(hit, cad.Vertex):
+                continue
+            vertex = hit.center()
+            if local.distance_to(hit) > tolerance or other.distance_to(hit) > tolerance:
+                continue
+            try:
+                point = split_point(sketch, index, segment, (vertex.X, vertex.Y), edge=edge)
+            except (ValueError, RuntimeError):
+                continue
+            if np.linalg.norm(point - (vertex.X, vertex.Y)) <= tolerance and not any(
+                    np.linalg.norm(point - existing) <= tolerance for existing in points):
+                points.append(point)
+    return points
+
+
 def split_point(sketch, index, segment, target, *, edge=None):
     if not (type(index) is int and 0 <= index < len(sketch.entities)):
         raise ValueError('Choose a native straight segment or arc.')

@@ -203,3 +203,33 @@ class CylindricalThickenDialog(CylindricalOffsetDialog):
         if cut and target is None:
             raise ValueError('Choose one solid target for Thicken Cut.')
         return self.build_thicken(thickness, self.direction.currentData(), target)
+
+class CylindricalExtendDialog(CylindricalOffsetDialog):
+    title = 'Extend Cylindrical Surface'
+    description = ('Choose a circular rim and extend it outward along the cylinder axis. '
+                   'The radius and opposite rim stay fixed. The original surface stays unchanged.')
+
+    def __init__(self, candidate, unit, source_name, initial, parent, *, choices, selected, highlight, preview,
+                 translate=None):
+        self.build_extension = candidate
+        super().__init__(self._build_cylindrical_candidate, unit, source_name, initial, parent,
+                         preview=preview, translate=translate)
+        self.rim = QtWidgets.QComboBox()
+        self.rim.addItem(self.translate('Select a circular rim'), None)
+        for label, value in choices:
+            self.rim.addItem(label, value)
+        self.rim.setCurrentIndex(max(0, self.rim.findData(selected)))
+        self.layout().insertRow(1, self.translate('Circular rim'), self.rim)
+
+        def choose(_index):
+            self.invalidate_preview()
+            highlight(self.rim.currentData())
+
+        self.rim.currentIndexChanged.connect(choose)
+        choose(self.rim.currentIndex())
+
+    def _build_cylindrical_candidate(self, distance):
+        rim = self.rim.currentData()
+        if rim is None:
+            raise ValueError('Choose one of the two actual circular rims.')
+        return self.build_extension(rim, distance)

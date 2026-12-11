@@ -62,7 +62,7 @@ def viewport_at_pixel(layout, pixel, framebuffer_size):
 
 
 def viewport_camera_defaults(layout, model_camera, *, aspect=1., horizontal_angle=False,
-                             modeling_orientation=DEFAULT_MODELING_ORIENTATION):
+                             modeling_orientation=DEFAULT_MODELING_ORIENTATION, cube_front=0):
     """Copy the model pose and seed fixed views at the same focal plane scale."""
     model = validate_camera(model_camera)
     result = {}
@@ -71,7 +71,7 @@ def viewport_camera_defaults(layout, model_camera, *, aspect=1., horizontal_angl
             result[pane.key] = validate_camera(model)
             continue
         pose = project_camera(model, True, aspect=aspect, horizontal_angle=horizontal_angle)
-        direction, up = (to_world(vector, modeling_orientation) for vector in pane.default_axes)
+        direction, up = (to_world(vector, modeling_orientation, cube_front) for vector in pane.default_axes)
         center = pose['focal']
         distance = math.dist(pose['position'], center)
         pose.update(position=[value + axis * distance for value, axis in zip(center, direction)], up=list(up))
