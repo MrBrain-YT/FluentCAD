@@ -5,7 +5,7 @@ import weakref
 
 import vtk
 
-from UI.model.viewport_actor_mirror import ViewportActorMirror
+from UI.model.viewport_actor_mirror import ViewportActorMirror, capture_scene_props
 from UI.model.viewport_chrome import ViewportChrome
 from UI.model.view_projection import project_camera
 from UI.model.viewport_layout import (validate_viewport_settings, viewport_at_pixel, viewport_camera_defaults,
@@ -277,12 +277,14 @@ class MultiViewScene:
         self._sync_camera_centers()
         actors = {key: actor for key, actor in sources.items() if key not in self.excluded_geometry}
         actors.update(self.extra_geometry())
+        # All panes read one source state; only the per-pane copies differ.
+        props = capture_scene_props(actors)
         lights = tuple(self.primary.GetLights())
         light_stamp = (bool(self.primary.GetAutomaticLightCreation()),
                        tuple((light.GetAddressAsString(''), light.GetMTime()) for light in lights))
         for pane in self.secondary.values():
             self._settings_for(pane, lights, light_stamp)
-            changed = pane.mirror.sync(actors)
+            changed = pane.mirror.sync_captured(props)
             if changed:
                 self.after_mirror_sync(pane.renderer, pane.mirror)
             camera = pane.renderer.GetActiveCamera()

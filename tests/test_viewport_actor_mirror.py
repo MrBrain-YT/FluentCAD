@@ -1,12 +1,14 @@
 """A new renderer gets real model geometry without the cost of a new mesh."""
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 
 import vtk
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
+from UI.model.multi_view_scene import MultiViewScene
 from UI.model.viewport_actor_mirror import ViewportActorMirror
 
 
@@ -86,6 +88,80 @@ class ViewportActorMirrorTest(unittest.TestCase):
         self.actor.SetVisibility(False)
         self.mirror.sync({'main_part': self.actor})
         self.assertIsNone(self.mirror.pick((570, 210)))
+
+    def test_quad_reads_canonical_state_once_and_fans_out_changes(self):
+        class CountedActor(vtk.vtkActor):
+            inspections = 0
+
+            def GetMapper(self):
+                self.inspections += 1
+                return super().GetMapper()
+
+        class CountedMapper(vtk.vtkPolyDataMapper):
+            reads = 0
+
+            def GetInputDataObject(self, port, index):
+                self.reads += 1
+                return super().GetInputDataObject(port, index)
+
+        window = vtk.vtkRenderWindow()
+        window.SetSize(760, 420)
+        window.AddRenderer(self.renderer)
+        self.addCleanup(window.RemoveRenderer, self.renderer)
+        self.shape.Update()
+        mesh = self.shape.GetOutput()
+        mapper = CountedMapper()
+        mapper.SetInputData(mesh)
+        source = CountedActor()
+        source.SetMapper(mapper)
+        self.renderer.AddActor(source)
+        plotter = SimpleNamespace(ren_win=window, renderer=self.renderer, actors={'main_part': source})
+        updates = []
+        scene = MultiViewScene(plotter, after_mirror_sync=lambda renderer, _mirror: updates.append(renderer))
+        self.addCleanup(scene.close)
+        scene.set_layout('quad')
+        scene.sync()  # Allow lazy VTK shader/property setup to settle.
+        views = list(scene.secondary.values())
+        props = [pane.mirror.actor('main_part') for pane in views]
+        self.assertEqual(len(props), 3)
+        self.assertEqual(len({prop.GetMapper() for prop in props}), 3)
+        for prop in props:
+            self.assertNotEqual(prop.GetMapper(), mapper)
+            self.assertEqual(prop.GetMapper().GetInputDataObject(0, 0), mesh)
+
+        updates.clear()
+        source.inspections = mapper.reads = 0
+        scene.sync()
+        self.assertEqual((source.inspections, mapper.reads), (1, 1))
+        self.assertEqual(updates, [])
+
+        source.SetVisibility(False)
+        source.SetPickable(False)
+        source.SetPosition(2., -4., 7.)
+        source.GetProperty().SetColor(.2, .4, .6)
+        source.GetProperty().SetOpacity(.65)
+        scene.sync()
+        self.assertEqual(len(updates), 3)
+        for prop in props:
+            self.assertFalse(prop.GetVisibility() or prop.GetPickable())
+            self.assertEqual(prop.GetProperty().GetColor(), (.2, .4, .6))
+            self.assertAlmostEqual(prop.GetProperty().GetOpacity(), .65)
+            self.assertEqual(tuple(prop.GetMatrix().GetElement(i, 3) for i in range(3)), (2., -4., 7.))
+
+        updates.clear()
+        mesh.Modified()
+        scene.sync()
+        self.assertEqual(len(updates), 3)
+
+        scene.extra_geometry = lambda: {'dynamic_selection': source}
+        scene.sync()
+        self.assertTrue(all(pane.mirror.actor('dynamic_selection') is not None for pane in views))
+        scene.extra_geometry = dict
+        plotter.actors.clear()
+        scene.sync()
+        for pane, prop in zip(views, props):
+            self.assertFalse(pane.renderer.HasViewProp(prop))
+            self.assertIsNone(pane.mirror.actor('dynamic_selection'))
 
 
 if __name__ == '__main__':

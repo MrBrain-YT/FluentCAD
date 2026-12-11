@@ -20,6 +20,17 @@ class _Mirror:
     local_mapper: object | None = None
 
 
+def capture_scene_props(actors):
+    """Read canonical VTK state once, immediately before synchronizing panes."""
+    props = {}
+    for name, source in actors.items():
+        if isinstance(source, vtk.vtkActor) and (mapper := source.GetMapper()) is not None:
+            mesh = mapper.GetInputDataObject(0, 0)
+            version = source.GetMTime(), mapper.GetMTime(), mesh.GetMTime() if mesh is not None else -1
+            props[name] = (source, mapper, mesh, version)
+    return props
+
+
 class ViewportActorMirror:
     """Independent actor properties, shared pipeline and stable canonical names.
 
@@ -44,14 +55,16 @@ class ViewportActorMirror:
         self.renderer.RemoveActor(entry.prop)
 
     def sync(self, actors):
-        actors = {name: actor for name, actor in actors.items()
-                  if isinstance(actor, vtk.vtkActor) and actor.GetMapper() is not None}
+        return self.sync_captured(capture_scene_props(actors))
+
+    def sync_captured(self, props):
         changed = False
         for name, entry in tuple(self._mirrors.items()):
-            if actors.get(name) != entry.source:
+            state = props.get(name)
+            if state is None or state[0] != entry.source:
                 self._remove(name)
                 changed = True
-        for name, source in actors.items():
+        for name, (source, mapper, mesh, version) in props.items():
             entry = self._mirrors.get(name)
             if entry is None:
                 prop = vtk.vtkActor()
@@ -60,17 +73,15 @@ class ViewportActorMirror:
                 entry = self._mirrors[name] = _Mirror(source, prop, transform)
                 self._sources_by_prop[prop] = name
                 self.renderer.AddActor(prop)
-            changed = self._copy_changes(entry, independent=name in self.independent_mappers) or changed
+            if version != entry.timestamp:
+                self._copy_changes(entry, mapper, mesh, independent=name in self.independent_mappers)
+                entry.timestamp = version
+                changed = True
         return changed
 
     @staticmethod
-    def _copy_changes(entry, *, independent):
+    def _copy_changes(entry, mapper, mesh, *, independent):
         source, prop = entry.source, entry.prop
-        mapper = source.GetMapper()
-        mesh = mapper.GetInputDataObject(0, 0)
-        version = source.GetMTime(), mapper.GetMTime(), mesh.GetMTime() if mesh is not None else -1
-        if version == entry.timestamp:
-            return False
         if independent:
             if entry.local_mapper is None or entry.local_mapper.GetClassName() != mapper.GetClassName():
                 entry.local_mapper = mapper.NewInstance()
@@ -95,8 +106,6 @@ class ViewportActorMirror:
         prop.SetUseBounds(source.GetUseBounds())
         entry.transform.DeepCopy(source.GetMatrix())
         prop.GetProperty().DeepCopy(source.GetProperty())
-        entry.timestamp = version
-        return True
 
     def actor(self, name):
         entry = self._mirrors.get(name)
