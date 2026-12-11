@@ -1,6 +1,7 @@
 """Optional Windows hosting for a slicer we launched, with a reversible fallback."""
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import logging
 import sys
 import time
@@ -79,14 +80,14 @@ class _DropSurface(QtWidgets.QWidget):
 class _StartupWindows:
     """Suppress only our launched slicer's startup frames, not its dialogs."""
 
-    def __init__(self, backend, pid):
-        self.backend, self.pid = backend, pid
+    def __init__(self, backend, pid, vendor):
+        self.backend, self.pid, self.vendor = backend, pid, vendor
         self.splashes = set()
         self.registration = backend.watch_startup_windows(pid, self.observe)
         self.refresh()
 
     def observe(self, handle):
-        kind = self.backend.startup_kind(handle, self.pid)
+        kind = self.backend.startup_kind(handle, self.pid, vendor=self.vendor)
         if kind == 'splash' and self.backend.visible(handle):
             self.splashes.add(handle)
         if kind and self.backend.visible(handle):
@@ -100,7 +101,7 @@ class _StartupWindows:
 
     def splash_active(self):
         self.splashes = {handle for handle in self.splashes
-                         if self.backend.startup_kind(handle, self.pid) == 'splash'}
+                         if self.backend.startup_kind(handle, self.pid, vendor=self.vendor) == 'splash'}
         # Hiding the splash ourselves does not mean that initialization is
         # complete. wxSplashScreen is destroyed by the vendor when ready.
         return bool(self.splashes)
@@ -152,6 +153,7 @@ class Win32WindowApi:
         self.show_window = bind('ShowWindowAsync', w.BOOL, w.HWND, c.c_int)
         self.window_class = bind('GetClassNameW', c.c_int, w.HWND, w.LPWSTR, c.c_int)
         self.get_property = bind('GetPropW', w.HANDLE, w.HWND, w.LPCWSTR)
+        self.window_text = bind('GetWindowTextW', c.c_int, w.HWND, w.LPWSTR, c.c_int)
         self.event_callback = c.WINFUNCTYPE(None, w.HANDLE, w.DWORD, w.HWND, w.LONG, w.LONG,
                                              w.DWORD, w.DWORD)
         self.hook_events = bind('SetWinEventHook', w.HANDLE, w.DWORD, w.DWORD, w.HMODULE,
@@ -177,7 +179,32 @@ class Win32WindowApi:
         return bool((style & self._CAPTION) == self._CAPTION and style & self._SYSTEM_MENU
                     or style & self._THICKFRAME and style & self._SYSTEM_BUTTONS)
 
-    def startup_kind(self, hwnd, pid):
+    def _instance_main_frame(self, hwnd):
+        # Orca and Bambu tag their actual main frame at the end of post_init.
+        # The printer/filament floating frames can otherwise look identical.
+        return bool(self.get_property(hwnd, 'Instance_Hash_Minor')
+                    and self.get_property(hwnd, 'Instance_Hash_Major'))
+
+    def _anycubic_main_title(self, hwnd):
+        value = self.ctypes.create_unicode_buffer(512)
+        if not self.window_text(hwnd, value, len(value)):
+            return False
+        # Older Anycubic builds do not expose the instance properties.
+        # Require the app name as the entire caption or a delimited suffix,
+        # not just a word that could occur in a preference or tool window.
+        title = value.value.strip().casefold()
+        parts = re.split(r'\s+[-–—|]\s+', title)
+        app = re.sub(r'[\s_-]+', '', parts[-1])
+        return bool(re.fullmatch(r'anycubicslicer(?:next)?(?:v?\d+(?:\.\d+){1,4})?', app))
+
+    def _vendor_main_frame(self, hwnd, vendor):
+        if self._instance_main_frame(hwnd):
+            return True
+        return (vendor == 'anycubic'
+                and self.style(hwnd, -16) & self._SYSTEM_BUTTONS == self._SYSTEM_BUTTONS
+                and self._anycubic_main_title(hwnd))
+
+    def startup_kind(self, hwnd, pid, *, vendor=''):
         if not hwnd or not self.belongs_to(hwnd, pid):
             return None
         style, exstyle = self.style(hwnd, -16), self.style(hwnd, -20)
@@ -189,7 +216,8 @@ class Win32WindowApi:
         if (style & self._CHILD or exstyle & 0x00000001
                 or name.value == '#32770'):  # WS_EX_DLGMODALFRAME / dialog
             return None
-        if not self.parent(hwnd) and not exstyle & 0x80 and self._main_frame_style(style):
+        if not self.parent(hwnd) and not exstyle & 0x80 and (
+                self._vendor_main_frame(hwnd, vendor) if vendor else self._main_frame_style(style)):
             return 'main'
         if name.value.startswith('wxWindow') and style & self._CAPTION != self._CAPTION and exstyle & 0x88 == 0x88:
             return 'splash'  # WS_EX_TOOLWINDOW | WS_EX_TOPMOST
@@ -218,13 +246,13 @@ class Win32WindowApi:
         handle = self.hook_events(0x8000, 0x8002, None, observed, pid, 0, 0)
         return (handle, observed) if handle else None
 
-    def find_window(self, pid, *, closing=False):
+    def find_window(self, pid, *, closing=False, vendor=''):
         candidates = []
 
         @self.enum_callback
         def visit(hwnd, _):
             if (not self.belongs_to(hwnd, pid) or self.parent(hwnd)
-                    or self.style(hwnd, -20) & 0x00000080):  # WS_EX_TOOLWINDOW
+                    or self.style(hwnd, -20) & 0x00000081):  # tool window/modal dialog
                 return True
             visible, minimized = self.visible(hwnd), self.iconic(hwnd)
             rect = self.types.RECT()
@@ -234,7 +262,7 @@ class Win32WindowApi:
                 # New startup uses SW_HIDE, and the slicer may restore a
                 # minimized frame. Accept either only for a real main frame.
                 # A large unframed splash is not a slicer window.
-                main_frame = self._main_frame_style(style)
+                main_frame = (self._vendor_main_frame(hwnd, vendor) if vendor else self._main_frame_style(style))
                 if main_frame and (visible and closing or minimized or width >= 240 and height >= 180):
                     candidates.append((int(visible and not minimized), width * height, int(hwnd)))
             return True
@@ -516,7 +544,7 @@ class NativeSlicerHost(QtWidgets.QFrame):
         self.candidate = self.stable_polls = 0
         self.deadline = time.monotonic() + self._WAIT_SECONDS
         if shield_startup:
-            self.startup_windows = _StartupWindows(self.backend, pid)
+            self.startup_windows = _StartupWindows(self.backend, pid, vendor)
         self.timer.start()
         self.state_changed.emit('waiting')
         return True
@@ -542,7 +570,8 @@ class NativeSlicerHost(QtWidgets.QFrame):
             return
         if self.startup_windows is not None:
             self.startup_windows.refresh()
-        handle = self.backend.find_window(self.process_id)
+        handle = (self.backend.find_window(self.process_id, vendor=self.vendor) if self.vendor
+                  else self.backend.find_window(self.process_id))
         if handle and handle == self.candidate:
             self.stable_polls += 1
         else:

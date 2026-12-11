@@ -285,12 +285,60 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.assertIsNone(api.startup_kind(4, 123))
         self.assertIsNone(api.startup_kind(2, 456))
 
+    def test_vendor_selection_waits_for_the_real_main_frame_instead_of_larger_auxiliary(self):
+        class Rect(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_long) for name in ('left', 'top', 'right', 'bottom')]
+
+        api = Win32WindowApi.__new__(Win32WindowApi)
+        api.ctypes = ctypes
+        api.types = SimpleNamespace(RECT=Rect)
+        api.enum_callback = lambda callback: callback
+        api.enumerate = lambda callback, _: [callback(handle, 0) for handle in (1, 2)]
+        api.belongs_to = lambda _, pid: pid == 123
+        api.parent = lambda _: None
+        api.style = lambda _, kind: api._THICKFRAME | api._SYSTEM_BUTTONS if kind == -16 else 0
+        api.visible = lambda handle: handle == 1
+        api.iconic = lambda _: False
+        ready = set()
+        api.get_property = lambda handle, _: handle in ready
+
+        def rect(handle, pointer):
+            area = ctypes.cast(pointer, ctypes.POINTER(Rect)).contents
+            area.right, area.bottom = (900, 600) if handle == 1 else (370, 250)
+            return True
+
+        api.rect = rect
+        self.assertEqual(api.find_window(123, vendor='orca'), 0)
+        self.assertEqual(api.find_window(123, vendor='bambu'), 0)
+        ready.add(2)
+        self.assertEqual(api.find_window(123, vendor='orca'), 2)
+        self.assertEqual(api.find_window(123, vendor='bambu'), 2)
+        self.assertEqual(api.find_window(888, vendor='orca'), 0)
+
+    def test_anycubic_legacy_main_requires_full_app_suffix_and_minimize_maximize(self):
+        api = Win32WindowApi.__new__(Win32WindowApi)
+        api.ctypes = ctypes
+        api.get_property = lambda *_: 0
+        captions = {1: 'Настройки принтера', 2: 'Model – Anycubic Slicer Next 2.0.0.7',
+                    3: 'Preferences for Anycubic Slicer Next', 4: 'AnycubicSlicerNext'}
+
+        def title(hwnd, value, capacity):
+            value.value = captions[hwnd]
+            return len(value.value)
+
+        api.window_text = title
+        api.style = lambda handle, _: api._SYSTEM_BUTTONS if handle != 4 else api._CAPTION
+        self.assertFalse(api._vendor_main_frame(1, 'anycubic'))
+        self.assertTrue(api._vendor_main_frame(2, 'anycubic'))
+        self.assertFalse(api._vendor_main_frame(3, 'anycubic'))
+        self.assertFalse(api._vendor_main_frame(4, 'anycubic'))
+
     def test_splash_is_hidden_until_destroyed_then_main_is_docked(self):
         windows = {456: 'main', 800: 'splash', 900: None}
         self.backend.caption_profile.return_value = None
         visible = {456, 800, 900}
         self.backend.process_windows.side_effect = lambda _: tuple(windows)
-        self.backend.startup_kind.side_effect = lambda window, _: windows.get(window)
+        self.backend.startup_kind.side_effect = lambda window, _, **_options: windows.get(window)
         self.backend.visible = Mock(side_effect=visible.__contains__)
         self.backend.show_window = Mock(side_effect=lambda window, _: visible.discard(window) or True)
         self.assertTrue(self.host.watch(123, vendor='orca', shield_startup=True))

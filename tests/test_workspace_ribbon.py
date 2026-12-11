@@ -391,7 +391,12 @@ class WorkspaceRibbonTest(unittest.TestCase):
         QtTest.QTest.keyClick(overflow.menu, QtCore.Qt.Key_Right)
         self.assertTrue(submenus[-1].isVisible())
         owner.data_panel_toggle.setChecked(False)
-        QtTest.QTest.qWait(30)
+        # The native popup and ribbon layout settle on separate event-loop
+        # turns. Wait for the transition, not an arbitrary 30 ms CI deadline.
+        for _ in range(40):
+            if not (submenus[-1].isVisible() or overflow.menu.isVisible() or overflow.button.isVisible()):
+                break
+            QtTest.QTest.qWait(25)
         self.assertFalse(submenus[-1].isVisible())
         self.assertFalse(overflow.menu.isVisible())
         self.assertFalse(overflow.button.isVisible())

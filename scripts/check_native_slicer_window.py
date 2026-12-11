@@ -108,8 +108,13 @@ splash = QtWidgets.QWidget(None, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint
                           | QtCore.Qt.WindowStaysOnTopHint)
 splash.setAttribute(QtCore.Qt.WA_DeleteOnClose)
 splash.resize(320, 220)
+auxiliary = QtWidgets.QWidget()
+auxiliary.setWindowTitle("Detached printer/material settings")
+auxiliary.resize(720, 520)
+tag = user.SetPropW
+tag.argtypes, tag.restype = (wintypes.HWND, wintypes.LPCWSTR, wintypes.HANDLE), wintypes.BOOL
 splash_started = splash_finished = False
-frame_ready.write_text(f'{int(window.winId())} {int(splash.winId())}', encoding='ascii')
+frame_ready.write_text(f'{int(window.winId())} {int(splash.winId())} {int(auxiliary.winId())}', encoding='ascii')
 
 def respond():
     global splash_started, splash_finished
@@ -120,6 +125,8 @@ def respond():
     if splash_started and not splash_finished and finish_splash.exists():
         splash_finished = True
         splash.close()
+        for name in ('Instance_Hash_Minor', 'Instance_Hash_Major'):
+            assert tag(int(window.winId()), name, 1)
     if acknowledge.exists() and hasattr(window, 'save_prompt'):
         window.save_prompt.button(buttons.Discard).click()
 
@@ -144,15 +151,15 @@ sys.exit(app.exec())
         # caption geometry to verify the real Win32 input hit target.
         host.backend.caption_profile = lambda *_: (106, 30)
         assert wait_until(lambda: frame_ready.is_file() and frame_ready.stat().st_size), 'No startup frame'
-        hidden_hwnd, splash_hwnd = map(int, frame_ready.read_text(encoding='ascii').split())
+        hidden_hwnd, splash_hwnd, auxiliary_hwnd = map(int, frame_ready.read_text(encoding='ascii').split())
         assert host.backend.belongs_to(hidden_hwnd, child.pid)
         assert not host.backend.visible(hidden_hwnd), 'Startup fixture was visible before docking'
         # Mark the test Qt tool as the vendor wx splash. The production wx
         # style classifier is checked separately using its native style bits.
         vendor_kind = host.backend.startup_kind
-        host.backend.startup_kind = lambda handle, pid: (
+        host.backend.startup_kind = lambda handle, pid, **options: (
             'splash' if handle == splash_hwnd and host.backend.belongs_to(handle, pid)
-            else vendor_kind(handle, pid))
+            else vendor_kind(handle, pid, **options))
         assert host.watch(child.pid, vendor='orca', process_alive=lambda: child.poll() is None,
                           shield_startup=True), 'Windows host not available'
         show_splash.touch()
@@ -162,12 +169,14 @@ sys.exit(app.exec())
         )
         QtTest.QTest.qWait(650)
         assert host.session is None, 'The viewport appeared before the splash finished'
+        assert host.backend.find_window(child.pid, vendor='orca') == 0, 'Unmarked auxiliary frame selected'
         finish_splash.touch()
         deadline = time.monotonic() + 10.
         while host.session is None and child.poll() is None and time.monotonic() < deadline:
             QtTest.QTest.qWait(50)
         session = host.session
         assert session is not None and session.handle == hidden_hwnd, 'The hidden fixture was not embedded'
+        assert not host.backend.parent(auxiliary_hwnd), 'The auxiliary frame was reparented'
         assert wait_until(lambda: host.backend.visible(session.handle)), 'The docked fixture was not shown'
         native_parent = host.backend.parent(session.handle)
         assert native_parent == host.host_handle == int(host.winId()), (
