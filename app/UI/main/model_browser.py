@@ -450,11 +450,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     entries.insert(0, ('Unstitch Faces as Copies…', 'unstitch'))
             elif face is not None and face.geom_type == GeomType.CYLINDER:
                 try:
-                    cylindrical_rectangle(face)
+                    _, _, full, _, _ = cylindrical_rectangle(face)
                 except ValueError:
                     entries = []
                 else:
                     entries = [('Offset Cylindrical Surface…', 'offset_cylinder')]
+                    if full:
+                        entries.append(('Thicken…', 'thicken'))
             elif face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
             elif face is not None:

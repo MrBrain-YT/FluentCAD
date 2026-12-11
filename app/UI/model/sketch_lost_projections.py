@@ -5,6 +5,7 @@ import build123d as cad
 
 from UI.model.feature_graph import FeatureGraph, feature_dependencies, sketch_profile_index
 from UI.model.sketch_links import restore_sketch_geometry
+from UI.model.sketch_face_relink import rectangular_face_relink_available
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
@@ -50,7 +51,8 @@ def lost_projections(graph, sketch_id):
             continue
         fallback = link.get('fallback', {})
         single = len(fallback.get('edges', ())) + len(fallback.get('points', ())) == 1
-        relink = single and link['kind'] in ('edge', 'vertex', 'sketch_curve')
+        relink = (single and link['kind'] in ('edge', 'vertex', 'sketch_curve')
+                  or link['kind'] == 'face' and rectangular_face_relink_available(link, graph.results[sketch_id].plane))
         rows.append(LostProjection(identifier, link['kind'], source.name if source else 'Missing source',
                                    issues[identifier], relink,
                                    _can_freeze(fallback, graph.results[sketch_id].linked_edges)))
@@ -118,21 +120,38 @@ def remove_lost_projection(graph, sketch_id, identifier):
 def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
     row, params, index = _current_lost_projection(graph, sketch_id, identifier)
     if not row.can_relink:
-        raise ValueError('Only a single edge, vertex, or sketch curve can be relinked in this panel.')
+        raise ValueError('Relink here requires a single edge, vertex, sketch curve, or compatible rectangular face.')
     original = params['links'][index]
     if any(replacement.get(field) != original[field] for field in ('id', 'operation', 'kind')):
         raise ValueError('The replacement must match the original projection type and identity.')
     last = restore_sketch_geometry(original['fallback'], graph.results[sketch_id].plane, identifier)
     if (len(last.points) != len(geometry.points) or last.spatial != geometry.spatial
-            or [(name, edge.geom_type) for name, edge in last.edges] !=
-               [(name, edge.geom_type) for name, edge in geometry.edges]):
+            or sorted((name, edge.geom_type.name) for name, edge in last.edges) !=
+               sorted((name, edge.geom_type.name) for name, edge in geometry.edges)):
         raise ValueError('Choose a replacement with the same curve type and projection topology.')
     fields = ('kind', 'operation', 'source_id', 'body_id', 'reference', 'curve', 'curve_reference')
     if any(item['id'] != identifier and all(item.get(key) == replacement.get(key) for key in fields)
            for item in params['links']):
         raise ValueError('That replacement is already projected into the sketch.')
+    if original['kind'] == 'face':
+        from UI.model.sketch_face_relink import is_managed_rectangular_face
+        if not is_managed_rectangular_face(replacement):
+            raise ValueError('Pick a rectangular face replacement with stable body-local boundary identities.')
     params['links'][index] = {**replacement, 'fallback': original['fallback']}
-    return _checked_candidate(graph, sketch_id, identifier, params)
+    candidate = _checked_candidate(graph, sketch_id, identifier, params)
+    if original['kind'] == 'face':
+        before, after = graph.results[sketch_id], candidate.results[sketch_id]
+        for selector in _dependent_profile_selectors(graph, sketch_id):
+            old = before.profile_keys[sketch_profile_index(before, selector)]
+            new = after.profile_keys[sketch_profile_index(after, selector)]
+            if old is None or new != old:
+                raise ValueError('The replacement face cannot keep an exact downstream profile identity.')
+        for name, _ in last.edges:
+            identifier = f'derived:{name}'
+            if any(sum(key == identifier for key, _ in projectable_sketch_curves(sketch)) != 1
+                   for sketch in (before, after)):
+                raise ValueError('The replacement face cannot keep a unique downstream boundary identity.')
+    return candidate
 
 
 def _prove_frozen_profile_geometry(graph, candidate, sketch_id):

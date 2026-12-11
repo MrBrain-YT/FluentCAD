@@ -34,12 +34,12 @@ def body_names_for_feature(feature, result, results, names, parameters):
         return ()
     output = list(result.solids())
     parent_id = feature.input_id
-    if feature.kind in ('extrude', 'revolve', 'sweep', 'loft', 'thicken_surface', 'stitch_closed_solid'):
+    if feature.kind in ('extrude', 'revolve', 'sweep', 'loft', 'thicken_surface', 'stitch_closed_solid', 'thicken_cylindrical_surface'):
         parent_id = feature.parameters.get('base_id')
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
-    if feature.kind in ('thicken_surface', 'stitch_closed_solid'):
+    if feature.kind in ('thicken_surface', 'stitch_closed_solid', 'thicken_cylindrical_surface'):
         from UI.model.surface_body import thicken_cut_target
         target = thicken_cut_target(feature.parameters) if feature.kind == 'thicken_surface' else None
         if target is not None:

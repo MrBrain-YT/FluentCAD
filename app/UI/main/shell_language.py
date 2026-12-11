@@ -262,6 +262,8 @@ _RU = {
     'The enclosed region contains faces shared by more than one body.':
         'У ограниченного участка есть грани, общие для нескольких тел.',
     'The visible solid changed before applying the selection.': 'Видимое тело изменилось до применения выделения.',
+    'Starts with a conservative box around all visible bodies.':
+        'Начальная область с запасом охватывает все видимые тела.',
     'The visible solids changed. Reopen Select by Boundary.':
         'Видимые тела изменились. Откройте выделение по объёму снова.',
     'Select by Boundary': 'Выделить по объёму', 'Select by Boundary…': 'Выделить по объёму…',
@@ -614,6 +616,17 @@ _RU = {
         'Исходный профиль не найден или неоднозначен после перестроения.',
     'Patch created an exact planar surface. The sketch was not changed.':
         'Создана точная плоская поверхность. Эскиз не изменён.',
+    'Thicken Cylindrical Surface': 'Придать толщину цилиндрической поверхности',
+    'Creates a separate tubular solid from the complete cylindrical side. Positive thickness follows the source normal, even on an inward-facing side. Negative thickness reverses direction. The source stays unchanged.':
+        'Из полной боковой поверхности создаётся отдельная труба. Положительная толщина направлена по нормали поверхности, в том числе если нормаль направлена внутрь. Отрицательная толщина меняет направление. Исходная поверхность остаётся без изменений.',
+    'Cylindrical Thicken requires a complete 360° side, not a sector.':
+        'Для придания толщины нужна полная боковая поверхность цилиндра (360°), а не сектор.',
+    'Cylindrical Thicken requires a finite non-zero signed thickness greater than 0.000001 mm.':
+        'Введите конечную толщину больше 0,000001 мм по модулю.',
+    'Cylindrical Thicken supports only one-sided New Body.':
+        'Для цилиндрической поверхности доступно только одностороннее создание нового тела.',
+    'Thicken created a separate tubular solid. The source surface was not changed.':
+        'Создано отдельное трубчатое тело. Исходная поверхность не изменилась.',
     'Thicken…': 'Придать толщину…', 'Thicken Surface': 'Придать толщину поверхности',
     'Untrim All Internal Holes…': 'Убрать все внутренние отверстия…',
     'Restore Outer Trim as Copy': 'Восстановить наружный контур отдельной копией',

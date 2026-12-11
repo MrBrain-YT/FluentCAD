@@ -154,9 +154,17 @@ class SketchLinkSession:
         try:
             graph = manager.history_edit_graph
             sketch = graph.results[manager.history_edit_id]
-            results = [make_sketch_link(self.command, self.kind, self.source_id, self.shape, index,
-                                        graph.body_names.get(self.source_id), sketch.plane, link_id=self.replace_id)
-                       for index in indices]
+            if self.repair_lost and self.kind == 'face':
+                from UI.model.sketch_face_relink import make_rectangular_face_replacement
+                feature = next(step for step in graph.features if step.id == manager.history_edit_id)
+                original = next(link for link in feature.parameters['links'] if link['id'] == self.replace_id)
+                index, = indices
+                results = [make_rectangular_face_replacement(original, self.source_id, self.shape, index,
+                                                              graph.body_names.get(self.source_id), sketch.plane)]
+            else:
+                results = [make_sketch_link(self.command, self.kind, self.source_id, self.shape, index,
+                                            graph.body_names.get(self.source_id), sketch.plane, link_id=self.replace_id)
+                           for index in indices]
             self.links = [link for link, _ in results]
             self.projected_geometry = tuple(geometry for _, geometry in results)
             color = '#cc75ed' if self.keep_projection_link else '#3998c6'

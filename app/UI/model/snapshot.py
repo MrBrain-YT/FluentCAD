@@ -24,15 +24,16 @@ from UI.model.sketch_links import has_sketch_vertex_projection_manifest
 from UI.model.sketch_pattern import (has_rectangular_pattern_distribution_manifest,
                                      has_sketch_pattern_suppression_manifest)
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND
+from UI.model.cylindrical_surface_thicken import CYLINDRICAL_THICKEN_KIND
 from UI.model.document_view import validate_document_view
 from UI.model.canvas_image import CanvasImage
-from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_JOINT_KIND,
+from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
                                       SLIDER_JOINT_KIND, has_component_manifest)
 from UI.model.component_placement import PLACEMENT_KIND
 from UI.model.joint_center_basis import validate_body_x
 from UI.model.joint_direction import valid_direction_spec
 from UI.model.rigid_joint import (JOINT_TARGET_ANGLE, JOINT_TARGET_KEYS, JOINT_TARGET_OFFSET,
-                                  as_built_arguments, ball_arguments, cylindrical_arguments, pin_slot_arguments, planar_arguments,
+                                  as_built_arguments, ball_arguments, cylindrical_arguments, pin_slot_arguments, planar_arguments, rigid_group_arguments,
                                   revolute_arguments, slider_arguments, validate_joint_target)
 from UI.model.joint_origin import (JOINT_ADJUSTMENT_KEYS, JOINT_BETWEEN_FACES, JOINT_BODY_X, JOINT_CENTER_KINDS,
                                    JOINT_DIRECTION, JOINT_EDGE_INTERSECTION, JOINT_ORIGIN, JOINT_ORIGIN_KINDS,
@@ -124,6 +125,8 @@ def _joint_frame_capabilities(manifest):
                 cylindrical_arguments(feature.get('parameters'))
             if isinstance(feature, dict) and feature.get('kind') == PIN_SLOT_JOINT_KIND:
                 pin_slot_arguments(feature.get('parameters'))
+            if isinstance(feature, dict) and feature.get('kind') == RIGID_GROUP_KIND:
+                rigid_group_arguments(feature.get('parameters'))
             if isinstance(feature, dict) and feature.get('kind') == BALL_JOINT_KIND:
                 ball_arguments(feature.get('parameters'))
             if isinstance(feature, dict) and feature.get('kind') == PLANAR_JOINT_KIND:
@@ -246,6 +249,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 23
     if has_component_manifest(manifest, (BALL_JOINT_KIND, TWO_POINT_PATCH_KIND)):
         manifest['version'] = 24
+    if has_component_manifest(manifest, (RIGID_GROUP_KIND, CYLINDRICAL_THICKEN_KIND)):
+        manifest['version'] = 25
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -419,7 +424,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 25)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 26)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -471,8 +476,10 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid Pin-Slot Joint data version or Restore Outer Trim data version in snapshot.')
             if version < 24 and (version == 23) != has_component_manifest(manifest, (PLANAR_JOINT_KIND, EXTEND_OPPOSITE_SURFACE_KIND)):
                 raise ValueError('Invalid Planar Joint data version or Opposite Extend data version in snapshot.')
-            if (version == 24) != has_component_manifest(manifest, (BALL_JOINT_KIND, TWO_POINT_PATCH_KIND)):
+            if version < 25 and (version == 24) != has_component_manifest(manifest, (BALL_JOINT_KIND, TWO_POINT_PATCH_KIND)):
                 raise ValueError('Invalid Ball Joint data version or Two-Point Patch data version in snapshot.')
+            if (version == 25) != has_component_manifest(manifest, (RIGID_GROUP_KIND, CYLINDRICAL_THICKEN_KIND)):
+                raise ValueError('Invalid Rigid Group data version or cylindrical Thicken data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

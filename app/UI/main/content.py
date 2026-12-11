@@ -68,7 +68,7 @@ from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDi
 from UI.main.trim_surface_dialog import RestoreOuterTrimDialog, SplitTrimDialog, TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import ArcSweepSurfaceDialog, LoftSurfaceDialog, SweepSurfaceDialog
 from UI.main.extend_opposite_dialog import ExtendOppositeDialog
-from UI.main.offset_surface_dialog import (CylindricalOffsetDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
+from UI.main.offset_surface_dialog import (CylindricalOffsetDialog, CylindricalThickenDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
                                     OffsetSurfaceDialog, RevolveSurfaceDialog)
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
@@ -114,6 +114,7 @@ from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND, closed_stitch_surface_ids
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
+from UI.model.cylindrical_surface_thicken import CYLINDRICAL_THICKEN_KIND, cylindrical_thicken_source
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND,
                                    RESTORE_OUTER_TRIM_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
@@ -1197,7 +1198,7 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_cylindrical_offset(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
-        if feature.kind == THICKEN_KIND:
+        if feature.kind in (THICKEN_KIND, CYLINDRICAL_THICKEN_KIND):
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
         if feature.kind == 'ball_joint_center':
             from UI.main.rigid_joint_dialog import edit_ball_joint
@@ -2022,7 +2023,7 @@ class LayoutManager:
             return self.open_plane_along_path(editing=feature)
         if feature.kind == 'datum_point' and feature.parameters.get('method') == 'point_along_path':
             return self.open_point_along_path(editing=feature)
-        if feature.kind == THICKEN_KIND:
+        if feature.kind in (THICKEN_KIND, CYLINDRICAL_THICKEN_KIND):
             return self.open_thicken_surface(edit_id=feature.id)
         if DraftDialog.can_edit(manager.parametric_graph, feature):
             self.show_scene_operation(DraftDialog(manager, self.model_browser, self.window, editing=feature), 'Edit Draft')
@@ -3822,7 +3823,7 @@ class LayoutManager:
         features = graph.features
         editing = None
         if edit_id is not None:
-            editing = next((item for item in features if item.id == edit_id and item.kind == THICKEN_KIND), None)
+            editing = next((item for item in features if item.id == edit_id and item.kind in (THICKEN_KIND, CYLINDRICAL_THICKEN_KIND)), None)
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
@@ -3830,6 +3831,11 @@ class LayoutManager:
         if source is None or not isinstance(graph.results.get(surface_id), SurfaceBody):
             self.report_status(translate('Thicken requires a planar surface body.'))
             return False
+        from build123d import GeomType
+
+        if (editing is not None and editing.kind == CYLINDRICAL_THICKEN_KIND
+                or editing is None and graph.results[surface_id].face.geom_type == GeomType.CYLINDER):
+            return self._open_cylindrical_thicken(graph, source, editing, translate)
         settings = (editing.parameters if editing is not None else {
             'base_id': graph.latest_solid_id, 'thickness': LENGTH_UNITS[manager.document_units], 'symmetric': False,
         })
@@ -3879,6 +3885,57 @@ class LayoutManager:
         self.report_status(translate('Thicken cut only the selected solid. The source surface was not changed.'
                                      if mode == 'cut' else
                                      'Thicken updated the separate solid. The source surface was not changed.'))
+        return True
+
+    def _open_cylindrical_thicken(self, graph, source, editing, translate):
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+
+        manager = self.action_manager
+        try:
+            cylindrical_thicken_source(graph.results[source.id])
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+            return False
+
+        def candidate(thickness):
+            parameters = {'base_id': (editing.parameters['base_id'] if editing else graph.latest_solid_id),
+                          'thickness': thickness}
+            if editing is not None:
+                step = Feature(editing.id, editing.name, CYLINDRICAL_THICKEN_KIND, parameters,
+                               source.id, editing.suppressed)
+                result = graph.replacing(step)
+            else:
+                step = Feature.create(translate('Thicken Cylindrical Surface'), CYLINDRICAL_THICKEN_KIND,
+                                      parameters, source.id)
+                result = graph.inserting(len(graph.features), [step])
+            tube = result.results[step.id].solids()[-1]
+            return result, tube
+
+        preview_name = 'cylindrical-thicken-preview'
+
+        def preview(tube):
+            self.plotter.remove_actor(preview_name, render=False)
+            if tube is not None:
+                self.plotter.add_mesh(b123d_to_pro_mesh(tube), name=preview_name, color='#f4a62a', opacity=.7,
+                                      pickable=False, reset_camera=False, render=False)
+            self.plotter.render()
+
+        initial = editing.parameters['thickness'] if editing is not None else LENGTH_UNITS[manager.document_units]
+        dialog = CylindricalThickenDialog(candidate, manager.document_units, source.name, initial, self.window,
+                                          preview=preview, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+            preview(None)
+        self.report_status(translate('Thicken created a separate tubular solid. The source surface was not changed.'))
         return True
 
     def show_mesh_properties(self, identity):
@@ -4138,6 +4195,10 @@ class LayoutManager:
             manager.show_parametric_profiles(sketch.id, append=True)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
+
+    def create_rigid_group(self):
+        from UI.main.rigid_group_dialog import create_rigid_group
+        return create_rigid_group(self)
 
     def create_ball_joint(self):
         from UI.main.rigid_joint_dialog import create_ball_joint
@@ -7065,6 +7126,7 @@ class LayoutManager:
             ("pin_slot_joint_orthogonal", "Pin-Slot Joint…", self.create_pin_slot_joint),
             ("planar_joint_face", "Planar Joint…", self.create_planar_joint),
             ("ball_joint_center", "Ball Joint…", self.create_ball_joint),
+            ("rigid_group_native", "Rigid Group…", self.create_rigid_group),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 

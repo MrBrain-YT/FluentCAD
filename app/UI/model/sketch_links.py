@@ -305,6 +305,10 @@ def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane
 
 
 def rebuild_sketch_link(link, shape, body_names, plane):
+    if link['operation'] == 'project' and link['kind'] == 'face':
+        from UI.model.sketch_face_relink import is_managed_rectangular_face, rebuild_rectangular_face_projection
+        if is_managed_rectangular_face(link):
+            return rebuild_rectangular_face_projection(link, shape, body_names, plane)
     raw_edges, points = _geometry(link, shape, body_names, plane)
     anchors = {}
     for label, reference in enumerate(link.get('anchors', [])):

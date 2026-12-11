@@ -67,6 +67,19 @@ def place_bodies(shape, indices, placement, *, copy=False):
     return _copies(output)
 
 
+def place_body_groups(shape, placements):
+    """Apply several independent world rigid transforms in one compound rebuild."""
+    _require_solid(shape)
+    bodies = list(shape.solids())
+    if (not isinstance(placements, dict) or not placements
+            or any(type(index) is not int or not 0 <= index < len(bodies)
+                   or not isinstance(transform, cad.Location) for index, transform in placements.items())):
+        raise ValueError('Each independent placement needs a valid body and rigid CAD Location.')
+    for index, transform in placements.items():
+        bodies[index] = copy_shape(bodies[index]).move(transform)
+    return _copies(bodies)
+
+
 def scale_model(shape, factor, center=(0, 0, 0), copy=False):
     _require_solid(shape)
     center = _vector(center, 'Scale center')

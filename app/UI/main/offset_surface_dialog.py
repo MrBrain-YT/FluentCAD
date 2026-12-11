@@ -7,6 +7,7 @@ from UI.model.document_units import LENGTH_UNITS, length_expression
 
 class _SurfaceScalarDialog(QtWidgets.QDialog):
     angular = False
+    distance_label = 'Distance'
 
 
     def __init__(self, build_candidate, unit, source_name, initial=0, parent=None, *, translate=None):
@@ -31,7 +32,7 @@ class _SurfaceScalarDialog(QtWidgets.QDialog):
             layout.addRow(f"{text('Angle')} (°)", self.angle)
         else:
             self.distance = self.scalar
-            layout.addRow(f"{text('Distance')} ({unit})", self.distance)
+            layout.addRow(f"{text(self.distance_label)} ({unit})", self.distance)
         note = QtWidgets.QLabel(text(self.description))
         note.setWordWrap(True)
         layout.addRow(note)
@@ -150,3 +151,11 @@ class CylindricalOffsetDialog(_SurfaceScalarDialog):
         self.update_preview()
         if self.candidate is not None:
             QtWidgets.QDialog.accept(self)
+
+
+class CylindricalThickenDialog(CylindricalOffsetDialog):
+    title = 'Thicken Cylindrical Surface'
+    distance_label = 'Thickness'
+    description = ('Creates a separate tubular solid from the complete cylindrical side. '
+                   'Positive thickness follows the source normal, even on an inward-facing side. '
+                   'Negative thickness reverses direction. The source stays unchanged.')

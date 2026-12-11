@@ -8,6 +8,7 @@ from uuid import uuid4
 
 RIGID_JOINT_KIND = 'rigid_joint_aligned'
 AS_BUILT_JOINT_KIND = 'rigid_joint_as_built'
+RIGID_GROUP_KIND = 'rigid_group_native'
 REVOLUTE_JOINT_KIND = 'revolute_joint_circle'
 SLIDER_JOINT_KIND = 'slider_joint_axis'
 CYLINDRICAL_JOINT_KIND = 'cylindrical_joint_axis'
@@ -16,7 +17,7 @@ PLANAR_JOINT_KIND = 'planar_joint_face'
 BALL_JOINT_KIND = 'ball_joint_center'
 MOTION_JOINT_KINDS = frozenset((REVOLUTE_JOINT_KIND, SLIDER_JOINT_KIND, CYLINDRICAL_JOINT_KIND,
                                PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, BALL_JOINT_KIND))
-ASSEMBLY_JOINT_KINDS = MOTION_JOINT_KINDS | {RIGID_JOINT_KIND, AS_BUILT_JOINT_KIND}
+ASSEMBLY_JOINT_KINDS = MOTION_JOINT_KINDS | {RIGID_JOINT_KIND, AS_BUILT_JOINT_KIND, RIGID_GROUP_KIND}
 COMPONENT_KINDS = frozenset({'component_create', 'component_assign'})
 _MAX_COMPONENTS = 128
 _ID = re.compile(r'[0-9a-f]{32}', re.ASCII)

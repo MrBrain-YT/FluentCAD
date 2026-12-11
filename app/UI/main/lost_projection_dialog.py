@@ -49,7 +49,7 @@ class LostProjectionDialog(QtWidgets.QDialog):
         self.break_link.setEnabled(row is not None and row.can_break)
         message = row.issue if row else ''
         if row and not row.can_relink:
-            message += '\nOnly single edges, vertices and sketch curves can be relinked here.'
+            message += '\nRelink here supports single edges, vertices, sketch curves, and compatible rectangular faces.'
         if row and not row.can_break:
             message += '\nBreak Link here requires one saved planar line, circular curve or point.'
         self.reason.setText(message)
