@@ -17,8 +17,12 @@ def main():
     if any(path.parent != tests for path in tests.rglob('test*.py')):
         raise SystemExit('Nested unittest modules are not yet supported; update the runner before adding them.')
     env = os.environ.copy()
-    extra_paths = env.get('PYTHONPATH')
-    env['PYTHONPATH'] = str(tests) if not extra_paths else os.pathsep.join((str(tests), extra_paths))
+    # Some modules import UI directly instead of amending sys.path.
+    # Start every cohort with the source root, independent of import order.
+    paths = [str(tests), str(root / 'app')]
+    if extra_paths := env.get('PYTHONPATH'):
+        paths.append(extra_paths)
+    env['PYTHONPATH'] = os.pathsep.join(paths)
     count = (len(modules) + TESTS_PER_PROCESS - 1) // TESTS_PER_PROCESS
     # Qt/VTK/OCCT use native objects and platform-specific graphics contexts.
     # Limit their lifetime without skipping tests or retrying failed batches.
