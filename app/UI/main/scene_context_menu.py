@@ -155,9 +155,14 @@ def build_scene_context_menu(owner, position):
         add('Finish Sketch', owner.finish_sketch_button.click, 'finish', wheel=(sketch, NORTH))
         add('Finish Sketch', owner.finish_sketch_button.click, 'finish')
         add('Look at sketch plane', lambda: manager.align_camera_to_normal(manager.active_normal), 'view_menu')
-        if target is not None:
+        if target is not None or owner.sketch_clipboard_payload() is not None:
             menu.addSeparator()
-            owner.add_sketch_context_items(menu)
+            if target is not None:
+                if any(kind in ('entity', 'point') for kind, _ in manager.history_selection_items):
+                    add('Copy sketch geometry', owner.copy_sketch_geometry, 'copy')
+                owner.add_sketch_context_items(menu)
+            if owner.sketch_clipboard_payload() is not None:
+                add('Paste sketch geometry here', lambda: owner.paste_sketch_geometry(cursor=(x, y)), 'paste')
         _navigation(owner, add, menu)
         return commands_model
 

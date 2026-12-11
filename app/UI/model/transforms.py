@@ -89,10 +89,15 @@ def scale_model(shape, factor, center=(0, 0, 0), copy=False):
 def mirror_model(shape, base, offset=0, copy=True):
     _require_solid(shape)
     normals = {'XY': (0, 0, 1), 'XZ': (0, 1, 0), 'YZ': (1, 0, 0)}
-    if base not in normals or not np.isfinite(offset):
-        raise ValueError('Choose a valid mirror plane and finite offset.')
-    normal = np.asarray(normals[base], dtype=float)
-    plane = cad.Plane(origin=tuple(normal * offset), z_dir=tuple(normal))
+    if not np.isfinite(offset):
+        raise ValueError('Choose a finite mirror plane offset.')
+    if isinstance(base, cad.Plane):
+        plane = cad.Plane(base.origin + base.z_dir * offset, x_dir=base.x_dir, z_dir=base.z_dir)
+    elif isinstance(base, str) and base in normals:
+        normal = np.asarray(normals[base], dtype=float)
+        plane = cad.Plane(origin=tuple(normal * offset), z_dir=tuple(normal))
+    else:
+        raise ValueError('Choose a valid mirror plane.')
     transformed = shape.mirror(plane)
     return _copies([shape, transformed]) if copy else transformed
 
@@ -113,9 +118,9 @@ def rectangular_pattern(shape, count_x, count_y, distance_x, distance_y):
 
 def circular_pattern(shape, count, angle, axis='Z', center=(0, 0, 0)):
     _require_solid(shape)
-    center = _vector(center, 'Pattern center')
     directions = {'X': (1, 0, 0), 'Y': (0, 1, 0), 'Z': (0, 0, 1)}
-    if axis not in directions or type(count) is not int or count < 2:
+    if (not isinstance(axis, cad.Axis) and (not isinstance(axis, str) or axis not in directions)
+            or type(count) is not int or count < 2):
         raise ValueError('Choose a valid axis and at least two instances.')
     if count * len(shape.solids()) > MAX_PATTERN_BODIES:
         raise ValueError(f'Pattern is limited to {MAX_PATTERN_BODIES} bodies.')
@@ -123,7 +128,8 @@ def circular_pattern(shape, count, angle, axis='Z', center=(0, 0, 0)):
         raise ValueError('Pattern angle must be non-zero and no more than 360 degrees.')
     # A full turn distributes instances without repeating the first one.
     denominator = count if np.isclose(abs(angle), 360) else count - 1
-    pattern_axis = cad.Axis(tuple(center), directions[axis])
+    pattern_axis = axis if isinstance(axis, cad.Axis) else cad.Axis(
+        tuple(_vector(center, 'Pattern center')), directions[axis])
     return _copies([shape.rotate(pattern_axis, float(angle) * index / denominator)
                     for index in range(count)])
 

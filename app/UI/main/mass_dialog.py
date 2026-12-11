@@ -68,6 +68,10 @@ class MassDialog(QtWidgets.QDialog):
         layout.addLayout(commands)
         layout.addWidget(self.density)
         self.density.toggled.connect(self.populate)
+        self.material_densities = QtWidgets.QPushButton(self._text('Use material densities'))
+        self.material_densities.setToolTip(self._text('Copy the assigned body densities into this analysis.'))
+        self.material_densities.clicked.connect(self.use_material_densities)
+        layout.addWidget(self.material_densities)
         units = QtWidgets.QFormLayout()
         self.units = QtWidgets.QComboBox()
         for unit in LENGTH_UNITS:
@@ -148,7 +152,23 @@ class MassDialog(QtWidgets.QDialog):
         self.indices[index] = value
         self.recompute()
 
+    def use_material_densities(self):
+        graph = self.manager.parametric_graph
+        if not self.indices or graph is None or not self.selection.current:
+            return False
+        materials = {index: graph.body_material(index) for index in self.indices}
+        if any(material is None for material in materials.values()):
+            self.status.setText(self._text('Assign a physical material to every selected body first.'))
+            return False
+        self.indices = {index: item['density_kg_m3'] for index, item in materials.items()}
+        with QtCore.QSignalBlocker(self.density):
+            self.density.setChecked(True)
+        self.populate()
+        return True
+
     def populate(self, *_):
+        self.material_densities.setEnabled(bool(self.indices and self.manager.parametric_graph is not None
+                                                and self.selection.current))
         self.table.setColumnHidden(1, not self.density.isChecked())
         self.table.setRowCount(len(self.indices))
         visible = self.selection.visible_body_ids()
@@ -171,6 +191,8 @@ class MassDialog(QtWidgets.QDialog):
                 self.table.setCellWidget(row, 1, spin)
             else:
                 item.setText(name)
+                with QtCore.QSignalBlocker(spin):
+                    spin.setValue(density)
             spin.setAccessibleName(self._text('Density for {body}').format(body=name))
         if self._active:
             self.browser.show_body_targets(self.indices.keys() & visible)

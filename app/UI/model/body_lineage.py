@@ -106,8 +106,12 @@ def body_names_for_feature(feature, result, results, names, parameters):
                              for body, name in pattern_inputs]
             else:
                 count, angle = int(number(args['count'])), number(args['angle'])
-                axis = cad.Axis(tuple(number(x) for x in args.get('center', (0, 0, 0))),
-                                {'X': (1, 0, 0), 'Y': (0, 1, 0), 'Z': (0, 0, 1)}[args.get('axis', 'Z')])
+                if 'axis_selection' in args:
+                    from UI.model.pattern_axis import pattern_axis
+                    axis = pattern_axis(args['axis_selection'], parent, parent_id, input_names, results)
+                else:
+                    axis = cad.Axis(tuple(number(x) for x in args.get('center', (0, 0, 0))),
+                                    {'X': (1, 0, 0), 'Y': (0, 1, 0), 'Z': (0, 0, 1)}[args.get('axis', 'Z')])
                 divisor = count if np.isclose(abs(angle), 360) else count - 1
                 predicted = [(str(i), body.rotate(axis, angle * i / divisor), name)
                              for i in range(count) for body, name in pattern_inputs]
@@ -153,6 +157,12 @@ def body_names_for_feature(feature, result, results, names, parameters):
                 face_index = resolve_reference(args['body_face'], parent, parent_id, body_names=input_names)
                 body_index = body_index_for_face(parent, face_index)
                 selected = [body_index] if body_index is not None else []
+            if feature.kind == 'mirror':
+                if 'mirror_plane' in args:
+                    from UI.model.mirror_plane import mirror_plane
+                    plane = mirror_plane(args['mirror_plane'], parent, parent_id, input_names, results)
+                else:
+                    plane = args['plane']
             for index in selected:
                 name = input_names[index]
                 if name is None: continue
@@ -166,7 +176,7 @@ def body_names_for_feature(feature, result, results, names, parameters):
                     center = [number(x) for x in args.get('center', (0, 0, 0))]
                     expected = scale_model(body, factor, center)
                 else:
-                    expected = mirror_model(body, args['plane'], number(args.get('offset', 0)), copy=False)
+                    expected = mirror_model(body, plane, number(args.get('offset', 0)), copy=False)
                 try:
                     target = resolve_body_reference(describe_body(expected), output)
                 except ValueError:

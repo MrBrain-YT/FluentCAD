@@ -2026,6 +2026,39 @@ class ActionManager():
         self.history_selection_items = [] if value is None else [value]
         self.history_selected_segments = []
 
+    def _sketch_clipboard_available(self):
+        return (self.sketch_editing and self.scene_selection_enabled()
+                and self.sketch_modifier is None and self.active_tool is None)
+
+    def copy_sketch_geometry(self):
+        if not self._sketch_clipboard_available():
+            raise ValueError('Finish the active tool before copying sketch geometry.')
+        if not self.history_selection_items:
+            raise ValueError('Select sketch geometry to copy.')
+        self._prepare_named_sketch()
+        from UI.model.sketch_clipboard import capture_sketch_selection
+        return capture_sketch_selection(self.history_edit_graph, self.history_edit_id,
+                                        self.history_selection_items, self.history_selected_segments)
+
+    def paste_sketch_geometry(self, payload, cursor=None):
+        if not self._sketch_clipboard_available():
+            raise ValueError('Open an editable planar sketch before pasting.')
+        anchor = self.get_local_pos_in_sketch(
+            self._screen_to_drawing_plane(self.active_center, self.active_normal, cursor=cursor))
+        if self.history_edit_id is None:
+            self.promote_current_sketch(allow_empty=True)
+        else:
+            self.flush_history_tools()
+        candidate, selection = payload.paste(self.history_edit_graph, self.history_edit_id, anchor)
+        self.record_sketch_constraint_change(candidate)
+        self.history_edit_graph = candidate
+        self.history_selection_items = selection
+        self.history_selected_segments = []
+        self.render_history_sketch()
+        self.project_selection.changed()
+        self.sketch_activity_callback()
+        return True
+
     def set_history_selection(self, targets, render=True, segments=()):
         self.clear_scene_hover(render=False)
         self.history_selection_items = list(targets)

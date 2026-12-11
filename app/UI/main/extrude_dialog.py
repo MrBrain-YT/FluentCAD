@@ -1271,12 +1271,6 @@ class TransformDialog(ExtrudeDialog):
             widget.valueChanged.connect(self.request_preview)
             self.controls[key] = widget
             form.addRow(label, widget)
-        def choice(key, label, choices):
-            widget = QtWidgets.QComboBox()
-            widget.addItems(choices)
-            widget.currentIndexChanged.connect(self.request_preview)
-            self.controls[key] = widget
-            form.addRow(label, widget)
         def copy_option(default=False):
             widget = QtWidgets.QCheckBox('Create Copy' if kind == 'move' else 'Keep original bodies')
             widget.setChecked(default)
@@ -1332,7 +1326,24 @@ class TransformDialog(ExtrudeDialog):
             for axis in 'XYZ': number('p' + axis, 'Center ' + axis)
             copy_option()
         elif kind == 'mirror':
-            choice('plane', 'Mirror plane', ['XY', 'XZ', 'YZ'])
+            self.mirror_face_index = None
+            self.target_face_index = manager.selected_face_id
+            mode = self.controls['plane'] = QtWidgets.QComboBox()
+            for name in ('XY', 'XZ', 'YZ'):
+                mode.addItem(name, name)
+            mode.addItem(self.translate('Planar face'), 'face')
+            graph = manager.parametric_graph
+            for label, selection in manager.extrusion_planes():
+                if graph is None or 'feature_id' in selection:
+                    mode.addItem(label, selection)
+            self.mirror_form = form
+            self.mirror_face_button = QtWidgets.QPushButton()
+            self.mirror_face_button.clicked.connect(self.toggle_mirror_face)
+            allow_clear(self.mirror_face_button, self.clear_mirror_face)
+            form.addRow(self.translate('Mirror plane'), mode)
+            form.addRow(self.translate('Reference face'), self.mirror_face_button)
+            mode.currentIndexChanged.connect(self.change_mirror_plane)
+            self.sync_mirror_face_row()
             number('offset', 'Plane offset')
             copy_option(True)
         elif kind == 'rectangular':
@@ -1343,8 +1354,27 @@ class TransformDialog(ExtrudeDialog):
         else:
             integer('count', 'Count', 4)
             number('angle', 'Total angle (°)', 360., -360., 360.)
-            choice('axis', 'Axis', ['Z', 'X', 'Y'])
-            for axis in 'XYZ': number('p' + axis, 'Center ' + axis)
+            self.circular_edge_index = None
+            self.target_face_index = manager.selected_face_id
+            mode = self.controls['axis'] = QtWidgets.QComboBox()
+            for name in ('Z', 'X', 'Y'):
+                mode.addItem(name, name)
+            mode.addItem(self.translate('Straight edge'), 'edge')
+            graph = manager.parametric_graph
+            if graph is not None:
+                for index, feature in enumerate(graph.features, start=1):
+                    if isinstance(graph.results.get(feature.id), cad.Axis):
+                        mode.addItem(f'{index}. {feature.name}', {'kind': 'datum_axis', 'feature_id': feature.id})
+            self.circular_form = form
+            self.circular_edge_button = QtWidgets.QPushButton()
+            self.circular_edge_button.clicked.connect(self.toggle_circular_edge)
+            allow_clear(self.circular_edge_button, self.clear_circular_edge)
+            form.addRow(self.translate('Axis'), mode)
+            form.addRow(self.translate('Reference edge'), self.circular_edge_button)
+            for axis in 'XYZ':
+                number('p' + axis, 'Center ' + axis)
+            mode.currentIndexChanged.connect(self.change_circular_axis)
+            self.sync_circular_axis_rows()
         layout.addLayout(form)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
@@ -1485,6 +1515,10 @@ class TransformDialog(ExtrudeDialog):
         self.update_preview()
 
     def cancel_geometry_pick(self):
+        if self.kind in ('mirror', 'circular') and self.picking_geometry:
+            self.picking_geometry = False
+            self.update_preview()
+            return True
         if self.kind == 'move' and self.move_anchor_pick is not None:
             self.move_anchor_pick = None
             self.update_preview()
@@ -1608,10 +1642,37 @@ class TransformDialog(ExtrudeDialog):
         self.update_preview()
 
     def pick_instruction(self):
+        if self.kind == 'mirror':
+            return self.translate('Click a planar mirror face.')
+        if self.kind == 'circular':
+            return self.translate('Click a straight pattern edge.')
         return self.translate('Click bodies to add or remove them; click Done selecting when finished.'
                               if self._move_collecting else 'Click one body, or use Select bodies for multiple.')
 
     def scene_click(self):
+        if self.kind == 'circular':
+            if not self.picking_geometry or self.controls['axis'].currentData() != 'edge':
+                return
+            index = self.manager._edge_at_cursor(straight_only=True)
+            if index is None:
+                self.message.setText(self.translate('Click a straight pattern edge.'))
+                return
+            self.circular_edge_index = index
+            self.picking_geometry = False
+            self.update_preview()
+            return
+        if self.kind == 'mirror':
+            if not self.picking_geometry or self.controls['plane'].currentData() != 'face':
+                return
+            index, _ = self.manager._get_face_under_mouse()
+            faces = self.manager.current_part.faces()
+            if not 0 <= index < len(faces) or faces[index].geom_type != cad.GeomType.PLANE:
+                self.message.setText(self.translate('Mirror requires a planar face.'))
+                return
+            self.mirror_face_index = index
+            self.picking_geometry = False
+            self.update_preview()
+            return
         if self.kind != 'move':
             return
         if self.move_anchor_pick is not None:
@@ -1636,6 +1697,109 @@ class TransformDialog(ExtrudeDialog):
         self.selected_body = min(self._move_selected, default=None)
         self.target_face_index = face if self._move_selected == {body} else -1
         self.update_preview()
+
+    def sync_circular_axis_rows(self):
+        axis = self.controls['axis'].currentData()
+        self.circular_form.setRowVisible(self.circular_edge_button, axis == 'edge')
+        text = ('Click straight edge…' if self.picking_geometry else
+                'Edge selected · Change' if self.circular_edge_index is not None else 'Select straight edge')
+        self.circular_edge_button.setText(self.translate(text))
+        world = axis in ('X', 'Y', 'Z')
+        for component in 'XYZ':
+            field = self.controls['p' + component]
+            self.circular_form.setRowVisible(field, world)
+            field.setEnabled(world)
+
+    def change_circular_axis(self):
+        self.picking_geometry = self.controls['axis'].currentData() == 'edge' and self.circular_edge_index is None
+        self.update_preview()
+
+    def toggle_circular_edge(self):
+        self.picking_geometry = not self.picking_geometry
+        self.update_preview()
+
+    def clear_circular_edge(self):
+        self.circular_edge_index = None
+        self.picking_geometry = True
+        self.update_preview()
+
+    def circular_axis_parameters(self, shape, source_id=None, names=None):
+        data = self.controls['axis'].currentData()
+        if data in ('X', 'Y', 'Z'):
+            return {'axis': data, 'center': [self.controls['p' + axis].value() for axis in 'XYZ']}
+        if data == 'edge':
+            from UI.model.geometry_references import make_reference
+            if self.circular_edge_index is None:
+                raise ValueError('Select a straight edge or construction axis.')
+            data = {'kind': 'edge', 'index': self.circular_edge_index} if source_id is None else {
+                'kind': 'edge', 'reference': make_reference(source_id, shape, 'edge', self.circular_edge_index,
+                                                             names, body_frame=True)}
+        return {'axis_selection': data}
+
+    def circular_geometry(self):
+        from UI.model.pattern_axis import pattern_axis
+
+        shape = self.manager.current_part
+        params = self.circular_axis_parameters(shape)
+        if 'axis' in params:
+            return params['axis'], params['center']
+        graph = self.manager.parametric_graph
+        axis = pattern_axis(params['axis_selection'], shape, results=graph.results if graph else None)
+        return axis, tuple(axis.position)
+
+    def circular_axis_handle_frame(self):
+        axis, point = self.circular_geometry()
+        return None if isinstance(axis, str) else (point, tuple(axis.direction))
+
+    def sync_mirror_face_row(self):
+        self.mirror_form.setRowVisible(self.mirror_face_button, self.controls['plane'].currentData() == 'face')
+        text = ('Click planar face…' if self.picking_geometry else
+                'Face selected · Change' if self.mirror_face_index is not None else 'Select planar face')
+        self.mirror_face_button.setText(self.translate(text))
+
+    def change_mirror_plane(self):
+        self.picking_geometry = self.controls['plane'].currentData() == 'face' and self.mirror_face_index is None
+        self.update_preview()
+
+    def toggle_mirror_face(self):
+        self.picking_geometry = not self.picking_geometry
+        self.update_preview()
+
+    def clear_mirror_face(self):
+        self.mirror_face_index = None
+        self.picking_geometry = True
+        self.update_preview()
+
+    def mirror_plane_parameters(self, shape, source_id=None, body_names=None):
+        data = self.controls['plane'].currentData()
+        if data in ('XY', 'XZ', 'YZ'):
+            return {'plane': data}
+        if data == 'face':
+            from UI.model.geometry_references import make_reference
+            if self.mirror_face_index is None:
+                raise ValueError('Select a planar face or construction plane.')
+            data = {'kind': 'face', 'index': self.mirror_face_index} if source_id is None else {
+                'kind': 'face', 'reference': make_reference(source_id, shape, 'face', self.mirror_face_index,
+                                                             body_names, body_frame=True)}
+        return {'mirror_plane': data}
+
+    def mirror_offset_handle_frame(self):
+        plane = self.mirror_geometry()
+        return None if isinstance(plane, str) else (tuple(plane.origin), tuple(plane.z_dir))
+
+    def operation_handle_available(self):
+        return not self.picking_geometry and not (
+            self.kind == 'mirror' and self.controls['plane'].currentData() == 'face' and self.mirror_face_index is None
+            or self.kind == 'circular' and self.controls['axis'].currentData() == 'edge' and self.circular_edge_index is None)
+
+    def mirror_geometry(self):
+        from UI.model.mirror_plane import mirror_plane
+
+        shape = self.manager.current_part
+        params = self.mirror_plane_parameters(shape)
+        graph = self.manager.parametric_graph
+        return (params['plane'] if 'plane' in params else
+                mirror_plane(params['mirror_plane'], shape, results=graph.results if graph else None))
 
     def build_shape(self):
         c = self.controls
@@ -1662,10 +1826,11 @@ class TransformDialog(ExtrudeDialog):
             if self.kind == 'scale':
                 return functions.scale_model(target, self.scale_parameters(), point('p'), c['copy'].isChecked())
             if self.kind == 'mirror':
-                return functions.mirror_model(target, c['plane'].currentText(), value('offset'), c['copy'].isChecked())
+                return functions.mirror_model(target, self.mirror_geometry(), value('offset'), c['copy'].isChecked())
             if self.kind == 'rectangular':
                 return functions.rectangular_pattern(target, value('nx'), value('ny'), value('dx'), value('dy'))
-            return functions.circular_pattern(target, value('count'), value('angle'), c['axis'].currentText(), point('p'))
+            axis, center = self.circular_geometry()
+            return functions.circular_pattern(target, value('count'), value('angle'), axis, center)
         if self.scope.currentData() == 'selected':
             if self.selected_body is None:
                 raise ValueError('Select a body in the canvas.')
@@ -1747,6 +1912,10 @@ class TransformDialog(ExtrudeDialog):
 
     def update_preview(self, *args):
         if self.kind != 'move':
+            if self.kind == 'mirror':
+                self.sync_mirror_face_row()
+            elif self.kind == 'circular':
+                self.sync_circular_axis_rows()
             self._update_common_preview()
             self._finish_preview()
             return

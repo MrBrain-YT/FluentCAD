@@ -82,6 +82,23 @@ class RenderedMassTest(unittest.TestCase):
         editor.accept()
         self.assertEqual(self.controller.book.find(marked.identity).targets[0].density_kg_m3, 2700.)
 
+    def test_copy_assigned_material_density_produces_mass_without_editing_model(self):
+        graph = self.manager.parametric_graph.edit_body_material([0], {'name': 'Alloy', 'density_kg_m3': 2700.})
+        self.manager.install_parametric_graph(graph, preserve_camera=True)
+        self.assertTrue(self.layout.inspect_solid_analysis('mass'))
+        editor = self.layout.active_operation_dialog
+        self.assertFalse(editor.material_densities.isEnabled())
+        self.fixture.move((0, 0, 1.5))
+        self.manager._on_click()
+        self.assertTrue(editor.material_densities.isEnabled())
+        editor.material_densities.click()
+        self.assertTrue(editor.density.isChecked())
+        self.assertEqual(editor.table.cellWidget(0, 1).value(), 2700.)
+        self.assertIn('0.0001944 kg', editor._copy_text)
+        self.assertIs(self.manager.parametric_graph, graph)
+        editor.accept()
+        self.assertEqual(self.controller.book.entries[0].targets[0].density_kg_m3, 2700.)
+
     def test_marker_draws_in_every_pane_and_browser_toggle_is_effective(self):
         entry = self.commit_by_canvas()
         scene = self.layout.view_controls.viewport_scene = MultiViewScene(self.plotter)

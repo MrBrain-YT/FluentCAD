@@ -671,6 +671,12 @@ class OperationHandle:
         manager, dialog = self.dialog.manager, self.dialog
         if callable(frame := getattr(dialog, 'operation_handle_frame', None)):
             center, direction = map(lambda value: np.asarray(value, dtype=float), frame(self.axis))
+        elif self.axis == 'mirror' and callable(frame := getattr(dialog, 'mirror_offset_handle_frame', None)) and (
+                resolved := frame()) is not None:
+            center, direction = map(lambda value: np.asarray(value, dtype=float), resolved)
+        elif self.axis == 'pattern' and callable(frame := getattr(dialog, 'circular_axis_handle_frame', None)) and (
+                resolved := frame()) is not None:
+            center, direction = map(lambda value: np.asarray(value, dtype=float), resolved)
         elif isinstance(self.axis, str) and self.axis == 'revolve':
             center, direction = manager.revolution_axis_geometry(dialog.index, dialog.current_axis())
             center = np.asarray(center, dtype=float)

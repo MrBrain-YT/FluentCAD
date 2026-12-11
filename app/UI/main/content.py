@@ -194,6 +194,7 @@ class LayoutManager:
         self.register_repeat_shortcut()
         self.register_visibility_shortcut()
         self.register_constraint_delete_shortcut()
+        self.register_sketch_clipboard_shortcuts()
         self.update_tool_state()
         for name, key, callback in [('Undo', 'Ctrl+Z', self.action_manager.undo_solid),
                                     ('Redo', 'Ctrl+Y', self.action_manager.redo_solid),
@@ -326,6 +327,61 @@ class LayoutManager:
                                           self.action_manager.delete_history_constraints, parent=self.plotter)
         shortcut.setContext(QtCore.Qt.WidgetShortcut)
         self.shortcuts.append(shortcut)
+
+    def register_sketch_clipboard_shortcuts(self):
+        self._sketch_clipboard_snapshot = None
+        for name, key, callback in (
+                ('Sketch: Copy geometry', 'Ctrl+C', self.copy_sketch_geometry),
+                ('Sketch: Paste geometry', 'Ctrl+V', self.paste_sketch_geometry)):
+            shortcut = self.register_shortcut(name, key, callback, parent=self.plotter)
+            # Do not intercept copy/paste in argument or dimension text fields.
+            shortcut.setContext(QtCore.Qt.WidgetShortcut)
+            self.shortcuts.append(shortcut)
+
+    def sketch_clipboard_payload(self):
+        from UI.model.sketch_clipboard import MIME
+        snapshot = self._sketch_clipboard_snapshot
+        data = QtGui.QGuiApplication.clipboard().mimeData()
+        return (snapshot[1] if snapshot and data is not None and data.hasFormat(MIME)
+                and bytes(data.data(MIME)) == snapshot[0] else None)
+
+    def copy_sketch_geometry(self):
+        if not self.action_manager.sketch_editing:
+            return False
+        from uuid import uuid4
+        from UI.model.sketch_clipboard import MIME
+        try:
+            payload = self.action_manager.copy_sketch_geometry()
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        # The clipboard carries a token. The editable snapshot stays in this
+        # app session and is available across document tabs, not other apps.
+        token = uuid4().hex.encode('ascii')
+        data = QtCore.QMimeData()
+        data.setData(MIME, token)
+        self._sketch_clipboard_snapshot = token, payload
+        QtGui.QGuiApplication.clipboard().setMimeData(data)
+        message = 'Sketch geometry copied.'
+        if payload.omitted_constraints:
+            message += ' External or unsupported constraints were left behind.'
+        self.report_status(message)
+        return True
+
+    def paste_sketch_geometry(self, *, cursor=None):
+        if not self.action_manager.sketch_editing:
+            return False
+        payload = self.sketch_clipboard_payload()
+        if payload is None:
+            self.report_status('Copy sketch geometry in this FluentCAD session first.')
+            return False
+        try:
+            self.action_manager.paste_sketch_geometry(payload, cursor)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        self.report_status('Sketch geometry pasted.')
+        return True
 
     def register_visibility_shortcut(self):
         canvas = self.register_shortcut('Toggle Visibility', 'V', self.toggle_selected_visibility,
@@ -2253,6 +2309,10 @@ class LayoutManager:
         else:
             self.report_status(f'Exported sketch: {path.name}')
 
+    def insert_svg(self):
+        from UI.main.insert_svg_dialog import insert_svg_command
+        insert_svg_command(self)
+
     def import_dxf(self):
         manager = self.action_manager
         if manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
@@ -2430,7 +2490,7 @@ class LayoutManager:
         manager.interaction_locked = True
         scene_pick = type(dialog) is ExtrudeDialog or isinstance(dialog, (RevolveDialog, SweepDialog, LoftDialog,
                                                                            CombineDialog, SplitBodyDialog, SplitFaceDialog))
-        scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind == 'move'
+        scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind in ('move', 'mirror', 'circular')
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
@@ -4649,6 +4709,7 @@ class LayoutManager:
             ("import", "Import STEP as new body", import_step),
             ("export_dxf", "Export Sketch DXF", self.export_dxf),
             ("import_dxf", "Import Sketch DXF", self.import_dxf),
+            ("insert_svg", "Insert SVG as Sketch…", self.insert_svg),
         ])
         self.global_actions.extend(self.file_menu.actions())
 

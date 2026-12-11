@@ -32,11 +32,15 @@ def commit_parametric_operation(manager, dialog):
         params = {'factors' if isinstance(factor, list) else 'factor': factor,
                   'center': point('p'), 'copy': c['copy'].isChecked()}
     elif kind == 'mirror':
-        params = {'plane': c['plane'].currentText(), 'offset': value('offset'), 'copy': c['copy'].isChecked()}
+        plane = dialog.mirror_plane_parameters(shape, source.id, body_names) if hasattr(dialog, 'mirror_plane_parameters') else {
+            'plane': c['plane'].currentText()}
+        params = {**plane, 'offset': value('offset'), 'copy': c['copy'].isChecked()}
     elif kind == 'rectangular':
         kind, params = 'rectangular_pattern', {'count_x': value('nx'), 'count_y': value('ny'), 'spacing_x': value('dx'), 'spacing_y': value('dy')}
     elif kind == 'circular':
-        kind, params = 'circular_pattern', {'count': value('count'), 'angle': value('angle'), 'axis': c['axis'].currentText(), 'center': point('p')}
+        axis = dialog.circular_axis_parameters(shape, source.id, body_names) if hasattr(dialog, 'circular_axis_parameters') else {
+            'axis': c['axis'].currentText(), 'center': point('p')}
+        kind, params = 'circular_pattern', {'count': value('count'), 'angle': value('angle'), **axis}
     elif kind == 'fillet_selected' and getattr(dialog, 'full_round', None) is not None and dialog.uses_full_round():
         from UI.model.full_round_fillet import full_round_references
 

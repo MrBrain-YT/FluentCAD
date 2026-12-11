@@ -1016,6 +1016,200 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertEqual(len(manager.parametric_graph.features), 3)
         self.assertTrue(manager.redo_solid())
 
+    def test_mirror_plane_face_ribbon_preview_copy_and_rebuild(self):
+        from dataclasses import replace
+        from UI.model.geometry_references import make_reference
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.current_part
+        graph = manager.parametric_graph
+        source = graph.features[-1]
+        names = graph.body_names[source.id]
+        faces = original.faces()
+        picked = next(i for i, face in enumerate(faces) if math.isclose(face.center().X, 18.5))
+        manager.selected_face_id = next(i for i, face in enumerate(faces) if math.isclose(face.center().X, -5.))
+        selected = body_index_for_face(original, manager.selected_face_id)
+        owner.command_actions['mirror'].trigger()
+        dialog = owner.active_operation_dialog
+        c = dialog.controls
+        self.assertEqual(c['plane'].currentData(), 'XY')
+        self.assertEqual(dialog.scope.currentData(), 'selected')
+        c['plane'].setCurrentIndex(c['plane'].findData('face'))
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertTrue(dialog.picking_geometry)
+        self.assertFalse(ok.isEnabled())
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (-70, 18, 30), (10, 0, 0), (0, 0, 1)
+        camera.parallel_projection = True
+        camera.parallel_scale = 16
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        # Isolate the target body by viewing from the near side but above the
+        # shorter ray across the source. Pick the exact face in the renderer.
+        renderer = plotter.renderer
+        renderer.SetWorldPoint(*faces[picked].center(), 1.)
+        renderer.WorldToDisplay()
+        x, y = renderer.GetDisplayPoint()[:2]
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+        self.assertEqual(manager._get_face_under_mouse()[0], picked)
+        manager._on_click()
+        self.assertFalse(dialog.picking_geometry)
+        self.assertTrue(ok.isEnabled())
+        self.assertIs(manager.current_part, original)
+        self.assertEqual(sorted(round(body.center().X, 6) for body in dialog.result_shape.solids()), [0., 20., 37.])
+        anchor, normal = dialog.mirror_offset_handle_frame()
+        self.assertAlmostEqual(anchor[0], 18.5)
+        self.assertEqual(normal, (-1., 0., 0.))
+        dialog.accept()
+        actual = manager.parametric_graph
+        feature = actual.features[-1]
+        self.assertTrue(feature.parameters['copy'])
+        self.assertEqual(feature.parameters['mirror_plane']['reference'],
+                         make_reference(source.id, original, 'face', picked, names, body_frame=True))
+        self.assertEqual(len(manager.graph_undo), 1)
+        reference = FeatureGraph.from_data(actual.to_data())
+        self.assertEqual(set(reference.body_names[feature.id]), {*names, f'{names[selected]}/copy:{feature.id}'})
+        moved_plane_body = replace(source, parameters={**source.parameters, 'position': [26., 0., 0.]})
+        shifted = reference.replacing(moved_plane_body)
+        self.assertEqual(sorted(round(body.center().X, 6) for body in shifted.results[feature.id].solids()), [0., 26., 49.])
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 2)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 3)
+
+    def test_mirror_datum_replaces_bodies_preserves_identity_and_depends_on_plane(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        graph = manager.parametric_graph
+        datum = Feature.create('Mirror support', 'datum_plane', {
+            'origin': [7., 0., 0.], 'normal': [1., 0., 0.], 'x_dir': [0., 1., 0.],
+        })
+        manager.install_parametric_graph(FeatureGraph([*graph.features, datum]), reset_history=True)
+        owner.command_actions['mirror'].trigger()
+        dialog = owner.active_operation_dialog
+        mode = dialog.controls['plane']
+        mode.setCurrentIndex(mode.findData('YZ'))
+        dialog.controls['copy'].setChecked(False)
+        dialog.controls['offset'].setValue(1.)
+        dialog.flush_preview()
+        self.assertEqual(sorted(round(body.center().X, 6) for body in dialog.result_shape.solids()), [-18., 2.])
+        mode.setCurrentIndex(next(i for i in range(mode.count()) if isinstance(mode.itemData(i), dict)))
+        dialog.controls['offset'].setValue(2.)
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.parameters['mirror_plane'], {'kind': 'plane', 'feature_id': datum.id})
+        self.assertEqual(result.body_names[feature.id], result.body_names[feature.input_id])
+        reference = FeatureGraph.from_data(result.to_data())
+        self.assertEqual(sorted(round(body.center().X, 6) for body in reference.results[feature.id].solids()), [-2., 18.])
+        self.assertEqual([item.id for item in reference.deletion_order(datum.id)], [datum.id, feature.id])
+        changed = reference.replacing(replace(datum, parameters={**datum.parameters, 'origin': [10, 0, 0]}))
+        self.assertEqual(sorted(round(body.center().X, 6) for body in changed.results[feature.id].solids()), [4., 24.])
+        suppressed = reference.replacing(replace(datum, suppressed=True))
+        self.assertIn(feature.id, suppressed.blocked)
+
+    def test_circular_pattern_straight_edge_ribbon_preview_and_rebuild(self):
+        from dataclasses import replace
+        from UI.model.geometry_references import make_reference
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.current_part
+        graph = manager.parametric_graph
+        source = graph.features[-1]
+        names = graph.body_names[source.id]
+        faces = original.faces()
+        manager.selected_face_id = next(i for i, face in enumerate(faces) if face.center().X < -4.)
+        moving = body_index_for_face(original, manager.selected_face_id)
+        edge_index = next(i for i, edge in enumerate(original.edges())
+                          if math.isclose(edge.center().X, 18.5) and math.isclose(edge.center().Z, 1.5))
+        edge = original.edges()[edge_index]
+        owner.command_actions['circular_pattern'].trigger()
+        dialog = owner.active_operation_dialog
+        c = dialog.controls
+        self.assertEqual(c['axis'].currentData(), 'Z')
+        self.assertEqual(dialog.scope.currentData(), 'selected')
+        c['count'].setValue(2)
+        c['angle'].setValue(180)
+        c['axis'].setCurrentIndex(c['axis'].findData('edge'))
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.assertTrue(dialog.picking_geometry)
+        self.assertFalse(ok.isEnabled())
+        self.assertFalse(dialog.circular_form.isRowVisible(c['pX']))
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (10, 0, 100), (10, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 15
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        renderer = plotter.renderer
+
+        def project(point):
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            return renderer.GetDisplayPoint()[:2]
+
+        hit = project(tuple(edge.center()))
+        inward = project((20, 0, 1.5))
+        cursor = [round(x + 2. * (y - x) / math.dist(hit, inward)) for x, y in zip(hit, inward)]
+        plotter.iren.interactor.SetEventPosition(*cursor)
+        self.assertEqual(manager._edge_at_cursor(straight_only=True), edge_index)
+        manager._on_click()
+        self.assertTrue(ok.isEnabled())
+        self.assertIs(manager.current_part, original)
+        self.assertEqual(sorted(round(body.center().X, 6) for body in dialog.result_shape.solids()), [0., 20., 37.])
+        anchor, direction = dialog.circular_axis_handle_frame()
+        self.assertAlmostEqual(anchor[0], 18.5)
+        self.assertAlmostEqual(abs(direction[1]), 1.)
+        dialog.accept()
+        actual = manager.parametric_graph
+        feature = actual.features[-1]
+        self.assertEqual(feature.parameters['axis_selection']['reference'],
+                         make_reference(source.id, original, 'edge', edge_index, names, body_frame=True))
+        self.assertNotIn('center', feature.parameters)
+        self.assertEqual(len(manager.graph_undo), 1)
+        reference = FeatureGraph.from_data(actual.to_data())
+        self.assertEqual(set(reference.body_names[feature.id]), {*names, f'{names[moving]}/pattern:{feature.id}:1'})
+        updated = reference.replacing(replace(source, parameters={**source.parameters, 'position': [26., 0., 0.]}))
+        self.assertEqual(sorted(round(body.center().X, 6) for body in updated.results[feature.id].solids()), [0., 26., 49.])
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 2)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 3)
+
+    def test_circular_pattern_datum_tracks_dependency_and_preserves_world_axis(self):
+        from dataclasses import replace
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        graph = manager.parametric_graph
+        refs = [{'kind': 'coordinates', 'point': point} for point in ([8, 0, 0], [8, 0, 7])]
+        datum = Feature.create('Pattern support', 'datum_axis', {'method': 'two_points', 'references': refs})
+        manager.install_parametric_graph(FeatureGraph([*graph.features, datum]), reset_history=True)
+        owner.command_actions['circular_pattern'].trigger()
+        dialog = owner.active_operation_dialog
+        c = dialog.controls
+        mode = c['axis']
+        c['count'].setValue(2)
+        c['angle'].setValue(180.)
+        c['pX'].setValue(6.)
+        dialog.flush_preview()
+        self.assertEqual(sorted(round(body.center().X, 6) for body in dialog.result_shape.solids()), [-8., 0., 12., 20.])
+        mode.setCurrentIndex(next(i for i in range(mode.count()) if isinstance(mode.itemData(i), dict)))
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.parameters['axis_selection'], {'kind': 'datum_axis', 'feature_id': datum.id})
+        reference = FeatureGraph.from_data(result.to_data())
+        self.assertEqual(sorted(round(body.center().X, 6) for body in reference.results[feature.id].solids()), [-4., 0., 16., 20.])
+        self.assertEqual([item.id for item in reference.deletion_order(datum.id)], [datum.id, feature.id])
+        shifted = [{'kind': 'coordinates', 'point': [point[0] + 3, *point[1:]]}
+                   for point in (item['point'] for item in refs)]
+        changed = reference.replacing(replace(datum, parameters={**datum.parameters, 'references': shifted}))
+        self.assertEqual(sorted(round(body.center().X, 6) for body in changed.results[feature.id].solids()), [0., 2., 20., 22.])
+        self.assertIn(feature.id, reference.replacing(replace(datum, suppressed=True)).blocked)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

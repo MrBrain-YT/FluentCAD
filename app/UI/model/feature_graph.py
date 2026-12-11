@@ -178,7 +178,7 @@ def feature_dependencies(feature):
         dependencies.update((args.get('seed_id'), args.get('before_id')))
     if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
         dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
-    for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral'):
+    for field in ('target', 'start', 'second_target', 'axis_selection', 'plane', 'tool', 'neutral', 'mirror_plane'):
         if isinstance(selection := args.get(field), dict) and isinstance(selection.get('feature_id'), str):
             dependencies.add(selection['feature_id'])
     return {entry for entry in dependencies if isinstance(entry, str)}
@@ -790,15 +790,48 @@ class FeatureGraph:
                     result = scale_model(source, factor, center, bool(args.get('copy', False)))
                 elif feature.kind == 'mirror':
                     if source is None: raise ValueError('Mirror requires an input feature.')
-                    result = mirror_model(source, args['plane'], number(args.get('offset', 0)), bool(args.get('copy', True)))
+                    selection = args.get('mirror_plane')
+                    if selection is None:
+                        plane = args['plane']
+                    else:
+                        from UI.model.mirror_plane import mirror_plane
+                        if 'plane' in args or not isinstance(selection, dict):
+                            raise ValueError('Choose one mirror plane.')
+                        if selection.get('kind') == 'plane':
+                            plane_id = selection.get('feature_id')
+                            if not isinstance(plane_id, str) or plane_id == feature.id or plane_id not in seen:
+                                raise ValueError('The construction plane is missing or occurs later in history.')
+                            if plane_id in blocked:
+                                blocked[feature.id] = f'Mirror plane {plane_id} is suppressed or blocked.'
+                                continue
+                        plane = mirror_plane(selection, full_source, feature.input_id,
+                                             body_names.get(feature.input_id), results)
+                    result = mirror_model(source, plane, number(args.get('offset', 0)), bool(args.get('copy', True)))
                 elif feature.kind == 'rectangular_pattern':
                     if source is None: raise ValueError('Pattern requires an input feature.')
                     result = rectangular_pattern(source, count(args['count_x']), count(args['count_y']),
                                                  number(args['spacing_x']), number(args['spacing_y']))
                 elif feature.kind == 'circular_pattern':
                     if source is None: raise ValueError('Pattern requires an input feature.')
-                    result = circular_pattern(source, count(args['count']), number(args['angle']),
-                                              args.get('axis', 'Z'), [number(x) for x in args.get('center', (0, 0, 0))])
+                    selection = args.get('axis_selection')
+                    if selection is None:
+                        axis = args.get('axis', 'Z')
+                        center = [number(x) for x in args.get('center', (0, 0, 0))]
+                        result = circular_pattern(source, count(args['count']), number(args['angle']), axis, center)
+                    else:
+                        from UI.model.pattern_axis import pattern_axis
+                        if 'axis' in args or 'center' in args or not isinstance(selection, dict):
+                            raise ValueError('Choose one circular pattern axis.')
+                        if selection.get('kind') == 'datum_axis':
+                            axis_id = selection.get('feature_id')
+                            if not isinstance(axis_id, str) or axis_id == feature.id or axis_id not in seen:
+                                raise ValueError('The construction axis is missing or occurs later in history.')
+                            if axis_id in blocked:
+                                blocked[feature.id] = f'Pattern axis {axis_id} is suppressed or blocked.'
+                                continue
+                        axis = pattern_axis(selection, full_source, feature.input_id,
+                                            body_names.get(feature.input_id), results)
+                        result = circular_pattern(source, count(args['count']), number(args['angle']), axis)
                 elif feature.kind in ('fillet', 'chamfer'):
                     if source is None: raise ValueError('Edge operation requires an input feature.')
                     def selected_edges(refs):
