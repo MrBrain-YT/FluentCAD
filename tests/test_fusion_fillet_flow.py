@@ -1808,6 +1808,73 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertEqual(tuple(manager.parametric_graph.results[feature.id]), (1., -4., 3.))
 
+    def test_point_at_center_from_real_circular_edge_and_sphere_face(self):
+        from dataclasses import replace
+        from build123d import GeomType
+
+        owner, manager = self.owner, self.owner.action_manager
+        cylinder = Feature.create('Cylinder', 'primitive', {'type': 'cylinder', 'dimensions': [4, 6]})
+        sphere = Feature.create('Sphere', 'primitive', {
+            'type': 'sphere', 'dimensions': [3], 'position': [20, 0, 0],
+        }, cylinder.id)
+        manager.install_parametric_graph(FeatureGraph([cylinder, sphere]), reset_history=True)
+        scene = manager.plotter
+        camera = scene.camera
+        camera.position, camera.focal_point, camera.up = (10, 0, 80), (10, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 13
+        scene.reset_camera_clipping_range()
+        scene.show(auto_close=False)
+        renderer = scene.renderer
+        interactor = scene.iren.interactor
+
+        def move_cursor(point):
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            x, y = renderer.GetDisplayPoint()[:2]
+            interactor.SetEventPosition(round(x), round(y))
+
+        diagonal = 3.88 / math.sqrt(2)
+        move_cursor((diagonal, diagonal, 3.))
+        index = manager._edge_at_cursor()
+        self.assertIsNotNone(index)
+        edge = manager.current_part.edges()[index]
+        self.assertEqual(edge.geom_type, GeomType.CIRCLE)
+        self.assertAlmostEqual(edge.position_at(0).Z, 3.)
+        manager.scene_priority = 'edge'
+        manager._on_click()
+        self.assertEqual(manager.selected_edge_indices, {index})
+        owner.command_actions['point_center'].trigger()
+        ring_point = manager.parametric_graph.features[-1]
+        self.assertEqual(ring_point.name, 'Point At Center')
+        self.assertEqual(ring_point.parameters['references'][0]['kind'], 'edge')
+        self.assertTrue(ring_point.parameters['references'][0]['body_frame'])
+        self.assertEqual(tuple(manager.parametric_graph.results[ring_point.id]), (0., 0., 3.))
+
+        move_cursor((20., 0., 3.))
+        face_index, _ = manager._get_face_under_mouse()
+        self.assertGreaterEqual(face_index, 0)
+        self.assertEqual(manager.current_part.faces()[face_index].geom_type, GeomType.SPHERE)
+        manager.scene_priority = 'face'
+        manager._on_click()
+        self.assertEqual(manager.selected_face_id, face_index)
+        owner.command_actions['point_center'].trigger()
+        graph = manager.parametric_graph
+        sphere_point = graph.features[-1]
+        self.assertEqual(sphere_point.parameters['references'][0]['kind'], 'face')
+        self.assertTrue(sphere_point.parameters['references'][0]['body_frame'])
+        self.assertIn(sphere_point.id, manager.visible_datum_planes)
+        self.assertEqual(tuple(graph.results[sphere_point.id]), (20., 0., 0.))
+        self.assertEqual(len(manager.graph_undo), 2)
+        reopened = FeatureGraph.from_data(graph.to_data())
+        updated = reopened.replacing(replace(sphere, parameters={**sphere.parameters, 'position': [25, 3, 4]}))
+        self.assertEqual(tuple(updated.results[sphere_point.id]), (25., 3., 4.))
+        self.assertEqual(tuple(updated.results[ring_point.id]), (0., 0., 3.))
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(sphere_point.id, manager.parametric_graph.results)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(tuple(manager.parametric_graph.results[sphere_point.id]), (20., 0., 0.))
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

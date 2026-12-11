@@ -177,6 +177,11 @@ _RU = {
     'Select one open straight edge or circular arc for the path.': 'Выберите одно прямое ребро или незамкнутую дугу.',
     'Relative position must be between 0 and 1.': 'Относительная позиция должна быть от 0 до 1.',
     'Distance must lie within the selected path.': 'Расстояние должно быть в пределах выбранной траектории.',
+    'Point At Center': 'Точка в центре',
+    'Select one full circular edge, circular disk, spherical face or toroidal face.':
+        'Выберите полное круглое ребро, диск, сферическую или тороидальную грань.',
+    'The selected edge must be a full circle, not a circular arc.': 'Выбранное ребро должно быть полной окружностью, а не дугой.',
+    'The planar face must be a disk with one full circular boundary.': 'Плоская грань должна быть диском с одной круглой границей.',
     'Point At Edge and Plane': 'Точка пересечения ребра и плоскости',
     'Ctrl-click one straight edge and one reference plane or planar face.':
         'Выберите прямое ребро и опорную плоскость или плоскую грань с помощью Ctrl.',
@@ -375,6 +380,22 @@ _RU = {
     'Mesh Properties': 'Свойства сетки', 'Mesh Properties…': 'Свойства сетки…',
     'Surface Bodies': 'Поверхностные тела', 'Offset Surface': 'Смещение поверхности',
     'Patch Surface': 'Поверхность по профилю',
+    'Extrude Surface': 'Выдавить поверхность',
+    'Edit Extrude Surface…': 'Изменить выдавливание поверхности…',
+    'Select exactly one visible line segment or circular arc from a saved planar sketch.':
+        'Выберите один видимый отрезок или дугу окружности в сохранённом плоском эскизе.',
+    'Select one open non-construction line segment or circular arc.':
+        'Выберите один открытый отрезок или дугу окружности, не являющиеся вспомогательными.',
+    'The Surface Extrude source is missing or ambiguous after rebuild.':
+        'Исходный сегмент не найден или неоднозначен после перестроения.',
+    'Positive distance follows the sketch normal; use a negative distance for the opposite side. '
+    'This creates a surface from one line segment or circular arc, not a solid.':
+        'Положительное расстояние откладывается по нормали эскиза, отрицательное — в обратную сторону. '
+        'Из одного отрезка или дуги создаётся поверхность, а не твёрдое тело.',
+    'Surface Extrude distance must be finite and non-zero.':
+        'Расстояние выдавливания должно быть конечным и ненулевым.',
+    'Exact surface updated. The sketch was not changed.':
+        'Точная поверхность обновлена. Эскиз не изменён.',
     'Select exactly one visible profile from a saved planar sketch.':
         'Выберите один видимый профиль сохранённого плоского эскиза.',
     'The Patch source profile is missing or ambiguous after rebuild.':

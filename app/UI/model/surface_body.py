@@ -1,4 +1,4 @@
-"""Associative exact planar surface bodies, separate from B-rep solids."""
+"""Associative exact surface bodies, separate from B-rep solids."""
 
 from dataclasses import dataclass
 import math
@@ -15,7 +15,8 @@ from UI.model.body_visibility import resolve_solid_body_reference
 SURFACE_KIND = 'offset_surface'
 UNTRIM_KIND = 'untrim_surface'
 PATCH_KIND = 'patch_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, PATCH_KIND))
+EXTRUDE_SURFACE_KIND = 'extrude_surface'
+SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, PATCH_KIND, EXTRUDE_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
 
@@ -67,6 +68,49 @@ def patch_planar_profile(sketch, selection):
             or result.normal_at().dot(face.normal_at()) < 1. - 1.e-9):
         raise ValueError('Patch could not preserve the exact source profile.')
     return SurfaceBody(result, PATCH_KIND)
+
+
+def resolve_surface_segment(sketch, key):
+    """Retrieve a supported curve by stable provenance, never by shape ordinal."""
+    from UI.model.sketch_projection_curves import sketch_curve_name
+
+    if not isinstance(key, str) or not key:
+        raise ValueError('Surface Extrude needs one named sketch segment.')
+    matches = [edge for name, edge in getattr(sketch, 'projectable_curves', ()) if name == key]
+    if len(matches) != 1:
+        raise ValueError('The Surface Extrude source is missing or ambiguous after rebuild.')
+    edge, = matches
+    eligible = any(
+        sketch_curve_name(entity, token) == key
+        for entity, tool in zip(sketch.entities, sketch.tools)
+        if entity['type'] in ('line', 'arc') and not getattr(tool, 'is_construction', False)
+        for token in (range(len(entity['points']) - 1) if entity['type'] == 'line' else (0,)))
+    if (not eligible or edge.geom_type not in (cad.GeomType.LINE, cad.GeomType.CIRCLE)
+            or not edge.is_valid or edge.is_closed or edge.length <= 1.e-7):
+        raise ValueError('Select one open non-construction line segment or circular arc.')
+    return edge
+
+
+def extrude_sketch_segment(sketch, selection, number):
+    """Sweep one exact open line/arc from a named, saved planar sketch."""
+    if set(selection) != {'segment_key', 'distance'}:
+        raise ValueError('Surface Extrude needs one named sketch segment and a distance.')
+    edge = resolve_surface_segment(sketch, selection['segment_key'])
+    normal = sketch.plane.z_dir
+    distance = number(selection['distance'])
+    if not math.isfinite(distance) or not 1.e-7 <= abs(distance) <= _MAX_OFFSET_MM:
+        raise ValueError('Surface Extrude distance must be finite and non-zero.')
+
+    # A copy keeps source topology/pcurves independent from the resulting face.
+    copied = BRepBuilderAPI_Copy(edge.wrapped, True, False)
+    if not copied.IsDone():
+        raise ValueError('Could not copy the exact sketch segment.')
+    face = cad.Face.extrude(cad.Edge(TopoDS.Edge_s(copied.Shape())), normal * distance)
+    expected = cad.GeomType.PLANE if edge.geom_type == cad.GeomType.LINE else cad.GeomType.CYLINDER
+    if (face.geom_type != expected or not face.is_valid or face.inner_wires()
+            or not math.isclose(face.area, edge.length * abs(distance), rel_tol=1.e-8, abs_tol=1.e-9)):
+        raise ValueError('Could not build one exact extruded surface from the segment.')
+    return SurfaceBody(face, EXTRUDE_SURFACE_KIND)
 
 
 def planar_internal_trims(surface):

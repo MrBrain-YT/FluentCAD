@@ -3,6 +3,7 @@ from collections import Counter
 from copy import deepcopy
 
 from PySide6 import QtCore, QtGui, QtWidgets
+from build123d import GeomType
 from UI.main.body_coloring import BodyTopology, configure_body_coloring, set_body_coloring_enabled
 from UI.main.icons import chrome_icon, tool_icon
 from UI.main.workspace_controls import set_chrome_glyph
@@ -15,7 +16,7 @@ from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import component_projection
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
-from UI.model.surface_body import SURFACE_KIND
+from UI.model.surface_body import EXTRUDE_SURFACE_KIND, SURFACE_KIND
 
 
 class ModelBrowserPanel(QtWidgets.QFrame):
@@ -408,8 +409,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             menu = QtWidgets.QMenu(self)
             entries = [('Offset Surface…', 'offset'), ('Untrim All Internal Holes…', 'untrim'),
                        ('Thicken…', 'thicken')]
-            if self.surface_is_offset(mesh[1]):
+            if self.surface_operation(mesh[1]) == SURFACE_KIND:
                 entries.insert(0, ('Edit Offset Surface…', 'edit'))
+            if self.surface_operation(mesh[1]) == EXTRUDE_SURFACE_KIND:
+                entries.insert(0, ('Edit Extrude Surface…', 'edit_extrude'))
+            graph = self.manager.parametric_graph if self.manager is not None else None
+            face = getattr(graph.results.get(mesh[1]), 'face', None) if graph is not None else None
+            if face is not None and face.geom_type != GeomType.PLANE:
+                entries = [(label, verb) for label, verb in entries if verb == 'edit_extrude']
             for label, verb in entries:
                 action = menu.addAction(label)
                 action.setEnabled(self.visibility_editable())
@@ -845,9 +852,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.filter_objects(self.query)
         self.tree_changed.emit()
 
-    def surface_is_offset(self, identity):
+    def surface_operation(self, identity):
         graph = self.manager.parametric_graph if self.manager is not None else None
-        return graph is not None and getattr(graph.results.get(identity), 'operation', None) == SURFACE_KIND
+        return getattr(graph.results.get(identity), 'operation', None) if graph is not None else None
 
     def set_surface_body_rows(self, rows):
         if rows == self._surface_body_rows:
@@ -861,8 +868,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 row = self._add_item(group, name, 'plane')
                 row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
                 row.setData(0, QtCore.Qt.UserRole, ('surface_body', identity))
-                if self.surface_is_offset(identity):
+                operation = self.surface_operation(identity)
+                if operation == SURFACE_KIND:
                     row.setData(0, QtCore.Qt.UserRole + 1, f'surface_body_edit:{identity}')
+                elif operation == EXTRUDE_SURFACE_KIND:
+                    row.setData(0, QtCore.Qt.UserRole + 1, f'surface_body_edit_extrude:{identity}')
                 row.setCheckState(0, QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked)
             self._sync_group_visibility(group)
             group.setHidden(not rows)

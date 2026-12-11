@@ -9,11 +9,13 @@ import build123d as cad
 from UI.model.component_graph import component_projection
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.joint_between_faces import between_face_frame
+from UI.model.joint_edge_intersection import edge_intersection_frame
 
 
 JOINT_ORIGIN = 'joint_origin'
 JOINT_BETWEEN_FACES = 'joint_origin_between_faces'
-JOINT_ORIGIN_KINDS = (JOINT_ORIGIN, JOINT_BETWEEN_FACES)
+JOINT_EDGE_INTERSECTION = 'joint_origin_edge_intersection'
+JOINT_ORIGIN_KINDS = (JOINT_ORIGIN, JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION)
 JOINT_PLANE_METHOD = 'joint_origin_plane'
 _INPUT_PARENT = {'primitive', 'frozen_body', 'move', 'component_translate'}
 _PROFILE_PARENT = {'extrude', 'revolve', 'sweep', 'loft'}
@@ -71,11 +73,11 @@ def _resolve_reference(reference, occurrence, source_id, shape, names, features,
         raise ValueError('The joint origin no longer belongs to its original occurrence.')
     local = reference.get('local')
     if not isinstance(local, dict):
-        raise ValueError('Invalid Joint Origin vertex reference.')
+        raise ValueError('Invalid Joint Origin geometry reference.')
     rebound = {**reference, 'feature_id': source_id, 'track_survivors': False,
                'local': {**local, 'feature_id': source_id}}
     index = resolve_reference(rebound, shape, source_id, tolerance=1.e-7, body_names=names)
-    return shape.vertices()[index] if kind == 'vertex' else shape.faces()[index]
+    return {'vertex': shape.vertices, 'face': shape.faces, 'edge': shape.edges}[kind]()[index]
 
 
 def _resolve_frame(reference, occurrence, source_id, shape, names, features, results):
@@ -94,38 +96,57 @@ def prepare_joint_between_faces(graph, indices):
         raise ValueError('Choose two planar faces.')
     root_axis = min(range(3), key=lambda axis: abs(tuple(selected[0].normal_at())[axis]))
     between_face_frame(*selected, root_axis)
+    return source, {**_prepare_pair(graph, indices, 'face'), 'root_axis': root_axis}
+
+
+def prepare_joint_edge_intersection(graph, indices):
+    source = graph.latest_solid_id
+    edges = graph.latest_solid.edges() if source is not None else []
+    if (len(indices) != 2 or indices[0] == indices[1]
+            or any(type(index) is not int or not 0 <= index < len(edges) for index in indices)):
+        raise ValueError('Select two different edges on the current solid aggregate.')
+    edge_intersection_frame(*(edges[index] for index in indices))
+    return source, {**_prepare_pair(graph, indices, 'edge'), 'orientation': 'root_xyz'}
+
+
+def _prepare_pair(graph, indices, kind):
+    source = graph.latest_solid_id
     names = graph.body_names.get(source, ())
-    refs = [make_reference(source, graph.latest_solid, 'face', index, names, body_frame=True)
+    refs = [make_reference(source, graph.latest_solid, kind, index, names, body_frame=True)
             for index in indices]
     if any(ref.get('version') != 3 for ref in refs):
-        raise ValueError('Each face needs a unique stable body identity.')
-    features = graph.features
-    occurrences = [owner_occurrence(features, graph.results, ref['body_id']) for ref in refs]
-    return source, {'references': refs, 'occurrences': occurrences, 'root_axis': root_axis}
+        raise ValueError(f'Each {kind} needs a unique stable body identity.')
+    return {'references': refs,
+            'occurrences': [owner_occurrence(graph.features, graph.results, ref['body_id']) for ref in refs]}
 
 
-def _between_frame(refs, occurrences, root_axis, target, prefix, results, body_names):
-    faces = [_resolve_reference(ref, occurrence, target, results.get(target), body_names.get(target, ()),
-                                prefix, results, 'face')
-             for ref, occurrence in zip(refs, occurrences, strict=True)]
-    if faces[0].is_same(faces[1]):
-        raise ValueError('The two saved references resolve to the same face.')
-    return between_face_frame(*faces, root_axis)
+def _pair_frame(refs, occurrences, kind, root_axis, target, prefix, results, body_names):
+    pair = [_resolve_reference(ref, occurrence, target, results.get(target), body_names.get(target, ()),
+                               prefix, results, kind)
+            for ref, occurrence in zip(refs, occurrences, strict=True)]
+    if pair[0].is_same(pair[1]):
+        raise ValueError(f'The two saved references resolve to the same {kind}.')
+    if kind == 'edge':
+        return edge_intersection_frame(*pair)
+    return between_face_frame(*pair, root_axis)
 
 
-def _between_origin(feature, prefix, results, body_names):
+def _paired_origin(feature, prefix, results, body_names):
     args = feature.parameters
-    if set(args) != {'references', 'occurrences', 'root_axis'}:
-        raise ValueError('Invalid Between Faces Joint Origin.')
+    kind = 'edge' if feature.kind == JOINT_EDGE_INTERSECTION else 'face'
+    key = 'orientation' if kind == 'edge' else 'root_axis'
+    if set(args) != {'references', 'occurrences', key} or kind == 'edge' and args[key] != 'root_xyz':
+        raise ValueError('Invalid paired Joint Origin or orientation.')
     refs, occurrences = args['references'], args['occurrences']
     source = feature.input_id
     if (not isinstance(refs, list) or len(refs) != 2 or not isinstance(occurrences, list) or len(occurrences) != 2
             or any(not isinstance(ref, dict) or ref.get('feature_id') != source for ref in refs)
             or any(value is not None and (not isinstance(value, str) or len(value) != 32) for value in occurrences)):
-        raise ValueError('Invalid face or ownership reference in the Joint Origin.')
-    frame = _between_frame(refs, occurrences, args['root_axis'], source, prefix, results, body_names)
+        raise ValueError(f'Invalid {kind} or ownership reference in the Joint Origin.')
+    root_axis = args.get('root_axis')
+    frame = _pair_frame(refs, occurrences, kind, root_axis, source, prefix, results, body_names)
     return JointOrigin(source, deepcopy(refs[0]), occurrences[0], frame,
-                       deepcopy(refs[1]), occurrences[1], args['root_axis'])
+                       deepcopy(refs[1]), occurrences[1], root_axis)
 
 
 def prepare_joint_origin(graph, vertex_index):
@@ -141,8 +162,8 @@ def prepare_joint_origin(graph, vertex_index):
 
 
 def build_joint_origin(feature, prefix, results, body_names):
-    if feature.kind == JOINT_BETWEEN_FACES:
-        return _between_origin(feature, prefix, results, body_names)
+    if feature.kind in (JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION):
+        return _paired_origin(feature, prefix, results, body_names)
     args = feature.parameters
     occurrence = args.get('occurrence')
     if (set(args) != {'reference', 'occurrence', 'orientation'} or args['orientation'] != 'root_xyz'
@@ -162,8 +183,8 @@ def resolve_origin_frame(origin, target_id, prefix, results, body_names):
     if not isinstance(origin, JointOrigin) or not _active_ancestry(prefix, origin.source_id, target_id):
         raise ValueError('Joint Origin is not attached to this solid aggregate.')
     if origin.opposite is not None:
-        return _between_frame((origin.reference, origin.opposite), (origin.occurrence, origin.opposite_occurrence),
-                              origin.root_axis, target_id, prefix, results, body_names)
+        return _pair_frame((origin.reference, origin.opposite), (origin.occurrence, origin.opposite_occurrence),
+                           origin.reference['kind'], origin.root_axis, target_id, prefix, results, body_names)
     return _resolve_frame(origin.reference, origin.occurrence, target_id, results.get(target_id),
                           body_names.get(target_id, ()), prefix, results)
 

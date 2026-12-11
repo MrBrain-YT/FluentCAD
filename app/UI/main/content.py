@@ -57,7 +57,7 @@ from UI.main.mass_dialog import MassDialog
 from UI.main.surface_controller import SurfaceController
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
-from UI.main.offset_surface_dialog import OffsetSurfaceDialog
+from UI.main.offset_surface_dialog import ExtrudeSurfaceDialog, OffsetSurfaceDialog
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
 from UI.main.press_pull_picker import PressPullPicker
@@ -99,8 +99,8 @@ from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direc
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
-from UI.model.surface_body import (PATCH_KIND, SURFACE_KIND, THICKEN_KIND, UNTRIM_KIND, SurfaceBody, planar_face_reference,
-                                   planar_internal_trims)
+from UI.model.surface_body import (EXTRUDE_SURFACE_KIND, PATCH_KIND, SURFACE_KIND, THICKEN_KIND, UNTRIM_KIND,
+                                   SurfaceBody, planar_face_reference, planar_internal_trims, resolve_surface_segment)
 from UI.model.geometry_references import make_reference
 from UI.model.measurement import measure_face, measure_model, measure_edges
 from UI.model.measure_selection import visible_profile_actors
@@ -1077,6 +1077,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == EXTRUDE_SURFACE_KIND:
+            return None if from_preview else lambda: self.open_extrude_surface(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
         if feature.kind == THICKEN_KIND:
@@ -1747,6 +1749,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == EXTRUDE_SURFACE_KIND:
+            return self.open_extrude_surface(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
             return self.open_offset_surface(edit_id=feature.id)
         if feature.kind == 'datum_plane' and feature.parameters.get('method') == 'plane_along_path':
@@ -2314,6 +2318,68 @@ class LayoutManager:
             documents.refresh()
         return True
 
+    def open_extrude_surface(self, *, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        choose = 'Select exactly one visible line segment or circular arc from a saved planar sketch.'
+        if graph is None:
+            self.report_status(translate(choose))
+            return False
+        editing = None
+        if edit_id is None:
+            profiles, curves = manager.selected_sketch_operation_inputs()
+            if profiles or len(curves) != 1:
+                self.report_status(translate(choose))
+                return False
+            source_id, segment_key = curves[0]
+            # A preselection may refer to a constant closed circle, auxiliary
+            # curve, or an inline/derived edge. Validate before opening the dialog.
+            if not any(item.id == source_id and item.kind == 'planar_sketch' for item in graph.features):
+                self.report_status(translate(choose))
+                return False
+            try:
+                resolve_surface_segment(graph.results.get(source_id), segment_key)
+            except (ValueError, RuntimeError) as exc:
+                self.report_status(translate(str(exc)))
+                return False
+            initial = 10.
+        else:
+            editing = next((item for item in graph.features
+                            if item.id == edit_id and item.kind == EXTRUDE_SURFACE_KIND), None)
+            if editing is None or editing.id not in graph.results:
+                return False
+            source_id = editing.input_id
+            segment_key, initial = (editing.parameters[key] for key in ('segment_key', 'distance'))
+        source = next(item for item in graph.features if item.id == source_id)
+
+        def candidate(distance):
+            params = {'segment_key': segment_key, 'distance': distance}
+            if editing is not None:
+                updated = Feature(editing.id, editing.name, EXTRUDE_SURFACE_KIND, params,
+                                  source_id, editing.suppressed)
+                return graph.replacing(updated)
+            step = Feature.create(translate('Extrude Surface'), EXTRUDE_SURFACE_KIND, params, source_id)
+            return graph.inserting(len(graph.features), [step])
+
+        dialog = ExtrudeSurfaceDialog(candidate, manager.document_units, source.name, initial,
+                                      self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+        self.report_status(translate('Exact surface updated. The sketch was not changed.'))
+        return True
+
     def open_patch_surface(self):
         if not self._direct_model_allowed():
             return False
@@ -2765,6 +2831,10 @@ class LayoutManager:
         from UI.main.joint_origin_commands import create_joint_origin
         return create_joint_origin(self)
 
+    def create_joint_edge_intersection(self):
+        from UI.main.joint_origin_commands import create_joint_edge_intersection
+        return create_joint_edge_intersection(self)
+
     def create_joint_between_faces(self):
         from UI.main.joint_origin_commands import create_joint_between_faces
         return create_joint_between_faces(self)
@@ -2783,6 +2853,9 @@ class LayoutManager:
             return
         if method == 'point_edge_plane':
             self.create_point_at_edge_and_plane(graph)
+            return
+        if method == 'point_center':
+            self.create_point_at_center(graph)
             return
         from UI.model.construction_geometry import selected_construction_references
         try:
@@ -2817,6 +2890,34 @@ class LayoutManager:
             self.add_construction_feature(feature)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
+
+    def create_point_at_center(self, graph):
+        manager = self.action_manager
+        if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
+            return
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        prompt = 'Select one full circular edge, circular disk, spherical face or toroidal face.'
+        try:
+            from UI.model.construction_geometry import analytic_center
+            from UI.model.geometry_references import make_reference
+
+            source = graph.latest_solid_id
+            shape = graph.results.get(source)
+            faces = set(manager.selected_face_ids) | {manager.selected_face_id}
+            faces.discard(-1)
+            selection = [('face', i) for i in faces] + [('edge', i) for i in manager.selected_edge_indices]
+            if shape is None or shape is not manager.current_part or len(selection) != 1:
+                raise ValueError(prompt)
+            (kind, index), = selection
+            geometries = list(shape.edges() if kind == 'edge' else shape.faces())
+            if not 0 <= index < len(geometries):
+                raise ValueError(prompt)
+            analytic_center(geometries[index])
+            ref = make_reference(source, shape, kind, index, graph.body_names.get(source), body_frame=True)
+            self.add_construction_feature(Feature.create('Point At Center', 'datum_point',
+                                                         {'method': 'point_center', 'references': [ref]}))
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
 
     def create_point_at_edge_and_plane(self, graph):
         manager = self.action_manager
@@ -3779,6 +3880,8 @@ class LayoutManager:
             return self.untrim_surface_body(command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_extrude:'):
+            return self.open_extrude_surface(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit:'):
             return self.open_offset_surface(edit_id=command.split(':', 1)[1])
         if command == 'new_component':
@@ -5046,6 +5149,7 @@ class LayoutManager:
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
             ("offset_surface", "Offset Surface", self.open_offset_surface),
             ("patch_surface", "Patch Surface", self.open_patch_surface),
+            ("extrude_surface", "Extrude Surface", self.open_extrude_surface),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("box", "Box", lambda: create_primitive("box")),
             ("cylinder", "Cylinder", lambda: create_primitive("cylinder")),
@@ -5258,8 +5362,11 @@ class LayoutManager:
             ("axis_geometry", "Construction Axis", lambda: self.create_construction('axis_from_geometry')),
             ("datum_point", "Construction Point", lambda: self.create_construction('point')),
             ("point_edge_plane", "Point At Edge and Plane", lambda: self.create_construction('point_edge_plane')),
+            ("point_center", "Point At Center", lambda: self.create_construction('point_center')),
             ("joint_origin", "Joint Origin (Root XYZ)…", self.create_joint_origin),
             ("joint_origin_between_faces", "Joint Origin Between Faces…", self.create_joint_between_faces),
+            ("joint_origin_edge_intersection", "Joint Origin at Edge Intersection (Root XYZ)…",
+             self.create_joint_edge_intersection),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 

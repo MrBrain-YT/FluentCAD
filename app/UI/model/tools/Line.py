@@ -51,6 +51,9 @@ class Line(SkecthObj):
         self.show_snap_hint()
         self.plotter.disable_picking()
         
+    def _shift_midpoint_active(self):
+        return bool(getattr(self.sketch_instance, 'shift_modifier_active', lambda: False)())
+
     def pointer_press(self, position, screen, control):
         """Defer the click until release so a drag can turn it into an arc."""
         frame = self.numeric_input()
@@ -59,7 +62,7 @@ class Line(SkecthObj):
                 <= self.plotter.camera.parallel_scale * .025):
             # The endpoint can be held again after it was already placed.
             placement = LinePlacement(frame.origin)
-        can_arc = (not control and not self.precision_values and not self.precision_invalid
+        can_arc = (not control and not self._shift_midpoint_active() and not self.precision_values and not self.precision_invalid
                    and not (self.sketch_instance.parametric_graph is None
                             and self.sketch_instance.current_part is not None))
         self.pointer = {
@@ -107,7 +110,7 @@ class Line(SkecthObj):
         state = self.pointer
         if state is None:
             return
-        state['can_arc'] &= not control
+        state['can_arc'] &= not control and not self._shift_midpoint_active()
         state['dragging'] |= abs(screen[0] - state['screen'][0]) + abs(screen[1] - state['screen'][1]) >= 7
         if not state['dragging'] or not state['can_arc'] or not self.points:
             self.arc_preview.update(None)
@@ -145,7 +148,7 @@ class Line(SkecthObj):
                                          + abs(screen[1] - state['screen'][1]) >= 7)
         has_support = self.points and (len(self.points) >= 2 or self.chain_arc is not None
                                       or np.linalg.norm(state['placement'].point - self.points[-1]) >= 1e-7)
-        attempt = dragged and state['can_arc'] and not control and has_support
+        attempt = dragged and state['can_arc'] and not control and not self._shift_midpoint_active() and has_support
         result = self._pointer_arc(state, position) if attempt else None
         self.cancel_arc_drag()
         if result is None:
@@ -215,6 +218,8 @@ class Line(SkecthObj):
             preview_changed = self.show_preview(points, 'preview_line_actor', render=False)
             if reference_changed or preview_changed:
                 self.plotter.render()
+        elif reference_changed:
+            self.plotter.render()
 
     def on_click(self, pos):
         if not self.is_drawing: return

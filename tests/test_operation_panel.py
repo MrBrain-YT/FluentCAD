@@ -361,7 +361,7 @@ class OperationPanelTest(unittest.TestCase):
         guide.set_command(tool, 'line', 'Line')
         guide.refresh(manager)
         self.assertEqual(guide.title.text(), 'Line')
-        self.assertEqual(guide.hint.text(), 'Click the start point.')
+        self.assertEqual(guide.hint.text(), 'Click the start point. Hold Shift to snap to a segment midpoint.')
         self.assertTrue(guide.finish.isHidden())
         tool.points.extend([(0, 0, 0), (1, 0, 0)])
         guide.refresh(manager)

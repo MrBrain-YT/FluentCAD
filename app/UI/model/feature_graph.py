@@ -436,6 +436,12 @@ class FeatureGraph:
                                for item in features[:index]):
                         raise ValueError('Patch Surface needs a saved planar sketch.')
                     result = patch_planar_profile(source, args)
+                elif feature.kind == 'extrude_surface':
+                    from UI.model.surface_body import extrude_sketch_segment
+                    if not any(item.id == feature.input_id and item.kind == 'planar_sketch'
+                               for item in features[:index]):
+                        raise ValueError('Surface Extrude needs a saved planar sketch.')
+                    result = extrude_sketch_segment(source, args, number)
                 elif feature.kind == 'thicken_surface':
                     from UI.model.solid_operations import combine_solid
                     from UI.model.surface_body import cut_thickened_surface, planar_thicken, thicken_cut_target

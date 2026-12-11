@@ -62,6 +62,8 @@ def drawing_hint(tool, key, fallback=''):
             hint = f'Place spline points ({count} of {required} minimum).'
     else:
         hint = fallback
+    if key == 'line':
+        hint += ' Hold Shift to snap to a segment midpoint.'
     if tool.numeric_input() is not None:
         hint += ' Type a value for exact placement.'
     return hint.strip()

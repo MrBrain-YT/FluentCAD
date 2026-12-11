@@ -2,7 +2,7 @@
 import math
 
 import build123d as cad
-from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.operation_geometry import extrusion_target, revolution_axis
@@ -165,9 +165,50 @@ def point_at_edge_and_plane(edge, plane):
     return start + direction * min(1., max(0., parameter))
 
 
+def analytic_center(geometry):
+    """Exact center of a native full circular edge/disk or spherical/toroidal face."""
+    if isinstance(geometry, cad.Face):
+        if geometry.geom_type == cad.GeomType.PLANE:
+            border = list(geometry.outer_wire().edges())
+            if len(border) != 1 or geometry.inner_wires():
+                raise ValueError('The planar face must be a disk with one full circular boundary.')
+            return analytic_center(border[0])
+        surface = BRepAdaptor_Surface(geometry.wrapped, True)
+        if geometry.geom_type == cad.GeomType.SPHERE:
+            point = surface.Sphere().Location()
+        elif geometry.geom_type == cad.GeomType.TORUS:
+            point = surface.Torus().Location()
+        else:
+            raise ValueError('Select one full circular edge, circular disk, spherical face or toroidal face.')
+    elif isinstance(geometry, cad.Edge) and geometry.geom_type == cad.GeomType.CIRCLE:
+        curve = BRepAdaptor_Curve(geometry.wrapped)
+        if not geometry.is_closed or not math.isclose(
+                abs(curve.LastParameter() - curve.FirstParameter()), math.tau, rel_tol=0., abs_tol=1e-8):
+            raise ValueError('The selected edge must be a full circle, not a circular arc.')
+        point = curve.Circle().Location()
+    else:
+        raise ValueError('Select one full circular edge, circular disk, spherical face or toroidal face.')
+    coords = point.Coord()
+    if not all(math.isfinite(value) for value in coords):
+        raise ValueError('The center of the selected geometry is unavailable.')
+    return cad.Vector(coords)
+
+
 def build_construction(kind, args, results, names, number):
     refs = args.get('references', ())
     method = args.get('method')
+    if method == 'point_center':
+        if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 1
+                or not isinstance(refs[0], dict) or refs[0].get('kind') not in ('edge', 'face')):
+            raise ValueError('Select one full circular edge, circular disk, spherical face or toroidal face.')
+        reference = refs[0]
+        source = reference.get('feature_id')
+        shape = results.get(source)
+        if shape is None or not hasattr(shape, 'faces') or not hasattr(shape, 'edges'):
+            raise ValueError('The geometry used to find the center is unavailable.')
+        index = resolve_reference(reference, shape, source, body_names=names.get(source))
+        geometry = list(shape.edges() if reference['kind'] == 'edge' else shape.faces())[index]
+        return analytic_center(geometry)
     if method == 'point_edge_plane':
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) for ref in refs)):

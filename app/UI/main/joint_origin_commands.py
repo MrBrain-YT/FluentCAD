@@ -1,11 +1,12 @@
-"""Create a Simple Joint Origin from one preselected exact solid vertex."""
+"""Create reusable exact Joint Origins from preselected solid geometry."""
 
 import numpy as np
 from PySide6 import QtWidgets
 
 from UI.model.feature_graph import Feature
-from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_ORIGIN, JOINT_PLANE_METHOD,
-                                   live_joint_frame, prepare_joint_between_faces, prepare_joint_origin)
+from UI.model.joint_origin import (JOINT_BETWEEN_FACES, JOINT_EDGE_INTERSECTION, JOINT_ORIGIN, JOINT_PLANE_METHOD,
+                                   live_joint_frame, prepare_joint_between_faces, prepare_joint_edge_intersection,
+                                   prepare_joint_origin)
 
 
 def create_joint_origin(owner):
@@ -59,6 +60,30 @@ def create_joint_between_faces(owner):
         return _install(owner, graph, Feature.create(title, JOINT_BETWEEN_FACES, args, source))
     except (ValueError, RuntimeError) as exc:
         QtWidgets.QMessageBox.warning(owner.window, 'Joint Origin Between Faces', str(exc))
+        return False
+
+
+def create_joint_edge_intersection(owner):
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if not owner._direct_model_allowed() or graph is None or manager.current_part is None:
+        owner.report_status('Select two intersecting straight edges on an active parametric solid.')
+        return False
+    if graph.latest_solid is not manager.current_part or len(manager.selected_edge_indices) != 2:
+        owner.report_status('Ctrl-click two intersecting straight edges first.')
+        return False
+    label = 'Joint Origin at Edge Intersection'
+    try:
+        source, args = prepare_joint_edge_intersection(graph, sorted(manager.selected_edge_indices))
+        title, ok = owner.panel_inputs.getText(owner.window, label, 'Name (Root XYZ)', text=label)
+        if not ok or graph is not manager.parametric_graph:
+            return False
+        title = title.strip()
+        if not 1 <= len(title) <= 80 or not title.isprintable():
+            raise ValueError('Enter a printable Joint Origin name up to 80 characters.')
+        return _install(owner, graph, Feature.create(title, JOINT_EDGE_INTERSECTION, args, source))
+    except (ValueError, RuntimeError) as exc:
+        QtWidgets.QMessageBox.warning(owner.window, label, str(exc))
         return False
 
 

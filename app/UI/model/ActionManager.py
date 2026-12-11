@@ -3520,8 +3520,10 @@ class ActionManager():
         if frame is not None and self.snap_to_points and (self.parametric_graph is not None or self.current_part is None):
             draft_curves = tuple(draft_tangent_curves(sketch['sketch_func'])) if sketch else ()
             curves = draft_curves + (history.line_tangent_curves if history is not None else ())
+        prefer_midpoint = self.shift_modifier_active() and (self.parametric_graph is not None or self.current_part is None)
         return resolve_line_placement(raw, base, targets, draft_refs + history_refs,
-                                      self.plotter.camera.parallel_scale * .025, frame, overrides, curves=curves)
+                                      self.plotter.camera.parallel_scale * .025, frame, overrides,
+                                      curves=curves, prefer_midpoint=prefer_midpoint)
 
     def get_arc_start_supports(self, position):
         if not self.snap_to_points or (self.parametric_graph is None and self.current_part is not None):

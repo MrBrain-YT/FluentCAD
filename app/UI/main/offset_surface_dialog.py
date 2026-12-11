@@ -1,17 +1,18 @@
-"""Signed Offset Surface input and transactional graph validation."""
+"""Signed surface distance input with transactional graph validation."""
 
 from PySide6 import QtCore, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS, length_expression
 
 
-class OffsetSurfaceDialog(QtWidgets.QDialog):
+class _SurfaceDistanceDialog(QtWidgets.QDialog):
+
     def __init__(self, build_candidate, unit, source_name, initial=0, parent=None, *, translate=None):
         super().__init__(parent)
         self.build_candidate = build_candidate
         self.candidate = None
         text = translate or (lambda value: value)
-        self.setWindowTitle(text('Offset Surface'))
+        self.setWindowTitle(text(self.title))
         layout = QtWidgets.QFormLayout(self)
         source = QtWidgets.QLabel(source_name)
         source.setTextFormat(QtCore.Qt.PlainText)
@@ -24,8 +25,7 @@ class OffsetSurfaceDialog(QtWidgets.QDialog):
         self.distance.setText(value)
         self.distance.selectAll()
         layout.addRow(f"{text('Distance')} ({unit})", self.distance)
-        note = QtWidgets.QLabel(text(
-            'Positive offsets follow the face normal. Use zero to extract the same trimmed surface.'))
+        note = QtWidgets.QLabel(text(self.description))
         note.setWordWrap(True)
         layout.addRow(note)
         self.message = QtWidgets.QLabel()
@@ -52,3 +52,14 @@ class OffsetSurfaceDialog(QtWidgets.QDialog):
             self.message.setText(str(exc))
             return
         super().accept()
+
+
+class OffsetSurfaceDialog(_SurfaceDistanceDialog):
+    title = 'Offset Surface'
+    description = 'Positive offsets follow the face normal. Use zero to extract the same trimmed surface.'
+
+
+class ExtrudeSurfaceDialog(_SurfaceDistanceDialog):
+    title = 'Extrude Surface'
+    description = ('Positive distance follows the sketch normal; use a negative distance for the opposite side. '
+                   'This creates a surface from one line segment or circular arc, not a solid.')

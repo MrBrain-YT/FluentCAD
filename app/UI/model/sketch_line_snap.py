@@ -92,7 +92,34 @@ def _relative_direction(raw, motion, frame, references, tolerance, axis_error):
     return tangents[index], 'parallel', reference
 
 
-def resolve_line_placement(raw, base, targets, references, tolerance, frame, overrides, *, curves=()):
+def _midpoint_under_segment(raw, references, tolerance, frame, overrides):
+    """Use the midpoint of the finite named segment under the pointer."""
+    best = None
+    for reference in references:
+        delta = raw - reference.points[0]
+        along = float(np.dot(delta, reference.direction))
+        if not 0. <= along <= reference.length:
+            continue  # The infinite extension is not a midpoint target.
+        perpendicular = delta - along * reference.direction
+        squared_distance = float(np.dot(perpendicular, perpendicular))
+        if squared_distance >= tolerance**2:
+            continue
+        point = (reference.points[0] + reference.points[1]) / 2
+        if frame is not None and (np.linalg.norm(point - frame.origin) <= 1e-9
+                                  or np.linalg.norm(frame.resolved(point, overrides) - point) > 1e-7):
+            continue
+        rank = (squared_distance, abs(along - reference.length / 2), reference.names)
+        if best is None or rank < best[0]:
+            best = rank, LinePlacement(point, 'midpoint', reference.names, reference.history, reference.points)
+    return None if best is None else best[1]
+
+
+def resolve_line_placement(raw, base, targets, references, tolerance, frame, overrides, *, curves=(),
+                           prefer_midpoint=False):
+    if prefer_midpoint:
+        target = _midpoint_under_segment(raw, references, tolerance, frame, overrides)
+        if target is not None:
+            return target
     if targets:
         positions = np.asarray([target.point for target in targets])
         delta = positions - raw

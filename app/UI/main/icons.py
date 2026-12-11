@@ -642,6 +642,11 @@ def _utility(g, key):
         for x, dx in ((4, 5), (28, -5)):
             for y, dy in ((4, 5), (28, -5)):
                 g.line((x + dx, y), (x, y), (x, y + dy))
+    elif key == 'point_center':
+        g.oval(16, 16, 10, color=INK)
+        g.line((5, 16), (27, 16), color=TEAL, dashed=True)
+        g.line((16, 5), (16, 27), color=TEAL, dashed=True)
+        g.dot(16, 16, ACCENT)
     elif key == 'point_edge_plane':
         _plane(g)
         g.line((6, 27), (25, 5), color=VIOLET, width=2)
