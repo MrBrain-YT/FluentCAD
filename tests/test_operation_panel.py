@@ -556,6 +556,26 @@ class OperationPanelTest(unittest.TestCase):
         self.assertAlmostEqual(solved[right][0], solved[top][0])
         self.assertAlmostEqual(graph.results[extrude.id].bounding_box().max.Y, 10)
 
+    def test_manual_constraint_cursor_shows_a_pictogram_and_restores_snap_label(self):
+        from UI.main.sketch_precision_editor import SketchSnapHint
+
+        view = QtWidgets.QWidget()
+        self.addCleanup(view.close)
+        view.resize(400, 300)
+        view.renderer = SimpleNamespace(SetWorldPoint=lambda *_: None, WorldToDisplay=lambda: None,
+                                        GetDisplayPoint=lambda: (200, 150, .5))
+        view.ren_win = SimpleNamespace(GetSize=lambda: (400, 300))
+        hint = SketchSnapHint(view)
+        view.show()
+        hint.show_snap((0, 0, 0), 'constraint_fixed')
+        self.assertTrue(hint.isVisible())
+        self.assertFalse(hint.pixmap().isNull())
+        self.assertEqual(hint.accessibleName(), 'Fix / Unfix')
+        hint.show_snap((0, 0, 0), 'horizontal')
+        self.assertEqual(hint.text(), 'Horizontal')
+        hint.show_snap(None, None)
+        self.assertTrue(hint.isHidden())
+
     def test_relative_line_hints_keep_their_references_after_a_source_edit(self):
         import numpy as np
         import pyvista as pv

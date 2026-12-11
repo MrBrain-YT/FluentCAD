@@ -3,6 +3,8 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.model.expressions import evaluate_expression
 from UI.model.document_units import LENGTH_UNITS, length_expression
+from UI.main.icons import tool_icon
+from UI.model.scene_constraint_rules import SCENE_CONSTRAINTS
 
 
 def viewport_position(view, world):
@@ -30,17 +32,28 @@ class SketchSnapHint(QtWidgets.QLabel):
         self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
         self.setFocusPolicy(QtCore.Qt.NoFocus)
         view.installEventFilter(self)
+        self._appearance = None
         self.hide()
 
     def show_snap(self, point, kind):
-        position = viewport_position(self.parentWidget(), point) if kind in self.labels else None
+        mode = kind.removeprefix('constraint_') if kind and kind.startswith('constraint_') else None
+        name = SCENE_CONSTRAINTS.get(mode) if mode else self.labels.get(kind)
+        position = viewport_position(self.parentWidget(), point) if name and point is not None else None
         if position is None:
             self.hide()
             return
-        text = self.labels[kind]
-        if self.text() != text:
-            self.setText(text)
+        appearance = kind, self.devicePixelRatioF()
+        if self._appearance != appearance:
+            if mode:
+                self.setPixmap(tool_icon(kind).pixmap(QtCore.QSize(18, 18), appearance[1]))
+                self.setToolTip(name)
+                self.setAccessibleName(name)
+            else:
+                self.setText(name)
+                self.setToolTip('')
+                self.setAccessibleName('Sketch snap hint')
             self.adjustSize()
+            self._appearance = appearance
         x, y = position
         x = x - self.width() - 12 if x >= self.width() + 12 else x + 12
         self.move(max(0, min(x, self.parentWidget().width() - self.width())),

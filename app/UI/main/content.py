@@ -3660,6 +3660,13 @@ class LayoutManager:
         if any(kind == 'constraint' for kind, _ in manager.history_selection_items):
             menu.addAction('Delete selected constraints', lambda: manager.delete_history_constraints())
             if selection[0] == 'constraint':
+                index = selection[1]
+                if len(manager.history_selection_items) == 1 and index in manager.history_dimension_labels:
+                    feature = next(item for item in manager.history_edit_graph.features
+                                   if item.id == manager.history_edit_id)
+                    driven = feature.parameters['constraints'][index].get('driven', False)
+                    menu.addAction('Toggle Driving' if driven else 'Toggle Driven',
+                                   lambda: manager.toggle_history_dimension_mode(index))
                 return
         if any(kind in ('point', 'entity') for kind, _ in manager.history_selection_items):
             menu.addAction('Move / Copy', self.start_sketch_move_command)
@@ -3672,6 +3679,9 @@ class LayoutManager:
             fixed = any(c.get('kind') == 'fixed' and c.get('entities') == [selection[1]]
                         for c in feature.parameters.get('constraints', []))
             menu.addAction('Unfix point' if fixed else 'Fix point', lambda: self.edit_sketch_selection('unfix' if fixed else 'fix'))
+            coincidences = manager.history_point_coincidences(selection[1])
+            if coincidences:
+                menu.addAction('Delete Coincident', lambda: manager.delete_history_constraints(coincidences))
             menu.addAction('Set point coordinates', lambda: self.edit_sketch_selection('coordinates'))
         elif selection[0] == 'entity':
             menu.addAction('Toggle construction geometry', lambda: self.edit_sketch_selection('construction'))
@@ -4896,7 +4906,7 @@ class LayoutManager:
         ] + [
             ('constraint', 'More constraints…', open_constraints),
             ('constraint_remove', 'Remove constraint…', remove_constraint),
-        ], {'constraint_coincident', 'constraint_horizontal', 'constraint_vertical', 'constraint_perpendicular'})
+        ], {'constraint_coincident', 'constraint_horizontal_vertical', 'constraint_perpendicular', 'constraint_fixed'})
         nurbs_parameters = QtWidgets.QToolButton()
         nurbs_parameters.setProperty('ribbon', True)
         nurbs_parameters.setText('NURBS parameters')

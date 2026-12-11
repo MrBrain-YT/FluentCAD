@@ -9,11 +9,17 @@ from UI.model.sketch_tangent_snap import arc_point_names, circle_center_name
 
 
 RECTANGLES = frozenset({'rectangle', 'center_rectangle', 'three_point_rectangle'})
+POLYGONS = frozenset({'polygon', 'circumscribed_polygon', 'edge_polygon'})
+BUILTIN_LOOPS = RECTANGLES | POLYGONS
 
 
 def _precision_constraints(tool, entity, entity_index, points):
     entered = getattr(tool, 'placed_precision', {}) or {}
     kind = getattr(tool, 'kind', None)
+    if kind in POLYGONS and entity['type'] == 'line':
+        from UI.model.sketch_polygon_constraint import polygon_constraint
+        names = entity['points']
+        return [polygon_constraint(zip(names, names[1:]), points)]
     if not entered and kind not in RECTANGLES:
         return []
     if entity['type'] == 'circle':
@@ -97,7 +103,7 @@ def capture_sketch(sketch, origin, x_axis, y_axis, *, point_aliases=None):
         if kind == 'line':
             if len(coords) < 2: continue
             names = [line_point_name(index - 1, i) for i in range(len(coords))]
-            if getattr(tool, 'kind', None) in RECTANGLES and len(names) == 5:
+            if getattr(tool, 'kind', None) in BUILTIN_LOOPS and len(names) >= 4:
                 # The closing segment shares the first corner. Closing the wire
                 # does not create an extra, removable geometric restriction.
                 aliases[names[-1]] = names[0]

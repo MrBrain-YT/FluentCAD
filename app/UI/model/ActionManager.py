@@ -106,9 +106,13 @@ class ActionManager():
         self.history_dimension_lines = {}
         self.history_dimension_text = {}
         self.history_constraint_labels = {}
+        self.history_constraint_sources = {}
+        self.history_fixed_curves = set()
+        self.history_solved_curves = set()
+        self.history_free_curves = set()
         from UI.model.sketch_constraint_badges import ConstraintBadges
         self.history_constraint_badges = ConstraintBadges(self.plotter)
-        self._constraint_removals, self._constraint_redos = [], []
+        self._constraint_changes, self._constraint_redos = [], []
         self.sketch_display = dict(points=True, dimensions=True, constraints=True, construction=True, projected=True, profiles=True)
         self.sketch_modifier = None
         self.history_selection_items = []
@@ -898,6 +902,8 @@ class ActionManager():
             if self.control_modifier_active() and not self._selecting_sketch_sources():
                 self.sketch_modifier.clear_preview()
                 self.sketch_modifier.preview_key = None
+                if getattr(self.sketch_modifier, 'command', None) == 'constraint':
+                    self.sketch_modifier.cursor_hint(False)
             else:
                 self.sketch_modifier.hover()
             return
@@ -1623,7 +1629,7 @@ class ActionManager():
                 for actor in tool.render_obj['points']:
                     self.plotter.remove_actor(actor, render=False)
         self.history_edit_id, self.history_edit_graph = feature_id, candidate
-        self._constraint_removals.clear()
+        self._constraint_changes.clear()
         self._constraint_redos.clear()
         self.history_selection = None
         self.history_origin_is_new = is_new
@@ -1733,6 +1739,10 @@ class ActionManager():
         self.history_dimension_lines = {}
         self.history_dimension_text = {}
         self.history_constraint_labels = {}
+        self.history_constraint_sources = {}
+        self.history_fixed_curves = set()
+        self.history_solved_curves = set()
+        self.history_free_curves = set()
         self.history_constraint_badges.close()
 
     def _prepare_named_sketch(self):
@@ -1746,7 +1756,11 @@ class ActionManager():
     def start_sketch_constraint(self, mode):
         from UI.model.sketch_constraint_session import SketchConstraintSession
         self._prepare_named_sketch()
-        self.sketch_modifier = SketchConstraintSession(self, mode)
+        if mode == 'polygon':
+            from UI.model.sketch_polygon_session import PolygonConstraintSession
+            self.sketch_modifier = PolygonConstraintSession(self)
+        else:
+            self.sketch_modifier = SketchConstraintSession(self, mode)
         self.sketch_modifier.preselect(self._selected_sketch_points(), self._selected_sketch_segment_actors())
 
     def start_sketch_dimension(self, mode, edit_value):
@@ -2006,7 +2020,10 @@ class ActionManager():
             if index < 0:
                 continue
             active = (index, segment) in active_segments
-            actor.GetProperty().SetColor(*pv.Color(self._history_curve_color(tools[index], active)).float_rgb)
+            key = index, segment
+            color = self._history_curve_color(tools[index], active, key in self.history_fixed_curves,
+                                              key in self.history_solved_curves)
+            actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
             actor.GetProperty().SetLineWidth(3 if active else 2)
         for name, actor in self.history_point_actors.items():
             if isinstance(name, str):
@@ -2030,8 +2047,8 @@ class ActionManager():
         self.sketch_activity_callback()
 
     def publish_sketch_constraints(self, tool):
-        from UI.model.sketch_capture import RECTANGLES
-        has_constraints = (getattr(tool, 'kind', None) in RECTANGLES or getattr(tool, 'placed_precision', None)
+        from UI.model.sketch_capture import BUILTIN_LOOPS
+        has_constraints = (getattr(tool, 'kind', None) in BUILTIN_LOOPS or getattr(tool, 'placed_precision', None)
                            or getattr(tool, 'point_snaps', None) or getattr(tool, 'arc_start_support', None)
                            or getattr(tool, 'tangent_lines', None))
         if not has_constraints or (self.parametric_graph is None and self.current_part is not None):
@@ -2060,12 +2077,37 @@ class ActionManager():
         return [ref for kind, ref in self.history_selection_items if kind == 'point']
 
     @staticmethod
-    def _history_curve_color(tool, selected):
+    def _history_curve_color(tool, selected, fixed=False, solved=False):
         if selected:
             return SELECTION_COLOR
+        if fixed:
+            return '#54bc79'
         if tool.is_construction:
             return '#43889d'
-        return '#c48243' if getattr(tool, 'is_centerline', False) else 'blue'
+        if getattr(tool, 'is_centerline', False):
+            return '#c48243'
+        return '#d0dbe7' if solved else 'blue'
+
+    def find_underconstrained_sketch_geometry(self):
+        if not self.scene_selection_enabled() or not self.sketch_editing or self.sketch_modifier is not None:
+            return False
+        try:
+            self._prepare_named_sketch()
+        except (ValueError, RuntimeError) as exc:
+            self.status_callback(str(exc))
+            return False
+        state = self.history_edit_graph.results[self.history_edit_id].constraint_status
+        if state is None:
+            return False
+        segments = [ref[:2] for actor, ref in self.history_segment_actors.items()
+                    if ref[:2] in self.history_free_curves and actor.GetVisibility()]
+        targets = list(dict.fromkeys(('entity', index) for index, _ in segments))
+        targets.extend(('point', name) for name, actor in self.history_point_actors.items()
+                       if name in state.movable_points and actor.GetVisibility())
+        self.set_history_selection(targets, segments=segments)
+        dof = state.degrees_of_freedom
+        self.status_callback(f'Remaining sketch degrees of freedom: {dof}.' if dof else 'Sketch is fully constrained.')
+        return bool(targets)
 
     def set_sketch_display(self, key, visible):
         self.sketch_display[key] = visible
@@ -2168,13 +2210,18 @@ class ActionManager():
 
     def _draw_history_hover(self, kind, value, *, force=False):
         selection = self.sketch_modifier.selected if self._selecting_for_sketch_move() else self.history_selection_items
-        if not force and (kind, value) in selection:
+        if not force and kind != 'constraint' and (kind, value) in selection:
             return None
         if not force and kind == 'reference' and value in self.history_link_actors:
             if ('link', self.history_link_actors[value][0]) in selection:
                 return None
         if kind == 'constraint':
             self._style_history_annotation(value, selected=(kind, value) in selection, hover=True)
+            sources = self.history_constraint_sources.get(value, ())
+            meshes = [actor.GetMapper().GetInput() for actor in sources if actor.GetVisibility()]
+            if meshes:
+                mesh = meshes[0] if len(meshes) == 1 else pv.merge(meshes, merge_points=False)
+                return self._highlight_geometry(mesh, HOVER_COLOR, width=4, size=13)
             return None
         if kind == 'segment':
             if not force and value in self._history_segment_selection():
@@ -2256,6 +2303,7 @@ class ActionManager():
         from UI.model.feature_graph import resolve_parameters
         from UI.model.sketch_dimensions import DIMENSION_NAMES, dimension_annotation
         from UI.model.sketch_dimension_session import draw_dimension
+        from UI.model.sketch_constraints import segment_reference
 
         self.clear_history_sketch_actors()
         graph = self.history_edit_graph if graph is None else graph
@@ -2265,6 +2313,12 @@ class ActionManager():
         edge_links = {name: link['id'] for link in links for name, _ in link.get('fallback', {}).get('edges', [])}
         # The sketch flattens these points in link order, matching the saved point counts.
         point_links = [link['id'] for link in links for _ in link.get('fallback', {}).get('points', [])]
+        entities = feature.parameters.get('entities', [])
+        constraints = feature.parameters.get('constraints', [])
+        fixed_curves = {frozenset(item['entities'][0]) for item in constraints if item['kind'] == 'fixed_curve'}
+        reference_actors = {}
+        state = sketch.constraint_status
+        free = state.movable_points | state.movable_radii if state is not None else set()
         selected_targets = set(self.history_selection_items)
         selected_entities = self._history_whole_entities()
         selected_segments = set(self.history_selected_segments)
@@ -2272,8 +2326,21 @@ class ActionManager():
             editable = tool.type in CURVE_TYPES or tool.type in ('line', 'curve', 'circle')
             for segment, edge in indexed_sketch_edges(tool, self.active_normal):
                 selected = entity_index in selected_entities or (entity_index, segment) in selected_segments
-                color = self._history_curve_color(tool, selected)
+                reference = segment_reference(entities, entity_index, segment, ellipses=True)
+                key = entity_index, segment
+                fixed = reference is not None and frozenset(reference[1]) in fixed_curves
+                supported = reference is not None and reference[0] != 'ellipse'
+                solved = supported and state is not None and not free.intersection(reference[1])
+                if fixed:
+                    self.history_fixed_curves.add(key)
+                if solved:
+                    self.history_solved_curves.add(key)
+                elif supported:
+                    self.history_free_curves.add(key)
+                color = self._history_curve_color(tool, selected, fixed, solved)
                 actor = self.draw_sketch_edge(edge, color, 3 if selected else 2)
+                if reference is not None:
+                    reference_actors.setdefault(frozenset(reference[1]), []).append(actor)
                 if (tool.is_construction or getattr(tool, 'is_centerline', False)) and not self.sketch_display['construction']:
                     actor.SetVisibility(False)
                 self.history_edit_actors.append(actor)
@@ -2316,7 +2383,7 @@ class ActionManager():
                 if construction:
                     edge_color = '#43889d'
                 if link_id in issues:
-                    edge_color = '#a35a00'
+                    edge_color = '#dca730'
                 display_color = SELECTION_COLOR if ('link', link_id) in selected_targets else edge_color
                 actor = self.draw_sketch_edge(edge, display_color, 3, pickable=not off_plane or link_id is not None)
                 actor.SetVisibility((not linked or self.sketch_display['projected'])
@@ -2364,7 +2431,19 @@ class ActionManager():
             self.history_point_actors[('radius', index, entity['center'])] = actor
         badge_slots = {}
         variables = graph.values_for(self.history_edit_id)
-        for index, constraint in enumerate(feature.parameters.get('constraints', [])):
+        for index, constraint in enumerate(constraints):
+            sources = []
+            for ref in constraint.get('entities', []):
+                if isinstance(ref, str):
+                    actor = self.history_point_actors.get(ref)
+                    if actor is not None:
+                        sources.append(actor)
+                elif isinstance(ref, (list, tuple)) and all(isinstance(part, (str, int)) for part in ref):
+                    curves = reference_actors.get(frozenset(ref), ())
+                    sources.extend(curves or (self.history_point_actors[name] for name in ref
+                                              if isinstance(name, str) and name in self.history_point_actors))
+            if sources:
+                self.history_constraint_sources[index] = tuple(dict.fromkeys(sources))
             if state is not None and constraint.get('kind') in DIMENSION_NAMES:
                 if not self.sketch_display['dimensions']:
                     continue
@@ -2558,8 +2637,11 @@ class ActionManager():
                 elif constraint.kind == 'tangent_arc_arc':
                     snapped_names.add(constraint.entities[1])
             snapped_names.update(aliases.get(name, name) for name in tuple(snapped_names))
+            from UI.model.sketch_line_snap import line_point_name
+            free_names = {line_point_name(index, point) for index, tool in enumerate(draft['sketch_func'])
+                          for point in getattr(tool, 'free_placements', ())}
             for name, point in new['points'].items():
-                if name in snapped_names:
+                if name in snapped_names or name in free_names:
                     continue
                 matching = [old for old, position in old_points.items() if np.linalg.norm(np.asarray(point)-position) < 1e-7]
                 if matching:
@@ -2639,7 +2721,7 @@ class ActionManager():
         self.sketch_editing = False
         self.pending_sketch = False
         self.history_edit_id = self.history_edit_graph = None
-        self._constraint_removals.clear()
+        self._constraint_changes.clear()
         self._constraint_redos.clear()
         self._history_snap_cache = None
         self.history_selection = None
@@ -2671,7 +2753,7 @@ class ActionManager():
         self.activated_sketch_id = None
         self.sketch_editing = self.pending_sketch = False
         self.history_edit_id = self.history_edit_graph = self.history_drag_name = self.history_drag_start = None
-        self._constraint_removals.clear()
+        self._constraint_changes.clear()
         self._constraint_redos.clear()
         self._history_snap_cache = None
         self.history_selection = None
@@ -3268,6 +3350,9 @@ class ActionManager():
 
     def get_line_placement(self, position, frame, overrides):
         raw = self.get_global_pos_in_sketch(self.get_local_pos_in_sketch(position))
+        if self.control_modifier_active():
+            from UI.model.sketch_line_snap import LinePlacement
+            return LinePlacement(raw if frame is None else frame.resolved(raw, overrides))
         base, _ = self.get_snapped_pos(raw)
         sketch = self.get_current_sketch_data()
         draft_targets, draft_refs = collect_line_snaps(draft_line_segments(sketch['sketch_func'])) if sketch else ((), ())
@@ -3866,42 +3951,81 @@ class ActionManager():
             self.plotter.remove_actor("main_part")
             self.plotter.render()
 
+    def history_point_coincidences(self, name):
+        if self.history_edit_id is None:
+            return []
+        feature = next(item for item in self.history_edit_graph.features if item.id == self.history_edit_id)
+        return [index for index, item in enumerate(feature.parameters.get('constraints', []))
+                if item['kind'] in ('coincident', 'coincident_origin') and name in item['entities']]
+
+    def toggle_history_dimension_mode(self, index):
+        if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
+                or self.active_tool is not None or self.interaction_locked):
+            return False
+        from UI.model.sketch_dimensions import DIMENSION_NAMES, measure_dimension, update_sketch_dimension
+        graph, feature_id = self.history_edit_graph, self.history_edit_id
+        feature = next(item for item in graph.features if item.id == feature_id)
+        constraints = feature.parameters.get('constraints', [])
+        if not 0 <= index < len(constraints) or constraints[index]['kind'] not in DIMENSION_NAMES:
+            return False
+        dimension = constraints[index]
+        driven = not dimension.get('driven', False)
+        try:
+            state = graph.results[feature_id].constraint_status
+            value = measure_dimension(dimension, state)
+            candidate = update_sketch_dimension(graph, feature_id, dimension, str(value), index, driven=driven)
+            if not driven and candidate.results[feature_id].constraint_status.degrees_of_freedom >= state.degrees_of_freedom:
+                raise ValueError('This dimension is already defined by other sketch constraints.')
+        except (ValueError, RuntimeError) as exc:
+            self.status_callback(str(exc))
+            return False
+        self.record_sketch_constraint_change(candidate)
+        self.history_edit_graph = candidate
+        self.render_history_sketch()
+        self.status_callback('Reference dimension.' if driven else 'Driving dimension.')
+        return True
+
     def delete_history_constraints(self, indices=None):
         if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
                 or self.active_tool is not None or self.interaction_locked):
             return False
         if indices is None:
             indices = [index for kind, index in self.history_selection_items if kind == 'constraint']
+            if not indices and self.hover_target is not None and self.hover_target[0] == 'constraint':
+                indices = [self.hover_target[1]]
         if not indices:
             return False
         from UI.model.sketch_drag import remove_sketch_constraints
-        before = self.history_edit_graph.to_data()
         try:
             candidate = remove_sketch_constraints(self.history_edit_graph, self.history_edit_id, indices,
                                                   keep_solved_geometry=True)
         except (ValueError, RuntimeError) as exc:
             self.status_callback(str(exc))
             return False
-        if self._constraint_removals and self._constraint_removals[-1][1] != before:
-            self._constraint_removals.clear()
-        self._constraint_removals.append((before, candidate.to_data()))
-        self._constraint_removals[:] = self._constraint_removals[-32:]
-        self._constraint_redos.clear()
+        self.record_sketch_constraint_change(candidate)
         self.history_selection = None
         self.history_edit_graph = candidate
         self.render_history_sketch()
         self.status_callback('Selected sketch constraints removed.')
         return True
 
-    def _restore_constraint_removal(self, *, redo=False):
-        source, target = ((self._constraint_redos, self._constraint_removals) if redo else
-                          (self._constraint_removals, self._constraint_redos))
+    def record_sketch_constraint_change(self, candidate):
+        before = self.history_edit_graph.to_data()
+        if self._constraint_changes and self._constraint_changes[-1][1] != before:
+            self._constraint_changes.clear()
+        self._constraint_changes.append((before, candidate.to_data()))
+        self._constraint_changes[:] = self._constraint_changes[-32:]
+        self._constraint_redos.clear()
+
+    def _restore_constraint_change(self, *, redo=False):
+        source, target = ((self._constraint_redos, self._constraint_changes) if redo else
+                          (self._constraint_changes, self._constraint_redos))
         if (not source or self.history_edit_id is None or self.active_tool is not None
                 or self.sketch_modifier is not None or self.interaction_locked):
             return False
         before, after = source[-1]
         # Other draft tools do not share this history stack. A snapshot must
-        # never replace unrelated edits made after the last removal.
+        # never replace unrelated edits made after the last constraint change.
         if self.history_edit_graph.to_data() != (before if redo else after):
             return False
         self.history_edit_graph = FeatureGraph.from_data(after if redo else before,
@@ -3909,11 +4033,11 @@ class ActionManager():
         target.append(source.pop())
         self.history_selection = None
         self.render_history_sketch()
-        self.status_callback('Constraint removal redone.' if redo else 'Constraint removal undone.')
+        self.status_callback('Constraint change redone.' if redo else 'Constraint change undone.')
         return True
 
     def undo_solid(self):
-        if self.sketch_editing and self._restore_constraint_removal():
+        if self.sketch_editing and self._restore_constraint_change():
             return True
         if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch:
             self.status_callback('Finish or cancel the current sketch before undo.')
@@ -3970,7 +4094,7 @@ class ActionManager():
         return True
 
     def redo_solid(self):
-        if self.sketch_editing and self._restore_constraint_removal(redo=True):
+        if self.sketch_editing and self._restore_constraint_change(redo=True):
             return True
         if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch:
             self.status_callback('Finish or cancel the current sketch before redo.')

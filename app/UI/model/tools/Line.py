@@ -19,11 +19,12 @@ class Line(SkecthObj):
         )
         self.type = "line"
         self.point_snaps = {}
+        self.free_placements = set()
         self.reference_preview = SketchPreview(plotter, 'sketch_line_reference', color='#38b6ab', line_width=4)
     
     def create_line(self):
         self.is_drawing = True
-        self.track_sketch_click(on_plane=True)
+        self.track_sketch_click(on_plane=True, allow_control=True)
         self.start_preview(self.draw_preview)
         
     def start_from(self, endpoint, reference):
@@ -84,6 +85,8 @@ class Line(SkecthObj):
         if self.points and np.linalg.norm(self.points[-1] - snapped_pos) < 1e-9:
             self.sketch_instance.status_callback('Click a different point to create a segment.')
             return
+        if getattr(self.sketch_instance, 'control_modifier_active', lambda: False)():
+            self.free_placements.add(len(self.points))
         if placement.kind is not None:
             self.point_snaps[len(self.points)] = placement
         self.show_snap_hint()

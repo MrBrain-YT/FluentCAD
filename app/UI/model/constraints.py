@@ -37,6 +37,7 @@ class SolveResult:
     redundant: bool
     movable_points: frozenset = frozenset()
     conflicts: tuple = ()
+    movable_radii: frozenset = frozenset()
 
 
 def arc_center_radius(start, end, middle):
@@ -74,7 +75,10 @@ def slot_dimensions(points):
 def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor=None, held_points=()):
     """Suggest a size change that keeps the geometry's position and orientation."""
     values = initial.copy()
-    fixed = {constraint.entities[0] for constraint in constraints if constraint.kind == 'fixed'} | set(held_points)
+    fixed = ({constraint.entities[0] for constraint in constraints if constraint.kind in ('fixed', 'coincident_origin')}
+             | {ref for constraint in constraints if constraint.kind == 'fixed_curve'
+                for ref in constraint.entities[0] if ref in point_indices}
+             | set(held_points))
     oriented = {frozenset(constraint.entities[0]) for constraint in constraints
                 if constraint.kind in ('horizontal', 'vertical')}
 
@@ -563,27 +567,69 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 else:
                     position, _, _ = spline_path_contact([p(name) for name in ref], parameter)
                 result.extend(p(e[0]) - position)
+            elif kind == 'polygon':
+                from UI.model.sketch_polygon_constraint import MAX_POLYGON_SIDES, polygon_residual
+                if not 3 <= len(e) <= MAX_POLYGON_SIDES or any(len(side) != 2 or side[0] == side[1] for side in e):
+                    raise ValueError('Polygon needs a closed loop of 3 to 128 distinct straight sides.')
+                joints = [index for index, (left, right) in enumerate(zip(e, e[1:] + e[:1]))
+                          if left[1] != right[0]]
+                result.extend(polygon_residual(tuple(line(side) for side in e), joints))
             elif kind in ('horizontal', 'vertical'):
                 a, b = line(e[0]); result.append((b - a)[1 if kind == 'horizontal' else 0])
             elif kind in ('parallel', 'perpendicular'):
                 a, b = direction(e[0]), direction(e[1])
                 result.append(cross(a, b) if kind == 'parallel' else np.dot(a, b))
+            elif kind == 'perpendicular_round':
+                anchor, _ = line(e[0])
+                center, _ = circle(e[1])
+                result.append(cross(direction(e[0]), center - anchor))
             elif kind == 'collinear':
                 a, b = line(e[0]); c1, d = line(e[1]); u = direction(e[0])
                 result.extend((cross(u, c1 - a), cross(u, d - a)))
             elif kind == 'concentric': result.extend(circle(e[0])[0] - circle(e[1])[0])
+            elif kind == 'concentric_centers':
+                a, b = (p(ref[0]) if len(ref) == 1 else circle(ref)[0] for ref in e)
+                result.extend(a - b)
             elif kind == 'equal_length':
                 a, b = line(e[0]); c1, d = line(e[1]); result.append(np.linalg.norm(b - a) - np.linalg.norm(d - c1))
             elif kind == 'equal_radius': result.append(circle(e[0])[1] - circle(e[1])[1])
             elif kind == 'midpoint':
                 a, b = line(e[1]); result.extend(p(e[0]) - (a + b) / 2)
+            elif kind == 'coincident_origin':
+                result.extend(p(e[0]))
             elif kind == 'fixed':
                 fixed = np.asarray(c.value, dtype=float)
                 if fixed.shape != (2,) or not np.isfinite(fixed).all(): raise ValueError('Fixed point requires two finite coordinates.')
                 result.extend(p(e[0]) - fixed)
-            elif kind == 'symmetric':
-                a, b = p(e[0]), p(e[1]); origin, _ = line(e[2]); u = direction(e[2]); mid = (a + b) / 2
-                result.extend((cross(u, mid - origin), np.dot(b - a, u)))
+            elif kind == 'fixed_curve':
+                refs, = e
+                if not 2 <= len(refs) <= 3 or len(refs) != len(c.value):
+                    raise ValueError('A fixed curve requires its point coordinates and optional circle radius.')
+                for ref, value in zip(refs, c.value):
+                    if ref in rmap:
+                        radius = float(value)
+                        if not math.isfinite(radius) or radius <= 0:
+                            raise ValueError('A fixed circle radius must be positive and finite.')
+                        result.append(x[rmap[ref]] - radius)
+                    else:
+                        position = np.asarray(value, dtype=float)
+                        if position.shape != (2,) or not np.isfinite(position).all():
+                            raise ValueError('A fixed curve point requires two finite coordinates.')
+                        result.extend(p(ref) - position)
+            elif kind in ('symmetric', 'symmetric_line', 'symmetric_circle'):
+                origin, _ = line(e[2])
+                u = direction(e[2])
+                if kind == 'symmetric_line':
+                    pairs = zip(line(e[0]), line(e[1]))
+                elif kind == 'symmetric_circle':
+                    a, r = circle(e[0])
+                    b, s = circle(e[1])
+                    result.append(r - s)
+                    pairs = ((a, b),)
+                else:
+                    pairs = ((p(e[0]), p(e[1])),)
+                for a, b in pairs:
+                    result.extend((cross(u, (a + b) / 2 - origin), np.dot(b - a, u)))
             elif kind == 'distance': result.append(np.linalg.norm(p(e[0]) - p(e[1])) - target(c))
             elif kind in ('slot_width', 'slot_length'):
                 *_, radius, length = slot_dimensions([p(name) for name in e])
@@ -744,7 +790,7 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
     initial_residual = residual(x0)
     if not len(initial_residual):
         return SolveResult(dict(zip(point_names, [p.copy() for p in coords])), dict(radii), len(x0),
-                           'underconstrained', 0., False, frozenset(point_names))
+                           'underconstrained', 0., False, frozenset(point_names), movable_radii=frozenset(radius_names))
     start = x0
     if np.max(np.abs(initial_residual)) > tolerance and any(
             c.kind in AXIAL_DIMENSIONS or c.kind in ('distance', 'angle', 'line_angle', 'arc_radius', 'arc_diameter')
@@ -786,6 +832,13 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
     rank = int(np.count_nonzero(independent))
     dof = max(0, len(x0) - rank)
     solved = (preferred_solution is not None or solution.success) and error <= tolerance
+    if solved:
+        for c in active:
+            if c.kind == 'polygon':
+                first_a, first_b = c.entities[0]
+                a, b = pmap[first_a], pmap[first_b]
+                if np.linalg.norm(solution.x[a:a + 2] - solution.x[b:b + 2]) <= tolerance:
+                    raise ValueError('Polygon sides cannot collapse to zero length.')
     status = ('underconstrained' if dof else 'fully_constrained') if solved else 'conflict'
     values = x0 if status == 'conflict' else solution.x
     solved_points = {name: values[i:i + 2].copy() for name, i in pmap.items()}
@@ -797,4 +850,6 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
         errors = [(float(np.max(np.abs(residual(solution.x, (constraint,))), initial=0.)), index)
                   for index, constraint in enumerate(active)]
         conflicts = tuple(active[index] for magnitude, index in sorted(errors, reverse=True)[:3] if magnitude > tolerance)
-    return SolveResult(solved_points, solved_radii, dof, status, error, len(initial_residual) > rank, movable, conflicts)
+    movable_radii = frozenset(name for name, index in rmap.items() if fixed_weights[index] < 1 - 1e-6)
+    return SolveResult(solved_points, solved_radii, dof, status, error, len(initial_residual) > rank,
+                       movable, conflicts, movable_radii)

@@ -414,6 +414,10 @@ def _constraint(g, key):
             x = 16 if mode == 'concentric' else 21
             g.oval(x, 16, 6, color=TEAL)
             g.dot(16 if mode == 'concentric' else 27, 16, ACCENT)
+    elif mode == 'horizontal_vertical':
+        g.line((7, 24), (25, 24))
+        g.line((7, 24), (7, 6), color=TEAL)
+        g.dot(7, 24, ACCENT)
     elif mode in ('horizontal', 'vertical', 'parallel', 'collinear', 'equal', 'midpoint'):
         vertical = mode == 'vertical'
         a, b = ((16, 6), (16, 26)) if vertical else ((5, 16), (27, 16))
@@ -442,6 +446,8 @@ def _constraint(g, key):
         g.arc(10, 5, 12, 15, 0, 180)
         g.rect(8, 13, 16, 13, fill=LIGHT, radius=2)
         g.dot(16, 19, TEAL)
+    elif mode == 'polygon':
+        g.polygon((8, 24), (5, 13), (13, 5), (23, 8), (28, 17), (20, 26), fill=LIGHT, color=TEAL)
     elif mode == 'curvature':
         g.curve((4, 25), (9, 25), (13, 17), (16, 16))
         g.curve((16, 16), (19, 15), (22, 7), (28, 7), color=TEAL)

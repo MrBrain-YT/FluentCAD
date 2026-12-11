@@ -9,7 +9,7 @@ import pyvista as pv
 from UI.model.profiles import sketch_edges
 from UI.model.scene_constraint_rules import ConstraintTarget, SCENE_CONSTRAINTS, SELECTIONS, constraint_from_targets
 from UI.model.sketch_constraints import segment_reference
-from UI.model.sketch_drag import add_sketch_constraint, remove_sketch_constraint
+from UI.model.sketch_drag import add_sketch_constraint, remove_sketch_constraints
 
 
 INPUT_COLOR = '#c58524'
@@ -54,7 +54,7 @@ class SketchConstraintSession:
         curves = {}
         for actor in actors:
             index, segment, edge, _ = manager.history_segment_actors[actor]
-            reference = segment_reference(self.entities, index, segment, splines='spline' in kinds)
+            reference = segment_reference(self.entities, index, segment, splines='spline' in kinds, ellipses='ellipse' in kinds)
             if reference is not None and reference[0] in kinds:
                 curves.setdefault(reference, (actor, index, edge))
         handles = {name for _, refs in curves for name in refs}
@@ -105,26 +105,42 @@ class SketchConstraintSession:
 
     def prompt(self):
         names = {'point': 'point', 'line': 'line segment', 'arc': 'circular arc',
-                 'circle': 'circle', 'spline': 'open spline'}
+                 'circle': 'circle', 'spline': 'open spline', 'ellipse': 'ellipse', 'origin': 'sketch origin'}
         allowed = self._allowed()
         if not allowed:
             return f'{self.title}: click or press Enter to apply the preview.'
         options = ' or '.join(names[kind] for kind in allowed)
-        if self.mode == 'symmetric' and allowed == ('line',):
+        if self.mode == 'symmetric' and len(self.selected) == 2 and allowed == ('line',):
             options = 'line segment for the symmetry axis'
         hint = ' Choose arcs and splines near the desired endpoint.' if self.mode in ('tangent', 'curvature') else ''
         return f'{self.title}: select a {options}.{hint}'
 
-    def clear_preview(self):
+    def clear_preview(self, *, render=True):
         for actor in self.preview:
             self.manager.plotter.remove_actor(actor, render=False)
         if self.preview:
             self.preview.clear()
-            self.manager.plotter.render()
+            if render:
+                self.manager.plotter.render()
         self.preview_key = None
         self.candidate = None
 
+    def cursor_hint(self, visible):
+        callback = getattr(self.manager, 'sketch_snap_hint_callback', None)
+        if callback is None:
+            return
+        if visible:
+            try:
+                world = self.manager._screen_to_sketch_plane()
+            except ValueError:
+                pass
+            else:
+                callback(world, 'constraint_' + self.mode)
+                return
+        callback(None, None)
+
     def close(self):
+        self.cursor_hint(False)
         self.clear_preview()
 
     def _pick(self, state):
@@ -136,11 +152,13 @@ class SketchConstraintSession:
                 named_only=True, excluded={refs[0] for kind, refs in excluded if kind == 'point'})
             if point is not None:
                 return ConstraintTarget('point', (point,)), None
-        if allowed == ('point',):
+        if 'origin' in allowed and self._at_sketch_origin():
+            return ConstraintTarget('origin', ()), None
+        if not any(kind not in ('point', 'origin') for kind in allowed):
             return None
         targets = {}
         for actor, (index, segment, edge, _) in manager.history_segment_actors.items():
-            reference = segment_reference(self.entities, index, segment, splines='spline' in allowed)
+            reference = segment_reference(self.entities, index, segment, splines='spline' in allowed, ellipses='ellipse' in allowed)
             if reference is not None and reference[0] in allowed and reference not in excluded:
                 targets[actor] = reference, index, edge
         picker = manager._pick_actor(targets, tolerance=.006)
@@ -159,6 +177,15 @@ class SketchConstraintSession:
                     pass
                 angle = self._circle_angle(state, refs, position)
         return ConstraintTarget(kind, refs, endpoint, angle), edge
+
+    def _at_sketch_origin(self):
+        plotter = self.manager.plotter
+        renderer = plotter.renderer
+        renderer.SetWorldPoint(*self.manager.get_global_pos_in_sketch((0., 0.)), 1.)
+        renderer.WorldToDisplay()
+        x, y, depth = renderer.GetDisplayPoint()
+        px, py = plotter.iren.get_event_position()
+        return 0 <= depth <= 1 and (px - x)**2 + (py - y)**2 <= (7 * max(1., plotter.ren_win.GetDPI() / 72.))**2
 
     def _refine_contact(self, state):
         if not self.contact_actors:
@@ -184,8 +211,9 @@ class SketchConstraintSession:
         if edge is not None:
             self.preview.append(manager.draw_sketch_edge(edge, INPUT_COLOR, 4, pickable=False))
         name = target.refs[0] if target.kind == 'point' else target.endpoint
-        if name is not None:
-            world = manager.get_global_pos_in_sketch(state.points[name])
+        if name is not None or target.kind == 'origin':
+            point = (0., 0.) if target.kind == 'origin' else state.points[name]
+            world = manager.get_global_pos_in_sketch(point)
             self.preview.append(manager.plotter.add_points(world, color=INPUT_COLOR, point_size=15,
                                 pickable=False, reset_camera=False, render=False))
 
@@ -216,7 +244,7 @@ class SketchConstraintSession:
         key = tuple(target for target, _ in self.selected), picked[0] if picked is not None else None
         if key == self.preview_key:
             return
-        self.clear_preview()
+        self.clear_preview(render=False)
         self.preview_key = key
         manager = self.manager
         self.message = self.prompt()
@@ -230,7 +258,7 @@ class SketchConstraintSession:
                     if circle.angle is None:
                         angle = self._circle_angle(state, circle.refs, state.points[spline.endpoint])
                         targets[1] = ConstraintTarget('circle', circle.refs, angle=angle)
-                entry = constraint_from_targets(self.mode, targets, state.points)
+                entry = constraint_from_targets(self.mode, targets, state.points, state.radii)
                 if entry is not None:
                     self._solve(entry, state)
             except (ValueError, RuntimeError) as exc:
@@ -244,16 +272,21 @@ class SketchConstraintSession:
         feature = next(item for item in graph.features if item.id == feature_id)
         existing = feature.parameters.get('constraints', [])
         label = self.title
+        kind, refs = entry['kind'], entry['entities']
+        current = None
         if self.mode == 'fixed':
-            current = next((i for i, item in enumerate(existing)
-                            if item['kind'] == 'fixed' and item['entities'] == entry['entities']), None)
-            label = 'Unfix point' if current is not None else 'Fix point'
-        else:
-            current = None
+            current = next((i for i, item in enumerate(existing) if item['kind'] == kind and
+                            (item['entities'] == refs or
+                             kind == 'fixed_curve' and set(item['entities'][0]) == set(refs[0]))), None)
+            label = ('Unfix' if current is not None else 'Fix') + (' point' if kind == 'fixed' else ' curve')
         if current is not None:
-            candidate = remove_sketch_constraint(graph, feature_id, current)
+            candidate = remove_sketch_constraints(graph, feature_id, [current], keep_solved_geometry=True)
         else:
-            if entry in existing:
+            duplicate = entry in existing
+            if kind in ('horizontal', 'vertical'):
+                duplicate = any(item['kind'] == kind and set(item['entities'][0]) == set(refs[0])
+                                for item in existing)
+            if duplicate:
                 raise ValueError('This constraint already exists.')
             candidate = add_sketch_constraint(graph, feature_id, entry)
         self._draw_solution(candidate.results[feature_id], state)
@@ -262,6 +295,7 @@ class SketchConstraintSession:
         self.message = f'{label} preview. {action} to apply.'
 
     def hover(self):
+        self.cursor_hint(True)
         manager = self.manager
         state = manager.history_edit_graph.results[manager.history_edit_id].constraint_status
         if state is not None:
@@ -291,9 +325,10 @@ class SketchConstraintSession:
         if candidate is None:
             return False
         manager = self.manager
-        self.clear_preview()
+        self.clear_preview(render=False)
         self.selected.clear()
         self.contact_actors.clear()
+        manager.record_sketch_constraint_change(candidate)
         manager.history_edit_graph = candidate
         manager.history_selection = None
         manager.render_history_sketch()

@@ -167,6 +167,199 @@ class SketchSceneConstraintsTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertFalse(badges.labels)
 
+    def test_fix_unfix_locks_curves_and_survives_save_reload(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [-6, -2], 'b': [-2, 0], 'o': [3, 0],
+                       's': [-4, 3], 'e': [-1, 3], 'm': [-2.5, 4.5]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']},
+                         {'type': 'circle', 'center': 'o', 'radius': 1.5},
+                         {'type': 'arc', 'points': ['s', 'e', 'm']}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        manager, hover = self.viewport(sketch, graph)
+        manager.start_sketch_constraint('fixed')
+        for index in range(3):
+            edge = next(item[2] for item in manager.history_segment_actors.values() if item[0] == index)
+            x, y, _ = tuple(edge.position_at(.30))
+            hover(x, y)
+            self.assertTrue(manager.sketch_modifier.apply(), (index, manager.sketch_modifier.message))
+            self.assertIn((index, 0), manager.history_fixed_curves)
+        manager.stop_sketch_modifier()
+        state = manager.history_edit_graph.results[sketch.id].constraint_status
+        self.assertEqual(state.degrees_of_freedom, 0)
+        self.assertAlmostEqual(state.radii['@circle:1'], 1.5)
+        self.assertEqual(len(manager.history_constraint_badges.labels), 3)
+        roundtrip = FeatureGraph.from_data(manager.history_edit_graph.to_data())
+        self.assertEqual(roundtrip.results[sketch.id].constraint_status.degrees_of_freedom, 0)
+        manager.start_sketch_constraint('fixed')
+        hover(3, 1.5)
+        self.assertTrue(manager.sketch_modifier.apply())
+        self.assertNotIn((1, 0), manager.history_fixed_curves)
+        manager.stop_sketch_modifier()
+        self.assertEqual(manager.history_edit_graph.results[sketch.id].constraint_status.degrees_of_freedom, 3)
+        self.assertTrue(manager.undo_solid())
+        self.assertIn((1, 0), manager.history_fixed_curves)
+        self.assertTrue(manager.redo_solid())
+        self.assertNotIn((1, 0), manager.history_fixed_curves)
+
+    def test_horizontal_vertical_picks_closest_axis_and_hover_delete_highlights_refs(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [-6, -2], 'b': [-2, -1], 'c': [2, -2], 'd': [3, 3]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']}, {'type': 'line', 'points': ['c', 'd']}],
+        }, plane.id)
+        manager, hover = self.viewport(sketch, FeatureGraph([plane, sketch]))
+        manager.start_sketch_constraint('horizontal_vertical')
+        for x, y in ((-4, -1.5), (2.5, .5)):
+            hover(x, y)
+            self.assertTrue(manager.sketch_modifier.apply())
+        manager.stop_sketch_modifier()
+        bounds = manager.history_constraint_badges.bounds(1)
+        manager.plotter.iren.interactor.SetEventPosition(round(bounds.center().x()), round(bounds.center().y()))
+        manager._on_hover()
+        self.assertEqual(manager.hover_target, ('constraint', 1))
+        self.assertIsNotNone(manager.hover_actor)
+        self.assertEqual(manager.history_selection_items, [])
+        self.assertEqual([c['kind'] for c in manager.history_edit_graph.features[1].parameters['constraints']],
+                         ['horizontal', 'vertical'])
+        self.assertTrue(manager.delete_history_constraints())
+        self.assertEqual(len(manager.history_constraint_badges.labels), 1)
+        self.assertIsNone(manager.hover_actor)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.history_constraint_badges.labels), 2)
+
+    def test_symmetry_mirrors_segments_and_circle_radii(self):
+        points = {name: np.array(value, dtype=float) for name, value in {
+            'a': [-4, 1], 'b': [-3, 5], 'c': [2, 4], 'd': [3, 1],
+            'o': [-5, -2], 'p': [4, -3], 's': [0, -6], 'e': [0, 6],
+        }.items()}
+        axis = ConstraintTarget('line', ('s', 'e'))
+        segments = [ConstraintTarget('line', ('a', 'b')), ConstraintTarget('line', ('c', 'd'))]
+        circles = [ConstraintTarget('circle', ('o', 'r')), ConstraintTarget('circle', ('p', 'q'))]
+        locked = [Constraint('fixed', (name,), points[name]) for name in ('s', 'e', 'a', 'b', 'o')]
+        entries = [constraint_from_targets('symmetric', [*targets, axis], points)
+                   for targets in (segments, circles)]
+        self.assertEqual(entries[0]['entities'][1], ['d', 'c'])
+        relations = [Constraint(entry['kind'], tuple(entry['entities'])) for entry in entries]
+        constraints = [*locked, Constraint('radius', (('o', 'r'),), 2), *relations]
+        solved = solve_constraints(points, {'r': 2, 'q': 1}, constraints)
+        self.assertNotEqual(solved.status, 'conflict')
+        for left, right in (('a', 'd'), ('b', 'c'), ('o', 'p')):
+            np.testing.assert_allclose(solved.points[right], solved.points[left] * [-1, 1], atol=1e-7)
+        self.assertAlmostEqual(solved.radii['q'], 2)
+
+    def test_perpendicular_against_circle_and_arc_centers(self):
+        points = {name: np.array(value, dtype=float) for name, value in {
+            'a': [0, 0], 'b': [2, 1], 'c': [6, 0], 's': [3, 0], 'e': [9, 0], 'm': [6, 3],
+        }.items()}
+        line = ConstraintTarget('line', ('a', 'b'))
+        circle = ConstraintTarget('circle', ('c', 'r'))
+        arc = ConstraintTarget('arc', ('s', 'e', 'm'))
+        for target in (circle, arc):
+            entry = constraint_from_targets('perpendicular', [target, line], points)
+            self.assertEqual(entry['kind'], 'perpendicular_round')
+            locks = [Constraint('fixed', (name,), points[name]) for name in ('a', 'c', 's', 'e', 'm')]
+            solved = solve_constraints(points, {'r': 3}, [*locks, Constraint(entry['kind'], entry['entities'])])
+            self.assertNotEqual(solved.status, 'conflict')
+            self.assertAlmostEqual(solved.points['b'][1], 0.)
+
+    def test_concentric_ellipse_circle_shares_center_without_changing_radii(self):
+        points = {'e': np.array([4., 1.]), 'c': np.array([-1., 2.])}
+        ellipse = ConstraintTarget('ellipse', ('e',))
+        circle = ConstraintTarget('circle', ('c', 'r'))
+        entry = constraint_from_targets('concentric', [ellipse, circle], points)
+        solved = solve_constraints(points, {'r': 3.}, [
+            Constraint('fixed', ('e',), [4., 1.]), Constraint(entry['kind'], entry['entities']),
+        ])
+        self.assertNotEqual(solved.status, 'conflict')
+        np.testing.assert_allclose(solved.points['c'], [4., 1.])
+        self.assertAlmostEqual(solved.radii['r'], 3.)
+        self.assertEqual(solved.movable_radii, frozenset({'r'}))
+
+    def test_find_underconstrained_includes_free_radius_but_not_solved_edges(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [-5, -2], 'b': [-3, -2], 'o': [2, 0]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']},
+                         {'type': 'circle', 'center': 'o', 'radius': 1.5}],
+            'constraints': [{'kind': 'fixed', 'entities': [name], 'value': p}
+                            for name, p in {'a': [-5, -2], 'b': [-3, -2], 'o': [2, 0]}.items()],
+        }, plane.id)
+        manager, _ = self.viewport(sketch, FeatureGraph([plane, sketch]))
+        self.assertIn((0, 0), manager.history_solved_curves)
+        self.assertIn((1, 0), manager.history_free_curves)
+        self.assertTrue(manager.find_underconstrained_sketch_geometry())
+        self.assertEqual(manager.history_selection_items, [('entity', 1)])
+        self.assertEqual(manager.history_selected_segments, [(1, 0)])
+        self.assertEqual(manager.history_edit_graph.results[sketch.id].constraint_status.degrees_of_freedom, 1)
+
+    def test_dimension_context_toggles_role_and_keeps_current_value(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'o': [0, 0]},
+            'entities': [{'type': 'circle', 'center': 'o', 'radius': 2}],
+            'constraints': [{'kind': 'diameter', 'entities': [['o', '@circle:0']], 'value': 6}],
+        }, plane.id)
+        manager, _ = self.viewport(sketch, FeatureGraph([plane, sketch]))
+        self.assertTrue(manager.toggle_history_dimension_mode(0))
+        candidate = manager.history_edit_graph
+        self.assertTrue(candidate.features[1].parameters['constraints'][0]['driven'])
+        self.assertAlmostEqual(candidate.results[sketch.id].constraint_status.radii['@circle:0'], 3.)
+        self.assertTrue(manager.toggle_history_dimension_mode(0))
+        self.assertNotIn('driven', manager.history_edit_graph.features[1].parameters['constraints'][0])
+        self.assertTrue(manager.undo_solid())
+        self.assertTrue(manager.history_edit_graph.features[1].parameters['constraints'][0]['driven'])
+
+    def test_coincident_origin_is_selectable_and_removable_without_moving_center(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'o': [3, 2]},
+            'entities': [{'type': 'circle', 'center': 'o', 'radius': 1.}],
+        }, plane.id)
+        manager, hover = self.viewport(sketch, FeatureGraph([plane, sketch]))
+        manager.start_sketch_constraint('coincident')
+        hover(3, 2)
+        manager._on_click()
+        hover(0, 0)
+        self.assertTrue(manager.sketch_modifier.apply())
+        self.assertEqual(manager.history_point_coincidences('o'), [0])
+        manager.stop_sketch_modifier()
+        self.assertTrue(manager.delete_history_constraints(manager.history_point_coincidences('o')))
+        np.testing.assert_allclose(manager.history_edit_graph.results[sketch.id].constraint_status.points['o'],
+                                   [0, 0], atol=1e-8)
+
+    def test_ctrl_line_places_without_inference_or_implicit_coincidence(self):
+        from UI.model.tools.Line import Line
+
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [0, 0], 'b': [2, 0]}, 'entities': [{'type': 'line', 'points': ['a', 'b']}],
+        }, plane.id)
+        manager, _ = self.viewport(sketch, FeatureGraph([plane, sketch]))
+        manager.snap_to_grid = True
+        draft = manager.get_current_sketch_data()
+        line = Line(manager.plotter, draft, manager)
+        draft['sketch_func'].append(line)
+        line.create_line()
+        interactor = manager.plotter.iren.interactor
+        self.addCleanup(interactor.SetControlKey, 0)
+        interactor.SetControlKey(1)
+        self.assertTrue(line.place_sketch_point([2., 0., 0.]))
+        expected = np.array([4.01, .02, 0.])
+        no_inference = line.placement(expected, line.numeric_input())
+        self.assertIsNone(no_inference.kind)
+        np.testing.assert_allclose(no_inference.point, expected)
+        interactor.SetControlKey(0)
+        self.assertEqual(line.placement(expected, line.numeric_input()).kind, 'horizontal')
+        interactor.SetControlKey(1)
+        self.assertTrue(line.place_sketch_point(expected))
+        interactor.SetControlKey(0)
+        line.stop_drawing()
+        merged = manager.merged_history_graph()
+        self.assertFalse(merged.features[1].parameters.get('constraints'))
+        self.assertEqual(line.free_placements, {0, 1})
+
     def test_window_selector_uses_the_badge_screen_bounds_not_its_world_anchor(self):
         from UI.model.selection_window import SelectionWindow, LassoWindow
 

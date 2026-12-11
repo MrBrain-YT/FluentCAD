@@ -14,6 +14,7 @@ def _ring(x, y, radius):
 # Glyph geometry fits an 18-pixel tile. Symbols, not localized words or
 # font-dependent Unicode, remain legible on a compact sketch canvas.
 SYMBOLS = {
+    'polygon': (((5, 6), (4, 10), (7, 14), (11, 14), (14, 10), (13, 6), (9, 4), (5, 6)),),
     'horizontal': (((4, 9), (14, 9)),),
     'vertical': (((9, 4), (9, 14)),),
     'coincident': (_ring(9, 9, 4), ((8, 9), (10, 9))),
@@ -35,9 +36,11 @@ SYMBOLS = {
 
 def _glyph(kind):
     kind = kind.lower()
+    if kind == 'fixed_curve':
+        return 'fixed'
     if kind in SYMBOLS:
         return kind
-    return next((family for family in ('tangent', 'curvature', 'concentric', 'equal', 'point_on')
+    return next((family for family in ('tangent', 'curvature', 'concentric', 'equal', 'point_on', 'symmetric', 'perpendicular', 'coincident')
                  if kind.startswith(family + '_')), 'generic')
 
 

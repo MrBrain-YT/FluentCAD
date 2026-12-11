@@ -97,10 +97,10 @@ class SkecthObj():
             changed(self)
         return True
 
-    def track_sketch_click(self, *, on_plane=False):
+    def track_sketch_click(self, *, on_plane=False, allow_control=False):
         def on_click(position):
             control = getattr(self.sketch_instance, 'control_modifier_active', lambda: False)
-            if not control():
+            if allow_control or not control():
                 point = self.cursor_on_sketch() if on_plane else position
                 if point is not None:
                     self.place_sketch_point(point)

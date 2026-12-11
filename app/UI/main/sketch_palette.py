@@ -87,6 +87,11 @@ class SketchPalette(QtWidgets.QFrame):
                            ('projected', 'Show Projected Geometry')):
             toggle(key, label, lambda value, key=key: self.set_display(key, value))
 
+        find_free = QtWidgets.QPushButton('Find under-constrained geometry')
+        find_free.setToolTip('Highlight visible sketch geometry that can still change')
+        find_free.clicked.connect(lambda: self.manager.find_underconstrained_sketch_geometry())
+        form.addWidget(find_free, alignment=QtCore.Qt.AlignLeft)
+
         self.grid_title = QtWidgets.QToolButton()
         self.grid_title.setObjectName('sketchPaletteDisclosure')
         self.grid_title.setText('Grid and snapping')

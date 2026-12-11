@@ -508,8 +508,8 @@ class WorkspaceRibbonTest(unittest.TestCase):
         sketch = owner.tool_tabs_widgets['sketch']
         constraints = next(group for group in sketch.findChildren(RibbonGroup)
                            if group.label.property('groupTitle') == 'Constraints')
-        self.assertEqual(set(constraints.buttons), {'constraint_coincident', 'constraint_horizontal',
-                                                   'constraint_vertical', 'constraint_perpendicular'})
+        self.assertEqual(set(constraints.buttons), {'constraint_coincident', 'constraint_horizontal_vertical',
+                                                   'constraint_fixed', 'constraint_perpendicular'})
 
 
 if __name__ == '__main__':

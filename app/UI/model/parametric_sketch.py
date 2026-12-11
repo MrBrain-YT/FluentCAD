@@ -212,7 +212,12 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                     raise ValueError('Constrained ellipse requires a named center.')
                 constraint_entities = [constraint_entities[0], constraint_entities[1], ellipse['center']]
                 value = [ellipse['radius_x'], ellipse['radius_y'], ellipse.get('rotation', 0), value]
-            if isinstance(value, list):
+            if entry['kind'] == 'fixed_curve':
+                if not isinstance(value, list):
+                    raise ValueError('A fixed curve requires explicit coordinates.')
+                value = tuple(tuple(number(coord) for coord in item) if isinstance(item, list) else number(item)
+                              for item in value)
+            elif isinstance(value, list):
                 value = tuple(number(item) for item in value)
             elif value is not None:
                 value = number(value)

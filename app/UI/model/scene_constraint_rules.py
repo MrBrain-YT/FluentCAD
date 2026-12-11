@@ -3,11 +3,12 @@ from dataclasses import dataclass
 
 
 SCENE_CONSTRAINTS = {
-    'coincident': 'Coincident', 'horizontal': 'Horizontal', 'vertical': 'Vertical',
+    'coincident': 'Coincident', 'horizontal_vertical': 'Horizontal / Vertical',
+    'horizontal': 'Horizontal', 'vertical': 'Vertical',
     'parallel': 'Parallel', 'perpendicular': 'Perpendicular', 'collinear': 'Collinear',
     'equal': 'Equal', 'concentric': 'Concentric', 'midpoint': 'Midpoint', 'symmetric': 'Symmetry',
-    'fixed': 'Fix / Unfix point', 'tangent': 'Tangent', 'tangent_internal': 'Internal circle tangency',
-    'curvature': 'Curvature',
+    'fixed': 'Fix / Unfix', 'tangent': 'Tangent', 'tangent_internal': 'Internal circle tangency',
+    'curvature': 'Curvature', 'polygon': 'Polygon',
 }
 
 _POINT = ('point',)
@@ -18,20 +19,24 @@ _ROUND_PAIRS = (('arc', 'arc'), ('arc', 'circle'), ('circle', 'arc'), ('circle',
 _SMOOTH_PAIRS = _ROUND_PAIRS[:-1] + (('spline', 'spline'), ('spline', 'arc'), ('arc', 'spline'),
                                    ('spline', 'circle'), ('circle', 'spline'))
 SELECTIONS = {
-    'fixed': (_POINT,),
+    'fixed': (_POINT, ('line',), ('arc',), ('circle',)),
+    'horizontal_vertical': (('line',), _TWO_POINTS),
     'coincident': (_TWO_POINTS, _POINT_LINE, ('line', 'point'), ('point', 'circle'), ('circle', 'point'),
-                   ('point', 'arc'), ('arc', 'point')),
+                   ('point', 'arc'), ('arc', 'point'), ('point', 'origin'), ('origin', 'point')),
     'horizontal': (('line',), _TWO_POINTS),
     'vertical': (('line',), _TWO_POINTS),
-    'parallel': (_LINE_PAIR,), 'perpendicular': (_LINE_PAIR,), 'collinear': (_LINE_PAIR,),
+    'parallel': (_LINE_PAIR,), 'collinear': (_LINE_PAIR,),
+    'perpendicular': (_LINE_PAIR, ('line', 'circle'), ('circle', 'line'), ('line', 'arc'), ('arc', 'line')),
     'equal': (_LINE_PAIR, *_ROUND_PAIRS),
-    'concentric': _ROUND_PAIRS,
+    'concentric': (*_ROUND_PAIRS, ('ellipse', 'ellipse'), ('ellipse', 'arc'), ('arc', 'ellipse'),
+                  ('ellipse', 'circle'), ('circle', 'ellipse')),
     'midpoint': (_POINT_LINE, ('line', 'point')),
-    'symmetric': (('point', 'point', 'line'),),
+    'symmetric': (('point', 'point', 'line'), ('line', 'line', 'line'), ('circle', 'circle', 'line')),
     'tangent': (*_SMOOTH_PAIRS, _ROUND_PAIRS[-1], ('line', 'circle'), ('circle', 'line'),
                 ('line', 'arc'), ('arc', 'line')),
     'tangent_internal': (_ROUND_PAIRS[-1],),
     'curvature': _SMOOTH_PAIRS,
+    'polygon': (('line',) * 128,),
 }
 
 
@@ -43,7 +48,10 @@ class ConstraintTarget:
     angle: float | None = None
 
 
-def constraint_from_targets(mode, targets, points):
+def constraint_from_targets(mode, targets, points, radii=None):
+    if mode == 'polygon':
+        from UI.model.sketch_polygon_constraint import polygon_constraint
+        return polygon_constraint((target.refs for target in targets), points)
     kinds = tuple(target.kind for target in targets)
     if kinds not in SELECTIONS[mode]:
         return None
@@ -51,9 +59,43 @@ def constraint_from_targets(mode, targets, points):
     entities = [target.refs[0] if target.kind == 'point' else list(target.refs) for target in targets]
     entry = {}
     if mode == 'fixed':
-        entry['value'] = points[entities[0]].tolist()
-    elif mode in ('horizontal', 'vertical') and kinds == _TWO_POINTS:
-        entities = [entities]
+        if kinds == _POINT:
+            entry['value'] = points[entities[0]].tolist()
+        else:
+            kind = 'fixed_curve'
+            entry['value'] = [points[ref].tolist() if ref in points else float((radii or {})[ref])
+                              for ref in entities[0]]
+    elif mode in ('horizontal_vertical', 'horizontal', 'vertical'):
+        if kinds == _TWO_POINTS:
+            entities = [entities]
+        if mode == 'horizontal_vertical':
+            a, b = entities[0]
+            dx, dy = points[b] - points[a]
+            kind = 'horizontal' if abs(dx) >= abs(dy) else 'vertical'
+    elif mode == 'coincident' and 'origin' in kinds:
+        kind = 'coincident_origin'
+        entities = [target.refs[0] for target in targets if target.kind == 'point']
+    elif mode == 'perpendicular' and kinds != _LINE_PAIR:
+        if kinds[0] != 'line':
+            entities.reverse()
+        kind = 'perpendicular_round'
+    elif mode == 'symmetric' and kinds != ('point', 'point', 'line'):
+        kind = 'symmetric_' + kinds[0]
+        if kinds[0] == 'line':
+            first, second, axis = entities
+            origin, other = (points[name] for name in axis)
+            u = other - origin
+            sq_length = float(u @ u)
+            if sq_length < 1e-18:
+                raise ValueError('Select a nonzero symmetry axis.')
+            def match_error(a, b):
+                delta = points[a] - origin
+                reflected = origin + 2. * (delta @ u) / sq_length * u - delta
+                error = reflected - points[b]
+                return float(error @ error)
+            if sum(match_error(a, b) for a, b in zip(first, second[::-1])) < sum(
+                    match_error(a, b) for a, b in zip(first, second)):
+                second.reverse()
     elif mode in ('coincident', 'midpoint', 'symmetric'):
         if kinds[0] != 'point':
             kinds = kinds[::-1]
@@ -68,6 +110,8 @@ def constraint_from_targets(mode, targets, points):
     elif mode in ('equal', 'concentric'):
         if kinds == _LINE_PAIR:
             kind = 'equal_length'
+        elif mode == 'concentric' and 'ellipse' in kinds:
+            kind = 'concentric_centers'
         else:
             kind = 'equal_radius' if mode == 'equal' else 'concentric'
             if kinds[1] == 'arc' and kinds[0] == 'circle':

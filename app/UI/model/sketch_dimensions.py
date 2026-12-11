@@ -298,9 +298,11 @@ def update_sketch_dimension(graph, feature_id, dimension, text, index=None, *, d
         name = previous_name if parameter_name is None else parameter_name.strip()
         if name:
             entry['parameter_name'] = name
-    elif (index is None or entry != constraints[index]) and any(is_joint_constraint(item['kind']) for item in constraints):
-        # Start from the displayed sketch so moving a dimension doesn't restore
-        # the neighbouring geometry's original, unsolved coordinates.
+    releasing = driven and index is not None and not constraints[index].get('driven', False)
+    changing_joint = (not driven and (index is None or entry != constraints[index])
+                      and any(is_joint_constraint(item['kind']) for item in constraints))
+    if releasing or changing_joint:
+        # Seed the solved pose before dropping a driving condition or editing a joint.
         for name, point in state.points.items():
             previous = feature.parameters['points'][name]
             feature.parameters['points'][name] = [

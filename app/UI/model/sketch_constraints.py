@@ -6,13 +6,15 @@ from UI.model.sketch_line_snap import POINT_SNAPS, RELATIVE_DIRECTIONS, TANGENCY
 from UI.model.sketch_tangent_snap import arc_point_names
 
 
-def segment_reference(entities, index, segment, *, splines=False):
+def segment_reference(entities, index, segment, *, splines=False, ellipses=False):
     if not 0 <= index < len(entities):
         return None
     entity = entities[index]
     kind = entity['type']
     if kind == 'circle':
         refs = entity['center'], circle_radius_name(index)
+    elif ellipses and kind == 'ellipse':
+        refs = (entity['center'],)
     elif kind == 'line':
         refs = entity['points'][segment:segment + 2]
     elif kind == 'arc':
@@ -103,7 +105,8 @@ def add_automatic_coincidences(sketch, points, tolerance=1e-7):
         if name in known:
             continue
         snap = getattr(tool, 'point_snaps', {}).get(index)
-        if snap is None or snap.kind not in POINT_SNAPS | TANGENCY_SNAPS:
+        if (index not in getattr(tool, 'free_placements', ()) and
+                (snap is None or snap.kind not in POINT_SNAPS | TANGENCY_SNAPS)):
             matches = [other for other in known if other in points and
                        np.linalg.norm(position - points[other][2]) <= tolerance]
             if matches:
