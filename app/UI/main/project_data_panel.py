@@ -12,6 +12,7 @@ class ProjectFileList(QtWidgets.QListWidget):
     project_drag_started = QtCore.Signal()
     project_drag_finished = QtCore.Signal()
 
+    internal_drag_finished = QtCore.Signal()
     internal_paths_dropped = QtCore.Signal(object, object)
 
     def __init__(self, parent=None):
@@ -59,6 +60,7 @@ class ProjectFileList(QtWidgets.QListWidget):
         self.setState(QtWidgets.QAbstractItemView.State.NoState)
         if point is not None and self.internal_drop_target(point):
             self.internal_paths_dropped.emit(paths, point)
+        self.internal_drag_finished.emit()
 
     def mouseMoveEvent(self, event):
         if not getattr(self, "_internal_drag_paths", ()):

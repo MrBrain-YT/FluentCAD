@@ -113,6 +113,7 @@ class PreferencesDialog(QtWidgets.QDialog):
         printing_index = self.tabs.addTab(self.slicer_page, self.slicer_page.text('3D Printing'))
         if initial_page == '3D Printing':
             self.tabs.setCurrentIndex(printing_index)
+            self.slicer_page.transfer_policy.setFocus()
         self.message = QtWidgets.QLabel()
         self.message.setProperty('role', 'error')
         self.message.setWordWrap(True)

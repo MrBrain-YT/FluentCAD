@@ -7,7 +7,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.main.slicer_host import NativeSlicerHost
 from UI.main.slicer_transfer_format import (
-    TRANSFER_SETTING, TransferDropPanel, TransferFormatDialog, transfer_policy,
+    TransferDropPanel, TransferFormatDialog, transfer_policy,
 )
 from UI.main.slicer_icons import slicer_icon
 from UI.main.slicer_shutdown import SlicerShutdown
@@ -37,7 +37,6 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self._active_exe = ''
         self._launch_errors = {}
         self._dragging = False
-        self._fast_project_drag = False
         self._auto_fallback = not bool(owner.settings.value('printing/slicer', '', str))
         self.vendor = owner.settings.value('printing/slicer', 'orca', str)
         if self.vendor not in catalog.SLICERS:
@@ -88,10 +87,6 @@ class PrintingWorkspace(QtWidgets.QFrame):
             self.slicer_buttons[key] = button
             controls.addWidget(button, 0, QtCore.Qt.AlignVCenter)
         controls.addStretch(1)
-        self.transfer_drop = TransferDropPanel(self.text, self.slicer_ribbon)
-        self.transfer_drop.paths_dropped.connect(self.send_paths)
-        self.transfer_drop.choose_requested.connect(self.choose_paths)
-        controls.addWidget(self.transfer_drop, 0, QtCore.Qt.AlignVCenter)
         self.toolbar.addTab(self.slicer_ribbon, 'SLISER')
         self.more = QtWidgets.QToolButton()
         self.more.setText('⋯')
@@ -118,6 +113,12 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.viewport = QtWidgets.QStackedWidget()
         self.viewport.setFrameShape(QtWidgets.QFrame.NoFrame)
         layout.addWidget(self.viewport, 1)
+        self.transfer_drop = TransferDropPanel(self.text, self)
+        self.transfer_drop.paths_dropped.connect(self.drop_on_format)
+        self.transfer_drop.settings_requested.connect(self.open_transfer_settings)
+        self.drop_poll = QtCore.QTimer(self)
+        self.drop_poll.setInterval(45)
+        self.drop_poll.timeout.connect(lambda: self.update_drop_target(QtGui.QCursor.pos()))
         empty = QtWidgets.QWidget()
         empty_layout = QtWidgets.QVBoxLayout(empty)
         empty_layout.setContentsMargins(16, 16, 16, 16)
@@ -160,6 +161,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
                 listing.internal_drop_available = self.native_drop_available
                 listing.internal_drop_target = self.native_drop_target
                 listing.internal_paths_dropped.connect(self.send_internal_paths)
+                listing.internal_drag_finished.connect(self.transfer_drop.hide)
         self.update_empty()
 
     def text(self, value):
@@ -206,6 +208,14 @@ class PrintingWorkspace(QtWidgets.QFrame):
     def open_settings(self):
         self.owner.open_preferences('3D Printing')
 
+    def open_transfer_settings(self):
+        self.drop_poll.stop()
+        self.transfer_drop.hide()
+        if self._transfer_dialog is not None:
+            self._transfer_dialog.reject()
+        # The modal Preferences dialog must not open inside native drop dispatch.
+        QtCore.QTimer.singleShot(0, self, self.open_settings)
+
     def options(self, vendor=None):
         key = vendor or self.vendor
         return configured_slicers(self.owner.settings, self.root, key, self.detected,
@@ -228,11 +238,8 @@ class PrintingWorkspace(QtWidgets.QFrame):
         def finish(result):
             self._transfer_dialog = None
             mode = dialog.selected_format()
-            remember = dialog.remember.isChecked()
             dialog.deleteLater()
             if result == QtWidgets.QDialog.Accepted and self.isVisible():
-                if remember:
-                    self.remember_format(mode)
                 transfer(mode)
 
         def show_dialog():
@@ -249,6 +256,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
                 dialog.reject()
 
         dialog.finished.connect(finish)
+        dialog.settings_requested.connect(self.open_transfer_settings)
         # Open after the native/Qt drop handler releases its drag surface.
         QtCore.QTimer.singleShot(0, dialog, show_dialog)
         return True
@@ -267,17 +275,14 @@ class PrintingWorkspace(QtWidgets.QFrame):
 
     def sync_transfer_policy(self):
         asking = transfer_policy(self.owner.settings) == 'ask'
-        self.transfer_drop.setVisible(asking)
         if not asking:
-            self.transfer_drop.remember.setChecked(False)
+            self.transfer_drop.hide()
             if self._transfer_dialog is not None:
                 self._transfer_dialog.reject()
 
-    def remember_format(self, mode):
-        self.owner.settings.setValue(TRANSFER_SETTING, mode)
-        self.sync_transfer_policy()
-
     def hideEvent(self, event):
+        self.capture_drag(False)
+        self.transfer_drop.hide()
         if self._transfer_dialog is not None:
             self._transfer_dialog.reject()
         super().hideEvent(event)
@@ -327,7 +332,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
             self.viewport.addWidget(host)
             # Waiting shows the small placeholder, not a second application window.
             host.state_changed.connect(lambda state, path=executable: self.native_state_changed(path, state))
-            host.paths_dropped.connect(self.send_paths)
+            host.paths_dropped.connect(self.drop_over_slicer)
             self._hosts[executable] = host
         return self._hosts[executable]
 
@@ -352,7 +357,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
             if state == 'embedded':
                 host = self._hosts[exe]
                 self.viewport.setCurrentWidget(host)
-                if self._dragging and not self._fast_project_drag:
+                if self._dragging:
                     host.set_drop_capture(True)
             elif state in ('fallback', 'closed') and not self._dragging:
                 self.viewport.setCurrentWidget(self.empty)
@@ -436,23 +441,37 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self._launched.discard(path)
         return False
 
-    def choose_paths(self, mode=None, remember=False):
+    def choose_paths(self):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, self.text('Choose .fcad…'), '', 'FluentCAD (*.fcad)')
-        self.send_paths(paths, mode, remember)
+        self.send_paths(paths)
 
     def send_internal_paths(self, paths, global_position):
-        mode = self.transfer_drop.format_at(global_position)
-        self.send_paths(paths, mode, bool(mode and self.transfer_drop.remember.isChecked()))
+        if transfer_policy(self.owner.settings) != 'ask':
+            self.send_paths(paths)
+            return
+        target = self.transfer_drop.target_at(global_position)
+        if target == 'settings':
+            self.open_transfer_settings()
+        elif target:
+            self.drop_on_format(paths, target)
 
-    def send_paths(self, paths, mode=None, remember=False):
+    def drop_on_format(self, paths, mode):
+        self.drop_poll.stop()
+        self.transfer_drop.hide()
+        if mode in ('step', 'color') and (paths := project_paths(paths)):
+            self.queue_paths(paths, mode)
+
+    def drop_over_slicer(self, paths):
+        # Dropping outside both cards during a local drag cancels the transfer.
+        if self._dragging and transfer_policy(self.owner.settings) == 'ask':
+            self.transfer_drop.hide()
+            return False
+        return self.send_paths(paths)
+
+    def send_paths(self, paths):
         paths = project_paths(paths)
         if not paths:
             return False
-        if mode in ('step', 'color'):
-            if remember:
-                self.remember_format(mode)
-            self.queue_paths(paths, mode)
-            return True
         return self.request_transfer_format(lambda choice: self.queue_paths(paths, choice))
 
     def queue_paths(self, paths, mode):
@@ -605,11 +624,25 @@ class PrintingWorkspace(QtWidgets.QFrame):
         return bool(self.isVisible() and host is not None and host.session is not None
                     and self.viewport.currentWidget() is host and host.isVisible())
 
+    def cursor_over_slicer(self, global_position):
+        return self.isVisible() and self.viewport.rect().contains(self.viewport.mapFromGlobal(global_position))
+
+    def update_drop_target(self, global_position):
+        if transfer_policy(self.owner.settings) == 'ask' and self.cursor_over_slicer(global_position):
+            self.transfer_drop.show_over(self.viewport)
+            return self.transfer_drop.target_at(global_position)
+        self.transfer_drop.hide()
+        return None
+
     def native_drop_target(self, global_position):
         if not self.native_drop_available():
+            self.transfer_drop.hide()
             return False
-        return bool(self.transfer_drop.format_at(global_position)
-                    or self.viewport.rect().contains(self.viewport.mapFromGlobal(global_position)))
+        if transfer_policy(self.owner.settings) != 'ask':
+            return self.cursor_over_slicer(global_position)
+        target = self.update_drop_target(global_position)
+        self.transfer_drop.highlight(target)
+        return bool(target)
 
     def capture_drag(self, enabled):
         if enabled and not self.isVisible():
@@ -617,13 +650,17 @@ class PrintingWorkspace(QtWidgets.QFrame):
         host = self._hosts.get(self._active_exe)
         self._dragging = enabled
         if enabled:
-            self._fast_project_drag = self.native_drop_available()
-            if host is not None and host.session is not None and not self._fast_project_drag:
+            # This signal is only emitted by the Qt drag fallback, never by
+            # the fast native mouse capture used over embedded slicers.
+            if host is not None and host.session is not None:
                 host.set_drop_capture(True)
+            if transfer_policy(self.owner.settings) == 'ask':
+                self.drop_poll.start()
         else:
+            self.drop_poll.stop()
+            self.transfer_drop.hide()
             if host is not None and host.drop_capture:
                 host.set_drop_capture(False)
-            self._fast_project_drag = False
 
     def dragEnterEvent(self, event):
         mime = event.mimeData()
@@ -632,7 +669,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
             event.accept()
 
     def dropEvent(self, event):
-        if self.send_paths(url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()):
+        if self.drop_over_slicer(url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()):
             event.setDropAction(QtCore.Qt.CopyAction)
             event.accept()
 

@@ -38,6 +38,7 @@ def main():
     from PySide6 import QtTest, QtWidgets
     from UI.main.slicer_host import NativeSlicerHost
     from UI.main.slicer_shutdown import SlicerShutdown, WindowsSlicerProcesses
+    from UI.main.slicer_transfer_format import TransferDropPanel
 
     app = QtWidgets.QApplication([])
     parent = QtWidgets.QWidget()
@@ -177,6 +178,26 @@ sys.exit(app.exec())
         assert host.set_drop_capture(False), 'Could not restore the embedded viewport'
         assert not host.backend.visible(tool), 'Drag overlay still blocks the slicer'
         assert hit_child(host.host_handle, point, 0x7) == session.handle, 'Slicer clicks were not restored'
+        # A separate compact tool must appear above the real foreign HWND
+        # without touching its size, parenting or the surrounding input area.
+        picker = TransferDropPanel(str, parent)
+        picker.show_over(host)
+        app.processEvents()
+        assert picker.isVisible(), 'The centred drop picker did not appear'
+        assert host.backend.hosted_by(host.host_handle, session), 'The picker detached the slicer'
+        translated = picker.targets['color'].mapToGlobal(picker.targets['color'].rect().center())
+        native_picker = win.RECT()
+        assert host.backend.rect(int(picker.winId()), ctypes.byref(native_picker))
+        logical_picker = picker.geometry()
+        x = native_picker.left + round((translated.x() - logical_picker.x()) * scale)
+        y = native_picker.top + round((translated.y() - logical_picker.y()) * scale)
+        native_hit = screen_hit(win.POINT(x, y))
+        assert native_hit and host.backend.ancestor(native_hit, 2) == int(picker.winId()), (
+            'The centred picker is not above the embedded slicer'
+        )
+        assert (native_picker.right - native_picker.left) < host_client.right
+        assert (native_picker.bottom - native_picker.top) < host_client.bottom
+        picker.hide()
         assert not shutdown.may_close(), 'FluentCAD did not wait for the owned fixture'
         assert host.session is None and not host.backend.parent(session.handle), 'The fixture did not detach'
         assert child.poll() is None, 'Detaching incorrectly stopped the fixture process'

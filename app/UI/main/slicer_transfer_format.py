@@ -47,46 +47,74 @@ class FormatDropButton(QtWidgets.QPushButton):
             self.files_dropped.emit(paths)
 
 
-class TransferDropPanel(QtWidgets.QWidget):
-    """Two direct drop targets outside the native slicer viewport."""
+class TransferDropPanel(QtWidgets.QFrame):
+    """Frameless drop choices centred over, but not part of, the foreign HWND."""
 
-    paths_dropped = QtCore.Signal(object, str, bool)
-    choose_requested = QtCore.Signal(str, bool)
+    paths_dropped = QtCore.Signal(object, str)
+    settings_requested = QtCore.Signal()
 
     def __init__(self, text, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint
+                         | QtCore.Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
         self.setObjectName('transferDropPanel')
         self.setAccessibleName(text('Transfer format'))
+        self.setFrameShape(QtWidgets.QFrame.StyledPanel)
+        self.setAutoFillBackground(True)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(2, 0, 2, 0)
-        layout.setSpacing(1)
+        layout.setContentsMargins(12, 12, 12, 8)
+        layout.setSpacing(6)
         cards = QtWidgets.QHBoxLayout()
-        cards.setSpacing(5)
+        cards.setSpacing(8)
         layout.addLayout(cards)
-        self.remember = QtWidgets.QCheckBox(text('Do not show this window again'), self)
-        self.remember.setToolTip(text('Remember the next format you choose.'))
-        layout.addWidget(self.remember, 0, QtCore.Qt.AlignRight)
+        self.settings = FormatDropButton(text('Do not show this window again'), self)
+        self.settings.setFlat(True)
+        self.settings.setToolTip(text('Open the transfer format setting.'))
+        self.settings.clicked.connect(self.settings_requested)
+        self.settings.files_dropped.connect(lambda _: self.settings_requested.emit())
+        layout.addWidget(self.settings, 0, QtCore.Qt.AlignRight)
         self.targets = {}
         for mode, title, details in TRANSFER_FORMATS:
             button = FormatDropButton(text(title), self)
             button.setToolTip(text(details))
-            button.setAccessibleDescription(text('Drop a .fcad file here or click to choose one.'))
+            button.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+            button.setFocusPolicy(QtCore.Qt.NoFocus)
             self.targets[mode] = button
             cards.addWidget(button, 1)
-            button.files_dropped.connect(
-                lambda paths, mode=mode: self.paths_dropped.emit(paths, mode, self.remember.isChecked()))
-            button.clicked.connect(
-                lambda _checked=False, mode=mode: self.choose_requested.emit(mode, self.remember.isChecked()))
+            button.files_dropped.connect(lambda paths, mode=mode: self.paths_dropped.emit(paths, mode))
 
-    def format_at(self, global_position):
+    def show_over(self, viewport):
+        width = min(viewport.width(), 640, max(320, round(viewport.width() * .46)))
+        height = min(viewport.height(), 330, max(135, round(viewport.height() * .44)))
+        center = viewport.mapToGlobal(viewport.rect().center())
+        bounds = QtCore.QRect(center.x() - width // 2, center.y() - height // 2, width, height)
+        if self.geometry() != bounds:
+            self.setGeometry(bounds)
+        if self.isHidden():
+            self.show()
+
+    def target_at(self, global_position):
         if self.isVisible():
             for mode, target in self.targets.items():
-                if target.isVisible() and target.rect().contains(target.mapFromGlobal(global_position)):
+                if target.rect().contains(target.mapFromGlobal(global_position)):
                     return mode
+            if self.settings.rect().contains(self.settings.mapFromGlobal(global_position)):
+                return 'settings'
         return None
+
+    def highlight(self, target):
+        for mode, button in self.targets.items():
+            button.setDown(mode == target)
+        self.settings.setDown(target == 'settings')
+
+    def hideEvent(self, event):
+        self.highlight(None)
+        super().hideEvent(event)
 
 
 class TransferFormatDialog(QtWidgets.QDialog):
+    settings_requested = QtCore.Signal()
+
     def __init__(self, parent, text):
         super().__init__(parent, QtCore.Qt.Tool | QtCore.Qt.WindowCloseButtonHint)
         self.setObjectName('transferFormatDialog')
@@ -112,9 +140,11 @@ class TransferFormatDialog(QtWidgets.QDialog):
             cards.addWidget(button, 1)
         self.format_buttons['step'].setChecked(True)
 
-        self.remember = QtWidgets.QCheckBox(text('Do not show this window again'), self)
-        self.remember.setToolTip(text('Remember the next format you choose.'))
-        layout.addWidget(self.remember, 0, QtCore.Qt.AlignRight)
+        settings = QtWidgets.QPushButton(text('Do not show this window again'), self)
+        settings.setFlat(True)
+        settings.setAutoDefault(False)
+        settings.clicked.connect(self.settings_requested)
+        layout.addWidget(settings, 0, QtCore.Qt.AlignRight)
         buttons = QtWidgets.QDialogButtonBox()
         self.send = buttons.addButton(text('Send model'), QtWidgets.QDialogButtonBox.AcceptRole)
         self.cancel = buttons.addButton(text('Cancel'), QtWidgets.QDialogButtonBox.RejectRole)

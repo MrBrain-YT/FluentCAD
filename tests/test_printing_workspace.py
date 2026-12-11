@@ -300,13 +300,14 @@ class PrintingWorkspaceTest(unittest.TestCase):
         printing.capture_drag(True)
         self.assertIsNone(printing._transfer_dialog)
         printing.dropEvent(event)
-        self.assertTrue(event.isAccepted())
-        picker = printing._transfer_dialog
-        self.assertTrue(picker.isHidden())
+        self.assertFalse(event.isAccepted())
+        self.assertIsNone(printing._transfer_dialog)
         self.assertFalse(printing.pending_paths)
         self.assertIsNone(printing.export.pending)
         printing.capture_drag(False)
 
+        printing.dropEvent(event)
+        picker = printing._transfer_dialog
         self.wait(picker.isVisible)
         self.assertEqual(picker.windowTitle(), 'Transfer format')
         QtTest.QTest.keyClick(picker, QtCore.Qt.Key_Escape)
@@ -325,72 +326,90 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.assertEqual(self.launch.call_count, 2)
         self.assertFalse(self.owner.settings.contains('printing/transfer_mode'))
 
-    def test_drop_targets_do_not_overlap_viewport_and_select_each_format_directly(self):
+    def test_two_drop_cells_appear_at_viewport_center_only_while_hovering(self):
         self.owner.settings.remove('printing/transfer_mode')
         printing = self.enter()
         panel = printing.transfer_drop
-        self.assertTrue(panel.isVisible())
-        panel_bounds = QtCore.QRect(panel.mapToGlobal(QtCore.QPoint()), panel.size())
-        viewport_bounds = QtCore.QRect(printing.viewport.mapToGlobal(QtCore.QPoint()), printing.viewport.size())
-        self.assertFalse(panel_bounds.intersects(viewport_bounds))
+        viewport = printing.viewport
+        center = viewport.mapToGlobal(viewport.rect().center())
+        outside = viewport.mapToGlobal(QtCore.QPoint(-20, -20))
+        self.assertTrue(panel.isHidden())
+        self.assertNotIn(panel, printing.toolbar.findChildren(QtWidgets.QWidget))
+        with patch.object(printing, 'native_drop_available', return_value=True):
+            self.assertFalse(printing.native_drop_target(outside))
+            printing.native_drop_target(center)
+            self.app.processEvents()
+            self.assertTrue(panel.isVisible())
+            self.assertTrue(panel.windowFlags() & QtCore.Qt.FramelessWindowHint)
+            self.assertLessEqual((panel.geometry().center() - center).manhattanLength(), 2)
+            self.assertLess(panel.width(), viewport.width())
+            self.assertLess(panel.height(), viewport.height())
+            project = self.snapshot()
+            for mode, button in panel.targets.items():
+                printing.native_drop_target(center)
+                self.app.processEvents()
+                point = button.mapToGlobal(button.rect().center())
+                with patch.object(printing, 'queue_paths') as queue:
+                    self.assertTrue(printing.native_drop_target(point))
+                    self.assertTrue(button.isDown())
+                    queue.assert_not_called()
+                    printing.send_internal_paths((str(project),), point)
+                    queue.assert_called_once_with((project.resolve(),), mode)
+                    self.assertTrue(panel.isHidden())
+                self.assertIsNone(printing._transfer_dialog)
+            printing.native_drop_target(center)
+            self.assertTrue(panel.isVisible())
+            printing.native_drop_target(outside)
+            self.assertTrue(panel.isHidden())
+        self.assertFalse(self.owner.settings.contains('printing/transfer_mode'))
+
+    def test_qt_drop_cell_accepts_fcad_and_cancel_hides_center_window(self):
+        self.owner.settings.remove('printing/transfer_mode')
+        printing = self.enter()
+        panel = printing.transfer_drop
+        center = printing.viewport.mapToGlobal(printing.viewport.rect().center())
+        printing.capture_drag(True)
+        printing.update_drop_target(center)
+        self.app.processEvents()
+        button = panel.targets['color']
         project = self.snapshot()
         mime = QtCore.QMimeData()
         mime.setUrls([QtCore.QUrl.fromLocalFile(str(project))])
-        for mode, button in panel.targets.items():
-            drag = QtGui.QDragEnterEvent(QtCore.QPoint(5, 6), QtCore.Qt.CopyAction, mime,
-                                         QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
-            drop = QtGui.QDropEvent(QtCore.QPointF(5, 6), QtCore.Qt.CopyAction, mime,
-                                    QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
-            with patch.object(printing, 'queue_paths') as queue:
-                self.app.sendEvent(button, drag)
-                self.assertTrue(drag.isAccepted())
-                queue.assert_not_called()
-                self.app.sendEvent(button, drop)
-                self.assertTrue(drop.isAccepted())
-                queue.assert_called_once_with((project.resolve(),), mode)
-            self.assertIsNone(printing._transfer_dialog)
-        self.assertFalse(self.owner.settings.contains('printing/transfer_mode'))
+        drag = QtGui.QDragEnterEvent(QtCore.QPoint(5, 6), QtCore.Qt.CopyAction, mime,
+                                     QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+        drop = QtGui.QDropEvent(QtCore.QPointF(5, 6), QtCore.Qt.CopyAction, mime,
+                                QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+        with patch.object(printing, 'queue_paths') as queue:
+            self.app.sendEvent(button, drag)
+            self.assertTrue(drag.isAccepted())
+            queue.assert_not_called()
+            self.app.sendEvent(button, drop)
+            self.assertTrue(drop.isAccepted())
+            queue.assert_called_once_with((project.resolve(),), 'color')
+        self.assertTrue(panel.isHidden())
+        self.assertIsNone(printing._transfer_dialog)
+        printing.update_drop_target(center)
+        printing.capture_drag(False)
+        self.assertTrue(panel.isHidden())
 
-    def test_native_sidebar_release_on_color_target_remembers_only_after_valid_drop(self):
+    def test_dropping_on_settings_link_opens_format_preferences_without_export(self):
         self.owner.settings.remove('printing/transfer_mode')
         printing = self.enter()
         panel = printing.transfer_drop
-        button = panel.targets['color']
-        point = button.mapToGlobal(button.rect().center())
-        panel.remember.setChecked(True)
-        with patch.object(printing, 'native_drop_available', return_value=True):
+        center = printing.viewport.mapToGlobal(printing.viewport.rect().center())
+        with patch.object(printing, 'native_drop_available', return_value=True), \
+                patch.object(self.owner, 'open_preferences') as preferences, \
+                patch.object(printing, 'queue_paths') as queue:
+            printing.native_drop_target(center)
+            self.app.processEvents()
+            point = panel.settings.mapToGlobal(panel.settings.rect().center())
             self.assertTrue(printing.native_drop_target(point))
-        printing.send_internal_paths(('invalid.txt',), point)
-        self.assertTrue(panel.isVisible())
-        project = self.snapshot()
-        printing.send_internal_paths((str(project),), point)
-        self.assertEqual(self.owner.settings.value('printing/transfer_mode'), 'color')
+            printing.send_internal_paths((self.snapshot(),), point)
+            self.wait(lambda: preferences.called)
+            preferences.assert_called_once_with('3D Printing')
+            queue.assert_not_called()
         self.assertTrue(panel.isHidden())
-        self.assertIsNone(printing._transfer_dialog)
-        self.assertEqual(printing._pending_modes[project.resolve()], 'color')
-
-    def test_compact_picker_is_nonmodal_and_remembers_only_on_send(self):
-        self.owner.settings.remove('printing/transfer_mode')
-        printing = self.enter()
-        project = self.snapshot()
-        printing.send_paths([project])
-        picker = printing._transfer_dialog
-        self.wait(picker.isVisible)
-        self.assertFalse(picker.isModal())
-        self.assertLess(picker.width(), printing.viewport.width())
-        self.assertLess(picker.height(), printing.viewport.height() // 2)
-        picker.remember.setChecked(True)
-        picker.cancel.click()
         self.assertFalse(self.owner.settings.contains('printing/transfer_mode'))
-        printing.send_paths([project])
-        picker = printing._transfer_dialog
-        self.wait(picker.isVisible)
-        picker.format_buttons['step'].click()
-        picker.remember.setChecked(True)
-        picker.send.click()
-        self.assertEqual(self.owner.settings.value('printing/transfer_mode'), 'step')
-        self.assertTrue(printing.transfer_drop.isHidden())
-        self.assertIsNone(printing._transfer_dialog)
 
     def test_choose_color_once_for_the_current_model_without_changing_policy(self):
         self.owner.settings.setValue('printing/transfer_mode', 'ask')
@@ -424,6 +443,8 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         field = dialog.slicer_page.transfer_policy
         self.assertEqual(field.currentData(), 'ask')
+        center = printing.viewport.mapToGlobal(printing.viewport.rect().center())
+        printing.update_drop_target(center)
         self.assertTrue(printing.transfer_drop.isVisible())
         field.setCurrentIndex(field.findData('step'))
         dialog.reject()
@@ -433,6 +454,7 @@ class PrintingWorkspaceTest(unittest.TestCase):
             self.assertTrue(dialog.apply())
         self.assertEqual(self.owner.settings.value('printing/transfer_mode'), 'step')
         self.assertTrue(printing.transfer_drop.isHidden())
+        self.assertIsNone(printing.update_drop_target(center))
         self.assertTrue(printing.send_paths([self.snapshot()]))
         self.assertIsNone(printing._transfer_dialog)
         self.wait(lambda: bool(printing.last_exports))
