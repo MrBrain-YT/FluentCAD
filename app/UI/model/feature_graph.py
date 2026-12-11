@@ -24,7 +24,7 @@ from UI.model.timeline_timing import record_feature_timing
 from UI.model.component_graph import assign_result, validate_component_registry
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
 from UI.model.component_placement import PLACEMENT_KIND, build_component_translation, placement_dependencies
-from UI.model.rigid_joint import (RIGID_JOINT_KIND, build_rigid_joint, dependencies as rigid_dependencies,
+from UI.model.rigid_joint import (ASSEMBLY_JOINT_KINDS, build_rigid_joint, dependencies as rigid_dependencies,
                                   validate_history as validate_rigid_history)
 from UI.model.geometry_references import resolve_reference
 from UI.model.body_visibility import describe_body, resolve_body_targets, resolve_body_reference, resolve_solid_body_reference
@@ -185,11 +185,13 @@ def feature_dependencies(feature):
         dependencies.add(second)
     if feature.kind == 'unstitch_surface_face' and isinstance(source_face := args.get('source_face_id'), str):
         dependencies.add(source_face)
+    if feature.kind == 'patch_interior_point' and isinstance(point := args.get('point_id'), str):
+        dependencies.add(point)
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
     if feature.kind == PLACEMENT_KIND:
         dependencies.update(placement_dependencies(args))
-    if feature.kind == RIGID_JOINT_KIND:
+    if feature.kind in ASSEMBLY_JOINT_KINDS:
         dependencies.update(rigid_dependencies(args))
     if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
         dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
@@ -415,7 +417,7 @@ class FeatureGraph:
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
-                elif feature.kind == RIGID_JOINT_KIND:
+                elif feature.kind in ASSEMBLY_JOINT_KINDS:
                     result, issue = build_rigid_joint(feature, features[:index], results, body_names, seen)
                     if issue is not None:
                         blocked[feature.id] = issue
@@ -470,6 +472,15 @@ class FeatureGraph:
                         blocked[feature.id] = 'The trim sketch is suppressed or blocked.'
                         continue
                     result = trim_planar_surface(source, results[sketch_id], args)
+                elif feature.kind == 'patch_interior_point':
+                    from UI.model.surface_body import interior_patch_point_id, patch_interior_point
+                    point_id = interior_patch_point_id(args)
+                    if not any(item.id == point_id and item.kind == 'datum_point' for item in features[:index]):
+                        raise ValueError('Point Patch needs a construction point earlier in the Timeline.')
+                    if point_id not in results:
+                        blocked[feature.id] = 'The Point Patch construction point is suppressed or blocked.'
+                        continue
+                    result = patch_interior_point(source, results[point_id])
                 elif feature.kind == 'patch_surface':
                     from UI.model.surface_body import patch_planar_profile
                     if not any(item.id == feature.input_id and item.kind == 'planar_sketch'
@@ -1399,7 +1410,7 @@ class FeatureGraph:
         index = next((i for i, feature in enumerate(features) if feature.id == feature_id), None)
         if index is None or type(position) is not int or not 0 <= position < len(features):
             raise ValueError('Invalid feature or position.')
-        if position != index and any(item.kind in (PLACEMENT_KIND, RIGID_JOINT_KIND)
+        if position != index and any(item.kind in (PLACEMENT_KIND, *ASSEMBLY_JOINT_KINDS)
                                      for item in features[min(index, position):max(index, position) + 1]):
             raise ValueError('Cannot reorder across a component placement or rigid joint.')
         features.insert(position, features.pop(index))

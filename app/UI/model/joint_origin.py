@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import build123d as cad
 
-from UI.model.component_graph import RIGID_JOINT_KIND, component_projection
+from UI.model.component_graph import ASSEMBLY_JOINT_KINDS, component_projection
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.joint_between_faces import between_face_frame
 from UI.model.joint_center_basis import local_x_seed, validate_body_x
@@ -35,7 +35,7 @@ _JOINT_FRAME_KEYS = JOINT_ADJUSTMENT_KEYS | {JOINT_DIRECTION}
 _KEEP = object()
 MAX_JOINT_OFFSET_MM = 1.e6
 ZERO_OFFSET = (0., 0., 0.)
-_INPUT_PARENT = {'primitive', 'frozen_body', 'move', 'component_translate', RIGID_JOINT_KIND}
+_INPUT_PARENT = {'primitive', 'frozen_body', 'move', 'component_translate', *ASSEMBLY_JOINT_KINDS}
 _PROFILE_PARENT = {'extrude', 'revolve', 'sweep', 'loft'}
 
 
@@ -204,7 +204,7 @@ def _active_ancestry(features, source_id, target_id):
     entries, prior_pose, pose_parents = {}, {}, {}
     for feature in features:
         entries[feature.id] = feature
-        if feature.kind == RIGID_JOINT_KIND and not feature.suppressed:
+        if feature.kind in ASSEMBLY_JOINT_KINDS and not feature.suppressed:
             pose_parents[feature.id] = prior_pose.get(feature.input_id, feature.input_id)
             prior_pose[feature.input_id] = feature.id
     seen = set()
@@ -215,7 +215,7 @@ def _active_ancestry(features, source_id, target_id):
         feature = entries.get(target_id)
         if feature is None:
             break
-        if feature.kind == RIGID_JOINT_KIND:
+        if feature.kind in ASSEMBLY_JOINT_KINDS:
             target_id = pose_parents.get(feature.id, feature.input_id)
         elif feature.kind in _INPUT_PARENT:
             target_id = feature.input_id

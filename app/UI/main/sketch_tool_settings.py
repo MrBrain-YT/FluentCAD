@@ -98,7 +98,7 @@ class SketchToolSettings:
         panel, start = self.panels[command]
         for field in panel.numbers:
             if (isinstance(field, ExpressionSpinBox) and field.accessibleName() in
-                    ('Distance', 'Radius', 'Setback', 'ΔX', 'ΔY', 'Spacing X', 'Spacing Y')):
+                    ('Distance', 'Radius', 'Setback', 'ΔX', 'ΔY', 'Distance X', 'Distance Y')):
                 field.set_length_unit(owner.action_manager.document_units)
         try:
             start()
@@ -180,13 +180,36 @@ class SketchToolSettings:
             if command == 'rectangular':
                 panel.number('Count X', 2, 1, 100, integer=True)
                 panel.number('Count Y', 1, 1, 100, integer=True)
-                panel.number('Spacing X', 10, -LIMIT)
-                panel.number('Spacing Y', 10, -LIMIT)
+                panel.number('Distance X', 10, -LIMIT)
+                panel.number('Distance Y', 10, -LIMIT)
+                symmetric, distributions = [], []
+                for axis in ('X', 'Y'):
+                    checkbox = QtWidgets.QCheckBox(f'Symmetric {axis}')
+                    checkbox.setToolTip('Use an odd count including the original at the center. A count of 1 leaves this direction unchanged.')
+                    checkbox.toggled.connect(panel.refresh)
+                    panel.form.addRow(checkbox)
+                    symmetric.append(checkbox)
+                    mode = QtWidgets.QComboBox()
+                    mode.addItem('Spacing', 'spacing')
+                    mode.addItem('Extent', 'extent')
+                    mode.setToolTip('Spacing is the distance between neighbors. Extent is the total distance from the first instance to the last.')
+                    mode.currentIndexChanged.connect(panel.refresh)
+                    panel.label_field(f'Distance mode {axis}', mode)
+                    distributions.append(mode)
+
+                def settings():
+                    return (*[field.value() for field in panel.numbers], *[box.isChecked() for box in symmetric],
+                            *[mode.currentData() for mode in distributions])
+
                 reference = 'Direction'
             else:
                 panel.number('Count', 4, 2, 100, integer=True)
                 panel.number('Sweep', 360, -360, 360, suffix='°')
                 reference = 'Center'
+
+                def settings():
+                    return tuple(field.value() for field in panel.numbers)
+
             panel.action_button(f'Select {reference}', 'choose_reference')
-            start = partial(manager.start_sketch_pattern, command, lambda: tuple(field.value() for field in panel.numbers))
+            start = partial(manager.start_sketch_pattern, command, settings)
         return panel, start

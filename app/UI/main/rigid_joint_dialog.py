@@ -1,42 +1,56 @@
-"""Create or edit a rigid connection's exact stationary-frame target."""
+"""Create, edit, and preview supported exact assembly poses."""
 
 from PySide6 import QtCore, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.joint_origin import live_joint_frame
-from UI.model.rigid_joint import (JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM, RIGID_JOINT_KIND,
-                                  edit_rigid_joint_target, prepare_rigid_joint)
+from UI.model.rigid_joint import (JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM,
+                                  REVOLUTE_DRIVE_ANGLE, REVOLUTE_JOINT_KIND, RIGID_JOINT_KIND,
+                                  drive_revolute_joint, edit_rigid_joint_target, prepare_revolute_joint, prepare_rigid_joint)
 
 
 _PREVIEW_ACTOR = 'rigid_joint_adjustment_preview'
 
 
 class RigidJointDialog(QtWidgets.QDialog):
-    def __init__(self, graph, parent=None, *, editing=None, manager=None):
+    def __init__(self, graph, parent=None, *, editing=None, manager=None, revolute=False):
         super().__init__(parent)
         self.graph, self.editing, self.manager = graph, editing, manager
+        self.revolute = revolute
         self.candidate = self.preview_feature = None
         self._preview_visible = False
-        self.setWindowTitle('Edit Rigid Joint' if editing else 'Rigid Joint')
+        if revolute:
+            self.setWindowTitle('Drive Revolute Joint' if editing else 'Revolute Joint')
+        else:
+            self.setWindowTitle('Edit Rigid Joint' if editing else 'Rigid Joint')
         layout = QtWidgets.QVBoxLayout(self)
         explanation = QtWidgets.QLabel(
             'Offsets use the stationary origin’s X, Y and Z before the relative angle. '
             'Positive angle turns the moving frame around the stationary +Z. '
             'Full orientation requires two body-attached circular or planar center origins. '
-            'Independent joints must use separate stationary bases.')
+            'Independent joints must use separate stationary bases.' if not revolute else
+            'Choose two already coincident, coaxial circular-edge centers with Body-Attached X. '
+            'The only motion is rotation about stationary +Z; zero preserves the modeled pose.')
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
         form = QtWidgets.QFormLayout()
-        self.mode = QtWidgets.QComboBox()
-        self.mode.addItem('Align Position (Axes Already Match)', 'aligned')
-        self.mode.addItem('Align Position + Orientation', 'full')
-        form.addRow('Mode', self.mode)
+        self.mode = None
+        if not revolute:
+            self.mode = QtWidgets.QComboBox()
+            self.mode.addItem('Align Position (Axes Already Match)', 'aligned')
+            self.mode.addItem('Align Position + Orientation', 'full')
+            form.addRow('Mode', self.mode)
         self.moving = QtWidgets.QComboBox()
         self.stationary = QtWidgets.QComboBox()
         self.moving.addItem('Choose Joint Origin…', None)
         self.stationary.addItem('Choose Joint Origin…', None)
         for feature in graph.features:
+            if revolute:
+                origin = graph.results.get(feature.id)
+                if (getattr(origin, 'center_normal', None) is None or origin.body_x is None
+                        or origin.reference.get('kind') != 'edge' or origin.local_offset != (0., 0., 0.)):
+                    continue
             if live_joint_frame(graph, feature.id) is not None:
                 item = f'{feature.name} [{feature.id[:8]}]'
                 self.moving.addItem(item, feature.id)
@@ -45,16 +59,18 @@ class RigidJointDialog(QtWidgets.QDialog):
         form.addRow('Stationary origin', self.stationary)
         original = editing.parameters if editing else {}
         if editing:
-            self.mode.setCurrentIndex(self.mode.findData(original.get('mode', 'aligned')))
+            if self.mode is not None:
+                self.mode.setCurrentIndex(self.mode.findData(original.get('mode', 'aligned')))
+                self.mode.setEnabled(False)
             self.moving.setCurrentIndex(self.moving.findData(original['moving']))
             self.stationary.setCurrentIndex(self.stationary.findData(original['stationary']))
-            for control in (self.mode, self.moving, self.stationary):
+            for control in (self.moving, self.stationary):
                 control.setEnabled(False)
         units = manager.document_units if manager is not None else 'mm'
         self.factor = LENGTH_UNITS[units]
-        self._saved_offset = tuple(original.get(JOINT_TARGET_OFFSET, (0., 0., 0.)))
+        self._saved_offset = () if revolute else tuple(original.get(JOINT_TARGET_OFFSET, (0., 0., 0.)))
         self.offsets = []
-        for axis, value in zip('XYZ', self._saved_offset, strict=True):
+        for axis, value in zip('' if revolute else 'XYZ', self._saved_offset, strict=True):
             control = QtWidgets.QDoubleSpinBox()
             limit = MAX_JOINT_GAP_MM / self.factor
             control.setDecimals(9)
@@ -65,7 +81,7 @@ class RigidJointDialog(QtWidgets.QDialog):
             self.offsets.append(control)
             form.addRow(f'Stationary {axis} offset', control)
         self._initial_offset = tuple(control.value() for control in self.offsets)
-        self._saved_angle = original.get(JOINT_TARGET_ANGLE, 0.)
+        self._saved_angle = original.get(REVOLUTE_DRIVE_ANGLE if revolute else JOINT_TARGET_ANGLE, 0.)
         self.angle = QtWidgets.QDoubleSpinBox()
         self.angle.setDecimals(9)
         self.angle.setRange(-360., 360.)
@@ -73,7 +89,7 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.angle.setSuffix('°')
         self.angle.setKeyboardTracking(False)
         self._initial_angle = self.angle.value()
-        form.addRow('Angle around stationary Z', self.angle)
+        form.addRow('Drive angle around stationary Z' if revolute else 'Angle around stationary Z', self.angle)
         layout.addLayout(form)
         self.message = QtWidgets.QLabel('')
         self.message.setWordWrap(True)
@@ -89,7 +105,8 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
-        self.mode.currentIndexChanged.connect(self._selection_changed)
+        if self.mode is not None:
+            self.mode.currentIndexChanged.connect(self._selection_changed)
         self.moving.currentIndexChanged.connect(self._selection_changed)
         self.stationary.currentIndexChanged.connect(self._selection_changed)
         for control in (*self.offsets, self.angle):
@@ -109,7 +126,7 @@ class RigidJointDialog(QtWidgets.QDialog):
         offset = tuple(saved if spin.value() == initial else max(-limit, min(limit, spin.value() * self.factor))
                        for saved, initial, spin in zip(self._saved_offset, self._initial_offset, self.offsets, strict=True))
         angle = 0.
-        if self.mode.currentData() == 'full':
+        if self.revolute or self.mode.currentData() == 'full':
             angle = self._saved_angle if self.angle.value() == self._initial_angle else self.angle.value()
         return offset, angle
 
@@ -118,8 +135,8 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.candidate = self.preview_feature = None
         self.confirm.setEnabled(False)
         self.preview.setEnabled(False)
-        mode = self.mode.currentData()
-        self.angle.setEnabled(mode == 'full')
+        mode = 'revolute' if self.revolute else self.mode.currentData()
+        self.angle.setEnabled(mode in ('full', 'revolute'))
         moving, stationary = self.moving.currentData(), self.stationary.currentData()
         if moving is None or stationary is None:
             self.message.setText('Choose one origin on the moving component and a different stationary origin.')
@@ -127,12 +144,17 @@ class RigidJointDialog(QtWidgets.QDialog):
         try:
             offset, angle = self.target_values()
             if self.editing:
-                graph = edit_rigid_joint_target(self.graph, self.editing.id, offset, angle)
+                graph = (drive_revolute_joint(self.graph, self.editing.id, angle) if self.revolute
+                         else edit_rigid_joint_target(self.graph, self.editing.id, offset, angle))
                 feature = next(item for item in graph.features if item.id == self.editing.id)
             else:
-                source, args = prepare_rigid_joint(self.graph, moving, stationary, mode=mode, offset=offset, angle=angle)
-                title = 'Rigid Joint (Full Frame)' if mode == 'full' else 'Rigid Joint (Aligned Frames)'
-                feature = Feature.create(title, RIGID_JOINT_KIND, args, source)
+                if self.revolute:
+                    source, args = prepare_revolute_joint(self.graph, moving, stationary, angle=angle)
+                    feature = Feature.create('Revolute Joint', REVOLUTE_JOINT_KIND, args, source)
+                else:
+                    source, args = prepare_rigid_joint(self.graph, moving, stationary, mode=mode, offset=offset, angle=angle)
+                    title = 'Rigid Joint (Full Frame)' if mode == 'full' else 'Rigid Joint (Aligned Frames)'
+                    feature = Feature.create(title, RIGID_JOINT_KIND, args, source)
                 graph = self.graph.inserting(len(self.graph.features), (feature,))
             if feature.id not in graph.results:
                 raise ValueError(graph.blocked.get(feature.id, 'The joint target could not be solved.'))
@@ -192,9 +214,9 @@ class RigidJointDialog(QtWidgets.QDialog):
         super().done(result)
 
 
-def _run_dialog(owner, graph, editing=None):
+def _run_dialog(owner, graph, editing=None, *, revolute=False):
     manager = owner.action_manager
-    dialog = RigidJointDialog(graph, owner.window, editing=editing, manager=manager)
+    dialog = RigidJointDialog(graph, owner.window, editing=editing, manager=manager, revolute=revolute)
     try:
         change = dialog.exec() == QtWidgets.QDialog.Accepted and manager.parametric_graph is graph
     finally:
@@ -203,7 +225,8 @@ def _run_dialog(owner, graph, editing=None):
         return False
     if dialog.candidate is not graph:
         manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
-        owner.report_status('Rigid Joint updated.' if editing else 'Rigid Joint added.')
+        label = 'Revolute Joint' if revolute else 'Rigid Joint'
+        owner.report_status(f'{label} updated.' if editing else f'{label} added.')
     return True
 
 
@@ -228,3 +251,30 @@ def edit_rigid_joint(owner, feature_id):
         owner.report_status('Select an active rigid joint in the Timeline.')
         return False
     return _run_dialog(owner, graph, feature)
+
+
+
+def create_revolute_joint(owner):
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if not owner._direct_model_allowed() or graph is None or manager.current_part is None:
+        owner.report_status('Open a parametric model with two matched circular Joint Origins.')
+        return False
+    if graph.latest_solid is not manager.current_part:
+        return False
+    if any(feature.kind == REVOLUTE_JOINT_KIND for feature in graph.features):
+        owner.report_status('Only one revolute joint is supported per assembly.')
+        return False
+    return _run_dialog(owner, graph, revolute=True)
+
+
+def edit_revolute_joint(owner, feature_id):
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if not owner._direct_model_allowed() or graph is None or graph.latest_solid is not manager.current_part:
+        return False
+    feature = next((item for item in graph.features if item.id == feature_id and item.kind == REVOLUTE_JOINT_KIND), None)
+    if feature is None or feature_id not in graph.results:
+        owner.report_status('Select an active revolute joint in the Timeline.')
+        return False
+    return _run_dialog(owner, graph, feature, revolute=True)

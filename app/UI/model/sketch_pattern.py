@@ -7,17 +7,41 @@ from UI.model.sketch_mirror import SketchReflection, same_sketch_curve
 from UI.model.sketch_projection_curves import named_sketch_curves
 
 
+RECTANGULAR_OPTIONS = ('symmetric_x', 'symmetric_y', 'distance_type_x', 'distance_type_y')
+RECTANGULAR_DEFAULTS = (False, False, 'spacing', 'spacing')
+
+
+def _rectangular_axis(count, distance, symmetric, mode):
+    if type(symmetric) is not bool or mode not in ('spacing', 'extent'):
+        raise ValueError('Invalid rectangular pattern distribution option.')
+    if symmetric and count % 2 == 0:
+        raise ValueError('Symmetric requires an odd count, including the original at the center.')
+    if not math.isfinite(distance) or (count > 1 and distance == 0):
+        raise ValueError('Use a finite nonzero distance along each repeated direction.')
+    half = count // 2
+    indices = range(-half, half + 1) if symmetric else range(count)
+    step = distance / (count - 1) if mode == 'extent' and count > 1 else distance
+    return indices, step
+
+
 def build_sketch_pattern(plane, identifier, kind, edges, points, reference, values):
     if kind == 'rectangular':
-        nx, ny, dx, dy = values
-        if nx * ny < 2 or nx * ny > 100 or (nx > 1 and dx == 0) or (ny > 1 and dy == 0):
-            raise ValueError('Use 2 to 100 instances and nonzero spacing along each repeated direction.')
+        if len(values) not in (4, 8):
+            raise ValueError('Invalid rectangular pattern settings.')
+        nx, ny, dx, dy = values[:4]
+        if not 2 <= nx * ny <= 100:
+            raise ValueError('Use 2 to 100 pattern instances, including the original.')
+        sx, sy, mx, my = values[4:] or RECTANGULAR_DEFAULTS
+        x_indices, step_x = _rectangular_axis(nx, dx, sx, mx)
+        y_indices, step_y = _rectangular_axis(ny, dy, sy, my)
         if reference.geom_type != cad.GeomType.LINE:
             raise ValueError('Select a straight sketch segment for the pattern direction.')
         u = (reference.position_at(1) - reference.position_at(0)).normalized()
         v = plane.z_dir.cross(u).normalized()
-        instances = [(f'{i}:{j}', u * (i * dx) + v * (j * dy))
-                     for i in range(nx) for j in range(ny) if i or j]
+        # Preserve the legacy positive copy IDs and give new copies signed
+        # indices relative to the permanently authored source at (0, 0).
+        instances = [(f'{i}:{j}', u * (i * step_x) + v * (j * step_y))
+                     for i in x_indices for j in y_indices if i or j]
         move_edge = lambda edge, delta: edge.translate(delta)
         move_point = lambda point, delta: cad.Vector(point) + delta
     elif kind == 'circular':
@@ -98,7 +122,8 @@ def rebuild_sketch_patterns(entries, plane, entities, tools, normal, derived, na
                 raise ValueError('The sketch pattern direction is missing or ambiguous.')
             reference = edges[direction][0]
             values = (count(entry.get('count_x')), count(entry.get('count_y')),
-                      number(entry.get('spacing_x')), number(entry.get('spacing_y')))
+                      number(entry.get('spacing_x')), number(entry.get('spacing_y')),
+                      *(entry.get(key, default) for key, default in zip(RECTANGULAR_OPTIONS, RECTANGULAR_DEFAULTS)))
         elif kind == 'circular':
             center = entry.get('center')
             if isinstance(center, str) and center in points:
@@ -119,3 +144,34 @@ def rebuild_sketch_patterns(entries, plane, entities, tools, normal, derived, na
         output_points.extend(result.points)
         construction.update(result.construction)
     return SketchReflection(tuple(output), tuple(output_points), frozenset(construction))
+
+
+def _graph_has_rectangular_pattern_distribution(graph):
+    if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+        return False
+    for feature in graph['features']:
+        if not isinstance(feature, dict) or feature.get('kind') != 'planar_sketch':
+            continue
+        params = feature.get('parameters')
+        if not isinstance(params, dict) or not isinstance(params.get('patterns'), list):
+            continue
+        for entry in params['patterns']:
+            if (isinstance(entry, dict) and entry.get('kind') == 'rectangular'
+                    and any(entry.get(key, default) != default
+                            for key, default in zip(RECTANGULAR_OPTIONS, RECTANGULAR_DEFAULTS))):
+                return True
+    return False
+
+
+def has_rectangular_pattern_distribution_manifest(manifest):
+    """Find any non-legacy distribution, including native Undo/Redo and a recoverable draft."""
+    if _graph_has_rectangular_pattern_distribution(manifest.get('feature_graph')):
+        return True
+    history = manifest.get('graph_history')
+    if isinstance(history, dict):
+        for key in ('undo', 'redo'):
+            graphs = history.get(key)
+            if isinstance(graphs, list) and any(_graph_has_rectangular_pattern_distribution(graph) for graph in graphs):
+                return True
+    draft = manifest.get('sketch_draft')
+    return isinstance(draft, dict) and _graph_has_rectangular_pattern_distribution(draft.get('graph'))

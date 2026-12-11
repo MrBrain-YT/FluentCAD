@@ -57,6 +57,7 @@ from UI.main.mass_dialog import MassDialog
 from UI.main.surface_controller import SurfaceController
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.main.surface_dialog import SurfaceDialog
+from UI.main.point_patch_dialog import PointPatchDialog
 from UI.main.unstitch_surface_dialog import UnstitchSurfaceDialog
 from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDialog
 from UI.main.trim_surface_dialog import TrimSurfaceDialog
@@ -105,10 +106,10 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.document_mesh import MeshBody, mesh_document, read_mesh
 from UI.model.mesh_repair import clean_mesh_copy
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
-                                   OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, REVOLVE_SURFACE_KIND,
+                                   OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND,
                                    SURFACE_KIND, SWEEP_SURFACE_KIND, THICKEN_KIND, TRIM_SURFACE_KIND,
                                    UNSTITCH_SURFACE_KIND, UNTRIM_KIND, SewnSurfaceBody, SurfaceBody,
-                                   boundary_patch_references,
+                                   boundary_patch_references, interior_patch_point_id, rectangular_surface_edges,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
                                    planar_stitch_second_id,
                                    resolve_planar_extend_edge, resolve_surface_segment,
@@ -1142,6 +1143,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == POINT_PATCH_KIND:
+            return None if from_preview else lambda: self.open_point_patch(edit_id=feature.id)
         if feature.kind == OPEN_SHELL_STITCH_KIND:
             return None if from_preview else lambda: self.open_shell_stitch(edit_id=feature.id)
         if feature.kind == PLANAR_STITCH_KIND:
@@ -1164,6 +1167,9 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_offset_surface(edit_id=feature.id)
         if feature.kind == THICKEN_KIND:
             return None if from_preview else lambda: self.open_thicken_surface(edit_id=feature.id)
+        if feature.kind == 'revolute_joint_circle':
+            from UI.main.rigid_joint_dialog import edit_revolute_joint
+            return None if from_preview else lambda: edit_revolute_joint(self, feature.id)
         if feature.kind == 'rigid_joint_aligned':
             from UI.main.rigid_joint_dialog import edit_rigid_joint
             return None if from_preview else lambda: edit_rigid_joint(self, feature.id)
@@ -1539,7 +1545,8 @@ class LayoutManager:
         graph = self.action_manager.parametric_graph
         feature = graph.features[index]
         menu = QtWidgets.QMenu(self.timeline_widget)
-        feature_action = menu.addAction(tool_icon(feature.kind), 'Edit Feature') if self.can_edit_feature(feature) else None
+        edit_label = 'Drive Revolute Joint…' if feature.kind == 'revolute_joint_circle' else 'Edit Feature'
+        feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
         result = graph.results.get(feature.id)
         convert = None
@@ -1623,7 +1630,7 @@ class LayoutManager:
         extra_settings = feature_action if specialized is not None else None
         if primary_edit is not None:
             primary_edit.setObjectName('timelineEditFeature')
-            primary_edit.setText('Edit Feature')
+            primary_edit.setText(edit_label)
             primary_edit.setIcon(tool_icon(feature.kind))
         if extra_settings is not None:
             extra_settings.setText('Edit Feature Settings…')
@@ -1835,9 +1842,14 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'revolute_joint_circle':
+            from UI.main.rigid_joint_dialog import edit_revolute_joint
+            return edit_revolute_joint(self, feature.id)
         if feature.kind == 'rigid_joint_aligned':
             from UI.main.rigid_joint_dialog import edit_rigid_joint
             return edit_rigid_joint(self, feature.id)
+        if feature.kind == POINT_PATCH_KIND:
+            return self.open_point_patch(edit_id=feature.id)
         if feature.kind == OPEN_SHELL_STITCH_KIND:
             return self.open_shell_stitch(edit_id=feature.id)
         if feature.kind == PLANAR_STITCH_KIND:
@@ -2777,6 +2789,79 @@ class LayoutManager:
         self.report_status(translate('Exact planar surface updated. The solid was not changed.'))
         return True
 
+    def open_point_patch(self, *, surface_id=None, edit_id=None):
+        if not self._direct_model_allowed():
+            return False
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        features = graph.features
+        editing = None
+        current_point = None
+        limit = len(features)
+        if edit_id is not None:
+            editing = next((item for item in features if item.id == edit_id and item.kind == POINT_PATCH_KIND), None)
+            if editing is None or edit_id not in graph.results:
+                return False
+            surface_id = editing.input_id
+            current_point = interior_patch_point_id(editing.parameters)
+            limit = next(i for i, item in enumerate(features) if item.id == edit_id)
+        try:
+            rectangular_surface_edges(graph.results.get(surface_id))
+        except ValueError as exc:
+            self.report_status(translate(str(exc)))
+            return False
+        units = LENGTH_UNITS[manager.document_units]
+        available = [(f"{item.name} ({', '.join(f'{v / units:.5g}' for v in graph.results[item.id])})", item.id)
+                     for item in features[:limit] if item.kind == 'datum_point' and item.id in graph.results]
+        if not available:
+            self.report_status(translate('Create a construction point before running Point Patch.'))
+            return False
+
+        def candidate(point_id):
+            params = {'point_id': point_id}
+            if editing is not None:
+                step = Feature(editing.id, editing.name, POINT_PATCH_KIND, params, surface_id, editing.suppressed)
+                draft = graph.replacing(step)
+            else:
+                step = Feature.create(translate('Patch Rectangle to Interior Point'), POINT_PATCH_KIND, params, surface_id)
+                draft = graph.inserting(len(features), [step])
+            return draft, draft.results[step.id].face
+
+        face_preview, point_preview = 'interior-point-patch-preview', 'interior-point-patch-target'
+        def preview(face, point_id):
+            for name in (face_preview, point_preview):
+                self.plotter.remove_actor(name, render=False)
+            if face is not None:
+                self.plotter.add_mesh(b123d_to_pro_mesh(face), name=face_preview, color='#f4a62a', opacity=.7,
+                                      pickable=False, reset_camera=False, render=False)
+            if point_id is not None:
+                self.plotter.add_mesh(pv.PolyData(np.asarray([tuple(graph.results[point_id])])), name=point_preview,
+                                      color='#f4a62a', point_size=12, lighting=False, pickable=False,
+                                      reset_camera=False, render=False)
+            self.plotter.render()
+
+        dialog = PointPatchDialog(candidate, graph.feature_name(surface_id), available, current_point, preview,
+                                  self.window, translate=translate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if manager.parametric_graph is not graph:
+                self.report_status(translate('The model changed while editing the surface.'))
+                return False
+            if dialog.candidate.to_data() == graph.to_data():
+                return False
+            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        finally:
+            dialog.deleteLater()
+            preview(None, None)
+        self.report_status(translate('Point Patch updated. The rectangular boundary and the construction point were kept.'))
+        return True
+
     def open_planar_stitch(self, *, surface_id=None, edit_id=None):
         return self._open_surface_stitch(surface_id, edit_id, PLANAR_STITCH_KIND, StitchSurfaceDialog)
 
@@ -3433,6 +3518,10 @@ class LayoutManager:
             manager.show_parametric_profiles(sketch.id, append=True)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
+
+    def create_revolute_joint(self):
+        from UI.main.rigid_joint_dialog import create_revolute_joint
+        return create_revolute_joint(self)
 
     def create_rigid_joint(self):
         from UI.main.rigid_joint_dialog import create_rigid_joint
@@ -4625,6 +4714,10 @@ class LayoutManager:
             return self.untrim_surface_body(command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
             return self.open_offset_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_point_patch:'):
+            return self.open_point_patch(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_point_patch:'):
+            return self.open_point_patch(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_sew:'):
             return self.open_shell_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_sew:'):
@@ -6212,6 +6305,7 @@ class LayoutManager:
             ("joint_origin_circle_center", "Joint Origin at Circular Center…", self.create_joint_circle_center),
             ("joint_origin_face_center", "Joint Origin at Planar Face Center…", self.create_joint_face_center),
             ("rigid_joint_aligned", "Rigid Joint…", self.create_rigid_joint),
+            ("revolute_joint_circle", "Revolute Joint…", self.create_revolute_joint),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 

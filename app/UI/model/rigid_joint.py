@@ -1,11 +1,11 @@
-"""Independent associative rigid joints over one audited pre-assembly aggregate."""
+"""Independent rigid and single-axis revolute joints on one assembly aggregate."""
 
 from dataclasses import replace
 from math import cos, isfinite, radians, remainder, sin
 
 import build123d as cad
 
-from UI.model.component_graph import RIGID_JOINT_KIND, component_projection
+from UI.model.component_graph import ASSEMBLY_JOINT_KINDS, REVOLUTE_JOINT_KIND, RIGID_JOINT_KIND, component_projection
 from UI.model.component_placement import _component, _members, _preceding_solid
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, resolve_origin_frame
 from UI.model.transforms import move_copy_bodies, place_bodies
@@ -13,6 +13,7 @@ from UI.model.transforms import move_copy_bodies, place_bodies
 _MAX_INDEPENDENT_JOINTS = 16
 JOINT_TARGET_OFFSET = 'target_offset'
 JOINT_TARGET_ANGLE = 'target_angle'
+REVOLUTE_DRIVE_ANGLE = 'drive_angle'
 JOINT_TARGET_KEYS = frozenset((JOINT_TARGET_OFFSET, JOINT_TARGET_ANGLE))
 MAX_JOINT_GAP_MM = 1.e6
 _ZERO_OFFSET = (0., 0., 0.)
@@ -65,23 +66,26 @@ def dependencies(args):
 
 def validate_history(features):
     """The supported assembly block remains terminal for solids and ownership."""
-    count, active = 0, False
+    count, hinges, active = 0, 0, False
     permitted = {'datum_plane', 'datum_axis', 'datum_point', 'planar_sketch', 'rectangle_sketch',
                  'spatial_sketch', *JOINT_ORIGIN_KINDS}
     for feature in features:
-        if feature.kind == RIGID_JOINT_KIND:
+        if feature.kind in ASSEMBLY_JOINT_KINDS:
             count += 1
+            hinges += feature.kind == REVOLUTE_JOINT_KIND
+            if hinges > 1:
+                return feature.id, 'Only one revolute joint is supported per assembly.'
             if count > _MAX_INDEPENDENT_JOINTS:
-                return feature.id, 'An assembly can contain at most 16 independent rigid joints.'
+                return feature.id, 'An assembly can contain at most 16 independent joints.'
             active = active or not feature.suppressed
         elif active and not feature.suppressed and feature.kind not in permitted:
-            return feature.id, 'Suppress or remove active rigid joints before adding later solid or ownership operations.'
+            return feature.id, 'Suppress or remove active assembly joints before adding later solid or ownership operations.'
     return None
 
 
 def _assembly_source(base, prefix, results, pairs):
     """Evaluate atop earlier successful peers, without depending on their IDs."""
-    previous = [item for item in prefix if item.kind == RIGID_JOINT_KIND]
+    previous = [item for item in prefix if item.kind in ASSEMBLY_JOINT_KINDS]
     if not previous:
         if base is None or base != _preceding_solid(prefix, results):
             raise ValueError('The rigid joint no longer follows the current solid aggregate.')
@@ -93,7 +97,7 @@ def _assembly_source(base, prefix, results, pairs):
         raise ValueError('All independent Joint Origins must exist before the first rigid joint.')
     active = [item for item in previous if not item.suppressed]
     if any(item.id not in results for item in active):
-        raise ValueError('An earlier active rigid joint could not be resolved; suppress or repair it.')
+        raise ValueError('An earlier active rigid joint or hinge could not be resolved; suppress or repair it.')
     effective = active[-1].id if active else base
     if effective != _preceding_solid(prefix, results):
         raise ValueError('The pre-assembly solid branch no longer matches the current solid aggregate.')
@@ -105,7 +109,7 @@ def _check_independence(previous, member_ids, moving_occ, stationary_occ, statio
     bodies = set(member_ids) | stationary_bodies
     owners = {entry for entry in (moving_occ, stationary_occ) if entry is not None}
     for joint in previous:
-        prev_move, prev_fixed, _, prev_occ, prev_members, _ = joint_arguments(joint.parameters)
+        prev_move, prev_fixed, _, prev_occ, prev_members, _ = _assembly_joint_arguments(joint)
         moving, stationary = results.get(prev_move), results.get(prev_fixed)
         if not isinstance(moving, JointOrigin) or not isinstance(stationary, JointOrigin):
             raise ValueError('Earlier rigid-joint ownership is unavailable; cannot prove independence.')
@@ -156,14 +160,37 @@ def joint_arguments(args):
         raise ValueError('Invalid rigid joint.')
     mode = args.get('mode', 'aligned')
     validate_joint_target(mode, args.get(JOINT_TARGET_OFFSET, _ZERO_OFFSET), args.get(JOINT_TARGET_ANGLE, 0.))
+    return (*_assembly_endpoints(args), mode)
+
+
+def _assembly_endpoints(args):
     moving, stationary, component, occurrence, members = (
         args['moving'], args['stationary'], args['component'], args['occurrence'], args['members'])
     if (not all(_identity(value) for value in (moving, stationary, component, occurrence))
             or len(occurrence) != 32 or moving == stationary or not isinstance(members, dict)
             or not 1 <= len(members) <= 1024
             or any(not _identity(body, 4096) or not _identity(witness) for body, witness in members.items())):
-        raise ValueError('Invalid rigid joint ownership or dependency.')
-    return moving, stationary, component, occurrence, members, mode
+        raise ValueError('Invalid assembly joint ownership or dependency.')
+    return moving, stationary, component, occurrence, members
+
+
+def validate_revolute_angle(value):
+    if type(value) not in (int, float) or not -360. <= value <= 360.:
+        raise ValueError('The revolute drive angle must be finite and within ±360 degrees.')
+    angle = remainder(float(value), 360.)
+    return 180. if angle == -180. else angle
+
+
+def revolute_arguments(args):
+    if (not isinstance(args, dict)
+            or set(args) != {'moving', 'stationary', 'component', 'occurrence', 'members', REVOLUTE_DRIVE_ANGLE}):
+        raise ValueError('A revolute joint only supports one drive angle; no lift or lateral offsets.')
+    validate_revolute_angle(args[REVOLUTE_DRIVE_ANGLE])
+    return (*_assembly_endpoints(args), 'revolute')
+
+
+def _assembly_joint_arguments(feature):
+    return revolute_arguments(feature.parameters) if feature.kind == REVOLUTE_JOINT_KIND else joint_arguments(feature.parameters)
 
 
 def _validate_frames(mode, moving, stationary, first_pose, second_pose):
@@ -174,18 +201,44 @@ def _validate_frames(mode, moving, stationary, first_pose, second_pose):
         if any(item.body_x is None or item.center_normal is None or item.direction is not None
                for item in (moving, stationary)):
             raise ValueError('Full orientation needs two circle or planar face center origins with Body-Attached X enabled.')
+    elif mode == 'revolute':
+        if any(item.body_x is None or item.center_normal is None or item.direction is not None
+               or item.reference.get('kind') != 'edge' or item.local_offset != _ZERO_OFFSET
+               for item in (moving, stationary)):
+            raise ValueError('Revolute joints need two circular-edge centers with Body-Attached X and zero origin offsets.')
+        if ((first_pose.origin - second_pose.origin).length > 1.e-8
+                or (first_pose.z_dir - second_pose.z_dir).length > 1.e-8):
+            raise ValueError('The circular centers must already coincide and their +Z axes must match; no snap or lift.')
     else:
         raise ValueError('Invalid rigid joint mode.')
 
 
 def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned', offset=_ZERO_OFFSET, angle=0.):
+    offset, angle = validate_joint_target(mode, offset, angle)
+    base, args = _prepare_pair(graph, moving, stationary, mode)
+    if mode == 'full':
+        args['mode'] = 'full'
+    _write_joint_target(args, mode, offset, angle)
+    return base, args
+
+
+def prepare_revolute_joint(graph, moving, stationary, *, angle=0.):
+    angle = validate_revolute_angle(angle)
+    if any(feature.kind == REVOLUTE_JOINT_KIND for feature in graph.features):
+        raise ValueError('Only one revolute joint is supported per assembly.')
+    base, args = _prepare_pair(graph, moving, stationary, 'revolute')
+    args[REVOLUTE_DRIVE_ANGLE] = angle
+    return base, args
+
+
+def _prepare_pair(graph, moving, stationary, mode):
     start = graph.latest_solid_id
     if start is None:
         raise ValueError('Open a parametric model with two Joint Origins.')
     features = graph.features
-    preceding = [item for item in features if item.kind == RIGID_JOINT_KIND]
+    preceding = [item for item in features if item.kind in ASSEMBLY_JOINT_KINDS]
     if len(preceding) >= _MAX_INDEPENDENT_JOINTS:
-        raise ValueError('An assembly can contain at most 16 independent rigid joints.')
+        raise ValueError('An assembly can contain at most 16 independent joints.')
     base = preceding[0].input_id if preceding else start
     source, peers = _assembly_source(base, features, graph.results, (moving, stationary))
     first, second, first_pose, second_pose = _origins(moving, stationary, features, graph.results,
@@ -207,9 +260,6 @@ def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned', offset=_ZE
     _validate_frames(mode, first, second, first_pose, second_pose)
     args = {'moving': moving, 'stationary': stationary, 'component': component,
             'occurrence': moving_occ, 'members': members}
-    if mode == 'full':
-        args['mode'] = 'full'
-    _write_joint_target(args, mode, offset, angle)
     return base, args
 
 
@@ -220,11 +270,23 @@ def edit_rigid_joint_target(graph, identity, offset, angle):
         raise ValueError('Select one active rigid joint in the Timeline.')
     args = dict(feature.parameters)
     _write_joint_target(args, args.get('mode', 'aligned'), offset, angle)
+    return _replace_joint_pose(graph, feature, args)
+
+
+def drive_revolute_joint(graph, identity, angle):
+    feature = next((item for item in graph.features if item.id == identity and item.kind == REVOLUTE_JOINT_KIND), None)
+    if feature is None or feature.suppressed:
+        raise ValueError('Select one active revolute joint in the Timeline.')
+    args = {**feature.parameters, REVOLUTE_DRIVE_ANGLE: validate_revolute_angle(angle)}
+    return _replace_joint_pose(graph, feature, args)
+
+
+def _replace_joint_pose(graph, feature, args):
     if args == feature.parameters:
         return graph
     candidate = graph.replacing(replace(feature, parameters=args))
-    if identity not in candidate.results:
-        raise ValueError(candidate.blocked.get(identity, 'The joint adjustment could not be solved.'))
+    if feature.id not in candidate.results:
+        raise ValueError(candidate.blocked.get(feature.id, 'The joint pose could not be solved.'))
     for entry in candidate.features:
         if entry.id in graph.results and entry.id not in candidate.results:
             raise ValueError(f'{entry.name} would become unavailable: {candidate.blocked.get(entry.id, "rebuild failed")}')
@@ -232,7 +294,7 @@ def edit_rigid_joint_target(graph, identity, offset, angle):
 
 
 def build_rigid_joint(feature, prefix, results, body_names, seen):
-    moving, stationary, component, occurrence, members, mode = joint_arguments(feature.parameters)
+    moving, stationary, component, occurrence, members, mode = _assembly_joint_arguments(feature)
     if not dependencies(feature.parameters).issubset(seen - {feature.id}):
         raise ValueError('A rigid joint dependency is missing or occurs later in the Timeline.')
     try:
@@ -250,22 +312,31 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
             raise ValueError('Component ownership changed. No bodies were moved.')
         _check_independence(peers, members, moving_occ, stationary_occ, stationary_bodies, results)
         _validate_frames(mode, first, second, first_pose, second_pose)
-        offset, angle = validate_joint_target(mode, feature.parameters.get(JOINT_TARGET_OFFSET, _ZERO_OFFSET),
-                                              feature.parameters.get(JOINT_TARGET_ANGLE, 0.))
-        desired = _target_frame(second_pose, offset, angle)
-        displacement = desired.origin - first_pose.origin
-        if not all(isfinite(value) and abs(value) <= 1.e6 for value in displacement):
-            raise ValueError('The required translation is outside the supported range.')
         indices = [index for index, identity in enumerate(names) if identity in members]
-        if mode == 'full' and not _aligned(first_pose, desired):
-            placement = desired.location * first_pose.location.inverse()
-            if not all(isfinite(value) for value in placement.position):
-                raise ValueError('The required rigid pose is not finite.')
-            updated = place_bodies(original, indices, placement)
-        elif displacement.length > 1.e-10:
-            updated = move_copy_bodies(original, indices, tuple(displacement))
+        if mode == 'revolute':
+            angle = validate_revolute_angle(feature.parameters[REVOLUTE_DRIVE_ANGLE])
+            # Rotation about the matched stationary native axis only. Do not
+            # snap either center or use the rigid joint's six-axis target map.
+            pivot = second_pose.location
+            rotation = pivot * cad.Rot(0, 0, angle) * pivot.inverse()
+            desired = _target_frame(first_pose, _ZERO_OFFSET, angle)
+            updated = original if angle == 0. else place_bodies(original, indices, rotation)
         else:
-            updated = original
+            offset, angle = validate_joint_target(mode, feature.parameters.get(JOINT_TARGET_OFFSET, _ZERO_OFFSET),
+                                                  feature.parameters.get(JOINT_TARGET_ANGLE, 0.))
+            desired = _target_frame(second_pose, offset, angle)
+            displacement = desired.origin - first_pose.origin
+            if not all(isfinite(value) and abs(value) <= 1.e6 for value in displacement):
+                raise ValueError('The required translation is outside the supported range.')
+            if mode == 'full' and not _aligned(first_pose, desired):
+                placement = desired.location * first_pose.location.inverse()
+                if not all(isfinite(value) for value in placement.position):
+                    raise ValueError('The required rigid pose is not finite.')
+                updated = place_bodies(original, indices, placement)
+            elif displacement.length > 1.e-10:
+                updated = move_copy_bodies(original, indices, tuple(displacement))
+            else:
+                updated = original
         old_bodies, new_bodies = original.solids(), updated.solids()
         if (len(old_bodies) != len(new_bodies)
                 or any(not old.is_same(new) for index, (old, new) in enumerate(zip(old_bodies, new_bodies))
@@ -279,7 +350,7 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
         if (not _aligned(adjusted, desired) or not _aligned(second_pose, fixed)
                 or (adjusted.origin - desired.origin).length > 1.e-7
                 or (fixed.origin - second_pose.origin).length > 1.e-7):
-            raise ValueError('The recomputed frames do not satisfy the exact rigid-joint target.')
+            raise ValueError('The recomputed frames do not satisfy the exact assembly joint target.')
         return updated, None
     except (ValueError, RuntimeError) as exc:
         return None, str(exc)

@@ -146,7 +146,7 @@ class ComponentPasteTest(unittest.TestCase):
                 raise errors[0]
             warning.assert_not_called()
         self.assertEqual(browser.groups['Components'].childCount(), 2)
-        self.assertEqual(browser.groups['Components'].child(1).childCount(), 2)
+        self.assertEqual(browser.groups['Components'].child(1).child(0).childCount(), 2)
         self.assertEqual(browser.groups['Components'].child(1).text(0), 'Independent copy')
         bodies = manager.current_part.solids()
         self.assertGreater(min(body.bounding_box().min.X for body in bodies[3:]),

@@ -3,6 +3,7 @@ import numpy as np
 import build123d as cad
 import hashlib
 import json
+from UI.model.component_graph import ASSEMBLY_JOINT_KINDS
 from UI.model.body_visibility import describe_body, resolve_body_targets, resolve_body_reference, resolve_solid_body_reference, validate_body_reference
 from UI.model.expressions import evaluate_expression
 
@@ -69,7 +70,7 @@ def body_names_for_feature(feature, result, results, names, parameters):
         originals = tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
         return (*originals, *(f'{originals[index]}/path-pattern:{feature.id}:{slot}' if originals[index] else None
                               for slot in range(1, copies + 1) for index in indices))
-    if feature.kind in ('component_translate', 'rigid_joint_aligned'):
+    if feature.kind in ('component_translate', *ASSEMBLY_JOINT_KINDS):
         if len(inputs) != len(output) or len(input_names) != len(output):
             raise ValueError('Component placement did not retain body identities.')
         return input_names

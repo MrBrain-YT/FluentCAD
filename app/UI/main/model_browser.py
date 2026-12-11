@@ -1,5 +1,4 @@
 """Project tree and visibility controls."""
-from collections import Counter
 from copy import deepcopy
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -17,7 +16,7 @@ from UI.model.component_graph import component_projection
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
-                                   OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
+                                   OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
                                    SWEEP_SURFACE_KIND, TRIM_SURFACE_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
 
@@ -32,6 +31,7 @@ _SURFACE_EDIT_COMMANDS = {
     EXTEND_SURFACE_KIND: ('Edit Surface Extension…', 'edit_extend'),
     PLANAR_STITCH_KIND: ('Edit Planar Stitch…', 'edit_stitch'),
     OPEN_SHELL_STITCH_KIND: ('Edit Open Shell Stitch…', 'edit_sew'),
+    POINT_PATCH_KIND: ('Edit Point Patch…', 'edit_point_patch'),
 }
 
 
@@ -135,6 +135,10 @@ class ModelBrowserPanel(QtWidgets.QFrame):
             for group in self.tree.groups.values():
                 if not group.isHidden():
                     group.setExpanded(expanded)
+            for row in self.tree.component_rows():
+                if not row.isHidden() and row.childCount():
+                    row.setExpanded(expanded)
+                    row.child(0).setExpanded(expanded)
             self.tree.document.setExpanded(True)
         self.reposition()
 
@@ -443,7 +447,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 except ValueError:
                     pass
                 else:
-                    entries.insert(0, ('Extend Rectangular Surface…', 'extend'))
+                    entries[0:0] = [('Patch Rectangle to Interior Point…', 'point_patch'),
+                                    ('Extend Rectangular Surface…', 'extend')]
             if edit := _SURFACE_EDIT_COMMANDS.get(self.surface_operation(mesh[1])):
                 entries.insert(0, edit)
             for label, verb in entries:
@@ -830,7 +835,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
 
     def restore_expansion(self, groups):
         if self.unfiltered_expansion is not None:
-            self.unfiltered_expansion = self.unfiltered_expansion[0], list(groups)
+            root, _, component_expansion = self.unfiltered_expansion
+            self.unfiltered_expansion = root, list(groups), component_expansion
             return
         for name, item in self.groups.items():
             item.setExpanded(name in groups)
@@ -1083,7 +1089,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.query = text
         words = text.casefold().split()
         if words and self.unfiltered_expansion is None:
-            self.unfiltered_expansion = self.document.isExpanded(), self.expanded_groups()
+            self.unfiltered_expansion = (self.document.isExpanded(), self.expanded_groups(),
+                                         self._component_expansion())
             self.document.setExpanded(True)
         for label, group in self.groups.items():
             any_visible = not words or all(word in label.casefold() for word in words)
@@ -1092,11 +1099,21 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 matches = not words or all(word in (label + ' ' + item.text(0)).casefold() for word in words)
                 if label == 'Components':
                     prefix = label + ' ' + item.text(0)
-                    for child_index in range(item.childCount()):
-                        child = item.child(child_index)
-                        child_match = not words or all(word in (prefix + ' ' + child.text(0)).casefold() for word in words)
-                        child.setHidden(not child_match)
-                        matches |= child_match
+                    if item.childCount():
+                        folder = item.child(0)
+                        branch = prefix + ' ' + folder.text(0)
+                        folder_matches = not words or all(word in branch.casefold() for word in words)
+                        any_body_matches = False
+                        for child_index in range(folder.childCount()):
+                            child = folder.child(child_index)
+                            child_matches = folder_matches or all(word in (branch + ' ' + child.text(0)).casefold()
+                                                                  for word in words)
+                            child.setHidden(not child_matches)
+                            any_body_matches |= child_matches
+                        folder.setHidden(not (folder_matches or any_body_matches))
+                        matches |= folder_matches or any_body_matches
+                        if words and any_body_matches:
+                            folder.setExpanded(True)
                     if matches and words:
                         item.setExpanded(True)
                 item.setHidden(not matches)
@@ -1107,9 +1124,16 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if words and any_visible:
                 group.setExpanded(True)
         if not words and self.unfiltered_expansion is not None:
-            root, expansion = self.unfiltered_expansion
+            root, expansion, component_expansion = self.unfiltered_expansion
             self.unfiltered_expansion = None
             self.document.setExpanded(root)
+            for row in self.component_rows():
+                identity = row.data(0, self.COMPONENT_ROLE)[0]
+                if identity in component_expansion:
+                    expanded, bodies_expanded = component_expansion[identity]
+                    row.setExpanded(expanded)
+                    if bodies_expanded is not None and row.childCount():
+                        row.child(0).setExpanded(bodies_expanded)
             self.restore_expansion(expansion)
         else:
             self.tree_changed.emit()
@@ -1286,29 +1310,42 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 return
         super().keyPressEvent(event)
 
+    def component_rows(self):
+        group = self.groups['Components']
+        return (group.child(index) for index in range(group.childCount()))
+
+    def _component_expansion(self):
+        return {row.data(0, self.COMPONENT_ROLE)[0]:
+                (row.isExpanded(), row.child(0).isExpanded() if row.childCount() else None)
+                for row in self.component_rows()}
+
     def _refresh_geometry(self, manager):
         groups = self.groups
         self.object_rows.clear()
         self._forget_annotation_tree()
         components_group = groups['Components']
-        expanded = {components_group.child(index).data(0, self.COMPONENT_ROLE)[0]
-                    for index in range(components_group.childCount()) if components_group.child(index).isExpanded()}
-        previous_components = {components_group.child(index).data(0, self.COMPONENT_ROLE)[0]
-                               for index in range(components_group.childCount())}
+        expansion = self._component_expansion()
         graph = manager.parametric_graph
-        creations, owners = component_projection(graph)
+        creations, _ = component_projection(graph)
+        by_body, members, _ = manager.project_selection.component_index() if creations else ({}, {}, {})
         components_group.takeChildren()
-        if not previous_components and creations:
+        if not expansion and creations:
             components_group.setExpanded(True)
-        component_rows = {}
+        body_folders = {}
         for creation in creations.values():
             definition, occurrence = creation.definition, creation.occurrence
+            identity = occurrence.identity
             row = self._add_item(components_group, definition.name, 'folder')
-            row.setData(0, self.COMPONENT_ROLE, (occurrence.identity, definition.identity))
-            self._register_object(row, ('component', occurrence.identity))
+            row.setData(0, self.COMPONENT_ROLE, (identity, definition.identity))
+            self._register_object(row, ('component', identity))
             self._sync_component_eye(row)
-            row.setExpanded(occurrence.identity in expanded or occurrence.identity not in previous_components)
-            component_rows[definition.identity] = row
+            expanded, bodies_expanded = expansion.get(identity, (True, True))
+            if members.get(identity):
+                folder = self._add_item(row, 'Bodies', 'folder')
+                folder.setFlags(folder.flags() & ~QtCore.Qt.ItemIsSelectable)
+                folder.setExpanded(bodies_expanded is not False)
+                body_folders[identity] = folder
+            row.setExpanded(expanded)
         for name in ('Origin', 'Bodies', 'Sketches', 'Construction planes', 'Joint Origins'):
             item = groups[name]
             previously_empty = not item.childCount()
@@ -1339,13 +1376,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             elif old_mask != self._component_hidden_bodies:
                 self._apply_body_visibility()
             bodies = list(manager.current_part.solids())
-            ids = self._current_body_ids() if self.body_labels or owners else ()
+            ids = self._current_body_ids() if self.body_labels else ()
             labels = self._resolved_body_labels(bodies, ids) if self.body_labels else {}
-            id_counts = Counter(ids)
             for index, _ in enumerate(bodies):
-                identity = ids[index] if index < len(ids) else None
-                owned = identity in owners and id_counts[identity] == 1
-                parent = component_rows.get(owners[identity], groups['Bodies']) if owned else groups['Bodies']
+                parent = body_folders.get(by_body.get(index), groups['Bodies'])
                 item = self._add_item(parent, labels.get(index, {}).get('name', f'Body {index + 1}'), 'box')
                 self._register_object(item, ('body', index))
                 self._set_appearance_row(item, self._rendered_body_colors.get(index), self._rendered_body_opacities.get(index))

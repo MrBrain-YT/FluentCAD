@@ -7,7 +7,8 @@ import build123d as cad
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse, BRepAlgoAPI_Section
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace, BRepBuilderAPI_Sewing
-from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling, BRepOffsetAPI_ThruSections
+from OCP.GeomAbs import GeomAbs_C0
 from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_VERTEX
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Iterator
@@ -24,13 +25,14 @@ PLANAR_STITCH_KIND = 'stitch_planar_surfaces'
 OPEN_SHELL_STITCH_KIND = 'stitch_open_shell'
 UNSTITCH_SURFACE_KIND = 'unstitch_surface_face'
 PATCH_KIND = 'patch_surface'
+POINT_PATCH_KIND = 'patch_interior_point'
 BOUNDARY_PATCH_KIND = 'patch_boundary_surface'
 EXTRUDE_SURFACE_KIND = 'extrude_surface'
 REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
 SURFACE_KINDS = frozenset((SURFACE_KIND, UNTRIM_KIND, TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND,
-                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, UNSTITCH_SURFACE_KIND, PATCH_KIND,
+                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, UNSTITCH_SURFACE_KIND, PATCH_KIND, POINT_PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
                           SWEEP_SURFACE_KIND, LOFT_SURFACE_KIND))
 THICKEN_KIND = 'thicken_surface'
@@ -758,6 +760,72 @@ def unstitch_surface_face(body, selection):
             or face.normal_at().dot(original.normal_at()) < 1. - 1.e-9):
         raise ValueError('Unstitch could not preserve the exact independent face and its boundaries.')
     return SurfaceBody(face, UNSTITCH_SURFACE_KIND)
+
+
+# In document kernel units (millimetres): accept native OCC fitting only
+# within this independently verified limit. The output is a fitted B-spline,
+# not an analytically exact interpolant of arbitrary interior constraints.
+POINT_PATCH_TOLERANCE_MM = 1.e-4
+
+
+def interior_patch_point_id(selection):
+    point_id = selection.get('point_id')
+    if set(selection) != {'point_id'} or not isinstance(point_id, str) or not point_id:
+        raise ValueError('Choose one persistent construction point for Patch.')
+    return point_id
+
+
+def patch_interior_point(boundary, point):
+    """Fit a C0 rectangular patch to one off-plane construction point."""
+    ordered = rectangular_surface_edges(boundary)
+    face = boundary.face
+    if not isinstance(point, cad.Vector) or not all(math.isfinite(value) for value in tuple(point)):
+        raise ValueError('Choose one valid construction point for Patch.')
+    origin = ordered[0].position_at(0)
+    axes = (ordered[0].position_at(1) - origin, ordered[-1].position_at(0) - origin)
+    sides = tuple(axis.length for axis in axes)
+    if min(sides) < 1. or max(sides) > 100. or max(sides) / min(sides) > 5.:
+        raise ValueError('Point Patch supports rectangles with 1–100 mm sides and an aspect ratio up to 5:1.')
+    relative = point - origin
+    fractions = tuple(relative.dot(axis.normalized()) / side for axis, side in zip(axes, sides))
+    if any(not .1 < fraction < .9 for fraction in fractions):
+        raise ValueError('The projected construction point must lie inside the middle 80% of the rectangle.')
+    normal = face.normal_at()
+    height = abs(relative.dot(normal))
+    if not .01 <= height <= .25 * min(sides):
+        raise ValueError('Set the construction point at least 0.01 mm off the plane and at most one quarter of the shorter side.')
+
+    copied = BRepBuilderAPI_Copy(face.wrapped, True, False)
+    if not copied.IsDone():
+        raise ValueError('Could not copy the exact Patch boundary.')
+    wire = cad.Face(TopoDS.Face_s(copied.Shape())).outer_wire()
+    fill = BRepOffsetAPI_MakeFilling(3, 21, 3, False, 1.e-6, 1.e-5, .01, .1, 8, 9)
+    for edge in wire.edges():
+        fill.Add(edge.wrapped, GeomAbs_C0, True)
+    fill.Add(point.to_pnt())
+    fill.Build()
+    if not fill.IsDone() or fill.Shape().IsNull() or fill.Shape().ShapeType() != TopAbs_FACE:
+        raise ValueError('OCC could not fit one trimmed face to the boundary and construction point.')
+    result = cad.Face(TopoDS.Face_s(fill.Shape()))
+    deviation = fill.G0Error()
+    if (result.geom_type != cad.GeomType.BSPLINE or not result.is_valid or result.inner_wires()
+            or not result.outer_wire().is_closed or not math.isfinite(result.area) or result.area <= face.area
+            or not math.isfinite(deviation) or deviation > POINT_PATCH_TOLERANCE_MM
+            or result.distance_to(cad.Vertex(*point)) > POINT_PATCH_TOLERANCE_MM):
+        raise ValueError('The fitted patch did not meet the verified 0.0001 mm boundary and point tolerance.')
+    result_edges = list(result.outer_wire().edges())
+    matches = [{i for i, candidate in enumerate(result_edges) if _equal_straight_edges(edge, candidate)}
+               for edge in ordered]
+    if len(result_edges) != 4 or any(len(items) != 1 for items in matches) or len(set.union(*matches)) != 4:
+        raise ValueError('Point Patch could not preserve all four exact straight boundary curves.')
+    # A bounded slope check is a conservative additional reject, not a
+    # guarantee for arbitrary inputs that a fitted NURBS can never fold.
+    if result.normal_at(.5, .5).dot(normal) < 0.:
+        result = cad.Face(TopoDS.Face_s(result.wrapped.Reversed()))
+    if any(result.normal_at(u, v).dot(normal) <= .1
+           for u in (.1, .3, .5, .7, .9) for v in (.1, .3, .5, .7, .9)):
+        raise ValueError('The fitted patch has a steep or reversing normal. Move the point closer to the plane.')
+    return SurfaceBody(result, POINT_PATCH_KIND)
 
 
 def planar_internal_trims(surface):

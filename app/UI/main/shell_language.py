@@ -411,6 +411,26 @@ _RU = {
     'Mesh Properties': 'Свойства сетки', 'Mesh Properties…': 'Свойства сетки…',
     'Surface Bodies': 'Поверхностные тела', 'Offset Surface': 'Смещение поверхности',
     'Patch Surface': 'Поверхность по профилю',
+    'Patch Rectangle to Interior Point': 'Натянуть поверхность по внутренней точке',
+    'Patch Rectangle to Interior Point…': 'Натянуть поверхность по внутренней точке…',
+    'Edit Point Patch…': 'Изменить поверхность по точке…',
+    'Boundary surface': 'Граничная поверхность',
+    'Select an interior construction point': 'Выберите внутреннюю точку построения',
+    'Fits a separate B-spline face to the four straight edges and one '
+    'off-plane point. The boundary stays unchanged. The verified fitting '
+    'tolerance is 0.0001 mm; other boundaries and rails are not supported.':
+        'Подбирается отдельная B-сплайн-поверхность по четырём прямым рёбрам и одной точке вне плоскости. '
+        'Контур сохраняется. Проверяемый допуск подгонки — 0,0001 мм. Другие контуры и направляющие не поддерживаются.',
+    'Create a construction point before running Point Patch.':
+        'Сначала создайте точку построения.',
+    'The projected construction point must lie inside the middle 80% of the rectangle.':
+        'Проекция точки построения должна попасть в центральные 80% прямоугольника.',
+    'Set the construction point at least 0.01 mm off the plane and at most one quarter of the shorter side.':
+        'Отнесите точку от плоскости не менее чем на 0,01 мм и не более чем на четверть короткой стороны.',
+    'The fitted patch did not meet the verified 0.0001 mm boundary and point tolerance.':
+        'Подогнанная поверхность не уложилась в допуск 0,0001 мм по контуру и точке.',
+    'Point Patch updated. The rectangular boundary and the construction point were kept.':
+        'Поверхность по точке обновлена. Исходный прямоугольник и точка построения сохранены.',
     'Patch Boundary Edges': 'Поверхность по граничным рёбрам',
     'Replace Patch Boundary from Selected Edges': 'Заменить контур выбранными рёбрами',
     'Select the straight edges of one closed planar boundary on a solid body.':

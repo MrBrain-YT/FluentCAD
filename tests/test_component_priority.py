@@ -173,12 +173,61 @@ class ComponentPriorityTest(unittest.TestCase):
         source = self.graph.latest_solid_id
         names = self.graph.body_names[source]
         self.graph.body_names[source] = (names[0], names[0], names[2], names[3])
+        self.manager.project_selection._component_cache = None
         self.interactor.SetEventPosition(*self.project(self.positions[0]))
         self.assertIsNone(self.manager._pick_scene_target())
         self.interactor.SetEventPosition(*self.project(self.positions[1]))
         self.assertIsNone(self.manager._pick_scene_target())
         self.interactor.SetEventPosition(*self.project(self.positions[2]))
         self.assertEqual(self.manager._pick_scene_target(), ('component', self.b))
+
+    def test_component_body_folder_expansion_search_and_leaf_interactions(self):
+        browser = self.browser
+        a = ('component', self.a)
+        self.assertEqual(browser.object_rows[a].childCount(), 1)
+        row = browser.object_rows[a]
+        folder = row.child(0)
+        self.assertEqual(folder.text(0), 'Bodies')
+        self.assertEqual([folder.child(i) for i in range(folder.childCount())],
+                         [browser.object_rows[('body', 0)], browser.object_rows[('body', 1)]])
+        self.assertIs(browser.object_rows[('body', 3)].parent(), browser.groups['Bodies'])
+        self.assertFalse(folder.flags() & QtCore.Qt.ItemIsSelectable)
+        self.assertIsNone(browser._object_menu(folder))
+
+        browser.resize(400, 700)
+        browser.show()
+        browser.document.setExpanded(True)
+        browser.groups['Components'].setExpanded(True)
+        row.setExpanded(False)
+        browser.setCurrentItem(row)
+        browser.setFocus()
+        self.app.processEvents()
+        self.assertTrue(browser.visualItemRect(folder).isEmpty())
+        QtTest.QTest.keyClick(browser, QtCore.Qt.Key_Right)
+        self.assertFalse(browser.visualItemRect(folder.child(0)).isEmpty())
+        QtTest.QTest.keyClick(browser, QtCore.Qt.Key_Left)
+        self.assertTrue(browser.visualItemRect(folder).isEmpty())
+        folder.setExpanded(False)
+        browser.filter_objects('assembly a bodies body 2')
+        self.assertTrue(row.isExpanded() and folder.isExpanded())
+        self.assertTrue(folder.child(0).isHidden())
+        self.assertFalse(folder.child(1).isHidden())
+        browser.filter_objects('')
+        self.assertFalse(row.isExpanded())
+        self.assertFalse(folder.isExpanded())
+
+        row.setExpanded(True)
+        folder.setExpanded(True)
+        body = folder.child(1)
+        menu = browser._object_menu(body)
+        next(action for action in menu.actions() if action.text() == 'Hide').trigger()
+        self.assertEqual(browser.hidden_bodies, {1})
+        browser.setCurrentItem(body)
+        QtTest.QTest.keyClick(browser, QtCore.Qt.Key_Space)
+        self.assertFalse(browser.hidden_bodies)
+        self.assertEqual(browser.selected_object_keys(), [('body', 1)])
+        self.assertTrue(self.manager.selected_face_ids or self.manager.project_selection.outlines)
+        self.assertIn('Translate Component…', [action.text() for action in browser._component_placement_menu(row).actions()])
 
     def test_component_eye_gates_all_render_panes_and_round_trips_body_intent(self):
         browser, manager = self.browser, self.manager

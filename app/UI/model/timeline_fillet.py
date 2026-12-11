@@ -2,6 +2,7 @@
 from dataclasses import replace
 from math import isfinite
 
+from UI.model.component_graph import ASSEMBLY_JOINT_KINDS
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies, geometry_references
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.timeline_move import _dependent_of
@@ -15,7 +16,7 @@ def fillet_at_boundary(graph, step, edge, radius):
     features = graph.features
     if type(step) is not int or not 0 < step < len(features):
         raise ValueError('Choose a rolled-back marker before the end of the Timeline.')
-    if any(feature.kind in ('component_translate', 'rigid_joint_aligned') for feature in features[step:]):
+    if any(feature.kind in ('component_translate', *ASSEMBLY_JOINT_KINDS) for feature in features[step:]):
         raise ValueError('Cannot insert a solid operation before a component placement or rigid joint.')
     source_id = graph.solid_id_at(step)
     source = graph.results.get(source_id)

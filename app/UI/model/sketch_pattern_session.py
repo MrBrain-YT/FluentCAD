@@ -5,7 +5,7 @@ import build123d as cad
 
 from UI.model.feature_graph import FeatureGraph
 from UI.model.sketch_mirror_session import SketchMirrorSession
-from UI.model.sketch_pattern import build_sketch_pattern
+from UI.model.sketch_pattern import RECTANGULAR_DEFAULTS, RECTANGULAR_OPTIONS, build_sketch_pattern
 
 
 class SketchPatternSession(SketchMirrorSession):
@@ -123,12 +123,21 @@ class SketchPatternSession(SketchMirrorSession):
         else:
             entry['center'] = list(self.reference) if isinstance(self.reference, tuple) else self.reference
             fields = ('count', 'angle')
-        entry.update(zip(fields, self.settings()))
+        values = self.settings()
+        entry.update(zip(fields, values))
+        if self.kind == 'rectangular':
+            entry.update({key: value for key, default, value in
+                          zip(RECTANGULAR_OPTIONS, RECTANGULAR_DEFAULTS, values[4:]) if value != default})
         feature.parameters.setdefault('patterns', []).append(entry)
         try:
-            candidate = FeatureGraph(features, graph.parameters)
+            candidate = FeatureGraph(features, graph.parameters, previous=graph)
         except ValueError as exc:
             manager.status_callback(str(exc))
+            return False
+        if (candidate.blocked.keys() - graph.blocked.keys()
+                or any(issues.keys() - graph.link_issues.get(key, {}).keys()
+                       for key, issues in candidate.link_issues.items())):
+            manager.status_callback('Pattern would leave a dependent feature or projected link unresolved.')
             return False
         sketch = candidate.results[feature.id]
         if not any(name.startswith(f'pattern:{identifier}:') for name, _ in (*sketch.pattern_edges, *sketch.pattern_points)):
@@ -139,6 +148,7 @@ class SketchPatternSession(SketchMirrorSession):
         self.reference = None
         self.selecting_axis = False
         manager.history_selection = None
+        manager.record_sketch_constraint_change(candidate)
         manager.history_edit_graph = candidate
         manager.render_history_sketch()
         self._load_sources()
