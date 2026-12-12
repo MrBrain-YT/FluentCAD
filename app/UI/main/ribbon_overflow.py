@@ -33,6 +33,8 @@ class RibbonOverflow(QtCore.QObject):
             # commands and pin state, not the live caption's QMenu instance.
             panel = RibbonCommandMenu(group, parent=self.menu)
             panel.setTitle(group.label.property('groupTitle'))
+            if refresher := getattr(group, 'refresh_context_availability', None):
+                panel.aboutToShow.connect(refresher)
             self.panel_menus[group] = panel
             for command in group.commands.values():
                 panel.addAction(command)

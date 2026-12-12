@@ -128,6 +128,67 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertIs(tabs.currentWidget(), surface)
         self.assertFalse(tabs.isTabVisible(tabs.indexOf(mapping['sketch'])))
 
+    def test_mesh_context_is_shared_by_s_panel_and_more_in_russian(self):
+        from types import SimpleNamespace
+        from uuid import uuid4
+        import build123d as cad
+        from UI.main.command_palette import CommandPalette
+        from UI.main.shell_language import ShellLanguage
+        from UI.model.document_mesh import MeshBody
+        from UI.model.document_mesh_tessellate import tessellate_solid_mesh
+
+        with tempfile.TemporaryDirectory() as directory:
+            settings = QtCore.QSettings(str(Path(directory) / 'mesh.ini'), QtCore.QSettings.IniFormat)
+            owner = self.workspace(width=620, settings=settings)
+            owner.mesh_scene = SimpleNamespace(meshes=())
+            owner.shell_language = language = ShellLanguage(owner)
+            language.configure('Russian', True)
+            tab = owner.tool_tabs_widgets['mesh']
+            owner.tool_tabs.setCurrentWidget(tab)
+            overflow = tab.ribbon_overflow
+            groups = {key: group for group in tab.findChildren(RibbonGroup) for key in group.commands}
+            workspace, entries = owner._active_command_catalog()
+            self.assertEqual(workspace, 'mesh')
+            box = cad.Box(2., 3., 4.)
+            source = MeshBody(uuid4().hex, 'Сетка', tessellate_solid_mesh(box, 0, 'standard'))
+
+            for part, meshes, has_solid, has_mesh in (
+                    (None, (), False, False),
+                    (box, (), True, False),
+                    (None, (source,), False, True),
+                    (box, (source,), True, True)):
+                with self.subTest(has_solid=has_solid, has_mesh=has_mesh):
+                    owner.action_manager.current_part = part
+                    owner.mesh_scene.meshes = meshes
+                    owner.mesh_commands.refresh_availability()
+                    palette = CommandPalette(owner.window, entries, settings, workspace, owner.command_unavailable)
+                    try:
+                        for key, label, enabled, note in (
+                                ('tessellate_body', 'tessellate', has_solid, 'Сначала создайте твёрдое тело.'),
+                                ('mesh_plane_cut', 'plane cut', has_mesh, 'Сначала вставьте сетку.'),
+                                ('mesh_reduce_ribbon', 'reduce', has_mesh, 'Сначала вставьте сетку.'),
+                                ('mesh_convert_faceted', 'faceted', has_mesh, 'Сначала вставьте сетку.')):
+                            group, action = groups[key], entries[key]
+                            self.assertIs(group.commands[key], action)
+                            self.assertIn(action, overflow.panel_menus[group].actions())
+                            self.assertIs(action.isEnabled(), enabled)
+                            self.assertIs(group.buttons[key].isEnabled(), enabled)
+                            palette.query.setText(label)
+                            items = [palette.results.item(i) for i in range(palette.results.count())]
+                            row = next(item for item in items if item.data(QtCore.Qt.UserRole) == key)
+                            self.assertEqual(row.toolTip(), '' if enabled else note)
+                            if not enabled:
+                                self.assertEqual(action.toolTip(), note)
+                                self.assertEqual(group.buttons[key].toolTip(), note)
+                                palette.results.setCurrentItem(row)
+                                palette.confirm()
+                                self.assertIsNone(palette.action)
+                    finally:
+                        palette.deleteLater()
+            owner.mesh_scene.meshes = ()
+            language.configure('English', True)
+            self.assertEqual(owner.command_unavailable('mesh_plane_cut', entries['mesh_plane_cut']), 'Insert a mesh first.')
+
     def test_surface_palette_keeps_its_own_pins_and_excludes_menu_rows(self):
         from UI.main.command_palette import CommandPalette
         with tempfile.TemporaryDirectory() as directory:

@@ -650,6 +650,8 @@ class LayoutManager:
 
     def update_tool_state(self):
         manager = self.action_manager
+        if (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
+            mesh_commands.refresh_availability()
         if manager.interaction_locked or manager.sketch_editing:
             if finish_navigation := getattr(getattr(self, 'mouse_navigation', None), 'finish_adaptive_navigation', None):
                 finish_navigation()
@@ -996,6 +998,8 @@ class LayoutManager:
         return parameters
 
     def refresh_timeline(self):
+        if (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
+            mesh_commands.refresh_availability()
         if getattr(self, 'timeline_preview', None) is not None:
             self.history_preview_action.setChecked(False)
         timeline = self.action_manager.timeline
@@ -5277,6 +5281,8 @@ class LayoutManager:
 
     def _design_tab_changed(self, index):
         key = self.tool_tabs.tabBar().tabData(index) if index >= 0 else None
+        if key == 'mesh' and (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
+            mesh_commands.refresh_availability()
         if key and key != 'sketch' and not self.action_manager.sketch_editing:
             self._last_design_tab = key
         self.update_ribbon_height()
@@ -5488,6 +5494,8 @@ class LayoutManager:
         if self.action_manager.interaction_locked:
             return
         workspace, entries = self._active_command_catalog()
+        if workspace == 'mesh' and (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
+            mesh_commands.refresh_availability()
         palette = CommandPalette(self.window, entries, self.settings, workspace, self.command_unavailable)
         cursor = QtGui.QCursor.pos()
         anchor = (cursor if self.plotter.rect().contains(self.plotter.mapFromGlobal(cursor))
@@ -5502,6 +5510,9 @@ class LayoutManager:
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         if getattr(manager, 'active_component_occurrence', None) is not None and action.property('requiresRootContext'):
             return self._component_context_notice()
+        if (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
+            if reason := mesh_commands.reason(key):
+                return reason
         if not action.isEnabled():
             return translate('Finish the active command first.')
         needs_body = {'appearance', 'physical_material', 'inspect_model', 'inspect_body', 'inspect_edges',
@@ -5763,6 +5774,8 @@ class LayoutManager:
             self.browser_panel.user_width = self.settings.value('layout/browser_width', 272, type=int)
             self.browser_panel.width_changed.connect(lambda width: self.settings.setValue('layout/browser_width', width))
         self.model_browser = self.browser_panel.tree
+        if (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
+            self.model_browser.itemSelectionChanged.connect(mesh_commands.refresh_availability)
         if hasattr(self, 'action_manager'):
             self.selection_summary = SelectionSummary(self.viewport, self.action_manager, self.edit_selection_filters)
             self.model_browser.scene_selection_changed.connect(self.selection_summary.refresh)

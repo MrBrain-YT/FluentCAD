@@ -177,8 +177,76 @@ class TessellateBodyDialog(QtWidgets.QDialog):
 
 
 class MeshCommands:
+    SOLID_COMMANDS = frozenset(('tessellate_body', 'save_as_mesh'))
+    SOURCE_COMMANDS = frozenset((
+        'mesh_properties_ribbon', 'mesh_repair_ribbon', 'mesh_generate_face_groups',
+        'mesh_combine_face_groups', 'mesh_clear_face_groups', 'mesh_move_ribbon',
+        'mesh_reduce_ribbon', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_export_obj',
+    ))
+
     def __init__(self, owner):
         self.owner = owner
+        self.groups = []
+        self._solid_source = None
+        self._has_solid = False
+        self._mesh_sources = None
+        self._has_groups_to_merge = frozenset()
+
+    def selected_ids(self):
+        browser = getattr(self.owner, 'model_browser', None)
+        return {value[1] for item in (browser.selectedItems() if browser is not None else ())
+                if isinstance(value := item.data(0, QtCore.Qt.UserRole), (tuple, list))
+                and len(value) == 2 and value[0] == 'mesh'}
+
+    def availability_context(self):
+        owner = self.owner
+        scene = getattr(owner, 'mesh_scene', None)
+        meshes = scene.meshes if scene is not None else ()
+        if meshes is not self._mesh_sources:
+            self._mesh_sources = meshes
+            self._has_groups_to_merge = frozenset(mesh.identity for mesh in meshes if mesh.group_count >= 2)
+        return owner._direct_model_allowed(), meshes, self.selected_ids() if meshes else set()
+
+    def reason(self, key, context=None):
+        if key != 'insert_mesh' and key not in self.SOLID_COMMANDS and key not in self.SOURCE_COMMANDS:
+            return ''
+        owner = self.owner
+        manager = owner.action_manager
+        allowed, meshes, selected_ids = context if context is not None else self.availability_context()
+        if not allowed:
+            return self.text('Finish the active command first.')
+        if key in self.SOLID_COMMANDS:
+            part = manager.current_part
+            if part is not self._solid_source:
+                self._has_solid = part is not None and bool(part.solids())
+                self._solid_source = part
+            return '' if self._has_solid else self.text('Create a solid body first.')
+        if key == 'insert_mesh':
+            return ''
+        if not meshes:
+            return self.text('Insert a mesh first.')
+        if selected_ids:
+            matching = tuple(mesh for mesh in meshes if mesh.identity in selected_ids)
+            if len(selected_ids) != 1 or len(matching) != 1:
+                return self.text('Select exactly one mesh in the Browser.')
+            meshes = matching
+        if key == 'mesh_convert_faceted':
+            if getattr(manager, 'active_component_occurrence', None) is not None:
+                return self.text('Activate the root component before converting a mesh.')
+            if not any(4 <= mesh.geometry.triangle_count <= MAX_FACETED_TRIANGLES for mesh in meshes):
+                return self.text('Faceted conversion supports 4–1200 triangles.')
+        if key == 'mesh_reduce_ribbon' and not any(mesh.geometry.triangle_count > 4 for mesh in meshes):
+            return self.text('A mesh needs more than four faces to reduce.')
+        if key == 'mesh_combine_face_groups' and not any(mesh.identity in self._has_groups_to_merge for mesh in meshes):
+            return self.text('Generate at least two face groups first.')
+        if key == 'mesh_clear_face_groups' and not any(mesh.face_groups for mesh in meshes):
+            return self.text('Generate face groups first.')
+        return ''
+
+    def refresh_availability(self):
+        context = self.availability_context()
+        for group in self.groups:
+            group.set_command_availability(lambda key: self.reason(key, context))
 
     def text(self, value):
         return getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)(value)
@@ -192,10 +260,7 @@ class MeshCommands:
         if not before:
             owner.report_status(self.text('Insert a mesh first.'))
             return None
-        browser = getattr(owner, 'model_browser', None)
-        selected_ids = {value[1] for item in (browser.selectedItems() if browser is not None else ())
-                        if isinstance(value := item.data(0, QtCore.Qt.UserRole), (tuple, list))
-                        and len(value) == 2 and value[0] == 'mesh'}
+        selected_ids = self.selected_ids()
         if selected_ids:
             selected = [mesh for mesh in before if mesh.identity in selected_ids]
             if len(selected) == 1 and len(selected_ids) == 1:
@@ -591,7 +656,7 @@ def create_mesh_tab(owner):
     """Return a real Mesh ribbon compatible with the shared ribbon overflow."""
     ribbon, layout = owner.ribbon_layout()
     ribbon.setProperty('workspaceKey', 'mesh')
-    commands = MeshCommands(owner)
+    commands = owner.mesh_commands = MeshCommands(owner)
     groups = (
         ('create', 'Create', (
             ('insert_mesh', 'Insert Mesh…', owner.open_mesh_import, 'import'),
@@ -622,10 +687,17 @@ def create_mesh_tab(owner):
         for action, (_, _, _, icon) in zip(group.menu.actions(), entries, strict=True):
             action.setIcon(tool_icon(icon))
         group.populate({name for name, _, _, _ in entries if name not in {'mesh_clear_face_groups', 'mesh_combine_face_groups'}})
+        commands.groups.append(group)
+        group.refresh_context_availability = commands.refresh_availability
+        group.menu.aboutToShow.connect(commands.refresh_availability)
         layout.addWidget(group)
         separator = QtWidgets.QFrame()
         separator.setFixedWidth(1)
         separator.setProperty('role', 'ribbonSeparator')
         layout.addWidget(separator)
     layout.addStretch()
+    browser = getattr(owner, 'model_browser', None)
+    if browser is not None:
+        browser.itemSelectionChanged.connect(commands.refresh_availability)
+    commands.refresh_availability()
     return ribbon

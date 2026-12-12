@@ -61,6 +61,9 @@ _RU = {
     'Create a faceted solid from {name}?': 'Создать гранёное тело из сетки «{name}»?',
     'Creates an independent base feature. One mesh triangle becomes one solid face. The original mesh stays unchanged.':
         'Создаётся независимая базовая операция. Каждый треугольник становится гранью тела. Исходная сетка не меняется.',
+    'Finish the active command first.': 'Сначала завершите активную команду.',
+    'Insert a mesh first.': 'Сначала вставьте сетку.',
+    'Create a solid body first.': 'Сначала создайте твёрдое тело.',
     'Converting mesh to a solid…': 'Преобразование сетки в твёрдое тело…',
     'Faceted conversion supports 4–1200 triangles.': 'Поддерживаются сетки от 4 до 1200 треугольников.',
     'Faceted conversion requires a watertight mesh with consistent face orientation.':

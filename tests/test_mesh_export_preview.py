@@ -128,7 +128,12 @@ class MeshPreviewTest(unittest.TestCase):
                 self.assertEqual(native.GetNumberOfCells(), dialog.prepared.triangle_count)
                 np.testing.assert_array_equal(vtk_to_numpy(native.GetPoints().GetData()), dialog.prepared.preview[0].points)
                 dialog.preview_orientation.setCurrentIndex(1)
-                self.assertNotEqual(bytes(first.bits()), bytes(dialog.preview_image.pixmap().toImage().bits()))
+                # PySide's constBits() view does not retain its QImage owner.
+                # Keep both images alive until the byte snapshots are copied.
+                second = dialog.preview_image.pixmap().toImage()
+                self.assertFalse(second.isNull())
+                self.assertEqual(first.size(), second.size())
+                self.assertNotEqual(bytes(first.constBits()), bytes(second.constBits()))
                 self.assertIs(manager.parametric_graph, graph)
                 preview.append(dialog.prepared)
                 self.assertFalse(list(self.directory.iterdir()))

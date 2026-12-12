@@ -107,6 +107,9 @@ class RibbonCommandMenu(QtWidgets.QMenu):
         group = getattr(self, 'group', None)
         if group is not None and not self.constraint_panel and event.type() == QtCore.QEvent.ToolTip:
             action = self.actionAt(event.pos())
+            if action is not None and (reason := action.property('contextDisabledReason')):
+                QtWidgets.QToolTip.showText(event.globalPos(), reason, self)
+                return True
             if (action is not None and not self.options_rect(action).contains(event.pos())
                     and show_ribbon_help(self, action, event.globalPos(), self.actionGeometry(action), group.locale)):
                 return True
@@ -359,10 +362,26 @@ class RibbonGroup(QtWidgets.QFrame):
         self.refresh_controls()
         self.updateGeometry()
 
+    def set_command_availability(self, reason_for):
+        for key, action in self.commands.items():
+            reason = reason_for(key)
+            if action.property('contextDisabledReason') == reason:
+                continue
+            action.setProperty('contextDisabledReason', reason)
+            action.setToolTip(reason)
+            action.setEnabled(not reason)
+            if (button := self.buttons.get(key)) is not None:
+                button.setEnabled(not reason)
+                self._button_text(button, action)
+
     def _button_text(self, button, command):
         title = self.translate(SHORT_TITLES.get(button.tool_key, command.text()))
         button.setText(title)
         button.setAccessibleName(command.text())
+        if reason := command.property('contextDisabledReason'):
+            button.setEnabled(False)
+            button.setToolTip(reason)
+            return
         tip = self.translate(command.toolTip())
         suffix = self.translate('Drag to reorder')
         button.setToolTip(f'{command.text()}\n{tip}' if self.constraint_panel else f'{tip}\n{suffix}')
