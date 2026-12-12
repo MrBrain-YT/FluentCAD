@@ -12,7 +12,8 @@ from UI.model.expressions import evaluate_expression
 
 AXIAL_DIMENSIONS = {'horizontal_distance': 0, 'vertical_distance': 1}
 PERPENDICULAR_DIMENSIONS = {'point_line_distance', 'parallel_line_distance', 'axis_diameter'}
-TANGENT_DIMENSIONS = {'circle_tangent_minus': -1, 'circle_tangent_plus': 1}
+ARC_TANGENT_DIMENSIONS = {'arc_tangent_minus': -1, 'arc_tangent_plus': 1}
+TANGENT_DIMENSIONS = {'circle_tangent_minus': -1, 'circle_tangent_plus': 1, **ARC_TANGENT_DIMENSIONS}
 DRIVING_DIMENSIONS = {*AXIAL_DIMENSIONS, *PERPENDICULAR_DIMENSIONS, *TANGENT_DIMENSIONS, 'distance', 'angle', 'line_angle', 'radius', 'diameter',
                       'arc_radius', 'arc_diameter', 'arc_sweep', 'slot_width', 'slot_length', 'radial_gap', 'center_distance', 'ellipse_axis_radius'}
 
@@ -110,9 +111,16 @@ def perpendicular_dimension_geometry(kind, entities, point):
     return a, tangent, normal, end
 
 
-def circle_tangent_dimension_geometry(kind, entities, point, radius):
-    """Exact support contact and foot for the saved circle-side branch."""
-    base, circle_ref = entities
+def arc_span_penalty(contact, start, end, through):
+    chord = (end - start) / np.linalg.norm(end - start)
+    side = math.copysign(1., chord[0] * (through - start)[1] - chord[1] * (through - start)[0])
+    offset = chord[0] * (contact - start)[1] - chord[1] * (contact - start)[0]
+    return max(0., -side * offset)
+
+
+def tangent_dimension_geometry(kind, entities, point, radius, *, require_span=True):
+    """Exact contact on the saved tangent branch and its foot on the reference line."""
+    base, curve_ref = entities
     a, b = map(point, base)
     delta = b - a
     length = np.linalg.norm(delta)
@@ -120,8 +128,14 @@ def circle_tangent_dimension_geometry(kind, entities, point, radius):
         raise ValueError('The tangent distance needs a nonzero reference line.')
     direction = delta / length
     normal = np.array([-direction[1], direction[0]])
-    center = point(circle_ref[0])
-    contact = center + TANGENT_DIMENSIONS[kind] * radius(circle_ref[1]) * normal
+    if kind in ARC_TANGENT_DIMENSIONS:
+        points = tuple(map(point, curve_ref))
+        center, size = arc_center_radius(*points)
+    else:
+        center, size = point(curve_ref[0]), radius(curve_ref[1])
+    contact = center + TANGENT_DIMENSIONS[kind] * size * normal
+    if kind in ARC_TANGENT_DIMENSIONS and require_span and arc_span_penalty(contact, *points) > 1e-7:
+        raise ValueError('The selected tangent does not touch the visible arc span.')
     distance = float(np.dot(contact - a, normal))
     return contact - distance * normal, contact, normal, distance
 
@@ -184,14 +198,15 @@ def _dimension_seed(initial, point_indices, constraints, target, *, axial_anchor
                 a -= change / 2
                 b += change / 2
         elif kind in TANGENT_DIMENSIONS and radius_indices is not None:
-            base, circle_ref = entities
-            center = circle_ref[0]
-            _, _, normal, distance = circle_tangent_dimension_geometry(
-                kind, entities, point, lambda name: values[radius_indices[name]])
+            base, curve_ref = entities
+            curve_points = curve_ref if kind in ARC_TANGENT_DIMENSIONS else curve_ref[:1]
+            _, _, normal, distance = tangent_dimension_geometry(
+                kind, entities, point, lambda name: values[radius_indices[name]], require_span=False)
             delta = normal * (target(constraint) - distance)
-            if center not in fixed and center not in base:
-                point(center)[:] += delta
-            elif not set(base) & (fixed | {center}):
+            if not set(curve_points) & (fixed | set(base)):
+                for name in curve_points:
+                    point(name)[:] += delta
+            elif not set(base) & (fixed | set(curve_points)):
                 for name in base:
                     point(name)[:] -= delta
         elif kind == 'center_distance':
@@ -603,10 +618,7 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
             return slot_contact([p(name) for name in entity], component, parameter)
         def cross(a, b): return a[0] * b[1] - a[1] * b[0]
         def arc_side_penalty(point, entity):
-            start, end, through = (p(name) for name in entity)
-            chord = (end - start) / np.linalg.norm(end - start)
-            side = math.copysign(1., cross(chord, through - start))
-            return max(0., -side * cross(chord, point - start))
+            return arc_span_penalty(point, *(p(name) for name in entity))
 
         def restrict_round_contact(point, entity):
             if len(entity) == 3:
@@ -773,7 +785,10 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                     result.extend((cross(u, (a + b) / 2 - origin), np.dot(b - a, u)))
             elif kind == 'distance': result.append(np.linalg.norm(p(e[0]) - p(e[1])) - target(c))
             elif kind in TANGENT_DIMENSIONS:
-                _, _, _, distance = circle_tangent_dimension_geometry(kind, e, p, lambda ref: x[rmap[ref]])
+                _, contact, _, distance = tangent_dimension_geometry(
+                    kind, e, p, lambda ref: x[rmap[ref]], require_span=False)
+                if kind in ARC_TANGENT_DIMENSIONS:
+                    restrict_round_contact(contact, e[1])
                 value = target(c)
                 if value <= 1e-7:
                     raise ValueError('Enter a positive tangent distance.')

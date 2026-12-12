@@ -542,6 +542,8 @@ _RU = {
     'Highlight visible sketch geometry that can still change': 'Выделить видимую геометрию, которую ещё можно изменить',
     'Toggle Driven': 'Сделать справочным', 'Toggle Driving': 'Сделать управляющим',
     'Polygon': 'Многоугольник',
+    'Circle / Arc Tangent Distance': 'Расстояние до касательной окружности или дуги',
+    'The selected tangent does not touch the visible arc span.': 'Выбранная касательная не касается видимой части дуги.',
     'Sketch: 3-Point Arc': 'Эскиз: Дуга по трём точкам',
     'Sketch: Center Point Arc': 'Эскиз: Дуга из центра',
     'Sketch: Tangent Arc': 'Эскиз: Касательная дуга',

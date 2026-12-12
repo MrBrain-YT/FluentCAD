@@ -4,8 +4,8 @@ import math
 
 import numpy as np
 
-from UI.model.constraints import (PERPENDICULAR_DIMENSIONS, TANGENT_DIMENSIONS, arc_center_radius, arc_sweep_degrees,
-                                  circle_tangent_dimension_geometry,
+from UI.model.constraints import (ARC_TANGENT_DIMENSIONS, PERPENDICULAR_DIMENSIONS, TANGENT_DIMENSIONS, arc_center_radius, arc_sweep_degrees,
+                                  tangent_dimension_geometry,
                                   center_dimension_location, is_joint_constraint, perpendicular_dimension_geometry, slot_dimensions)
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
@@ -23,6 +23,7 @@ class DimensionReferenceOffer(ValueError):
 
 DIMENSION_NAMES = {
     **dict.fromkeys(TANGENT_DIMENSIONS, 'Circle tangent distance'),
+    **dict.fromkeys(ARC_TANGENT_DIMENSIONS, 'Arc tangent distance'),
     'ellipse_axis_radius': 'Ellipse semi-axis radius',
     'distance': 'Distance', 'center_distance': 'Circle / arc center distance', 'point_line_distance': 'Point to line distance',
     'parallel_line_distance': 'Parallel line distance', 'axis_diameter': 'Centerline diameter', 'horizontal_distance': 'Horizontal distance',
@@ -61,28 +62,33 @@ def dimension_from_selection(mode, selected, state, *, rim_pick=None, ellipse_pi
         return {'kind': 'ellipse_axis_radius', 'entities': [[center, name]],
                 'axis_side': side, 'value': float(state.radii[name])}
     if mode == 'circle_tangent_distance':
-        if len(selected) != 2 or {kind for kind, _ in selected} != {'line', 'circle'} or rim_pick is None:
+        if len(selected) != 2 or rim_pick is None:
             return None
-        line = list(next(refs for kind, refs in selected if kind == 'line'))
-        circle = list(next(refs for kind, refs in selected if kind == 'circle'))
+        curved = next(((kind, refs) for kind, refs in selected if kind in ('circle', 'arc')), None)
+        line = next((list(refs) for kind, refs in selected if kind == 'line'), None)
+        if curved is None or line is None:
+            return None
+        curve_kind, refs = curved
+        curve = list(refs)
         direction = _line_direction(state, line)
         normal = np.array([-direction[1], direction[0]])
         pick = np.asarray(rim_pick, dtype=float)
         if pick.shape != (2,) or not np.isfinite(pick).all():
-            raise ValueError('Pick a finite point on the circle rim.')
-        offset = np.dot(pick - state.points[circle[0]], normal)
-        if abs(offset) <= max(1e-7, state.radii[circle[1]] * .02):
-            raise ValueError('Pick the circle rim on one side of the reference line direction.')
+            raise ValueError('Pick a finite point on the circle or arc.')
+        center, radius = _radial_geometry('arc_radius' if curve_kind == 'arc' else 'radius', curve, state)
+        offset = np.dot(pick - center, normal)
+        if abs(offset) <= max(1e-7, radius * .02):
+            raise ValueError('Pick the circle or arc rim on one side of the reference line direction.')
         branch = int(np.sign(offset))
-        kind = 'circle_tangent_plus' if branch > 0 else 'circle_tangent_minus'
-        _, _, _, signed = circle_tangent_dimension_geometry(kind, [line, circle], state.points.__getitem__,
+        kind = f'{curve_kind}_tangent_' + ('plus' if branch > 0 else 'minus')
+        _, _, _, signed = tangent_dimension_geometry(kind, [line, curve], state.points.__getitem__,
                                                             state.radii.__getitem__)
         if abs(signed) <= 1e-7:
-            raise ValueError('The selected circle tangent already touches the reference line.')
+            raise ValueError('The selected tangent already touches the reference line.')
         if signed < 0:
             line.reverse()
-            kind = 'circle_tangent_minus' if branch > 0 else 'circle_tangent_plus'
-        return {'kind': kind, 'entities': [line, circle], 'value': abs(signed)}
+            kind = f'{curve_kind}_tangent_' + ('minus' if branch > 0 else 'plus')
+        return {'kind': kind, 'entities': [line, curve], 'value': abs(signed)}
     if mode == 'center_distance':
         if len(selected) != 2 or any(kind not in ('arc_center', 'point') for kind, _ in selected):
             return None
@@ -189,7 +195,7 @@ def measure_dimension(dimension, state):
     if kind == 'ellipse_axis_radius':
         return float(state.radii[refs[0][1]])
     if kind in TANGENT_DIMENSIONS:
-        _, _, _, signed = circle_tangent_dimension_geometry(
+        _, _, _, signed = tangent_dimension_geometry(
             kind, refs, state.points.__getitem__, state.radii.__getitem__)
         return abs(signed)
     if kind == 'center_distance':
@@ -340,7 +346,7 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
                 center = (a + b) / 2
                 a, b, direction = center - normal * radius, center + normal * radius, normal
         elif kind in TANGENT_DIMENSIONS:
-            a, b, direction, _ = circle_tangent_dimension_geometry(
+            a, b, direction, _ = tangent_dimension_geometry(
                 kind, refs, state.points.__getitem__, state.radii.__getitem__)
         elif kind == 'center_distance':
             a, b = (center_dimension_location(ref, state.points.__getitem__) for ref in refs)

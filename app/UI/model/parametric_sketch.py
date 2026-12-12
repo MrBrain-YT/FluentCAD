@@ -277,23 +277,28 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 raise ValueError('This relation does not support this edited fit spline.')
             if entry['kind'] in TANGENT_DIMENSIONS:
                 if tangent_sources is None:
-                    segments = set()
-                    circles = set()
+                    segments, circles, arcs = set(), set(), set()
                     for index, item in enumerate(entities):
                         if not isinstance(item, dict):
                             continue
-                        if item.get('type') == 'line' and isinstance(item.get('points'), list):
-                            segments.update(frozenset((a, b)) for a, b in zip(item['points'], item['points'][1:])
+                        points = item.get('points')
+                        if item.get('type') == 'line' and isinstance(points, list):
+                            segments.update(frozenset((a, b)) for a, b in zip(points, points[1:])
                                             if isinstance(a, str) and isinstance(b, str))
                         elif item.get('type') == 'circle' and isinstance(item.get('center'), str):
                             circles.add((item['center'], circle_radius_name(index)))
-                    tangent_sources = segments, circles
+                        elif (item.get('type') == 'arc' and isinstance(points, list) and len(points) == 3
+                              and all(isinstance(name, str) for name in points)):
+                            arcs.add(tuple(points))
+                    tangent_sources = segments, circles, arcs
+                arc_dimension = entry['kind'].startswith('arc_')
                 if (len(constraint_entities) != 2
-                        or any(not isinstance(ref, list) or len(ref) != 2 or not all(isinstance(name, str) for name in ref)
+                        or any(not isinstance(ref, list) or not all(isinstance(name, str) for name in ref)
                                for ref in constraint_entities)
+                        or len(constraint_entities[0]) != 2
                         or frozenset(constraint_entities[0]) not in tangent_sources[0]
-                        or tuple(constraint_entities[1]) not in tangent_sources[1]):
-                    raise ValueError('Tangent distance requires a native straight segment and circle.')
+                        or tuple(constraint_entities[1]) not in tangent_sources[2 if arc_dimension else 1]):
+                    raise ValueError('Tangent distance requires a native straight segment and circle or arc.')
             if entry['kind'] == 'center_distance':
                 if arc_centers is None:
                     native = [item['points'] for item in entities if isinstance(item, dict)

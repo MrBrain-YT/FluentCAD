@@ -119,9 +119,122 @@ class CircleTangentDimensionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'one side'):
             dimension_from_selection('circle_tangent_distance', [self.circle, self.line], state,
                                      rim_pick=self.center + 2 * self.direction)
-        self.assertIsNone(dimension_from_selection('circle_tangent_distance', [('arc', ('a', 'b', 'c')), self.line],
+        self.assertIsNone(dimension_from_selection('circle_tangent_distance', [('ellipse', ('a', 'b', 'c')), self.line],
                                                   state, rim_pick=self.center))
         self.assertEqual(graph.to_data(), initial)
+
+    def make_arc_graph(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        points = {'a': [0, 0], 'b': [12, 0], 's': [3, 8], 'e': [9, 8], 'm': [6, 5]}
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': points,
+            'entities': [{'type': 'line', 'points': ['a', 'b']}, {'type': 'arc', 'points': ['s', 'e', 'm']}],
+            'constraints': [
+                {'kind': 'fixed', 'entities': [name], 'value': points[name]} for name in ('a', 'b')
+            ],
+        }, plane.id)
+        return FeatureGraph([plane, sketch], {'gap': 7}), sketch.id
+
+    def test_arc_contact_stays_on_trimmed_span_and_the_dimension_round_trips(self):
+        import json
+        from zipfile import ZipFile
+
+        graph, sketch = self.make_arc_graph()
+        before = graph.results[sketch].constraint_status
+        arc = ('arc', ('s', 'e', 'm'))
+        near = dimension_from_selection('circle_tangent_distance', [arc, self.line], before, rim_pick=(6, 5))
+        self.assertEqual(near['kind'], 'arc_tangent_minus')
+        self.assertAlmostEqual(near['value'], 5.)
+        with self.assertRaisesRegex(ValueError, 'visible arc span'):
+            dimension_from_selection('circle_tangent_distance', [self.line, arc], before, rim_pick=(6, 11))
+        with self.assertRaisesRegex(ValueError, 'visible arc span'):
+            measure_dimension({**near, 'kind': 'arc_tangent_plus'}, before)
+        self.assertEqual(near, dimension_from_selection(
+            'circle_tangent_distance', [('line', ('b', 'a')), arc], before, rim_pick=(6, 5)))
+        _, paths, _ = dimension_annotation(near, before, {})
+        np.testing.assert_allclose(paths[2][0], (6, 5))
+
+        graph = update_sketch_dimension(graph, sketch, near, 'gap')
+        after = graph.results[sketch].constraint_status
+        self.assertEqual(after.degrees_of_freedom, before.degrees_of_freedom - 1)
+        for name in arc[1]:
+            np.testing.assert_allclose(after.points[name], before.points[name] + (0., 2.))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'ArcTangent.fcad'
+            save_snapshot(path, None, [], [], feature_graph=graph)
+            with ZipFile(path) as src:
+                self.assertEqual(json.loads(src.read('manifest.json'))['version'], 37)
+                downgraded = Path(directory) / 'Older.fcad'
+                with ZipFile(downgraded, 'w') as dst:
+                    for member in src.namelist():
+                        data = src.read(member)
+                        if member == 'manifest.json':
+                            data = json.dumps({**json.loads(data), 'version': 36})
+                        dst.writestr(member, data)
+            with self.assertRaisesRegex(ValueError, 'arc tangent dimension data version'):
+                load_snapshot(downgraded, include_feature_graph=True)
+            reopened = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertEqual(reopened.to_data(), graph.to_data())
+        from UI.model.document_mesh import MeshBody
+        from UI.model.document_mesh_groups import generate_face_groups
+        from test_mesh_ribbon import from_polydata
+        geometry = from_polydata(pv.Cube().triangulate())
+        mesh = MeshBody('a' * 32, 'cube', geometry, face_groups=generate_face_groups(geometry, 25))
+        with TemporaryDirectory() as directory:
+            mixed = Path(directory) / 'ArcAndGroups.fcad'
+            save_snapshot(mixed, None, [], [], feature_graph=graph, meshes=(mesh,))
+            with ZipFile(mixed) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 37)
+            self.assertEqual(load_snapshot(mixed, include_meshes=True)[-1], (mesh,))
+        reopened.set_parameters({'gap': 9})
+        self.assertAlmostEqual(measure_dimension(near, reopened.results[sketch].constraint_status), 9.)
+        driven = update_sketch_dimension(reopened, sketch, near, '', 2, driven=True, parameter_name='clearance')
+        self.assertAlmostEqual(driven.measurements[sketch]['clearance'], 9.)
+
+        from UI.model.snapshot import _uses_arc_tangent_dimension
+        raw = graph.to_data()
+        self.assertTrue(_uses_arc_tangent_dimension({'graph_history': {'undo': [raw]}}))
+        self.assertTrue(_uses_arc_tangent_dimension({'graph_history': {'redo': [raw]}}))
+        self.assertTrue(_uses_arc_tangent_dimension({'sketch_draft': {'graph': raw}}))
+
+    def test_native_arc_and_line_pick_route_the_new_dimension_through_the_editor(self):
+        graph, sketch = self.make_arc_graph()
+        plotter = pv.Plotter(off_screen=True, window_size=(640, 480))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        manager.parametric_graph = graph
+        manager.start_history_sketch(sketch)
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        plotter.camera.parallel_scale = 14
+        plotter.show(auto_close=False)
+        calls = []
+
+        def value_editor(dimension, preview):
+            calls.append(dimension['kind'])
+            return preview('7')
+
+        def click(point):
+            renderer = plotter.renderer
+            renderer.SetWorldPoint(*point, 0., 1.)
+            renderer.WorldToDisplay()
+            x, y, _ = renderer.GetDisplayPoint()
+            plotter.iren.interactor.SetEventPosition(round(x), round(y))
+            manager._on_hover()
+            manager._on_click()
+
+        manager.start_sketch_dimension('circle_tangent_distance', value_editor)
+        session = manager.sketch_modifier
+        click((6., 0.))
+        self.assertEqual(session.first, self.line)
+        click((6., 5.))
+        self.assertEqual(session.pending['kind'], 'arc_tangent_minus')
+        click((13., 4.))
+        self.assertEqual(calls, ['arc_tangent_minus'])
+        result = manager.history_edit_graph
+        self.assertAlmostEqual(measure_dimension(session.pending or {
+            'kind': 'arc_tangent_minus', 'entities': [['a', 'b'], ['s', 'e', 'm']]
+        }, result.results[sketch].constraint_status), 7.)
 
     def test_native_circle_first_click_sets_rim_branch_before_line_pick_and_edit(self):
         graph, sketch = self.make_graph()

@@ -104,9 +104,7 @@ def _uses_v30_data(manifest):
             or has_component_manifest(manifest, (PATH_DIRECTION_PATTERN_KIND,)))
 
 
-def _uses_v31_data(manifest):
-    if has_sketch_fit_end_tangent_manifest(manifest):
-        return True
+def _snapshot_graph_records(manifest):
     graphs = [manifest.get('feature_graph')]
     history = manifest.get('graph_history')
     if isinstance(history, dict):
@@ -117,7 +115,13 @@ def _uses_v31_data(manifest):
     draft = manifest.get('sketch_draft')
     if isinstance(draft, dict):
         graphs.append(draft.get('graph'))
-    for graph in graphs:
+    return graphs
+
+
+def _uses_v31_data(manifest):
+    if has_sketch_fit_end_tangent_manifest(manifest):
+        return True
+    for graph in _snapshot_graph_records(manifest):
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
             continue
         for item in graph['features']:
@@ -127,6 +131,23 @@ def _uses_v31_data(manifest):
             if isinstance(params, dict) and any(isinstance(params.get(key), dict)
                                                and params[key].get('kind') == 'edge'
                                                for key in ('align_origin', 'align_destination')):
+                return True
+    return False
+
+
+def _uses_arc_tangent_dimension(manifest):
+    from UI.model.constraints import ARC_TANGENT_DIMENSIONS
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for item in graph['features']:
+            if not isinstance(item, dict) or item.get('kind') != 'planar_sketch':
+                continue
+            params = item.get('parameters')
+            entries = params.get('constraints') if isinstance(params, dict) else None
+            if isinstance(entries, list) and any(
+                    isinstance(entry, dict) and isinstance(entry.get('kind'), str)
+                    and entry['kind'] in ARC_TANGENT_DIMENSIONS for entry in entries):
                 return True
     return False
 
@@ -331,6 +352,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 35
     if any(mesh.face_groups for mesh in meshes):
         manifest['version'] = 36
+    if _uses_arc_tangent_dimension(manifest):
+        manifest['version'] = 37
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -506,9 +529,11 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 37)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 38)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version == 37) != _uses_arc_tangent_dimension(manifest):
+                raise ValueError('Invalid arc tangent dimension data version in snapshot.')
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
                 raise ValueError('Invalid mesh data version in snapshot.')
             has_canvas = 'canvas_image' in manifest
@@ -587,7 +612,7 @@ def _snapshot_archive(path):
             group_entries = {mesh_group_entry(entry['id']) for entry in meshes if entry.get('has_face_groups')}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith(('meshes/', 'mesh-groups/'))}
             declared = mesh_entries | group_entries
-            if (version == 36) != bool(group_entries):
+            if version < 37 and (version == 36) != bool(group_entries):
                 raise ValueError('Invalid mesh face group data version in snapshot.')
             if (declared != actual_mesh_entries
                     or sum(archive.getinfo(name).file_size for name in declared) > MAX_MESH_BYTES + 8 * MAX_MESHES

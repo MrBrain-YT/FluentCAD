@@ -8125,7 +8125,7 @@ class LayoutManager:
             ('dimension_diameter', 'Diameter', lambda: start_dimension('diameter')),
             ('dimension_axis_diameter', 'Centerline Diameter', lambda: start_dimension('axis_diameter')),
             ('dimension_center_distance', 'Circle / Arc Center Distance', lambda: start_dimension('center_distance')),
-            ('dimension_circle_tangent', 'Circle Tangent Distance', lambda: start_dimension('circle_tangent_distance')),
+            ('dimension_circle_tangent', 'Circle / Arc Tangent Distance', lambda: start_dimension('circle_tangent_distance')),
             ('dimension_ellipse_axis', 'Ellipse Semi-axis', lambda: start_dimension('ellipse_axis_radius')),
         ]
 

@@ -11,14 +11,14 @@ from UI.model.sketch_dimensions import (
 from UI.model.sketch_constraints import segment_reference
 from UI.model.parametric_sketch import ELLIPSE_AXES, ellipse_radius_name, has_named_ellipse_axes
 from UI.model.constraints import (SketchConstraintConflict, TANGENT_DIMENSIONS, center_dimension_location,
-                                  circle_tangent_dimension_geometry)
+                                  tangent_dimension_geometry)
 from UI.model.feature_graph import RebuildError
 
 
 PREVIEW = '#ae6217'
 CURVE_KINDS = {'auto': ('line', 'arc', 'circle'), 'angle': ('line',),
                'radius': ('circle', 'arc'), 'diameter': ('circle', 'arc'), 'axis_diameter': ('line',), 'center_distance': ('circle', 'arc'),
-               'circle_tangent_distance': ('circle', 'line')}
+               'circle_tangent_distance': ('circle', 'arc', 'line')}
 LINEAR_TARGETS = (('line',), ('point', 'point'))
 RADIAL_TARGETS = (('circle',), ('arc',))
 COMPLETE_TARGETS = {'auto': (*LINEAR_TARGETS, *RADIAL_TARGETS, ('line', 'line'), ('point', 'line'), ('line', 'point'), ('circle', 'circle')), 'angle': (('line', 'line'),),
@@ -365,11 +365,11 @@ class SketchDimensionSession:
         if self.mode == 'ellipse_axis_radius':
             return 'Pick one end of a full ellipse’s semi-axis.'
         if self.mode == 'circle_tangent_distance':
-            if self.first is not None and self.first[0] == 'circle':
+            if self.first is not None and self.first[0] in ('circle', 'arc'):
                 return 'Select the straight reference line.'
             if self.first is not None:
-                return 'Pick the circle rim on the side to dimension.'
-            return 'Select a straight line and pick the circle rim on the side to dimension.'
+                return 'Pick the circle or arc rim on the side to dimension.'
+            return 'Select a straight line and pick the circle or arc rim on the side to dimension.'
         if self.mode == 'center_distance':
             which = 'another' if self.first is not None else 'a'
             return f'Select {which} circle, arc, or sketch point.'
@@ -440,7 +440,7 @@ class SketchDimensionSession:
             if len(lines) == 1:
                 self.first, self.first_edge = lines[0]
                 self._highlight(self.first, self.first_edge, state)
-            # A generic selection has no picked circle position. Require a
+            # A generic selection has no picked rim position. Require a
             # fresh rim click instead of guessing between its two tangents.
             manager.status_callback(self.prompt())
             manager.plotter.render()
@@ -537,8 +537,8 @@ class SketchDimensionSession:
             candidate = None
             issue = None
             if (self.mode == 'circle_tangent_distance' and self.first is not None and reference is not None
-                    and {self.first[0], reference[0]} == {'line', 'circle'}):
-                pick = self._placement() if reference[0] == 'circle' else self.rim_pick
+                    and {self.first[0], reference[0]} in ({'line', 'circle'}, {'line', 'arc'})):
+                pick = self._placement() if reference[0] in ('circle', 'arc') else self.rim_pick
                 try:
                     candidate = dimension_from_selection(self.mode, [self.first, reference], state, rim_pick=pick)
                 except ValueError as exc:
@@ -563,7 +563,7 @@ class SketchDimensionSession:
                     contact = state.points[center] + (candidate['axis_side'] * state.radii[name]
                                                       * np.asarray(state.ellipse_axes[name]))
                 else:
-                    _, contact, _, _ = circle_tangent_dimension_geometry(
+                    _, contact, _, _ = tangent_dimension_geometry(
                         candidate['kind'], candidate['entities'], state.points.__getitem__, state.radii.__getitem__)
                 world = manager.get_global_pos_in_sketch(contact)
                 self.preview.append(manager.plotter.add_points(world, color=PREVIEW, point_size=15,
@@ -606,7 +606,7 @@ class SketchDimensionSession:
             reference, edge = self._selection(params.get('entities', []))
             if reference is None:
                 return False
-            if self.mode == 'circle_tangent_distance' and reference[0] == 'circle':
+            if self.mode == 'circle_tangent_distance' and reference[0] in ('circle', 'arc'):
                 self.rim_pick = self._placement()
                 if reference == self.first:
                     self.preview_key = None
