@@ -98,6 +98,92 @@ class WorkspaceRibbonTest(unittest.TestCase):
                 row = next(a for a in menu.actions() if a.text() == title)
                 self.assertEqual(tuple(a.text() for a in row.menu().actions()), labels)
 
+    def test_sketch_palette_switches_the_active_arc_tool_via_the_create_commands(self):
+        import numpy as np
+        import pyvista as pv
+        from UI.main.shell_language import ShellLanguage
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.tools.ArcTools import CenterArc
+        from UI.model.tools.Curve import Curve
+        from UI.model.tools.TangentArc import TangentArc
+
+        owner, viewport, cube, panel, palette = self.sketch_panels()
+        locale = ShellLanguage(owner)
+        self.addCleanup(self.app.removeEventFilter, locale)
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        plotter.camera.parallel_scale = 12.
+        manager = owner.action_manager
+        manager.plotter = plotter
+        manager.snap_to_grid = False
+        manager.activated_sketch_id = 1
+        manager.sketchs_data[1] = {'sketch_func': []}
+        manager.sketch_activity_callback = owner.update_tool_state
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'other': [-5, 0], 'joint': [0, 0]},
+            'entities': [{'type': 'line', 'points': ['other', 'joint']}],
+        }, plane.id)
+        manager.history_edit_id = sketch.id
+        manager.history_edit_graph = FeatureGraph([plane, sketch])
+        geometry = manager.get_current_sketch_data()['sketch_func']
+        group = palette.arc_options
+        buttons = palette.arc_buttons
+        self.assertTrue(group.isHidden())
+        self.assertEqual(tuple(buttons), ('curve', 'center_arc', 'tangent_arc'))
+
+        def selected(key, expected):
+            self.assertTrue(group.isVisible())
+            self.assertIs(type(manager.active_tool), expected)
+            self.assertEqual([name for name, button in buttons.items() if button.isChecked()], [key])
+            self.assertIs(owner.active_ribbon_action, owner.command_actions[key])
+            return manager.active_tool
+
+        owner.command_actions['curve'].trigger()
+        arc = selected('curve', Curve)
+        self.assertTrue(arc.place_sketch_point((12., 0., 0.)))
+        self.assertTrue(arc.place_sketch_point((16., 0., 0.)))
+        arc.draw_preview_line(position=np.array([14., 2., 0.]))
+        self.assertIn('preview_line_actor', plotter.actors)
+        QtTest.QTest.mouseClick(buttons['curve'], QtCore.Qt.LeftButton)
+        self.assertIs(manager.active_tool, arc)
+        QtTest.QTest.mouseClick(buttons['center_arc'], QtCore.Qt.LeftButton)
+        center = selected('center_arc', CenterArc)
+        self.assertFalse(any(tool is arc for tool in geometry))
+        self.assertNotIn('preview_line_actor', plotter.actors)
+        for point in ((13., 7., 0.), (17., 7., 0.), (13., 11., 0.)):
+            self.assertTrue(center.place_sketch_point(point))
+        owner.update_tool_state()
+        self.assertTrue(group.isHidden())
+
+        draft = manager.merged_history_graph()
+        self.assertEqual([e['type'] for e in draft.features[1].parameters['entities']], ['line', 'arc'])
+        owner.command_actions['center_arc'].trigger()
+        selected('center_arc', CenterArc)
+        QtTest.QTest.mouseClick(buttons['tangent_arc'], QtCore.Qt.LeftButton)
+        tangent = selected('tangent_arc', TangentArc)
+        self.assertTrue(tangent.place_sketch_point((0., 0., 0.)))
+        tangent.precision_values['Radius'] = 7.
+        tangent.draw_preview_line(position=np.array([4., 4., 0.]))
+        self.assertIn('preview_line_actor', plotter.actors)
+        QtTest.QTest.mouseClick(buttons['curve'], QtCore.Qt.LeftButton)
+        selected('curve', Curve)
+        self.assertFalse(any(tool is tangent for tool in geometry))
+        self.assertNotIn('preview_line_actor', plotter.actors)
+        self.assertEqual(manager.merged_history_graph().to_data(), draft.to_data())
+
+        locale.configure('Russian', True)
+        self.assertEqual(buttons['tangent_arc'].text(), 'Касательная дуга')
+        self.assertEqual(buttons['tangent_arc'].accessibleName(), 'Касательная дуга')
+        self.assertEqual(buttons['tangent_arc'].toolTip(), 'Касательная дуга')
+        self.assertTrue(palette.finish.isVisible())
+        owner.command_actions['ellipse_arc'].trigger()
+        self.assertTrue(group.isHidden())
+        owner.disable_active_tool()
+        manager.sketch_editing = False
+        palette.refresh()
+        self.assertTrue(palette.isHidden())
+
     def test_sketch_create_groups_projection_and_dimension_and_migrates_existing_pins(self):
         from UI.main.shell_language import ShellLanguage
 

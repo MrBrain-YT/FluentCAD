@@ -2,8 +2,16 @@
 from PySide6 import QtCore, QtWidgets
 import vtk
 
+from UI.main.icons import tool_icon
 from UI.main.operation_panel import viewport_panel_geometry
 from UI.main.inline_spatial_sketch import InlineSpatialSketch
+
+
+_ARC_CHOICES = (
+    ('curve', '3-Point Arc'),
+    ('center_arc', 'Center Point Arc'),
+    ('tangent_arc', 'Tangent Arc'),
+)
 
 
 class SketchPalette(QtWidgets.QFrame):
@@ -47,6 +55,45 @@ class SketchPalette(QtWidgets.QFrame):
             label = QtWidgets.QLabel(title)
             label.setProperty('role', 'sectionTitle')
             form.addWidget(label)
+
+        self.arc_options = QtWidgets.QWidget()
+        self.arc_options.setObjectName('sketchArcOptions')
+        arc_layout = QtWidgets.QVBoxLayout(self.arc_options)
+        arc_layout.setContentsMargins(0, 0, 0, 0)
+        arc_layout.setSpacing(3)
+        arc_title = QtWidgets.QLabel('Feature Options')
+        arc_title.setProperty('role', 'sectionTitle')
+        arc_layout.addWidget(arc_title)
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(4)
+        arc_layout.addLayout(row)
+        row.addWidget(QtWidgets.QLabel('Arc Type'))
+        self.arc_buttons = {}
+        arc_group = self.arc_group = QtWidgets.QButtonGroup(self.arc_options)
+        for key, label in _ARC_CHOICES:
+            button = QtWidgets.QToolButton()
+            button.setObjectName('operationTypeChoice')
+            button.setProperty('commandId', key)
+            button.setText(label)
+            button.setAccessibleName(label)
+            button.setToolTip(label)
+            if action := owner.command_actions.get(key):
+                def sync_label(button=button, action=action):
+                    button.setAccessibleName(action.text())
+                    button.setToolTip(action.text())
+                action.changed.connect(sync_label)
+                sync_label()
+            button.setIcon(tool_icon(key))
+            button.setIconSize(QtCore.QSize(18, 18))
+            button.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
+            button.setCheckable(True)
+            button.clicked.connect(lambda _checked=False, key=key: self.switch_arc_type(key))
+            arc_group.addButton(button)
+            self.arc_buttons[key] = button
+            row.addWidget(button)
+        row.addStretch(1)
+        form.addWidget(self.arc_options)
+        self.arc_options.hide()
 
         section('Options')
         self.spatial_editor = InlineSpatialSketch(owner)
@@ -209,7 +256,40 @@ class SketchPalette(QtWidgets.QFrame):
         self.show()
         self.raise_()
 
+    def active_arc_type(self):
+        manager = self.manager
+        tool = manager.active_tool
+        action = getattr(self.owner, 'active_ribbon_action', None)
+        if (manager.sketch_editing and not manager.interaction_locked and tool is not None
+                and tool.is_drawing and action is not None
+                and getattr(self.owner, 'active_ribbon_session', None) is tool):
+            key = action.property('toolKey')
+            if key in self.arc_buttons:
+                return key
+        return None
+
+    def switch_arc_type(self, key):
+        current = self.active_arc_type()
+        if current is None or key == current:
+            return
+        action = self.owner.command_actions.get(key)
+        if action is not None and action.isEnabled():
+            # Match Sketch > Create, including cleanup and focus handoff.
+            action.trigger()
+        self.refresh_arc_options()
+
+    def refresh_arc_options(self):
+        current = self.active_arc_type()
+        self.arc_options.setVisible(current is not None)
+        if current is None:
+            return
+        for key, button in self.arc_buttons.items():
+            action = self.owner.command_actions.get(key)
+            button.setEnabled(action is not None and action.isEnabled())
+        self.arc_buttons[current].setChecked(True)
+
     def refresh(self):
+        self.refresh_arc_options()
         if not self.manager.sketch_editing:
             self.spatial_editor.reset()
             if self.slice_actor is not None:
