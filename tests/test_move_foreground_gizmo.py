@@ -165,3 +165,88 @@ class MoveForegroundGizmoTest(unittest.TestCase):
         self.assertTrue(scene.actors['main_part'].GetVisibility())
         self.assertFalse(lines)
         self.assertFalse(scene._fluent_arrow_actors)
+
+    def test_cross_axis_rotation_keeps_y_accessible_after_a_quarter_turn_on_x(self):
+        class View(QtWidgets.QWidget):
+            def __getattr__(self, name):
+                return getattr(self.__dict__.get('scene'), name)
+
+            def render(self):
+                self.scene.render()
+
+        scene = View()
+        scene.resize(640, 500)
+        scene.setMouseTracking(True)
+        ratio = scene.devicePixelRatioF()
+        plotter = scene.scene = pv.Plotter(off_screen=True, window_size=(round(640 * ratio), round(500 * ratio)))
+        self.addCleanup(plotter.close)
+        self.addCleanup(scene.close)
+        scene.show()
+        self.app.processEvents()
+        manager = ActionManager(scene)
+        fixture = Feature.create('Reference block', 'primitive', {
+            'type': 'box', 'dimensions': [85, 65, 50], 'position': [35, 18, 7],
+        })
+        manager.install_parametric_graph(FeatureGraph([fixture]), reset_history=True)
+        shape = manager.current_part
+        center = np.asarray(tuple(shape.center()))
+        plotter.camera_position = [tuple(center + [112, 112, 112]), tuple(center), (0, 0, 1)]
+        scene.camera.SetParallelProjection(True)
+        scene.camera.SetParallelScale(75.)
+        manager.refresh_camera_clipping()
+        dialog = TransformDialog(manager, 'move')
+        self.addCleanup(dialog.close)
+        dialog.scope.setCurrentIndex(dialog.scope.findData('all'))
+        dialog.finish_move_drag()
+        axis, rotation = dialog.handle.handles
+        plotter.show(auto_close=False)
+
+        def project(point):
+            scene.renderer.SetWorldPoint(*map(float, point), 1.)
+            scene.renderer.WorldToDisplay()
+            return np.asarray(scene.renderer.GetDisplayPoint()[:2]) / ratio
+
+        def at(point):
+            x, y = project(point)
+            return QtCore.QPoint(round(x), round(scene.height() - y))
+
+        for view in ('isometric', 'top'):
+            if view == 'top':
+                plotter.camera_position = [tuple(center + [0, 0, 168]), tuple(center), (0, 1, 0)]
+                scene.camera.SetParallelProjection(True)
+                scene.camera.SetParallelScale(75.)
+            for angle in (85., 90., 95.):
+                with self.subTest(view=view, x_angle=angle):
+                    dialog.controls['rY'].setValue(0.)
+                    dialog.controls['rX'].setValue(angle)
+                    rotation.sync()
+                    knobs = {k: np.asarray(rotation.representations[k].GetWorldPosition()) for k in 'XYZ'}
+                    self.assertGreaterEqual(np.linalg.norm(project(knobs['X']) - project(knobs['Y'])), 19.9)
+                    self.assertGreaterEqual(np.linalg.norm(project(center) - project(knobs['Y'])), 16.9)
+                    start = at(knobs['Y'])
+                    QtTest.QTest.mouseMove(scene, QtCore.QPoint(4, 4))
+                    QtTest.QTest.mouseMove(scene, start)
+                    self.assertEqual(rotation._hovered_ring, 'Y')
+                    QtTest.QTest.mousePress(scene, QtCore.Qt.LeftButton, pos=start)
+                    self.assertEqual(rotation.hit_filter.active, 'Y')
+                    if view == 'isometric':
+                        x, y, z = knobs['Y'] - center
+                        rad = .32
+                        end = at(center + [x * np.cos(rad) + z * np.sin(rad), y,
+                                           z * np.cos(rad) - x * np.sin(rad)])
+                    else:
+                        end = start + QtCore.QPoint(0, -22)
+                    QtTest.QTest.mouseMove(scene, end)
+                    QtTest.QTest.mouseRelease(scene, QtCore.Qt.LeftButton, pos=end)
+                    self.assertIsNone(rotation.hit_filter.active)
+                    self.assertAlmostEqual(dialog.controls['rX'].value(), angle)
+                    self.assertAlmostEqual(dialog.controls['rY'].value(), np.degrees(.32) if view == 'isometric' else 11.,
+                                           delta=3.)
+                    self.assertAlmostEqual(dialog.controls['rZ'].value(), 0.)
+                    np.testing.assert_allclose(axis.plane_center, center)
+                    self.assertIs(manager.current_part, shape)
+
+        dialog.reject()
+        self.assertIs(manager.current_part, shape)
+        self.assertTrue(scene.actors['main_part'].GetVisibility())
+        self.assertFalse(scene._fluent_handle_overlays)

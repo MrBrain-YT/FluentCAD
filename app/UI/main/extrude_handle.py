@@ -6,6 +6,7 @@ import vtk
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.move_plane_handle import MOVE_PLANES, MovePlaneQuads, plane_axes, plane_quad, pointer_on_plane
+from UI.main.move_ring_layout import move_ring_layout
 from UI.model.incremental_move import incremented_value
 
 
@@ -263,7 +264,9 @@ def ring_drag_delta(handle, start_angle, current_angle, start_cursor, cursor):
         handle._ring_previous = start_angle
         handle._ring_total = 0.
     if current_angle is None:
-        handle._ring_total += (cursor[1] - handle._ring_last_cursor[1]) * .5
+        ratio = (getattr(handle.plotter, 'devicePixelRatioF', lambda: 1.)()
+                 if getattr(handle, 'move_preview_managed', False) else 1.)
+        handle._ring_total += (cursor[1] - handle._ring_last_cursor[1]) * .5 / ratio
         handle._ring_previous = None
     elif handle._ring_previous is None:
         handle._ring_previous = current_angle
@@ -597,6 +600,8 @@ class ParameterHandles:
         self.move_preview_managed = mode == 'rotate' and hasattr(dialog, 'finish_move_drag')
         self.hit_filter = None
         self._hovered_ring = self._lit_ring = None
+        self._move_ring_offsets = {}
+        self._move_ring_priority = None
         if self.move_preview_managed and hasattr(self.plotter, 'installEventFilter'):
             from UI.main.arrow_hit_filter import ArrowHitFilter
             self.hit_filter = ArrowHitFilter(self, hover=self.set_hovered_ring)
@@ -639,17 +644,31 @@ class ParameterHandles:
         if self.updating:
             return
         center, length = self.center_and_size()
-        signs = move_gizmo_signs(self.plotter, center) if self.move_preview_managed else None
+        if self.mode == 'rotate':
+            coord = np.eye(3)
+            bases = {key: (coord[(index + 1) % 3], coord[(index + 2) % 3])
+                     for index, key in enumerate(self.keys)}
+            angles = {key: np.radians(self.dialog.controls['r' + key].value()) for key in self.keys}
+            if self.move_preview_managed:
+                signs = move_gizmo_signs(self.plotter, center)
+                for index, key in enumerate(self.keys):
+                    if signs[(index + 1) % 3] < 0:
+                        angles[key] += np.pi
+                renderer = self.plotter.renderer
+                def project(point):
+                    renderer.SetWorldPoint(*map(float, point), 1.)
+                    renderer.WorldToDisplay()
+                    return renderer.GetDisplayPoint()
+                dpi_scale = getattr(self.plotter, 'devicePixelRatioF', lambda: 1.)()
+                active = self.drag_start[0] if self.drag_start is not None else None
+                self._move_ring_offsets = move_ring_layout(project, center, length, bases, angles, dpi_scale,
+                                                           self._move_ring_offsets, active, self._move_ring_priority)
         for key in self.keys:
             name = 'parameter_handle_' + self.mode + key
             if self.mode == 'rotate':
-                axis = np.eye(3)['XYZ'.index(key)]
-                reference_index = ('XYZ'.index(key) + 1) % 3
-                reference = np.eye(3)[reference_index]
-                angle = np.radians(self.dialog.controls['r' + key].value())
-                if signs is not None and signs[reference_index] < 0:
-                    angle += np.pi
-                tangent = np.cross(axis, reference)
+                axis = coord['XYZ'.index(key)]
+                reference, tangent = bases[key]
+                angle = angles[key] + self._move_ring_offsets.get(key, 0.)
                 handle_point = center + length * (np.cos(angle) * reference + np.sin(angle) * tangent)
                 theta = (angle + MOVE_ARC_ANGLES
                          if self.move_preview_managed else np.linspace(0, 2 * np.pi, 97))
@@ -716,6 +735,8 @@ class ParameterHandles:
         return np.eye(3)['XYZ'.index(key) if self.mode == 'scale_xyz' else 0]
 
     def start_drag(self, key):
+        if self.move_preview_managed:
+            self._move_ring_priority = key
         field = self.field_for_key(key)
         ring_angle = self.cursor_ring_angle(key) if self.mode == 'rotate' else None
         self._ring_previous, self._ring_total = ring_angle, 0.
