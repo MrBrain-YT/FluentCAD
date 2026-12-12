@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import unittest
 import zipfile
 
+import matplotlib
 import numpy as np
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 import test_sketch_scene_constraints as native_fixture
@@ -88,6 +89,19 @@ class SketchTextFrameTest(unittest.TestCase):
 
     def test_real_text_frame_panel_preview_overflow_cancel_apply_undo_and_edit(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        # Qt's offscreen Windows plugin uses FreeType rather than the Windows
+        # system font catalogue. Make real selectable families available in
+        # this process without installing or relying on OS fonts.
+        font_dir = Path(matplotlib.get_data_path()) / 'fonts' / 'ttf'
+        fixture_families = []
+        for filename in ('DejaVuSans.ttf', 'DejaVuSerif.ttf'):
+            font_id = QtGui.QFontDatabase.addApplicationFont(str(font_dir / filename))
+            self.assertGreaterEqual(font_id, 0, f'Could not register test font {filename}')
+            self.addCleanup(QtGui.QFontDatabase.removeApplicationFont, font_id)
+            families = QtGui.QFontDatabase.applicationFontFamilies(font_id)
+            self.assertEqual(len(families), 1)
+            fixture_families.append(families[0])
+        self.assertNotEqual(*fixture_families)
         plane = Feature.create('Support', 'datum_plane', {})
         sketch = Feature.create('Empty', 'planar_sketch', {'entities': []}, plane.id)
         graph = FeatureGraph([plane, sketch], {'frame_width': 16.})
@@ -105,22 +119,17 @@ class SketchTextFrameTest(unittest.TestCase):
                 if not edit:
                     combo = dialog.font
                     initial = combo.currentText()
-                    # Drive a real listed, non-default family. Requesting a
-                    # QFont by name alone may leave a generic platform fallback.
-                    rows = {combo.itemText(row): row for row in range(combo.count())}
-                    installed = set(QtGui.QFontDatabase.families())
-                    family = next((name for name in (FONT, 'Arial', 'Segoe UI', 'Tahoma', 'DejaVu Sans',
-                                                      'Liberation Sans', 'Noto Sans', 'Times New Roman')
-                                   if name in rows and name in installed and name != initial), None)
-                    if family is None:
-                        family = next((name for name in rows if name in installed and name != initial), None)
-                    if family is None:
+                    # Select a real alternate family through the popup, not
+                    # a mocked signal or QFont's platform fallback.
+                    family = next(name for name in fixture_families if name != initial)
+                    row = combo.findText(family, QtCore.Qt.MatchFixedString)
+                    if row < 0:
                         selected_fonts.append((initial, None, combo.currentText()))
                         dialog.reject()
                         return
                     combo.showPopup()
                     view = combo.view()
-                    view.setCurrentIndex(combo.model().index(rows[family], combo.modelColumn()))
+                    view.setCurrentIndex(combo.model().index(row, combo.modelColumn()))
                     QtTest.QTest.keyClick(view, QtCore.Qt.Key_Return)
                     selected_fonts.append((initial, family, combo.currentText()))
                     combo.hidePopup()
