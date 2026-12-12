@@ -45,12 +45,21 @@ class SketchTextDialog(QtWidgets.QDialog):
         self.text = QtWidgets.QLineEdit(saved.get('text', 'Text'))
         self.text.setMaxLength(256)
         self.font = QtWidgets.QFontComboBox()
-        if 'font' in saved:
-            self.font.setCurrentFont(QtGui.QFont(saved['font']))
-        elif frame:
-            self.font.setCurrentFont(QtGui.QFont(QtGui.QFontInfo(self.font.currentFont()).family()))
-        self._initial_font = self.font.currentFont().family()
+        preferred = saved.get('font')
+        if preferred is None and frame:
+            preferred = QtGui.QFontInfo(self.font.currentFont()).family()
+        if preferred:
+            # A QFont request can resolve an installed name to an alias without
+            # selecting the corresponding row. Prefer the real family item.
+            row = self.font.findText(preferred, QtCore.Qt.MatchFixedString)
+            if row >= 0:
+                self.font.setCurrentIndex(row)
+            else:
+                self.font.setCurrentFont(QtGui.QFont(preferred))
+        self._initial_font = self._font_family()
         self._saved_font = saved.get('font', self._initial_font)
+        self._font_activated = False
+        self.font.activated.connect(self._activate_font)
         layout.addRow('Text', self.text)
         layout.addRow('Font', self.font)
         self.timer = QtCore.QTimer(self)
@@ -59,6 +68,7 @@ class SketchTextDialog(QtWidgets.QDialog):
         self.timer.timeout.connect(self.update_preview)
         self.text.textChanged.connect(lambda: self.timer.start())
         self.font.currentFontChanged.connect(lambda: self.timer.start())
+        self.font.currentTextChanged.connect(lambda: self.timer.start())
 
         def number(label, raw, limits, length=False, displayed=None):
             field = ExpressionSpinBox()
@@ -133,6 +143,15 @@ class SketchTextDialog(QtWidgets.QDialog):
         self.finished.connect(self.finish_preview)
         self.update_preview()
 
+    def _font_family(self):
+        # Qt's currentFont can carry a platform alias; the actual family name
+        # selected from the native list is what the sketch stores and rebuilds.
+        return self.font.currentText().strip() or self.font.currentFont().family()
+
+    def _activate_font(self, _index):
+        self._font_activated = True
+        self.timer.start()
+
     def _authored(self, field):
         raw, initial, expression = self._initial_values[field]
         if field.value() == initial and field.stored_expression() == expression:
@@ -174,9 +193,11 @@ class SketchTextDialog(QtWidgets.QDialog):
             self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
             return
         args = deepcopy(self.parameters)
-        font = self.font.currentFont().family()
+        font = self._font_family()
+        if not self._font_activated and font == self._initial_font:
+            font = self._saved_font
         entity = {'type': 'text', 'center': self.center, 'text': self.text.text(), 'size': self._authored(self.size),
-                  'font': self._saved_font if font == self._initial_font else font, 'rotation': self._authored(self.angle),
+                  'font': font, 'rotation': self._authored(self.angle),
                   'construction': self.construction}
         if self.path is None:
             args.setdefault('points', {})[self.center] = [self._authored(self.x), self._authored(self.y)]

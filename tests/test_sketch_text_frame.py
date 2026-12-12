@@ -98,11 +98,32 @@ class SketchTextFrameTest(unittest.TestCase):
         owner.disable_active_tool = manager.stop_sketch_modifier
         before = graph.to_data()
         checks = []
+        selected_fonts = []
 
         def run(dialog, accept, edit=False):
             def choose():
                 if not edit:
-                    dialog.font.setCurrentFont(QtGui.QFont(FONT))
+                    combo = dialog.font
+                    initial = combo.currentText()
+                    # Drive a real listed, non-default family. Requesting a
+                    # QFont by name alone may leave a generic platform fallback.
+                    rows = {combo.itemText(row): row for row in range(combo.count())}
+                    installed = set(QtGui.QFontDatabase.families())
+                    family = next((name for name in (FONT, 'Arial', 'Segoe UI', 'Tahoma', 'DejaVu Sans',
+                                                      'Liberation Sans', 'Noto Sans', 'Times New Roman')
+                                   if name in rows and name in installed and name != initial), None)
+                    if family is None:
+                        family = next((name for name in rows if name in installed and name != initial), None)
+                    if family is None:
+                        selected_fonts.append((initial, None, combo.currentText()))
+                        dialog.reject()
+                        return
+                    combo.showPopup()
+                    view = combo.view()
+                    view.setCurrentIndex(combo.model().index(rows[family], combo.modelColumn()))
+                    QtTest.QTest.keyClick(view, QtCore.Qt.Key_Return)
+                    selected_fonts.append((initial, family, combo.currentText()))
+                    combo.hidePopup()
                     dialog.text.setText('B')
                     dialog.size.setValue(4.)
                     dialog.x.setValue(2.)
@@ -127,6 +148,9 @@ class SketchTextFrameTest(unittest.TestCase):
 
         owner.panel_inputs = SimpleNamespace(exec_dialog=lambda dialog: run(dialog, False))
         owner.edit_sketch_text(frame=True)
+        self.assertIsNotNone(selected_fonts[0][1], 'Requires an installed alternate font family in the real combo.')
+        self.assertNotEqual(selected_fonts[0][0], selected_fonts[0][1])
+        self.assertEqual(selected_fonts[0][1], selected_fonts[0][2])
         self.assertTrue(checks[0][0])
         self.assertIn('does not fit', checks[0][1])
         self.assertEqual(checks[0][2], 4)
@@ -140,7 +164,10 @@ class SketchTextFrameTest(unittest.TestCase):
         entity = saved.features[-1].parameters['entities'][0]
         self.assertEqual(entity['frame'], ['frame_width', 9.])
         self.assertEqual(entity['size'], 4.)
-        self.assertEqual(entity['font'], FONT)
+        initial, chosen, displayed = selected_fonts[-1]
+        self.assertNotEqual(chosen, initial)
+        self.assertEqual(displayed, chosen)
+        self.assertEqual(entity['font'], chosen)
         self.assertTrue(manager.undo_solid())
         self.assertEqual(manager.history_edit_graph.to_data(), before)
         self.assertTrue(manager.redo_solid())
