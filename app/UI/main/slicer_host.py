@@ -115,6 +115,7 @@ class _StartupWindows:
 class Win32WindowApi:
     # Preserve the external process' menus and document lifetime. Only the
     # top-level chrome and parent are temporarily changed.
+    attach_pending = False
     _CHILD = 0x40000000
     _POPUP = 0x80000000
     _CAPTION = 0x00C00000
@@ -196,6 +197,19 @@ class Win32WindowApi:
         parts = re.split(r'\s+[-–—|]\s+', title)
         app = re.sub(r'[\s_-]+', '', parts[-1])
         return bool(re.fullmatch(r'anycubicslicer(?:next)?(?:v?\d+(?:\.\d+){1,4})?', app))
+
+    def _bambu_main_title(self, hwnd):
+        # The upstream MainFrame uses "project - BambuStudio", including
+        # when its optional single-instance marker is not yet available.
+        name = self.ctypes.create_unicode_buffer(256)
+        title = self.ctypes.create_unicode_buffer(512)
+        style = self.style(hwnd, -16)
+        if (style & 0x08000000  # WS_DISABLED: a modal startup prompt still owns the frame.
+                or not self.window_class(hwnd, name, len(name)) or name.value != 'wxWindowNR'
+                or not self.window_text(hwnd, title, len(title)) or not self._main_frame_style(style)):
+            return False
+        suffix = re.split(r'\s+[-–—|]\s+', title.value.strip().casefold())[-1]
+        return suffix in ('bambustudio', 'bambu studio')
 
     def _vendor_main_frame(self, hwnd, vendor):
         if self._instance_main_frame(hwnd):
@@ -279,12 +293,16 @@ class Win32WindowApi:
                 # minimized frame. Accept either only for a real main frame.
                 # A large unframed splash is not a slicer window.
                 main_frame = (self._vendor_main_frame(hwnd, vendor) if vendor else self._main_frame_style(style))
-                if main_frame and (visible and closing or minimized or width >= 240 and height >= 180):
-                    candidates.append((int(visible and not minimized), width * height, int(hwnd)))
+                # Prefer the registered vendor frame even over a larger
+                # window with Bambu's title signature.
+                title_match = (not main_frame and vendor == 'bambu' and visible and not minimized
+                               and self._bambu_main_title(hwnd))
+                if (main_frame or title_match) and (visible and closing or minimized or width >= 240 and height >= 180):
+                    candidates.append((int(main_frame), int(visible and not minimized), width * height, int(hwnd)))
             return True
 
         self.enumerate(visit, 0)
-        return max(candidates, default=(0, 0, 0))[2]
+        return max(candidates, default=(0, 0, 0, 0))[3]
 
     def close_detached(self, pid):
         hwnd = self.find_window(pid, closing=True)
@@ -308,15 +326,20 @@ class Win32WindowApi:
         return bool(previous or not self.ctypes.get_last_error())
 
     def embed(self, parent, hwnd, pid):
+        self.attach_pending = False
         if not self.belongs_to(hwnd, pid) or self.parent(hwnd):
             return None
         # Avoid reparenting a process that is already hung or still busy
         # initializing. SWP_ASYNCWINDOWPOS also avoids waiting on its UI queue.
         reply = self.ctypes.c_size_t()
         if not self.ping(hwnd, 0, 0, 0, 0x0003, 80, self.ctypes.byref(reply)):  # WM_NULL
+            # A ready-looking window can still be building its UI or profiles.
+            # No native state has changed, so the owner can safely try again.
+            self.attach_pending = True
             return None
         parent_dpi, child_dpi = self.awareness(parent), self.awareness(hwnd)
         if not parent_dpi or not child_dpi or not self.same_awareness(parent_dpi, child_dpi):
+            _LOG.info('Slicer docking skipped: incompatible window DPI contexts (pid=%s)', pid)
             return None
         rect = self.types.RECT()
         if not self.rect(hwnd, self.ctypes.byref(rect)):
@@ -505,6 +528,8 @@ class NativeSlicerHost(QtWidgets.QFrame):
     state_changed = QtCore.Signal(str)
     paths_dropped = QtCore.Signal(object)
     _WAIT_SECONDS = 20
+    _BAMBU_WAIT_SECONDS = 45
+    _ATTACH_RETRY_SECONDS = .75
 
     def __init__(self, parent=None, *, backend=None):
         super().__init__(parent)
@@ -522,6 +547,7 @@ class NativeSlicerHost(QtWidgets.QFrame):
         self.candidate = 0
         self.stable_polls = 0
         self.deadline = 0.
+        self.attach_retry_at = 0.
         self.position_registration = None
         self.process_alive = None
         self.startup_windows = None
@@ -558,7 +584,9 @@ class NativeSlicerHost(QtWidgets.QFrame):
         self.process_alive = process_alive
         self.process_id = pid
         self.candidate = self.stable_polls = 0
-        self.deadline = time.monotonic() + self._WAIT_SECONDS
+        wait = self._BAMBU_WAIT_SECONDS if vendor == 'bambu' else self._WAIT_SECONDS
+        self.deadline = time.monotonic() + wait
+        self.attach_retry_at = 0.
         if shield_startup:
             self.startup_windows = _StartupWindows(self.backend, pid, vendor)
         self.timer.start()
@@ -593,6 +621,8 @@ class NativeSlicerHost(QtWidgets.QFrame):
         else:
             self.candidate, self.stable_polls = handle, 0
         if self.stable_polls >= 2 and not (self.startup_windows and self.startup_windows.splash_active()):
+            if self.attach_retry_at and time.monotonic() < self.attach_retry_at:
+                return
             # Finalize the Qt native hierarchy before a foreign HWND is
             # attached. Showing the host or promoting a late caption widget
             # to native can otherwise rearrange that hierarchy after SetParent.
@@ -612,6 +642,12 @@ class NativeSlicerHost(QtWidgets.QFrame):
                 if self.backend.hosted_by(self.host_handle, session):
                     self.finish_startup()
                     self.state_changed.emit('embedded')
+                    return
+            elif getattr(self.backend, 'attach_pending', False) is True:
+                now = time.monotonic()
+                if now < self.deadline:
+                    self.attach_retry_at = min(now + self._ATTACH_RETRY_SECONDS, self.deadline)
+                    self.hide()
                     return
             self.fallback(handle)
         elif time.monotonic() >= self.deadline:

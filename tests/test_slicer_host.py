@@ -88,6 +88,66 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.backend.detach.assert_not_called()
         self.backend.maximize_separate.assert_called_once_with(456, 123)
 
+    def test_bambu_retries_same_owned_window_while_its_ui_is_busy(self):
+        monitor = QtTest.QSignalSpy(self.host.state_changed)
+
+        def embed(parent, handle, pid):
+            self.assertEqual((parent, handle, pid), (42, 456, 123))
+            pending = self.backend.embed.call_count == 1
+            self.backend.attach_pending = pending
+            return None if pending else self.window
+
+        self.backend.embed.side_effect = embed
+        self.backend.caption_profile.return_value = None
+        with patch('UI.main.slicer_host.time.monotonic', return_value=25.) as clock:
+            self.host.watch(123, vendor='bambu')
+            self.assertEqual(self.host.deadline, 70.)
+            self.poll_stable()
+            self.assertEqual(monitor.count(), 1)
+            self.backend.maximize_separate.assert_not_called()
+            self.host.poll()
+            self.assertEqual(self.backend.embed.call_count, 1)
+            clock.return_value = 25.8
+            self.host.poll()
+        self.assertEqual(self.backend.embed.call_count, 2)
+        self.assertEqual(monitor.at(1), ['embedded'])
+        self.assertTrue(self.host.active)
+
+    def test_busy_window_falls_back_once_retry_budget_expires(self):
+        monitor = QtTest.QSignalSpy(self.host.state_changed)
+        self.backend.embed.return_value = None
+        self.backend.attach_pending = True
+        with patch('UI.main.slicer_host.time.monotonic', return_value=0.) as clock:
+            self.host.watch(123, vendor='bambu')
+            self.poll_stable()
+            self.assertEqual(monitor.count(), 1)
+            clock.return_value = 46.
+            self.host.poll()
+        self.assertEqual(monitor.at(1), ['fallback'])
+        self.backend.maximize_separate.assert_called_once_with(456, 123)
+        self.assertFalse(self.host.active)
+
+    def test_native_embed_reports_only_busy_as_retryable_and_never_ignores_dpi(self):
+        api = Win32WindowApi.__new__(Win32WindowApi)
+        api.ctypes = ctypes
+        api.belongs_to = lambda handle, pid: (handle, pid) == (456, 123)
+        api.parent = lambda _: None
+        api.ping = Mock(return_value=0)
+        api.awareness = Mock(side_effect=(1, 2))
+        api.same_awareness = lambda parent, child: parent == child
+        api.set_parent = Mock()
+        api.set_style = Mock()
+        self.assertIsNone(api.embed(42, 456, 123))
+        self.assertTrue(api.attach_pending)
+        api.ping.return_value = 1
+        self.assertIsNone(api.embed(42, 456, 123))
+        self.assertFalse(api.attach_pending)
+        api.set_parent.assert_not_called()
+        api.set_style.assert_not_called()
+        self.assertIsNone(api.embed(42, 456, 999))
+        self.assertFalse(api.attach_pending)
+        self.assertEqual(api.ping.call_count, 2)
+
     def test_missing_window_times_out_without_touching_an_unrelated_instance(self):
         self.backend.find_window.return_value = 0
         monitor = QtTest.QSignalSpy(self.host.state_changed)
@@ -321,6 +381,7 @@ class NativeSlicerHostTest(unittest.TestCase):
         api.enumerate = lambda callback, _: [callback(handle, 0) for handle in (1, 2)]
         api.belongs_to = lambda _, pid: pid == 123
         api.parent = lambda _: None
+        api.window_class = lambda *_: 0  # auxiliary is not a Bambu wx main frame
         api.style = lambda _, kind: api._THICKFRAME | api._SYSTEM_BUTTONS if kind == -16 else 0
         api.visible = lambda handle: handle == 1
         api.iconic = lambda _: False
@@ -339,6 +400,47 @@ class NativeSlicerHostTest(unittest.TestCase):
         self.assertEqual(api.find_window(123, vendor='orca'), 2)
         self.assertEqual(api.find_window(123, vendor='bambu'), 2)
         self.assertEqual(api.find_window(888, vendor='orca'), 0)
+
+    def test_bambu_title_fallback_still_excludes_dialogs_tools_and_other_processes(self):
+        class Rect(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_long) for name in ('left', 'top', 'right', 'bottom')]
+
+        api = Win32WindowApi.__new__(Win32WindowApi)
+        api.ctypes = ctypes
+        api.types = SimpleNamespace(RECT=Rect)
+        api.enum_callback = lambda callback: callback
+        handles = [1, 2, 3, 4, 5, 6, 7, 8]
+        api.enumerate = lambda callback, _: [callback(handle, 0) for handle in handles]
+        api.belongs_to = lambda handle, pid: pid == 123 and handle != 2
+        api.parent = lambda handle: 10 if handle == 4 else None
+        api.visible = lambda _: True
+        api.iconic = lambda _: False
+        api.get_property = lambda handle, _: handle == 8
+        api.style = lambda handle, index: (
+            (api._THICKFRAME | api._SYSTEM_BUTTONS | (0x08000000 if handle == 6 else 0))
+            if index == -16 else (0x80 if handle == 5 else 0)
+        )
+
+        def kind(handle, value, capacity):
+            value.value = '#32770' if handle == 3 else 'wxWindowNR'
+            return len(value.value)
+
+        def title(handle, value, capacity):
+            value.value = 'BambuStudio preferences' if handle == 7 else 'Project - BambuStudio'
+            return len(value.value)
+
+        def rect(handle, pointer):
+            area = ctypes.cast(pointer, ctypes.POINTER(Rect)).contents
+            area.right, area.bottom = (420, 300) if handle == 8 else (700, 500)
+            return True
+
+        api.window_class, api.window_text, api.rect = kind, title, rect
+        self.assertEqual(api.find_window(123, vendor='bambu'), 8)
+        handles.remove(8)
+        self.assertEqual(api.find_window(123, vendor='bambu'), 1)
+        self.assertEqual(api.find_window(123, vendor='orca'), 0)
+        handles.remove(1)
+        self.assertEqual(api.find_window(123, vendor='bambu'), 0)
 
     def test_anycubic_legacy_main_requires_full_app_suffix_and_minimize_maximize(self):
         api = Win32WindowApi.__new__(Win32WindowApi)
