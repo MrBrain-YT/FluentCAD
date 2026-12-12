@@ -64,6 +64,29 @@ _RU = {
     'Check Model Geometry…': 'Проверить геометрию модели…',
     'Check Model Geometry': 'Проверить геометрию модели',
     'Tessellate Solid as Mesh': 'Разбиение тела на сетку', 'Tessellate Solid as Mesh…': 'Разбить тело на сетку…',
+    'Create Mesh Section Sketch': 'Эскиз сечения сетки',
+    'Create Mesh Section Sketch…': 'Создать эскиз сечения сетки…',
+    'Preview': 'Предпросмотр', 'Section plane': 'Плоскость сечения', 'Mesh section preview': 'Предпросмотр сечения сетки',
+    'Create independent construction lines. The source mesh stays unchanged.':
+        'Создаётся отдельный эскиз со вспомогательными линиями. Исходная сетка не меняется.',
+    '{count} section contours': 'Контуров сечения: {count}',
+    'Mesh section plane ({plane})': 'Плоскость сечения сетки ({plane})',
+    'Mesh section: {name}': 'Сечение сетки: {name}',
+    'Computing mesh section…': 'Расчёт сечения сетки…',
+    'Mesh section sketch added. The original mesh stayed unchanged.':
+        'Эскиз сечения добавлен. Исходная сетка не изменилась.',
+    'The model changed. No section sketch was created.': 'Модель изменилась. Эскиз сечения не создан.',
+    'The section plane coincides with a mesh edge or face. Move it slightly.':
+        'Плоскость совпадает с ребром или гранью сетки. Немного сдвиньте её.',
+    'Move the section plane so it intersects the mesh.': 'Сдвиньте плоскость так, чтобы она пересекала сетку.',
+    'The section exceeds 128 sketch segments. Try a simpler mesh.':
+        'В сечении больше 128 отрезков. Попробуйте более простую сетку.',
+    'The section exceeds the supported segment limit.': 'Слишком много отрезков сечения.',
+    'Repair the mesh before extracting its section.': 'Исправьте сетку перед построением сечения.',
+    'Activate the root component before creating a mesh section.':
+        'Перед созданием сечения активируйте корневой компонент.',
+    'Convert the snapshot to parametric mode before creating a mesh section.':
+        'Перед созданием сечения переведите модель в параметрический режим.',
     'Convert Mesh': 'Преобразование сетки', 'Convert Mesh…': 'Преобразовать сетку…',
     'Convert Mesh: {name}': 'Преобразование сетки: {name}',
     'Create a faceted solid from {name}?': 'Создать гранёное тело из сетки «{name}»?',

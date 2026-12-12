@@ -8,6 +8,7 @@ ALIASES = {
     'sheet_flat_pattern': 'flat pattern unfold sheet metal dxf развёртка раскрой лист экспорт',
     'sheet_edge_flange': 'edge flange bend sheet metal сгиб отгиб фланец кромка лист',
     'tessellate_body': 'tessellate convert body triangles solid полигональная сетка разбиение',
+    'mesh_section_sketch': 'mesh section sketch contour эскиз сечения сетки контур',
     'mesh_convert_faceted': 'convert mesh faceted solid brep преобразовать сетку в тело',
     'mesh_combine_face_groups': 'mesh combine merge face groups объединить группы граней',
     'mesh_generate_face_groups': 'mesh generate face groups normals группы граней сетка нормали',

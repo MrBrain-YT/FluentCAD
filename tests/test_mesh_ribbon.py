@@ -13,6 +13,7 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.mesh_ribbon import CutMeshDialog, MoveMeshCopyDialog, ReduceMeshDialog, TessellateBodyDialog, create_mesh_tab
 from UI.main.mesh_scene import MeshScene
+from UI.main.mesh_section_dialog import MeshSectionDialog
 from UI.main.model_browser import ModelBrowser
 from UI.main.ribbon_group import RibbonGroup
 from UI.model.ActionManager import ActionManager
@@ -341,6 +342,70 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         self.assertIs(owner.action_manager.parametric_graph, graph)
         self.assertIn('Original solid kept', owner.report_status.call_args.args[0])
 
+    def test_mesh_section_ribbon_preview_cancel_and_saved_reference(self):
+        from UI.model.sketch_links import projectable_sketch_curves
+
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.plotter = pv.Plotter(off_screen=True, window_size=(460, 360))
+        self.addCleanup(owner.plotter.close)
+        manager = owner.action_manager = ActionManager(owner.plotter)
+        manager.document_units = 'cm'
+        owner.plotter.show(auto_close=False)
+        owner.mesh_scene = MeshScene(owner.plotter)
+        owner.model_browser = ModelBrowser(owner.window)
+        owner.command_actions = {}
+        owner.report_status = Mock()
+        body = cad.Box(8, 10, 14).moved(cad.Location((35, 77, -24)))
+        source = MeshBody(uuid4().hex, 'Translated fixture', tessellate_solid_mesh(body, 0, 'standard'))
+        owner.mesh_scene.install((source,))
+        owner.model_browser.set_mesh_rows(owner.document_meshes())
+        ribbon = create_mesh_tab(owner)
+        self.addCleanup(ribbon.close)
+        group = next(g for g in ribbon.findChildren(RibbonGroup) if 'mesh_section_sketch' in g.buttons)
+
+        def input_dialog(dialog, accepted):
+            self.assertEqual(dialog.options(), ('XY', -24.))
+            dialog.plane.setCurrentText('XZ')
+            dialog.offset.setValue(7.72)
+            dialog.preview()
+            self.assertEqual(len(dialog.paths), 1)
+            self.assertEqual(len(dialog.paths[0]), 5)
+            if not accepted:
+                return QtWidgets.QDialog.Rejected
+            return QtWidgets.QDialog.Accepted
+
+        with patch.object(MeshSectionDialog, 'exec', lambda dialog: input_dialog(dialog, False)):
+            group.buttons['mesh_section_sketch'].click()
+        self.assertIsNone(manager.parametric_graph)
+        self.assertIs(owner.mesh_scene.meshes[0], source)
+        with patch.object(MeshSectionDialog, 'exec', lambda dialog: input_dialog(dialog, True)):
+            group.buttons['mesh_section_sketch'].click()
+        self.assertIn('Mesh section sketch added', owner.report_status.call_args.args[0])
+        graph = manager.parametric_graph
+        datum, sketch = graph.features
+        self.assertTrue(all(row['construction'] for row in sketch.parameters['entities']))
+        self.assertEqual(tuple(datum.parameters['origin']), (0., 77.2, 0.))
+        self.assertIsNone(manager.current_part)
+        self.assertIs(owner.mesh_scene.meshes[0], source)
+        self.assertFalse(graph.results[sketch.id].profiles)
+        edges = projectable_sketch_curves(graph.results[sketch.id])
+        self.assertEqual(len(edges), 4)
+        for _, edge in edges:
+            self.assertTrue(all(abs(vertex.center().Y - 77.2) < 1.e-8 for vertex in edge.vertices()))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'section.fcad'
+            save_snapshot(path, None, [], [], feature_graph=graph, meshes=owner.mesh_scene.meshes)
+            reopened = load_snapshot(path, include_feature_graph=True, include_meshes=True)
+            self.assertEqual(reopened[3].to_data(), graph.to_data())
+            self.assertEqual(reopened[4], (source,))
+        manager.undo_solid()
+        self.assertFalse(manager.parametric_graph.features)
+        manager.redo_solid()
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+        self.assertIs(owner.mesh_scene.meshes[0], source)
+
     def test_convert_mesh_from_ribbon_preserves_source_and_persists_exact_solid(self):
         from UI.model.feature_graph import Feature, FeatureGraph
         owner = LayoutManager.__new__(LayoutManager)
@@ -416,7 +481,7 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         groups = ribbon.findChildren(RibbonGroup, options=QtCore.Qt.FindDirectChildrenOnly)
         self.assertEqual([group.label.property('groupTitle') for group in groups],
                          ['Create', 'Prepare', 'Modify', 'Export'])
-        self.assertEqual(sum(len(group.buttons) for group in groups), 11)
+        self.assertEqual(sum(len(group.buttons) for group in groups), 12)
         plotter.show(auto_close=False)
         original = owner.mesh_scene.meshes
         original_actor = owner.mesh_scene.actors[source.identity]

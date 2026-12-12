@@ -1,0 +1,143 @@
+"""Shared-edge mesh intersections and construction section sketches."""
+import math
+
+import numpy as np
+
+from UI.model.document_mesh_cut import _edge_id, _shared_cut_edges
+from UI.model.mesh_diagnostics import diagnose_mesh
+
+
+# World axes match Sketch implicit XY, XZ (normal -Y), and YZ planes.
+_AXES = {'XY': (2, (0, 1)), 'XZ': (1, (0, 2)), 'YZ': (0, (1, 2))}
+_MAX_SEGMENTS = 2048
+
+
+def mesh_section_segments(geometry, plane, offset, cancelled=None):
+    """Return independent 2D section segments with exact shared vertices."""
+    if plane not in _AXES or not math.isfinite(float(offset)):
+        raise ValueError('Choose a world plane and finite offset.')
+    if cancelled is not None and cancelled():
+        return None
+    offset = float(offset)
+    axis, uv = _AXES[plane]
+    points, faces = geometry.points, geometry.faces
+    distance = points[:, axis] - offset
+    epsilon = max(1.e-10, 64 * np.spacing(max(abs(offset), np.max(np.abs(points[:, axis])), 1.)))
+    classes = np.sign(distance).astype(np.int8)
+    classes[np.abs(distance) <= epsilon] = 0
+    states = classes[faces]
+    count_on = (states == 0).sum(axis=1)
+    if (count_on >= 2).any():
+        raise ValueError('The section plane coincides with a mesh edge or face. Move it slightly.')
+    crossing = (states.min(axis=1) < 0) & (states.max(axis=1) > 0)
+    if not crossing.any():
+        raise ValueError('Move the section plane so it intersects the mesh.')
+    if int(crossing.sum()) > _MAX_SEGMENTS:
+        raise ValueError('The section exceeds the supported segment limit.')
+    report = diagnose_mesh(geometry)
+    if (report.non_manifold_edges or report.inconsistent_edges or report.duplicate_faces
+            or report.degenerate_faces or report.coincident_vertices):
+        raise ValueError('Repair the mesh before extracting its section.')
+    if cancelled is not None and cancelled():
+        return None
+    relevant, states = faces[crossing], states[crossing]
+    edge_ids, extended = _shared_cut_edges(relevant, states, points, axis, offset)
+    original = len(points)
+    intersections = np.full(relevant.shape, -1, dtype=np.int64)
+    for col in range(3):
+        on = states[:, col] == 0
+        intersections[on, col] = relevant[on, col]
+        following = (col + 1) % 3
+        span = states[:, col] * states[:, following] == -1
+        encoded = _edge_id(relevant[span, col], relevant[span, following], original)
+        intersections[span, col] = original + np.searchsorted(edge_ids, encoded)
+    mask = intersections >= 0
+    if not (mask.sum(axis=1) == 2).all():
+        raise ValueError('The section contains an ambiguous triangle.')
+    indices = intersections[mask].reshape(-1, 2)
+    # Discard pure touches via the straddle test, not by treating input free edges as intersections.
+    unique, counts = np.unique(indices, return_counts=True)
+    if (counts > 2).any() or len(np.unique(np.sort(indices, axis=1), axis=0)) != len(indices):
+        raise ValueError('The section contains overlapping or branching segments.')
+    coords = extended[indices][..., uv]
+    if (np.linalg.norm(coords[:, 0] - coords[:, 1], axis=1) <= epsilon).any():
+        raise ValueError('A section segment is smaller than the geometry tolerance.')
+    return None if cancelled is not None and cancelled() else coords
+
+
+def _section_paths(segments, tolerance):
+    """Join the exact shared vertices and remove redundant collinear subdivisions."""
+    points, ids = np.unique(segments.reshape(-1, 2), axis=0, return_inverse=True)
+    neighbors = [[] for _ in points]
+    for a, b in ids.reshape(-1, 2):
+        neighbors[a].append(b)
+        neighbors[b].append(a)
+    if any(len(values) > 2 for values in neighbors):
+        raise ValueError('The section contains overlapping or branching segments.')
+    visited = set()
+    paths = []
+    starts = [idx for idx, row in enumerate(neighbors) if len(row) == 1]
+    starts.extend(idx for idx, row in enumerate(neighbors) if len(row) == 2)
+    for start in starts:
+        if start in visited:
+            continue
+        path = [start]
+        previous = None
+        current = start
+        while True:
+            visited.add(current)
+            following = next((v for v in neighbors[current] if v != previous), None)
+            if following is None:
+                break
+            if following == start:
+                path.append(start)
+                break
+            if following in visited:
+                raise ValueError('The section contains overlapping or branching segments.')
+            path.append(following)
+            previous, current = current, following
+
+        def redundant(a, b, c):
+            ab, bc = b - a, c - b
+            drift = abs(ab[0] * bc[1] - ab[1] * bc[0])
+            return np.dot(ab, bc) > 0 and drift <= tolerance * np.linalg.norm(c - a)
+
+        simplified = []
+        for point in points[path]:
+            while len(simplified) >= 2 and redundant(simplified[-2], simplified[-1], point):
+                simplified.pop()
+            simplified.append(point)
+        if path[0] == path[-1]:
+            if len(simplified) > 4 and redundant(simplified[-2], simplified[0], simplified[1]):
+                simplified = simplified[1:-1] + [simplified[1]]
+            if len(simplified) < 4:
+                raise ValueError('The section contains a degenerate closed contour.')
+        paths.append(np.asarray(simplified))
+    return tuple(paths)
+
+
+def mesh_section_paths(geometry, plane, offset, cancelled=None):
+    segments = mesh_section_segments(geometry, plane, offset, cancelled)
+    if segments is None:
+        return None
+    tolerance = max(1.e-10, 128 * np.spacing(max(1., float(np.abs(segments).max()))))
+    paths = _section_paths(segments, tolerance)
+    if sum(len(path) - 1 for path in paths) > 128:
+        raise ValueError('The section exceeds 128 sketch segments. Try a simpler mesh.')
+    return paths
+
+
+def mesh_section_features(name, plane, offset, paths, *, plane_name=None):
+    """A frozen, construction-only section; the source mesh is not a graph input."""
+    from UI.model.feature_graph import Feature
+
+    axis = _AXES[plane][0]
+    origin = [0., 0., 0.]
+    origin[axis] = float(offset)
+    normals = {'XY': [0., 0., 1.], 'XZ': [0., -1., 0.], 'YZ': [1., 0., 0.]}
+    x_dir = [0., 1., 0.] if plane == 'YZ' else [1., 0., 0.]
+    datum = Feature.create(plane_name or f'Mesh section plane ({plane})', 'datum_plane',
+                           {'origin': origin, 'normal': normals[plane], 'x_dir': x_dir})
+    sketch = Feature.create(name[:128], 'planar_sketch', {'entities': [
+        {'type': 'line', 'points': array.tolist(), 'construction': True} for array in paths]}, datum.id)
+    return datum, sketch

@@ -9,6 +9,7 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.icons import tool_icon
 from UI.main.mesh_export import save_mesh_command
 from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
+from UI.main.mesh_section_dialog import MeshSectionDialog
 from UI.main.ribbon_group import RibbonGroup
 from UI.main.slicer_preferences import BackgroundTask
 from UI.model.document_mesh import MeshBody
@@ -18,6 +19,8 @@ from UI.model.document_mesh_cut import cut_mesh_copy
 from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, convert_faceted_mesh
 from UI.model.document_mesh_groups import combine_face_groups, generate_face_groups
 from UI.model.document_mesh_tessellate import tessellate_solid_groups
+from UI.model.document_mesh_section import mesh_section_features, mesh_section_paths
+from UI.model.feature_graph import FeatureGraph
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.project_insert import append_frozen_solids
 
@@ -181,7 +184,7 @@ class MeshCommands:
     SOURCE_COMMANDS = frozenset((
         'mesh_properties_ribbon', 'mesh_repair_ribbon', 'mesh_generate_face_groups',
         'mesh_combine_face_groups', 'mesh_clear_face_groups', 'mesh_move_ribbon',
-        'mesh_reduce_ribbon', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_export_obj',
+        'mesh_reduce_ribbon', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_export_obj', 'mesh_section_sketch',
     ))
 
     def __init__(self, owner):
@@ -235,6 +238,10 @@ class MeshCommands:
                 return self.text('Activate the root component before converting a mesh.')
             if not any(4 <= mesh.geometry.triangle_count <= MAX_FACETED_TRIANGLES for mesh in meshes):
                 return self.text('Faceted conversion supports 4–1200 triangles.')
+        if key == 'mesh_section_sketch' and getattr(manager, 'active_component_occurrence', None) is not None:
+            return self.text('Activate the root component before creating a mesh section.')
+        if key == 'mesh_section_sketch' and manager.parametric_graph is None and manager.current_part is not None:
+            return self.text('Convert the snapshot to parametric mode before creating a mesh section.')
         if key == 'mesh_reduce_ribbon' and not any(mesh.geometry.triangle_count > 4 for mesh in meshes):
             return self.text('A mesh needs more than four faces to reduce.')
         if key == 'mesh_combine_face_groups' and not any(mesh.identity in self._has_groups_to_merge for mesh in meshes):
@@ -477,6 +484,59 @@ class MeshCommands:
             count=geometry.triangle_count))
         return True
 
+    def section_sketch(self):
+        owner = self.owner
+        manager = owner.action_manager
+        if reason := self.reason('mesh_section_sketch'):
+            owner.report_status(reason)
+            return False
+        chosen = self.choose('Create Mesh Section Sketch')
+        if chosen is None:
+            return False
+        scene, before, source = chosen
+        graph, part = manager.parametric_graph, manager.current_part
+
+        def unchanged():
+            return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and manager.parametric_graph is graph and manager.current_part is part
+                    and getattr(manager, 'active_component_occurrence', None) is None
+                    and owner._direct_model_allowed())
+
+        def calculate(options):
+            if not unchanged():
+                raise ValueError('The model changed. No section sketch was created.')
+            return self.run_mesh_task('Create Mesh Section Sketch', 'Computing mesh section…',
+                                      lambda cancelled: mesh_section_paths(source.geometry, *options,
+                                                                           cancelled=cancelled))
+
+        dialog = MeshSectionDialog(owner.window, source, manager.document_units, self.text, calculate)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return False
+            options = dialog.options()
+            paths = dialog.paths if dialog.preview_options == options else calculate(options)
+            if paths is None:
+                return False
+            if not unchanged():
+                raise ValueError('The model changed. No section sketch was created.')
+            name = self.text('Mesh section: {name}').format(name=source.name)
+            plane_name = self.text('Mesh section plane ({plane})').format(plane=options[0])
+            datum, sketch = mesh_section_features(name, *options, paths, plane_name=plane_name)
+            features = graph.features if graph is not None else ()
+            candidate = FeatureGraph([*features, datum, sketch], graph.parameters if graph is not None else {},
+                                     previous=graph)
+            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+            if graph is None:
+                manager.graph_undo.append(FeatureGraph().to_data())
+            manager.show_parametric_profiles(sketch.id, append=True)
+        except (ValueError, RuntimeError) as error:
+            owner.report_status(self.text(str(error)))
+            return False
+        finally:
+            dialog.deleteLater()
+        owner.report_status(self.text('Mesh section sketch added. The original mesh stayed unchanged.'))
+        return True
+
     def convert_faceted(self):
         owner = self.owner
         manager = owner.action_manager
@@ -661,6 +721,7 @@ def create_mesh_tab(owner):
         ('create', 'Create', (
             ('insert_mesh', 'Insert Mesh…', owner.open_mesh_import, 'import'),
             ('tessellate_body', 'Tessellate Solid as Mesh…', commands.tessellate, 'tessellate_body'),
+            ('mesh_section_sketch', 'Create Mesh Section Sketch…', commands.section_sketch, 'mesh_section_sketch'),
         )),
         ('prepare', 'Prepare', (
             ('mesh_properties_ribbon', 'Mesh Properties…', commands.properties, 'inspect_body'),
