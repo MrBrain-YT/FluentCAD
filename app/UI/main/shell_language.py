@@ -309,6 +309,8 @@ _RU = {
     'Select a straight edge on a stationary body.': 'Выберите прямое ребро на неподвижном теле.',
     'The edges are already aligned.': 'Рёбра уже совмещены.',
     'The faces are already aligned.': 'Грани уже совмещены.',
+    'Create or import a solid body first.': 'Сначала создайте или импортируйте тело.',
+    'Target': 'Объект',
     'Move Type': 'Тип перемещения', 'Free Move': 'Свободное перемещение',
     'Point to Point': 'Из точки в точку', 'Point to Position': 'Из точки в координаты',
     'Source Point': 'Исходная точка', 'Destination Point': 'Целевая точка',

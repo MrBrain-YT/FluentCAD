@@ -1231,8 +1231,8 @@ class TransformDialog(ExtrudeDialog):
         self._move_display = MoveDisplayPreview(manager) if kind == 'move' else None
         self._move_exact_key = None
         self.handle = None
-        self.setWindowTitle('Align' if align else {'move': 'Move / Copy', 'scale': 'Scale', 'mirror': 'Mirror',
-                             'rectangular': 'Rectangular pattern', 'circular': 'Circular pattern'}[kind])
+        self.setWindowTitle(self.translate('Align' if align else {'move': 'Move / Copy', 'scale': 'Scale', 'mirror': 'Mirror',
+                             'rectangular': 'Rectangular pattern', 'circular': 'Circular pattern'}[kind]))
         self.setMinimumWidth(300)
         layout = QtWidgets.QVBoxLayout(self)
         if kind != 'move':
@@ -1250,14 +1250,14 @@ class TransformDialog(ExtrudeDialog):
             self._move_collecting = False
             self._move_pick_actor = None
             self._move_pick_key = ()
-            self._move_bodies = tuple(manager.current_part.solids())
+            self._move_bodies = tuple(manager.current_part.solids()) if manager.current_part is not None else ()
             self._move_target_cache = None
             self._move_selected = self._initial_move_targets()
             self.selected_body = min(self._move_selected, default=None)
             self.scope.addItem(self.translate('Selected bodies'), 'selected')
             if not align:
                 self.scope.addItem(self.translate('All bodies'), 'all')
-            self.picking_geometry = not self._move_selected
+            self.picking_geometry = bool(self._move_bodies) and not self._move_selected
             self.scope.currentIndexChanged.connect(self.change_move_scope)
         else:
             self.scope.addItem(self.translate('All bodies'), 'all')
@@ -1266,7 +1266,7 @@ class TransformDialog(ExtrudeDialog):
                 self.scope.setCurrentIndex(1)
             self.scope.currentIndexChanged.connect(self.request_preview)
         if not align:
-            form.addRow('Target', self.scope)
+            form.addRow(self.translate('Target'), self.scope)
         if kind == 'move':
             self.body_button = QtWidgets.QPushButton()
             self.body_button.clicked.connect(self.toggle_move_pick)
@@ -1303,9 +1303,35 @@ class TransformDialog(ExtrudeDialog):
                 form.addRow(self.translate('Align geometry'), self.align_geometry)
                 self.align_geometry.currentIndexChanged.connect(self.change_align_geometry)
             else:
-                for title, key in (('Free Move', 'free'), ('Point to Point', 'points'), ('Point to Position', 'position')):
-                    self.move_mode.addItem(self.translate(title), key)
-                form.addRow(self.translate('Move Type'), self.move_mode)
+                self.move_mode_row = QtWidgets.QWidget(self)
+                self.move_mode_row.setAccessibleName(self.translate('Move Type'))
+                options = QtWidgets.QHBoxLayout(self.move_mode_row)
+                options.setContentsMargins(0, 0, 0, 0)
+                options.setSpacing(2)
+                self.move_mode_group = QtWidgets.QButtonGroup(self.move_mode_row)
+                for title, key, icon in (('Free Move', 'free', 'move'),
+                                         ('Point to Point', 'points', 'move_between_points'),
+                                         ('Point to Position', 'position', 'move_absolute_position')):
+                    label = self.translate(title)
+                    index = self.move_mode.count()
+                    self.move_mode.addItem(label, key)
+                    button = QtWidgets.QToolButton(self.move_mode_row)
+                    button.setIcon(tool_icon(icon))
+                    button.setIconSize(QtCore.QSize(22, 22))
+                    button.setText(label)
+                    button.setToolTip(label)
+                    button.setAccessibleName(label)
+                    button.setCheckable(True)
+                    button.setChecked(index == 0)
+                    self.move_mode_group.addButton(button, index)
+                    options.addWidget(button)
+                options.addStretch(1)
+                self.move_mode.setParent(self)
+                self.move_mode.hide()
+                self.move_mode_group.idClicked.connect(self.move_mode.setCurrentIndex)
+                self.move_mode.currentIndexChanged.connect(
+                    lambda index: self.move_mode_group.button(index).setChecked(True) if index >= 0 else None)
+                form.addRow(self.translate('Move Type'), self.move_mode_row)
             self.move_mode.currentIndexChanged.connect(self.change_move_mode)
             self.move_anchors = {'origin': None, 'destination': None, 'pivot': None}
             self._move_pivot_ghost = None
@@ -1493,6 +1519,8 @@ class TransformDialog(ExtrudeDialog):
                 self.handle = None
 
     def _initial_move_targets(self):
+        if not self._move_bodies:
+            return set()
         if len(self._move_bodies) == 1:
             return {0}
         manager = self.manager
@@ -1537,6 +1565,7 @@ class TransformDialog(ExtrudeDialog):
         self._move_pick_key = ()
 
     def sync_move_target_row(self):
+        self.body_button.setEnabled(bool(self._move_bodies))
         selected = self.scope.currentData() == 'selected'
         if self.form.isRowVisible(self.body_button) != selected:
             self.form.setRowVisible(self.body_button, selected)
@@ -1631,7 +1660,7 @@ class TransformDialog(ExtrudeDialog):
                 field = self.controls[prefix + axis]
                 if self.form.isRowVisible(field) != visible:
                     self.form.setRowVisible(field, visible)
-                    field.setEnabled(visible)
+                field.setEnabled(visible and bool(self._move_bodies))
         roles = () if mode == 'free' else ('origin', 'destination') if mode in ('points', 'align') else ('origin',)
         self.form.setRowVisible(self.pivot_button, mode == 'free')
         self.pivot_button.setEnabled(bool(self.move_target_indices()) and not self.picking_geometry)
@@ -1812,10 +1841,12 @@ class TransformDialog(ExtrudeDialog):
     def change_move_scope(self):
         self.move_anchor_pick = None
         self._move_collecting = False
-        self.picking_geometry = self.scope.currentData() == 'selected' and not self._move_selected
+        self.picking_geometry = bool(self._move_bodies) and self.scope.currentData() == 'selected' and not self._move_selected
         self.update_preview()
 
     def toggle_move_pick(self):
+        if not self._move_bodies:
+            return
         self.move_anchor_pick = None
         if self.picking_geometry and self._move_collecting:
             self._move_collecting = False
@@ -2229,6 +2260,10 @@ class TransformDialog(ExtrudeDialog):
         self._sync_default_move_pivot()
         self.sync_move_anchor_rows()
         self._sync_move_handles()
+        if not self._move_bodies:
+            self.message.setText(self.translate('Create or import a solid body first.'))
+            self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
+            return
         indices = self.move_target_indices()
         problem = None
         try:

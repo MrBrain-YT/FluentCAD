@@ -4987,7 +4987,9 @@ class LayoutManager:
         manager.interaction_locked = True
         scene_pick = type(dialog) is ExtrudeDialog or isinstance(dialog, (RevolveDialog, SweepDialog, LoftDialog,
                                                                            CombineDialog, SplitBodyDialog, SplitFaceDialog))
-        scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind in ('move', 'mirror', 'circular', 'rectangular')
+        scene_pick = scene_pick or (isinstance(dialog, TransformDialog)
+                                    and dialog.kind in ('move', 'mirror', 'circular', 'rectangular')
+                                    and manager.current_part is not None)
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, (SpatialSketchDialog, CombineFaceGroupsDialog))
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
@@ -7412,7 +7414,7 @@ class LayoutManager:
             if manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
                 QtWidgets.QMessageBox.information(self.window, "Modify", "Finish the current sketch and solid operation first.")
                 return
-            if manager.current_part is None:
+            if manager.current_part is None and kind != 'move':
                 QtWidgets.QMessageBox.information(self.window, "Modify", "Create or import a solid body first.")
                 return
             if kind == 'align' and len(manager.current_part.solids()) < 2:
@@ -7523,7 +7525,7 @@ class LayoutManager:
             ("chamfer_selected", "Chamfer", lambda: solid_feature("chamfer_selected")),
             ("shell", "Shell", lambda: solid_feature("shell")),
             ("combine", "Combine", combine),
-            ("move", "Move / Copy bodies", lambda: transform_model("move")),
+            ("move", "Move / Copy", lambda: transform_model("move")),
             ("move_to_component", "Move to Component…", self.transfer_component_bodies),
             ("align", "Align", lambda: transform_model("align")),
             ("draft", "Draft", lambda: solid_detail('draft')),

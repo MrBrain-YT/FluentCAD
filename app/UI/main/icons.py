@@ -363,6 +363,15 @@ def _modify(g, key):
         g.arrow((5, 16), (27, 16), TEAL, both=True)
         g.arrow((16, 5), (16, 27), TEAL, both=True)
         g.dot(16, 16, INK)
+    elif key == 'move_between_points':
+        g.dot(6, 24, TEAL)
+        g.arrow((9, 21), (23, 8), TEAL)
+        g.dot(26, 6, ACCENT)
+    elif key == 'move_absolute_position':
+        g.line((6, 7), (6, 25), (27, 25), color=VIOLET, width=1.2)
+        g.arrow((9, 22), (21, 10), TEAL)
+        g.dot(23, 8, ACCENT)
+        g.line((23, 12), (23, 25), color=VIOLET, width=1.1, dashed=True)
     elif key == 'align':
         g.polygon((4, 10), (13, 5), (24, 10), (15, 15), fill=LIGHT, color=TEAL)
         g.polygon((8, 24), (17, 19), (28, 24), (19, 29), fill=LIGHT)
@@ -788,7 +797,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
-MODIFY = set('trim extend break blend offset offset_copy move align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern'.split())
+MODIFY = set('trim extend break blend offset offset_copy move move_between_points move_absolute_position align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern'.split())
 LINK = set('project project_face project_silhouette project_curve project_vertex project_surface include include_curve '
            'intersect intersect_face intersect_edge relink break_link manage_lost_projections'.split())
 

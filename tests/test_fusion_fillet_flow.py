@@ -2533,6 +2533,49 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertAlmostEqual((manager.parametric_graph.results[point.id] - start).length, 3.25)
 
+    def test_move_shortcut_opens_on_empty_document_without_arming_scene_or_commit(self):
+        owner, manager = self.owner, self.owner.action_manager
+        graph = FeatureGraph()
+        manager.install_parametric_graph(graph, allow_empty=True, reset_history=True)
+        self.assertIsNone(manager.current_part)
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.kind, 'move')
+        self.assertTrue(manager.interaction_locked)
+        self.assertIsNone(manager.operation_scene_click)
+        self.assertFalse(dialog.body_button.isEnabled())
+        self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        self.assertFalse(dialog.flush_preview())
+        self.assertIn('Create or import a solid body', dialog.message.text())
+        dialog.move_mode_group.button(dialog.move_mode.findData('position')).click()
+        self.assertEqual(dialog.move_mode.currentData(), 'position')
+        self.assertFalse(dialog.move_anchor_buttons['origin'].isEnabled())
+        self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        dialog.reject()
+        self.assertFalse(manager.interaction_locked)
+        self.assertIs(owner.active_operation_dialog, None)
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertFalse(manager.graph_undo)
+
+    def test_move_mode_icons_remain_in_sync_and_do_not_apply_on_mode_change(self):
+        owner, manager = self.owner, self.owner.action_manager
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        graph = manager.parametric_graph
+        buttons = dialog.move_mode_group
+        self.assertEqual([buttons.button(i).accessibleName() for i in range(3)],
+                         ['Free Move', 'Point to Point', 'Point to Position'])
+        self.assertEqual(len({buttons.button(i).icon().cacheKey() for i in range(3)}), 3)
+        self.assertEqual(buttons.checkedId(), 0)
+        buttons.button(1).click()
+        self.assertEqual(dialog.move_mode.currentData(), 'points')
+        self.assertTrue(dialog.form.isRowVisible(dialog.move_anchor_buttons['destination']))
+        dialog.move_mode.setCurrentIndex(dialog.move_mode.findData('position'))
+        self.assertEqual(buttons.checkedId(), 2)
+        self.assertFalse(dialog.form.isRowVisible(dialog.move_anchor_buttons['destination']))
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertFalse(manager.graph_undo)
+
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part
