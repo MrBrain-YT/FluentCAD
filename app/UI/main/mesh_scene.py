@@ -5,6 +5,7 @@ from dataclasses import replace
 import numpy as np
 import pyvista as pv
 from vtkmodules.util.numpy_support import vtk_to_numpy
+from vtkmodules.vtkCommonDataModel import vtkPlane
 from vtkmodules.vtkRenderingCore import vtkCellPicker
 
 from UI.model.document_mesh import mesh_document
@@ -28,6 +29,8 @@ class MeshScene:
         self.meshes = ()
         self.actors = {}
         self._reports = {}
+        self._section_preview = None
+        self._section_preview_source = None
 
     def install(self, meshes):
         meshes = mesh_document(meshes)
@@ -118,6 +121,54 @@ class MeshScene:
             colors[marked] = (255, 215, 83)
         field.Modified()
         data.GetCellData().Modified()
+        self.plotter.render()
+
+    def preview_section(self, paths, identity=None, origin=None, normal=None):
+        """Show world-space contour polylines without picking or changing camera bounds."""
+        actor = self._section_preview
+        restore = self._section_preview_source
+        if not paths and actor is None and restore is None:
+            return
+        if restore is not None:
+            mapper, plane = restore
+            mapper.RemoveClippingPlane(plane)
+            self._section_preview_source = None
+        if actor is not None:
+            self.plotter.remove_actor(actor, reset_camera=False, render=False)
+            self._section_preview = None
+        if paths:
+            points = np.concatenate(paths)
+            start = 0
+            cells = []
+            for path in paths:
+                end = start + len(path)
+                cells.append(np.r_[len(path), np.arange(start, end, dtype=np.int64)])
+                start = end
+            poly = pv.PolyData(points, lines=np.concatenate(cells))
+            actor = self.plotter.add_mesh(
+                poly, name='mesh-section-contour-preview', color='#f08d30', lighting=False,
+                line_width=4, render_lines_as_tubes=True, pickable=False, reset_camera=False, render=False)
+            actor.SetUseBounds(False)
+            mapper = actor.GetMapper()
+            mapper.SetResolveCoincidentTopologyToPolygonOffset()
+            mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-2., -8.)
+            self._section_preview = actor
+            source = self.actors.get(identity)
+            if source is not None:
+                # Hide the viewer-facing half of only this actor for the preview.
+                # A mapper clip leaves the source points, materials and filters intact.
+                clip = vtkPlane()
+                direction = np.asarray(normal)
+                camera = self.plotter.camera
+                towards_viewer = (-np.asarray(camera.GetDirectionOfProjection())
+                                  if camera.GetParallelProjection() else np.asarray(camera.GetPosition()) - origin)
+                if np.dot(towards_viewer, direction) > 0.:
+                    direction = -direction
+                clip.SetOrigin(*origin)
+                clip.SetNormal(*direction)
+                mapper = source.GetMapper()
+                mapper.AddClippingPlane(clip)
+                self._section_preview_source = (mapper, clip)
         self.plotter.render()
 
     def set_visible(self, identity, visible):

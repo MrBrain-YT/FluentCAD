@@ -19,7 +19,7 @@ from UI.model.document_mesh_cut import DatumCutFrame, cut_mesh_copy
 from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, convert_faceted_mesh
 from UI.model.document_mesh_groups import combine_face_groups, generate_face_groups
 from UI.model.document_mesh_tessellate import tessellate_solid_groups
-from UI.model.document_mesh_section import mesh_section_features, mesh_section_paths
+from UI.model.document_mesh_section import mesh_section_features, mesh_section_paths, mesh_section_world_preview
 from UI.model.feature_graph import FeatureGraph
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.project_insert import append_frozen_solids
@@ -549,12 +549,20 @@ class MeshCommands:
                                       lambda cancelled: mesh_section_paths(source.geometry, *options,
                                                                            cancelled=cancelled))
 
+        def show_world_preview(options, paths):
+            if paths is None:
+                scene.preview_section(())
+            elif unchanged():
+                world, origin, normal = mesh_section_world_preview(*options, paths)
+                scene.preview_section(world, source.identity, origin, normal)
+
         datums, selected_face = self._available_plane_frames(graph, part, manager)
         dialog = MeshSectionDialog(owner.window, source, manager.document_units, self.text, calculate,
-                                   datum_planes=datums, selected_face=selected_face)
+                                   datum_planes=datums, selected_face=selected_face, show_world_preview=show_world_preview)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted:
                 return False
+            scene.preview_section(())
             options = dialog.options()
             paths = dialog.paths if dialog.preview_options == options else calculate(options)
             if paths is None:
@@ -575,6 +583,7 @@ class MeshCommands:
             owner.report_status(self.text(str(error)))
             return False
         finally:
+            scene.preview_section(())
             dialog.deleteLater()
         owner.report_status(self.text('Mesh section sketch added. The original mesh stayed unchanged.'))
         return True

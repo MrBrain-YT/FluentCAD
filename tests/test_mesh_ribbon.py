@@ -466,7 +466,18 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
             self.assertEqual(dialog.options(), ('XY', -24.))
             dialog.plane.setCurrentText('XZ')
             dialog.offset.setValue(7.72)
+            before_camera = tuple(owner.plotter.camera_position)
             dialog.preview()
+            overlay = owner.mesh_scene._section_preview
+            self.assertIsNotNone(overlay)
+            self.assertFalse(overlay.GetPickable())
+            self.assertFalse(overlay.GetUseBounds())
+            self.assertEqual(owner.mesh_scene.actors[source.identity].GetMapper().GetNumberOfClippingPlanes(), 1)
+            self.assertEqual(tuple(owner.plotter.camera_position), before_camera)
+            contour = overlay.GetMapper().GetInput()
+            self.assertEqual(contour.GetNumberOfLines(), 1)
+            pts = np.array([contour.GetPoint(i) for i in range(contour.GetNumberOfPoints())])
+            np.testing.assert_allclose(pts[:, 1], 77.2)
             self.assertEqual(len(dialog.paths), 1)
             self.assertEqual(len(dialog.paths[0]), 5)
             if not accepted:
@@ -476,9 +487,12 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         with patch.object(MeshSectionDialog, 'exec', lambda dialog: input_dialog(dialog, False)):
             group.buttons['mesh_section_sketch'].click()
         self.assertIsNone(manager.parametric_graph)
+        self.assertIsNone(owner.mesh_scene._section_preview)
+        self.assertEqual(owner.mesh_scene.actors[source.identity].GetMapper().GetNumberOfClippingPlanes(), 0)
         self.assertIs(owner.mesh_scene.meshes[0], source)
         with patch.object(MeshSectionDialog, 'exec', lambda dialog: input_dialog(dialog, True)):
             group.buttons['mesh_section_sketch'].click()
+        self.assertIsNone(owner.mesh_scene._section_preview)
         self.assertIn('Mesh section sketch added', owner.report_status.call_args.args[0])
         graph = manager.parametric_graph
         datum, sketch = graph.features
@@ -542,8 +556,14 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
             dialog.offset.setValue(.117)
             dialog.preview()
             self.assertEqual(len(dialog.paths[0]), 5)
+            actor = owner.mesh_scene._section_preview
+            self.assertIsNotNone(actor)
+            geometry = actor.GetMapper().GetInput()
+            xyz = np.array([geometry.GetPoint(i) for i in range(geometry.GetNumberOfPoints())])
+            np.testing.assert_allclose((xyz - center) @ normal, 1.17)
             dialog.plane.setCurrentIndex(0)
             self.assertIsNone(dialog.paths)
+            self.assertIsNone(owner.mesh_scene._section_preview)
             self.assertEqual(dialog.options(), ('XY', 30.))
             dialog.plane.setCurrentIndex(3)
             dialog.offset.setValue(.117)

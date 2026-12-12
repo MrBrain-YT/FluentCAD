@@ -134,10 +134,7 @@ def mesh_section_paths(geometry, plane, offset, cancelled=None):
     return paths
 
 
-def mesh_section_features(name, plane, offset, paths, *, plane_name=None):
-    """A frozen, construction-only section; the source mesh is not a graph input."""
-    from UI.model.feature_graph import Feature
-
+def _section_workplane(plane, offset):
     if isinstance(plane, DatumCutFrame):
         reference_origin, basis = plane.basis()
         normal, x_dir = basis[:, 2], basis[:, 0]
@@ -152,6 +149,21 @@ def mesh_section_features(name, plane, offset, paths, *, plane_name=None):
         normal = normals[plane]
         x_dir = [0., 1., 0.] if plane == 'YZ' else [1., 0., 0.]
         default_name = f'Mesh section plane ({plane})'
+    return origin, x_dir, normal, default_name
+
+
+def mesh_section_world_preview(plane, offset, paths):
+    """Map 2D contours onto the same plane used by the persisted sketch."""
+    origin, x_dir, normal, _ = _section_workplane(plane, offset)
+    basis = np.asarray((x_dir, np.cross(normal, x_dir)))
+    return tuple(np.asarray(origin) + path @ basis for path in paths), origin, normal
+
+
+def mesh_section_features(name, plane, offset, paths, *, plane_name=None):
+    """A frozen, construction-only section; the source mesh is not a graph input."""
+    from UI.model.feature_graph import Feature
+
+    origin, x_dir, normal, default_name = _section_workplane(plane, offset)
     datum = Feature.create(plane_name or default_name, 'datum_plane',
                            {'origin': origin, 'normal': normal, 'x_dir': x_dir})
     sketch = Feature.create(name[:128], 'planar_sketch', {'entities': [

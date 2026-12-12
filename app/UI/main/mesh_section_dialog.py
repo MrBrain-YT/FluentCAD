@@ -36,10 +36,11 @@ class MeshSectionDisplay(QtWidgets.QWidget):
 
 
 class MeshSectionDialog(QtWidgets.QDialog):
-    def __init__(self, parent, mesh, unit, text, calculate, *, datum_planes=(), selected_face=None):
+    def __init__(self, parent, mesh, unit, text, calculate, *, datum_planes=(), selected_face=None, show_world_preview=lambda *_: None):
         super().__init__(parent)
         self.factor = LENGTH_UNITS[unit]
         self.calculate = calculate
+        self.show_world_preview = show_world_preview
         self.text = text
         self.preview_options = None
         self.paths = None
@@ -103,6 +104,7 @@ class MeshSectionDialog(QtWidgets.QDialog):
         self.preview_options = None
         self.view.paths = ()
         self.view.update()
+        self.show_world_preview(None, None)
         self.status.setText(self.text('Create independent construction lines. The source mesh stays unchanged.'))
 
     def preview(self):
@@ -110,6 +112,8 @@ class MeshSectionDialog(QtWidgets.QDialog):
         options = self.options()
         try:
             result = self.calculate(options)
+            if result is not None and self.options() == options:
+                self.show_world_preview(options, result)
         except (ValueError, RuntimeError) as error:
             self.status.setText(self.text(str(error)))
             return
