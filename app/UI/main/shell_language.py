@@ -77,7 +77,8 @@ _RU = {
     'Mesh section sketch added. The original mesh stayed unchanged.':
         'Эскиз сечения добавлен. Исходная сетка не изменилась.',
     'The model changed. No section sketch was created.': 'Модель изменилась. Эскиз сечения не создан.',
-    'The section plane coincides with a mesh edge or face. Move it slightly.':
+    'The section plane coincides with an open mesh edge. Move it slightly.': 'Плоскость сечения совпадает с граничным ребром сетки. Немного сместите её.',
+    'The section plane coincides with a mesh face. Move it slightly.':
         'Плоскость совпадает с ребром или гранью сетки. Немного сдвиньте её.',
     'Move the section plane so it intersects the mesh.': 'Сдвиньте плоскость так, чтобы она пересекала сетку.',
     'The section exceeds 128 sketch segments. Try a simpler mesh.':

@@ -12,6 +12,18 @@ _AXES = {'XY': (2, (0, 1)), 'XZ': (1, (0, 2)), 'YZ': (0, (1, 2))}
 _MAX_SEGMENTS = 2048
 
 
+def _crossing_edges_on_plane(faces, states):
+    """Retain each shared on-plane edge once, only when its faces straddle."""
+    same = states == 0  # Exactly two per row, and consistent triangle winding was validated.
+    endpoints = np.sort(faces[same].reshape(-1, 2), axis=1)
+    signs = states[~same]
+    order = np.lexsort((endpoints[:, 1], endpoints[:, 0]))
+    endpoints, signs = endpoints[order], signs[order]
+    if len(endpoints) % 2 or not np.array_equal(endpoints[::2], endpoints[1::2]):
+        raise ValueError('The section plane coincides with an open mesh edge. Move it slightly.')
+    return endpoints[::2][signs[::2] != signs[1::2]]
+
+
 def mesh_section_segments(geometry, plane, offset, cancelled=None):
     """Return independent 2D section segments with exact shared vertices."""
     reference = isinstance(plane, DatumCutFrame)
@@ -34,12 +46,13 @@ def mesh_section_segments(geometry, plane, offset, cancelled=None):
     classes[np.abs(distance) <= epsilon] = 0
     states = classes[faces]
     count_on = (states == 0).sum(axis=1)
-    if (count_on >= 2).any():
-        raise ValueError('The section plane coincides with a mesh edge or face. Move it slightly.')
+    if (count_on == 3).any():
+        raise ValueError('The section plane coincides with a mesh face. Move it slightly.')
     crossing = (states.min(axis=1) < 0) & (states.max(axis=1) > 0)
-    if not crossing.any():
+    coplanar_edges = count_on == 2
+    if not (crossing.any() or coplanar_edges.any()):
         raise ValueError('Move the section plane so it intersects the mesh.')
-    if int(crossing.sum()) > _MAX_SEGMENTS:
+    if int(crossing.sum()) > _MAX_SEGMENTS or int(coplanar_edges.sum()) > 2 * _MAX_SEGMENTS:
         raise ValueError('The section exceeds the supported segment limit.')
     report = diagnose_mesh(geometry)
     if (report.non_manifold_edges or report.inconsistent_edges or report.duplicate_faces
@@ -47,6 +60,11 @@ def mesh_section_segments(geometry, plane, offset, cancelled=None):
         raise ValueError('Repair the mesh before extracting its section.')
     if cancelled is not None and cancelled():
         return None
+    exact = _crossing_edges_on_plane(faces[coplanar_edges], states[coplanar_edges])
+    if len(exact) + int(crossing.sum()) > _MAX_SEGMENTS:
+        raise ValueError('The section exceeds the supported segment limit.')
+    if not len(exact) and not crossing.any():
+        raise ValueError('Move the section plane so it intersects the mesh.')
     relevant, states = faces[crossing], states[crossing]
     edge_ids, extended = _shared_cut_edges(relevant, states, points, axis, offset)
     original = len(points)
@@ -61,7 +79,7 @@ def mesh_section_segments(geometry, plane, offset, cancelled=None):
     mask = intersections >= 0
     if not (mask.sum(axis=1) == 2).all():
         raise ValueError('The section contains an ambiguous triangle.')
-    indices = intersections[mask].reshape(-1, 2)
+    indices = np.concatenate((intersections[mask].reshape(-1, 2), exact))
     # Discard pure touches via the straddle test, not by treating input free edges as intersections.
     unique, counts = np.unique(indices, return_counts=True)
     if (counts > 2).any() or len(np.unique(np.sort(indices, axis=1), axis=0)) != len(indices):
