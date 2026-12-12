@@ -1311,6 +1311,7 @@ class TransformDialog(ExtrudeDialog):
             self._move_pivot_ghost = None
             self.move_pivot_set = False
             self._move_pivot = (0., 0., 0.)
+            self._move_pivot_targets = None
             self._move_offset_residual = [0., 0., 0.]
             self.move_anchor_buttons = {}
             self.move_anchor_actors = []
@@ -1479,6 +1480,9 @@ class TransformDialog(ExtrudeDialog):
         elif self.handle is None and not self._move_handle_attempted:
             self._move_handle_attempted = True
             try:
+                # Create the overlay even when no sketch/highlight has ever
+                # needed it in this viewport. The solid must not occlude handles.
+                self.manager._viewport_overlay_renderer()
                 move = MoveAxisHandles(self)
                 try:
                     self.handle = CompositeHandles(move, ParameterHandles(self, 'rotate'))
@@ -1727,6 +1731,29 @@ class TransformDialog(ExtrudeDialog):
     def _edit_move_offset(self, index):
         self._move_offset_residual[index] = 0.
         self.request_preview()
+
+    def _sync_default_move_pivot(self):
+        if self.move_pivot_set or self.move_mode.currentData() != 'free' or self.picking_geometry:
+            return
+        indices = self.move_target_indices()
+        if not indices or indices == self._move_pivot_targets:
+            return
+        bounds = self.move_target_shape().bounding_box()
+        center = tuple((bounds.min + bounds.max) / 2)
+        try:
+            self._set_move_pivot(center)
+        except ValueError:
+            # Keep the existing valid pivot if its compensated translation
+            # would exceed the field limits.
+            pass
+        else:
+            self.move_pivot_set = False
+        self._move_pivot_targets = indices
+
+    def move_handle_center(self):
+        # The pivot itself is not rotated by the exact preview transform.
+        translation, _rotation, pivot, _copy = self._move_values()
+        return np.add(pivot, translation)
 
     def _edit_move_pivot(self, _value):
         fields = tuple(self.controls['p' + axis] for axis in 'XYZ')
@@ -2199,6 +2226,7 @@ class TransformDialog(ExtrudeDialog):
             return
         self._clear_move_pivot_ghost()
         self.sync_move_target_row()
+        self._sync_default_move_pivot()
         self.sync_move_anchor_rows()
         self._sync_move_handles()
         indices = self.move_target_indices()

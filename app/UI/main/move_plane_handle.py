@@ -1,9 +1,12 @@
 """Screen picking and exact world motion for a Move/Copy plane handle."""
 import numpy as np
 import pyvista as pv
+from pyvista import Color
 
 
 MOVE_PLANES = {'XY': '#447dd0', 'YZ': '#d9534c', 'XZ': '#43ad67'}
+PLANE_HIGHLIGHTS = {key: Color(shade).float_rgb for key, shade in MOVE_PLANES.items()}
+PLANE_COLOR = Color('#e3edf2').float_rgb
 
 
 def plane_axes(key):
@@ -65,16 +68,17 @@ class MovePlaneQuads:
         else:
             mesh = pv.PolyData(points, faces=[4, 0, 1, 2, 3])
             name = 'move_plane_' + key
-            actor = self.plotter.add_mesh(mesh, name=name, color=MOVE_PLANES[key],
-                                          show_edges=True, edge_color='white', line_width=1,
+            actor = self.plotter.add_mesh(mesh, name=name, color='#e3edf2',
+                                          show_edges=True, edge_color='#24313b', line_width=1.5,
                                           lighting=False, pickable=False, reset_camera=False, render=False)
             overlay = getattr(self.plotter, '_fluent_overlay_renderer', None)
             if overlay is not None:
                 self.plotter.renderer.RemoveActor(actor)
                 overlay.AddActor(actor)
             self.entries[key] = (mesh, actor, overlay)
-        actor.SetVisibility(visible)
-        actor.GetProperty().SetOpacity(.64 if active else .37)
+        actor.SetVisibility(bool(visible))
+        actor.GetProperty().SetColor(*(PLANE_HIGHLIGHTS[key] if active else PLANE_COLOR))
+        actor.GetProperty().SetOpacity(.92)
 
     def close(self):
         for key, (_, actor, overlay) in self.entries.items():

@@ -52,6 +52,24 @@ def world_per_pixel(camera, height, point=None):
     return 2.0 * distance * math.tan(math.radians(camera.GetViewAngle()) / 2) / height
 
 
+def move_gizmo_unit(plotter, center):
+    """World length of one logical UI pixel in the active pane."""
+    ratio = getattr(plotter, 'devicePixelRatioF', None)
+    ratio = ratio() if callable(ratio) else 1.
+    pane_height = plotter.renderer.GetSize()[1] or plotter.ren_win.GetSize()[1]
+    return world_per_pixel(plotter.camera, pane_height, center) * ratio
+
+
+def move_gizmo_signs(plotter, center):
+    """Put the two horizontal handles on the camera-facing half of the part."""
+    camera = plotter.camera
+    origin = camera.focal_point if camera.GetParallelProjection() else center
+    view = np.asarray(camera.position) - origin
+    threshold = .06 * np.linalg.norm(view)
+    return np.array([-1. if view[0] < -threshold else 1.,
+                     -1. if view[1] < -threshold else 1., 1.])
+
+
 def projected_axis_delta(cursor_start, cursor_now, screen_start, screen_end, world_length):
     axis = np.asarray(screen_end, dtype=float)[:2] - np.asarray(screen_start, dtype=float)[:2]
     length2 = float(np.dot(axis, axis))
@@ -76,7 +94,7 @@ def cursor_position(handle):
     return position if position is not None else handle.plotter.iren.get_event_position()
 
 
-def add_outline_arrow(plotter, name, start, tip, direction, size, color='#258bcc'):
+def add_outline_arrow(plotter, name, start, tip, direction, size, color='#258bcc', *, compact=False):
     """Draw a fine guide and a blue outlined, camera-facing arrowhead."""
     tip, direction = np.asarray(tip, dtype=float), np.asarray(direction, dtype=float)
     direction = direction / np.linalg.norm(direction)
@@ -95,6 +113,10 @@ def add_outline_arrow(plotter, name, start, tip, direction, size, color='#258bcc
              (-1., -.14), (-.52, -.14), (-.52, -.36)]
     inner = [(-.12, 0), (-.47, .23), (-.47, .08), (-.91, .08),
              (-.91, -.08), (-.47, -.08), (-.47, -.23)]
+    if compact:
+        # Keep the shaft inside the bordered icon, rather than drawing a
+        # line to the pivot through the other controls.
+        start = tip - size * .6 * direction
     points = (np.asarray([start, tip]), polygon_points(outer, 0), polygon_points(inner, size * .002))
     cache = getattr(plotter, '_fluent_arrow_meshes', None)
     if not isinstance(cache, dict):
@@ -107,7 +129,10 @@ def add_outline_arrow(plotter, name, start, tip, direction, size, color='#258bcc
               pv.PolyData(points[1], np.array([len(outer), *range(len(outer))])),
               pv.PolyData(points[2], np.array([len(inner), *range(len(inner))])))
     overlay_actors = []
-    for mesh, suffix, shade in zip(meshes, ('_guide', '', '_inset'), (color, 'white', color)):
+    palette = ('#24313b', '#24313b', '#e3edf2') if compact else (color, 'white', color)
+    for mesh, suffix, shade in zip(meshes, ('_guide', '', '_inset'), palette):
+        if compact and suffix == '_guide':
+            continue
         actor = plotter.add_mesh(mesh, name=name + suffix, color=shade, line_width=2,
                                 lighting=False, pickable=False, reset_camera=False, render=False)
         overlay = getattr(plotter, '_fluent_overlay_renderer', None)
@@ -136,7 +161,7 @@ def remove_outline_arrow(plotter, name):
         plotter.remove_actor(name + suffix, render=False)
 
 
-def update_handle_line(plotter, name, points, color):
+def update_handle_line(plotter, name, points, color, *, foreground=False, filled=False, width=3):
     cache = getattr(plotter, '_fluent_handle_lines', None)
     if not isinstance(cache, dict):
         cache = plotter._fluent_handle_lines = {}
@@ -144,9 +169,18 @@ def update_handle_line(plotter, name, points, color):
     if name in cache:
         cache[name].points = points
     else:
-        mesh = pv.lines_from_points(points)
-        plotter.add_mesh(mesh, name=name, color=color, line_width=3,
-                         pickable=False, reset_camera=False, render=False)
+        mesh = (pv.PolyData(points, faces=[len(points), *range(len(points))]) if filled
+                else pv.lines_from_points(points))
+        actor = plotter.add_mesh(mesh, name=name, color=color, line_width=width,
+                                 lighting=False, pickable=False, reset_camera=False, render=False)
+        overlay = getattr(plotter, '_fluent_overlay_renderer', None) if foreground else None
+        if overlay is not None:
+            plotter.renderer.RemoveActor(actor)
+            overlay.AddActor(actor)
+            overlays = getattr(plotter, '_fluent_handle_overlays', None)
+            if not isinstance(overlays, dict):
+                overlays = plotter._fluent_handle_overlays = {}
+            overlays[name] = overlay, actor
         cache[name] = mesh
 
 
@@ -154,10 +188,14 @@ def remove_handle_line(plotter, name):
     cache = getattr(plotter, '_fluent_handle_lines', None)
     if isinstance(cache, dict):
         cache.pop(name, None)
+    overlays = getattr(plotter, '_fluent_handle_overlays', None)
+    if isinstance(overlays, dict) and name in overlays:
+        overlay, actor = overlays.pop(name)
+        overlay.RemoveActor(actor)
     plotter.remove_actor(name, render=False)
 
 
-def update_ring_knob(plotter, name, point):
+def update_ring_knob(plotter, name, point, *, foreground=False, ring_axis=None):
     point = np.asarray(point, dtype=float)
     view = np.asarray(plotter.camera.position, dtype=float) - point
     view /= max(np.linalg.norm(view), 1e-12)
@@ -165,10 +203,37 @@ def update_ring_knob(plotter, name, point):
     first = np.cross(view, reference)
     first /= max(np.linalg.norm(first), 1e-12)
     second = np.cross(view, first)
-    radius = max(world_per_pixel(plotter.camera, plotter.ren_win.GetSize()[1], point) * 5., 1e-6)
-    theta = np.linspace(0., 2 * np.pi, 25)
-    points = point + radius * (np.cos(theta)[:, None] * first + np.sin(theta)[:, None] * second)
-    update_handle_line(plotter, name, points, '#a5adb2')
+    unit = (move_gizmo_unit(plotter, point) if foreground
+            else world_per_pixel(plotter.camera, plotter.ren_win.GetSize()[1], point))
+    radius = max(unit * 5., 1e-6)
+    if foreground:
+        theta = np.linspace(0., 2 * np.pi, 28, endpoint=False)
+        if ring_axis is not None:
+            projected = ring_axis - np.dot(ring_axis, view) * view
+            if (norm := np.linalg.norm(projected)) > 1e-8:
+                first = projected / norm
+                second = np.cross(view, first)
+        basis = (np.cos(theta)[:, None] * first * (1.25 if ring_axis is not None else 1.)
+                 + np.sin(theta)[:, None] * second * (.9 if ring_axis is not None else 1.))
+        update_handle_line(plotter, name, point + radius * basis, '#24313b',
+                           foreground=True, filled=True)
+        update_handle_line(plotter, name + '_fill', point + radius * (.68 * basis + .008 * view),
+                           '#e3edf2', foreground=True, filled=True)
+        if ring_axis is not None:
+            update_handle_line(plotter, name + '_dot', point + radius * (.22 * basis + .016 * view),
+                               '#24313b', foreground=True, filled=True)
+    else:
+        theta = np.linspace(0., 2 * np.pi, 25)
+        points = point + radius * (np.cos(theta)[:, None] * first + np.sin(theta)[:, None] * second)
+        update_handle_line(plotter, name, points, '#a5adb2')
+
+
+def foreground_arc(plotter, name, points, center):
+    view = np.asarray(plotter.camera.position, dtype=float) - center
+    view /= max(np.linalg.norm(view), 1e-12)
+    bias = max(move_gizmo_unit(plotter, center) * .03, 1e-8)
+    update_handle_line(plotter, name, points, '#24313b', foreground=True, width=2)
+    update_handle_line(plotter, name + '_fill', points + view * bias, '#a3b2bd', foreground=True, width=1)
 
 
 def accumulate_ring_angle(handle, initial_angle, current_angle):
@@ -403,8 +468,6 @@ class MoveAxisHandles:
         self.plane_drag = None
         self.plane_center = None
         self.plane_quads = MovePlaneQuads(self.plotter) if self.hit_filter is not None else None
-        self._target_stamp = None
-        self._target_center = None
         colors = {'X': (0.88, 0.25, 0.22), 'Y': (0.25, 0.72, 0.35), 'Z': (0.22, 0.47, 0.9)}
         for axis in 'XYZ':
             representation = vtk.vtkPointHandleRepresentation3D()
@@ -427,32 +490,19 @@ class MoveAxisHandles:
     def sync(self, render=True):
         if self.updating:
             return
-        shape = self.dialog.manager.current_part
-        stamp = id(shape), self.dialog.move_target_indices()
-        if self._target_stamp != stamp:
-            target = self.dialog.move_target_shape()
-            if target is None:
-                return
-            bounds = target.bounding_box()
-            self._target_center = np.asarray(tuple((bounds.min + bounds.max) / 2))
-            self._target_stamp = stamp
-        from UI.main.move_display_preview import move_display_matrix
-        translation, rotation, pivot, _copy = self.dialog._move_values()
-        pose = move_display_matrix(translation, rotation, pivot)
-        anchor = pivot if getattr(self.dialog, 'move_pivot_set', False) else self._target_center
-        center = np.asarray(pose.MultiplyPoint((*anchor, 1.))[:3])
-        height = self.plotter.ren_win.GetSize()[1]
-        length = max(world_per_pixel(self.plotter.camera, height, center) * 80, 1e-6)
-        colors = {'X': '#e54138', 'Y': '#40b95a', 'Z': '#3878e5'}
+        center = self.dialog.move_handle_center()
+        length = max(move_gizmo_unit(self.plotter, center) * 49, 1e-6)
+        signs = move_gizmo_signs(self.plotter, center)
         for i, axis in enumerate('XYZ'):
-            direction = np.eye(3)[i]
+            direction = np.eye(3)[i] * signs[i]
             point = center + direction * length
             self.representations[axis].SetWorldPosition(tuple(point))
             name = 'move_axis_' + axis
-            add_outline_arrow(self.plotter, name, center, point, direction, length * .2, colors[axis])
+            add_outline_arrow(self.plotter, name, center, point, direction, length * .43, compact=True)
             if self.hit_filter is not None:
-                self.hit_filter.segments[axis] = (center, point)
+                self.hit_filter.segments[axis] = (point - direction * length * .43, point)
         self.plane_center = center
+        update_ring_knob(self.plotter, 'move_pivot_center', center, foreground=True)
         if self.plane_quads is not None:
             self.hit_filter.quads.clear()
             camera = self.plotter.camera
@@ -462,7 +512,7 @@ class MoveAxisHandles:
             for key in MOVE_PLANES:
                 first, second = plane_axes(key)
                 normal = np.cross(np.eye(3)[first], np.eye(3)[second])
-                corners = plane_quad(center, length, key)
+                corners = center + (plane_quad(center, length, key) - center) * signs
                 shown = direction > 1e-9 and abs(np.dot(normal, to_camera)) >= .12 * direction
                 if shown:
                     self.hit_filter.quads[key] = corners
@@ -520,6 +570,8 @@ class MoveAxisHandles:
             self.widgets[axis].EnabledOff()
             self.widgets[axis].RemoveAllObservers()
             remove_outline_arrow(self.plotter, 'move_axis_' + axis)
+        remove_handle_line(self.plotter, 'move_pivot_center')
+        remove_handle_line(self.plotter, 'move_pivot_center_fill')
         if self.plane_quads is not None:
             self.plane_quads.close()
         self.plotter.render()
@@ -533,6 +585,10 @@ class ParameterHandles:
         self.widgets, self.representations = {}, {}
         self.drag_start, self.updating = None, False
         self.move_preview_managed = mode == 'rotate' and hasattr(dialog, 'finish_move_drag')
+        self.hit_filter = None
+        if self.move_preview_managed and hasattr(self.plotter, 'installEventFilter'):
+            from UI.main.arrow_hit_filter import ArrowHitFilter
+            self.hit_filter = ArrowHitFilter(self)
         self.colors = {'X': (.58, .62, .65), 'Y': (.58, .62, .65),
                        'Z': (.58, .62, .65), 'S': (.22, .56, .8)}
         for key in self.keys:
@@ -555,13 +611,17 @@ class ParameterHandles:
         observe_arrow_camera(self)
 
     def center_and_size(self):
-        if self.mode == 'rotate':
-            center = np.array([self.dialog.controls['p' + axis].value() for axis in 'XYZ'])
-            center += np.array([self.dialog.controls['d' + axis].value() for axis in 'XYZ'])
+        if self.move_preview_managed:
+            center = self.dialog.move_handle_center()
+        elif self.mode == 'rotate':
+            center = np.array([self.dialog.controls['p' + axis].value() + self.dialog.controls['d' + axis].value()
+                               for axis in 'XYZ'])
         else:
             center = np.array([self.dialog.controls['p' + axis].value() for axis in 'XYZ'])
         height = self.plotter.ren_win.GetSize()[1]
-        length = max(world_per_pixel(self.plotter.camera, height, center) * 80, 1e-6)
+        unit = (move_gizmo_unit(self.plotter, center) if self.move_preview_managed
+                else world_per_pixel(self.plotter.camera, height, center))
+        length = max(unit * 80, 1e-6)
         return center, length
 
     def sync(self, render=True):
@@ -576,16 +636,24 @@ class ParameterHandles:
                 angle = np.radians(self.dialog.controls['r' + key].value())
                 tangent = np.cross(axis, reference)
                 handle_point = center + length * (np.cos(angle) * reference + np.sin(angle) * tangent)
-                theta = np.linspace(0, 2 * np.pi, 97)
+                theta = (angle + np.linspace(-.75 * np.pi, .75 * np.pi, 97)
+                         if self.move_preview_managed else np.linspace(0, 2 * np.pi, 97))
                 points = center + length * (np.cos(theta)[:, None] * reference + np.sin(theta)[:, None] * tangent)
             else:
                 direction = self.scale_direction(key)
                 factor = self.field_for_key(key).value()
                 handle_point = center + direction * length * max(factor, .05)
                 points = (center, handle_point)
-            update_handle_line(self.plotter, name, points, self.colors[key])
+            if self.move_preview_managed:
+                foreground_arc(self.plotter, name, points, center)
+            else:
+                update_handle_line(self.plotter, name, points, self.colors[key])
             if self.mode == 'rotate':
-                update_ring_knob(self.plotter, name + '_knob', handle_point)
+                update_ring_knob(self.plotter, name + '_knob', handle_point,
+                                 foreground=self.move_preview_managed,
+                                 ring_axis=axis if self.move_preview_managed else None)
+                if self.hit_filter is not None:
+                    self.hit_filter.segments[key] = (handle_point, handle_point)
             self.representations[key].SetWorldPosition(tuple(handle_point))
         if render:
             self.plotter.render()
@@ -650,6 +718,8 @@ class ParameterHandles:
 
     def close(self):
         stop_handle_sync(self)
+        if self.hit_filter is not None:
+            self.hit_filter.dispose()
         self._camera_timer.stop()
         self.plotter.camera.RemoveObserver(self._camera_observer)
         for key in self.keys:
@@ -658,6 +728,10 @@ class ParameterHandles:
             remove_handle_line(self.plotter, 'parameter_handle_' + self.mode + key)
             if self.mode == 'rotate':
                 remove_handle_line(self.plotter, 'parameter_handle_' + self.mode + key + '_knob')
+                if self.move_preview_managed:
+                    remove_handle_line(self.plotter, 'parameter_handle_' + self.mode + key + '_knob_fill')
+                    remove_handle_line(self.plotter, 'parameter_handle_' + self.mode + key + '_knob_dot')
+                    remove_handle_line(self.plotter, 'parameter_handle_' + self.mode + key + '_fill')
         self.plotter.render()
 
 
