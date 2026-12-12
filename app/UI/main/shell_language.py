@@ -70,6 +70,7 @@ _RU = {
     'Create independent construction lines. The source mesh stays unchanged.':
         'Создаётся отдельный эскиз со вспомогательными линиями. Исходная сетка не меняется.',
     '{count} section contours': 'Контуров сечения: {count}',
+    'Choose a section plane and finite offset.': 'Выберите плоскость сечения и допустимое смещение.',
     'Mesh section plane ({plane})': 'Плоскость сечения сетки ({plane})',
     'Mesh section: {name}': 'Сечение сетки: {name}',
     'Computing mesh section…': 'Расчёт сечения сетки…',

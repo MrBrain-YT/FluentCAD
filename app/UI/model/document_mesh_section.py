@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 
-from UI.model.document_mesh_cut import _edge_id, _shared_cut_edges
+from UI.model.document_mesh_cut import DatumCutFrame, _edge_id, _shared_cut_edges
 from UI.model.mesh_diagnostics import diagnose_mesh
 
 
@@ -14,13 +14,20 @@ _MAX_SEGMENTS = 2048
 
 def mesh_section_segments(geometry, plane, offset, cancelled=None):
     """Return independent 2D section segments with exact shared vertices."""
-    if plane not in _AXES or not math.isfinite(float(offset)):
-        raise ValueError('Choose a world plane and finite offset.')
+    reference = isinstance(plane, DatumCutFrame)
+    if (not reference and (not isinstance(plane, str) or plane not in _AXES)
+            or not math.isfinite(float(offset))):
+        raise ValueError('Choose a section plane and finite offset.')
     if cancelled is not None and cancelled():
         return None
     offset = float(offset)
-    axis, uv = _AXES[plane]
     points, faces = geometry.points, geometry.faces
+    if reference:
+        origin, basis = plane.basis()
+        points = (points - origin) @ basis
+        axis, uv = 2, (0, 1)
+    else:
+        axis, uv = _AXES[plane]
     distance = points[:, axis] - offset
     epsilon = max(1.e-10, 64 * np.spacing(max(abs(offset), np.max(np.abs(points[:, axis])), 1.)))
     classes = np.sign(distance).astype(np.int8)
@@ -131,13 +138,22 @@ def mesh_section_features(name, plane, offset, paths, *, plane_name=None):
     """A frozen, construction-only section; the source mesh is not a graph input."""
     from UI.model.feature_graph import Feature
 
-    axis = _AXES[plane][0]
-    origin = [0., 0., 0.]
-    origin[axis] = float(offset)
-    normals = {'XY': [0., 0., 1.], 'XZ': [0., -1., 0.], 'YZ': [1., 0., 0.]}
-    x_dir = [0., 1., 0.] if plane == 'YZ' else [1., 0., 0.]
-    datum = Feature.create(plane_name or f'Mesh section plane ({plane})', 'datum_plane',
-                           {'origin': origin, 'normal': normals[plane], 'x_dir': x_dir})
+    if isinstance(plane, DatumCutFrame):
+        reference_origin, basis = plane.basis()
+        normal, x_dir = basis[:, 2], basis[:, 0]
+        origin = (reference_origin + normal * float(offset)).tolist()
+        normal, x_dir = normal.tolist(), x_dir.tolist()
+        default_name = 'Mesh section plane'
+    else:
+        axis = _AXES[plane][0]
+        origin = [0., 0., 0.]
+        origin[axis] = float(offset)
+        normals = {'XY': [0., 0., 1.], 'XZ': [0., -1., 0.], 'YZ': [1., 0., 0.]}
+        normal = normals[plane]
+        x_dir = [0., 1., 0.] if plane == 'YZ' else [1., 0., 0.]
+        default_name = f'Mesh section plane ({plane})'
+    datum = Feature.create(plane_name or default_name, 'datum_plane',
+                           {'origin': origin, 'normal': normal, 'x_dir': x_dir})
     sketch = Feature.create(name[:128], 'planar_sketch', {'entities': [
         {'type': 'line', 'points': array.tolist(), 'construction': True} for array in paths]}, datum.id)
     return datum, sketch

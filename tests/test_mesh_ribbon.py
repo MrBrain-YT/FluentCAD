@@ -503,6 +503,66 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
         self.assertIs(owner.mesh_scene.meshes[0], source)
 
+    def test_mesh_section_ribbon_uses_named_workplane_and_keeps_source(self):
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.sketch_links import projectable_sketch_curves
+
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.plotter = pv.Plotter(off_screen=True, window_size=(460, 360))
+        self.addCleanup(owner.plotter.close)
+        manager = owner.action_manager = ActionManager(owner.plotter)
+        manager.document_units = 'cm'
+        owner.plotter.show(auto_close=False)
+        center = np.array([24., -19., 30.])
+        normal = np.array([1., 0., 1.]) / np.sqrt(2.)
+        datum = Feature.create('Diagonal fixture', 'datum_plane',
+                               {'origin': center.tolist(), 'normal': normal.tolist(), 'x_dir': [0, 1, 0]})
+        manager.install_parametric_graph(FeatureGraph([datum]), allow_empty=True)
+        owner.mesh_scene = MeshScene(owner.plotter)
+        owner.model_browser = ModelBrowser(owner.window)
+        owner.command_actions = {}
+        owner.report_status = Mock()
+        body = cad.Box(12., 10., 8.).moved(cad.Location(tuple(center)))
+        source = MeshBody(uuid4().hex, 'Mesh stock', tessellate_solid_mesh(body, 0, 'standard'))
+        owner.mesh_scene.install((source,))
+        owner.model_browser.set_mesh_rows(owner.document_meshes())
+        ribbon = create_mesh_tab(owner)
+        self.addCleanup(ribbon.close)
+        group = next(g for g in ribbon.findChildren(RibbonGroup) if 'mesh_section_sketch' in g.buttons)
+
+        def configure(dialog):
+            self.assertEqual(dialog.options(), ('XY', 30.))
+            self.assertEqual(dialog.plane.count(), 4)
+            dialog.plane.setCurrentIndex(3)
+            self.assertIn('Diagonal fixture', dialog.plane.currentText())
+            self.assertEqual(dialog.offset_label.text(), 'Offset along normal')
+            self.assertEqual(dialog.offset.value(), 0.)
+            dialog.offset.setValue(.117)
+            dialog.preview()
+            self.assertEqual(len(dialog.paths[0]), 5)
+            dialog.plane.setCurrentIndex(0)
+            self.assertIsNone(dialog.paths)
+            self.assertEqual(dialog.options(), ('XY', 30.))
+            dialog.plane.setCurrentIndex(3)
+            dialog.offset.setValue(.117)
+            return QtWidgets.QDialog.Accepted
+
+        with patch.object(MeshSectionDialog, 'exec', configure):
+            group.buttons['mesh_section_sketch'].click()
+        graph = manager.parametric_graph
+        self.assertEqual(len(graph.features), 3)
+        self.assertEqual(graph.features[0].id, datum.id)
+        generated, sketch = graph.features[1:]
+        np.testing.assert_allclose(generated.parameters['origin'], center + 1.17 * normal)
+        edges = projectable_sketch_curves(graph.results[sketch.id])
+        self.assertEqual(len(edges), 4)
+        for _, edge in edges:
+            for vertex in edge.vertices():
+                self.assertAlmostEqual(np.dot(np.asarray(tuple(vertex.center())) - center, normal), 1.17)
+        self.assertIs(owner.mesh_scene.meshes[0], source)
+
     def test_convert_mesh_from_ribbon_preserves_source_and_persists_exact_solid(self):
         from UI.model.feature_graph import Feature, FeatureGraph
         owner = LayoutManager.__new__(LayoutManager)

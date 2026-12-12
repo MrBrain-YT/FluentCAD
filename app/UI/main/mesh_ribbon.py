@@ -549,7 +549,9 @@ class MeshCommands:
                                       lambda cancelled: mesh_section_paths(source.geometry, *options,
                                                                            cancelled=cancelled))
 
-        dialog = MeshSectionDialog(owner.window, source, manager.document_units, self.text, calculate)
+        datums, selected_face = self._available_plane_frames(graph, part, manager)
+        dialog = MeshSectionDialog(owner.window, source, manager.document_units, self.text, calculate,
+                                   datum_planes=datums, selected_face=selected_face)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted:
                 return False
@@ -560,7 +562,7 @@ class MeshCommands:
             if not unchanged():
                 raise ValueError('The model changed. No section sketch was created.')
             name = self.text('Mesh section: {name}').format(name=source.name)
-            plane_name = self.text('Mesh section plane ({plane})').format(plane=options[0])
+            plane_name = self.text('Mesh section plane ({plane})').format(plane=dialog.plane.currentText())
             datum, sketch = mesh_section_features(name, *options, paths, plane_name=plane_name)
             features = graph.features if graph is not None else ()
             candidate = FeatureGraph([*features, datum, sketch], graph.parameters if graph is not None else {},
@@ -628,20 +630,7 @@ class MeshCommands:
         owner.report_status(self.text('Faceted solid added. Hide the original under Mesh Bodies to inspect the solid.'))
         return True
 
-    def cut(self):
-        owner = self.owner
-        choice = self.choose('Plane Cut as Copy')
-        if choice is None:
-            return False
-        scene, before, source = choice
-        manager = owner.action_manager
-        graph, part = manager.parametric_graph, manager.current_part
-
-        def unchanged():
-            return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
-                    and manager.parametric_graph is graph and manager.current_part is part
-                    and owner._direct_model_allowed())
-
+    def _available_plane_frames(self, graph, part, manager):
         datums = []
         if graph is not None:
             from build123d import Plane
@@ -662,6 +651,23 @@ class MeshCommands:
                     selected_face = DatumCutFrame.from_planar_face(faces[index])
                 except (ValueError, RuntimeError):
                     pass  # World and named planes are still available.
+        return datums, selected_face
+
+    def cut(self):
+        owner = self.owner
+        choice = self.choose('Plane Cut as Copy')
+        if choice is None:
+            return False
+        scene, before, source = choice
+        manager = owner.action_manager
+        graph, part = manager.parametric_graph, manager.current_part
+
+        def unchanged():
+            return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and manager.parametric_graph is graph and manager.current_part is part
+                    and owner._direct_model_allowed())
+
+        datums, selected_face = self._available_plane_frames(graph, part, manager)
         dialog = CutMeshDialog(manager.document_units, owner.window, translate=self.text,
                                datum_planes=datums, selected_face=selected_face)
         try:

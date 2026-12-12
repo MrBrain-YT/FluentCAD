@@ -2,6 +2,7 @@
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.model.document_mesh_cut import DatumCutFrame
 from UI.model.document_units import LENGTH_UNITS
 
 
@@ -35,7 +36,7 @@ class MeshSectionDisplay(QtWidgets.QWidget):
 
 
 class MeshSectionDialog(QtWidgets.QDialog):
-    def __init__(self, parent, mesh, unit, text, calculate):
+    def __init__(self, parent, mesh, unit, text, calculate, *, datum_planes=(), selected_face=None):
         super().__init__(parent)
         self.factor = LENGTH_UNITS[unit]
         self.calculate = calculate
@@ -49,16 +50,24 @@ class MeshSectionDialog(QtWidgets.QDialog):
         layout.addWidget(name)
         form = QtWidgets.QFormLayout()
         self.plane = QtWidgets.QComboBox()
-        self.plane.addItems(('XY', 'XZ', 'YZ'))
+        for axis in ('XY', 'XZ', 'YZ'):
+            self.plane.addItem(axis, axis)
+        if selected_face is not None:
+            self.plane.addItem(text('Selected planar face'), selected_face)
+            self.plane.setCurrentIndex(self.plane.count() - 1)
+        for name, frame in datum_planes:
+            self.plane.addItem(name, frame)
         form.addRow(text('Section plane'), self.plane)
         self.offset = QtWidgets.QDoubleSpinBox()
         self.offset.setDecimals(6)
         self.offset.setRange(-1.e9 / self.factor, 1.e9 / self.factor)
         self.offset.setSuffix(' ' + unit)
         self.offset.setKeyboardTracking(False)
-        z = mesh.geometry.points[:, 2]
-        self.offset.setValue(float(z.min() + (z.max() - z.min()) / 2.) / self.factor)
-        form.addRow(text('Offset'), self.offset)
+        self.world_midpoints = {
+            axis: float(coords.min() + (coords.max() - coords.min()) / 2.) / self.factor
+            for axis, coords in zip(('YZ', 'XZ', 'XY'), mesh.geometry.points.T)}
+        self.offset_label = QtWidgets.QLabel()
+        form.addRow(self.offset_label, self.offset)
         layout.addLayout(form)
         self.view = MeshSectionDisplay(self)
         self.view.setAccessibleName(text('Mesh section preview'))
@@ -74,12 +83,20 @@ class MeshSectionDialog(QtWidgets.QDialog):
         preview.clicked.connect(self.preview)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        self.plane.currentIndexChanged.connect(self.invalidate)
+        self.plane.currentIndexChanged.connect(self.change_plane)
         self.offset.valueChanged.connect(self.invalidate)
         layout.addWidget(self.buttons)
+        self.change_plane()
 
     def options(self):
-        return self.plane.currentText(), self.offset.value() * self.factor
+        return self.plane.currentData(), self.offset.value() * self.factor
+
+    def change_plane(self, *_):
+        plane = self.plane.currentData()
+        reference = isinstance(plane, DatumCutFrame)
+        self.offset_label.setText(self.text('Offset along normal' if reference else 'Offset'))
+        self.offset.setValue(0. if reference else self.world_midpoints[plane])
+        self.invalidate()
 
     def invalidate(self, *_):
         self.paths = None
