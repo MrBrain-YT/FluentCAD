@@ -913,6 +913,125 @@ class OperationPanelTest(unittest.TestCase):
             {'kind': 'line_angle', 'entities': [['L2.P1', 'L2.P2']], 'value': 90},
         ])
 
+    def test_tangent_arc_inline_radius_previews_and_reopens_as_a_driving_dimension(self):
+        import numpy as np
+        import pyvista as pv
+        from UI.main.sketch_precision_editor import SketchPrecisionEditor
+        from UI.model.constraints import arc_center_radius
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.sketch_dimensions import update_sketch_dimension
+        from UI.model.snapshot import load_snapshot, save_snapshot
+
+        view = QtWidgets.QWidget()
+        self.addCleanup(view.close)
+        view.resize(600, 450)
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+        self.addCleanup(plotter.close)
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        plotter.camera.parallel_scale = 12.
+        view.renderer, view.ren_win = plotter.renderer, plotter.ren_win
+        view.show()
+        manager = ActionManager(plotter)
+        manager.sketch_editing = True
+        manager.snap_to_grid = False
+        manager.activated_sketch_id = 1
+        manager.sketchs_data[1] = {'sketch_func': []}
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'other': [-5, 0], 'joint': [0, 0], 'end': [4, 4], 'far': [4, 9]},
+            'entities': [{'type': 'line', 'points': ['other', 'joint']},
+                         {'type': 'line', 'points': ['end', 'far']}],
+            'constraints': [
+                {'kind': 'fixed', 'entities': [name], 'value': point}
+                for name, point in [('other', [-5, 0]), ('joint', [0, 0]), ('end', [4, 4]), ('far', [4, 9])]
+            ],
+        }, plane.id)
+        manager.history_edit_id = sketch.id
+        manager.history_edit_graph = FeatureGraph([plane, sketch])
+        def cancel():
+            layout = SimpleNamespace(action_manager=manager, update_tool_state=lambda: editor.set_tool(None))
+            LayoutManager.disable_active_tool(layout, cancel_drawing=True)
+
+        editor = SketchPrecisionEditor(view, Mock(), cancel)
+        manager.sketch_pointer_callback = editor.cursor_changed
+        redraw = manager.sketch_input_changed
+
+        def sync(tool):
+            redraw(tool)
+            editor.set_tool(manager.active_tool)
+
+        manager.sketch_input_changed = sync
+        cursor = np.array([4.04, 4.02, 0.])
+        manager._screen_to_sketch_plane = lambda: cursor
+        manager.activate_curve_mode(tangent=True)
+        arc = manager.active_tool
+        editor.set_tool(arc)
+        self.assertTrue(editor.isHidden())
+        self.assertTrue(arc.place_sketch_point((0, 0, 0)))
+        self.app.processEvents()
+        field = editor.fields[0]
+        self.assertTrue(field.isVisible())
+        arc.draw_preview(position=cursor)
+        self.assertEqual(field.text(), '4')
+
+        field.selectAll()
+        QtTest.QTest.keyClicks(field, '-1')
+        self.assertTrue(field.property('invalidSketchValue'))
+        self.assertFalse(arc.place_sketch_point(cursor))
+        self.assertEqual(len(arc.points), 1)
+        self.assertFalse(plotter.actors['preview_line_actor'].GetVisibility())
+        field.selectAll()
+        QtTest.QTest.keyClicks(field, '4')
+        self.assertTrue(arc.placement(cursor)[2], 'A compatible end snap should be retained.')
+        field.selectAll()
+        QtTest.QTest.keyClicks(field, '3+3')
+        self.assertFalse(field.property('invalidSketchValue'))
+        self.assertFalse(arc.placement(cursor)[2], 'An incompatible end snap must not constrain the arc.')
+        samples = plotter.actors['preview_line_actor'].mapper.dataset.points.copy()
+        np.testing.assert_allclose(np.linalg.norm(samples - (0, 6, 0), axis=1), 6., atol=1e-7)
+        np.testing.assert_allclose(samples[-1], (6, 6, 0.), atol=1e-7)
+        QtTest.QTest.keyClick(field, QtCore.Qt.Key_Return)
+        self.assertTrue(editor.isHidden())
+        self.assertFalse(arc.is_drawing)
+        np.testing.assert_allclose(arc.points[1], samples[-1], atol=1e-7)
+
+        graph = manager.history_edit_graph
+        params = graph.features[1].parameters
+        refs = params['entities'][-1]['points']
+        index, dimension = next((index, item) for index, item in enumerate(params['constraints'])
+                                if item['kind'] == 'arc_radius')
+        self.assertEqual(dimension, {'kind': 'arc_radius', 'entities': [refs], 'value': '3+3'})
+        self.assertIn({'kind': 'tangent_line_arc', 'entities': [['other', 'joint'], refs, refs[0]]},
+                      params['constraints'])
+        self.assertFalse(any(refs[1] in item['entities'] for item in params['constraints']))
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'TangentArc.fcad'
+            save_snapshot(path, None, [], [], feature_graph=graph)
+            reopened = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertEqual(reopened.to_data(), graph.to_data())
+        edited = update_sketch_dimension(reopened, sketch.id, dimension, '8', index)
+        solved = edited.results[sketch.id].constraint_status.points
+        center, radius = arc_center_radius(*(solved[name] for name in refs))
+        self.assertAlmostEqual(radius, 8.)
+        np.testing.assert_allclose(solved[refs[0]], solved['joint'], atol=1e-7)
+        self.assertAlmostEqual(np.dot(solved[refs[0]] - center, solved['joint'] - solved['other']), 0.)
+
+        manager.activate_curve_mode(tangent=True)
+        cancelled = manager.active_tool
+        before = graph.to_data()
+        self.assertTrue(cancelled.place_sketch_point((0, 0, 0)))
+        self.app.processEvents()
+        field.selectAll()
+        QtTest.QTest.keyClicks(field, '12')
+        QtTest.QTest.keyClick(field, QtCore.Qt.Key_Escape)
+        self.assertTrue(editor.isHidden())
+        self.assertIsNone(manager.active_tool)
+        self.assertFalse(any(tool is cancelled for tool in manager.get_current_sketch_data()['sketch_func']))
+        self.assertNotIn('preview_line_actor', plotter.actors)
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+
     def test_exact_sketch_input_cycles_fields_and_matches_preview_to_placement(self):
         import numpy as np
         import pyvista as pv
