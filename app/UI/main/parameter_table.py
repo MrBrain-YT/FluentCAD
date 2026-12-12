@@ -12,10 +12,13 @@ IDENTIFIER = re.compile(r'^[A-Za-z][A-Za-z_0-9]*$')
 FAVORITE, NAME, EXPRESSION, VALUE, UNITS, COMMENT, USED_BY = range(7)
 
 
+RANK = QtCore.Qt.UserRole + 1
+NUMERIC_VALUE = QtCore.Qt.UserRole + 2
+
+
 class FavoriteItem(QtWidgets.QTableWidgetItem):
     def __lt__(self, other):
-        return (self.checkState() != QtCore.Qt.Checked, self.data(QtCore.Qt.UserRole)) < (
-            other.checkState() != QtCore.Qt.Checked, other.data(QtCore.Qt.UserRole))
+        return self.data(RANK) < other.data(RANK)
 
 
 class ParametersDialog(QtWidgets.QDialog):
@@ -31,7 +34,18 @@ class ParametersDialog(QtWidgets.QDialog):
         self.search.setPlaceholderText('Filter parameters by name, expression, value, comment…')
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.apply_filter)
-        layout.addWidget(self.search)
+        controls = QtWidgets.QHBoxLayout()
+        controls.addWidget(self.search, 1)
+        self.sort = QtWidgets.QComboBox()
+        self.sort.setAccessibleName('Sort parameters')
+        for label, key in (('Document order', 'document'), ('Name A–Z', 'name'),
+                           ('Name Z–A', 'name-desc'), ('Value: low to high', 'value'),
+                           ('Value: high to low', 'value-desc')):
+            self.sort.addItem(label, key)
+        controls.addWidget(self.sort)
+        layout.addLayout(controls)
+        self._resolved_key = None
+        self._reference_key = None
         self.row_order = 0
         self.table = QtWidgets.QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(['Favorite', 'Name', 'Expression', 'Value', 'Units', 'Comment', 'Used by'])
@@ -68,7 +82,7 @@ class ParametersDialog(QtWidgets.QDialog):
             for name, value in graph.measurements.get(feature.id, {}).items():
                 self.insert(name, 'Sketch reference', value=value, source=feature.name)
         self.table.cellChanged.connect(self._cell_changed)
-        self._sort_favorites()
+        self.sort.currentIndexChanged.connect(self._resort)
         self.refresh()
 
     def add_parameter(self):
@@ -84,6 +98,7 @@ class ParametersDialog(QtWidgets.QDialog):
             self.table.insertRow(row)
             star = FavoriteItem()
             star.setData(QtCore.Qt.UserRole, self.row_order)
+            star.setData(RANK, self.row_order)
             self.row_order += 1
             star.setFlags(star.flags() & ~(QtCore.Qt.ItemIsEditable | QtCore.Qt.ItemIsUserCheckable))
             if source is None:
@@ -97,15 +112,32 @@ class ParametersDialog(QtWidgets.QDialog):
                 item = QtWidgets.QTableWidgetItem(text)
                 if column not in (NAME, EXPRESSION, COMMENT) or source is not None:
                     item.setFlags(item.flags() & ~QtCore.Qt.ItemIsEditable)
+                if column == VALUE and value is not None:
+                    item.setData(NUMERIC_VALUE, float(value))
                 self.table.setItem(row, column, item)
             return self.table.item(row, NAME)
 
-    def _sort_favorites(self):
-        self.table.sortItems(FAVORITE, QtCore.Qt.AscendingOrder)
+    def _resort(self, *_):
+        mode = self.sort.currentData()
+        with QtCore.QSignalBlocker(self.table):
+            rows = list(range(self.table.rowCount()))
+            rows.sort(key=lambda row: self.table.item(row, FAVORITE).data(QtCore.Qt.UserRole))
+            if mode.startswith('name'):
+                rows.sort(key=lambda row: self.table.item(row, NAME).text().strip().casefold(),
+                          reverse=mode.endswith('-desc'))
+            elif mode.startswith('value'):
+                def value_key(row):
+                    number = self.table.item(row, VALUE).data(NUMERIC_VALUE)
+                    return (number is None, 0. if number is None else
+                            -number if mode.endswith('-desc') else number)
+                rows.sort(key=value_key)
+            rows.sort(key=lambda row: self.table.item(row, FAVORITE).checkState() != QtCore.Qt.Checked)
+            for rank, row in enumerate(rows):
+                self.table.item(row, FAVORITE).setData(RANK, rank)
+            self.table.sortItems(FAVORITE, QtCore.Qt.AscendingOrder)
+        self.apply_filter()
 
     def _cell_changed(self, row, column):
-        if column == FAVORITE:
-            self._sort_favorites()
         self.refresh()
 
     def apply_filter(self, *_):
@@ -171,19 +203,32 @@ class ParametersDialog(QtWidgets.QDialog):
                     'favorite': self.table.item(row, FAVORITE).checkState() == QtCore.Qt.Checked,
                 }
             parameters = ParameterExpressions(values, annotations)
-            resolved = resolve_parameters(parameters)
+            key = tuple(values.items())
+            if key != self._resolved_key:
+                resolved = resolve_parameters(parameters)
+                self._resolved_key, self._resolved = key, resolved
+            else:
+                resolved = self._resolved
         except ValueError as exc:
             error = str(exc)
             resolved = {}
         else:
             self.parameters = parameters
-        uses = self.references()
+        reference_key = tuple(sorted(
+            (self.table.item(row, NAME).text().strip(), self.table.item(row, EXPRESSION).text())
+            for row in rows
+        ))
+        if reference_key != self._reference_key:
+            self._reference_key, self._references = reference_key, self.references()
+        uses = self._references
         with QtCore.QSignalBlocker(self.table):
             for row in rows:
                 name = self.table.item(row, NAME).text().strip()
-                self.table.item(row, VALUE).setText(f'{resolved[name]:.8g}' if name in resolved else '')
+                item = self.table.item(row, VALUE)
+                item.setData(NUMERIC_VALUE, resolved.get(name))
+                item.setText(f'{resolved[name]:.8g}' if name in resolved else '')
                 self.table.item(row, USED_BY).setText(', '.join(dict.fromkeys(uses.get(name, ()))))
-        self.apply_filter()
+        self._resort()
         self.message.setText(error)
         self.setProperty('parametersValid', self.parameters is not None)
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.parameters is not None)

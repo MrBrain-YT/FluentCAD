@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from UI.main.content import LayoutManager
-from UI.main.parameter_table import COMMENT, FAVORITE, NAME, ParametersDialog
+from UI.main.parameter_table import COMMENT, EXPRESSION, FAVORITE, NAME, VALUE, ParametersDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.parameter_annotations import ParameterExpressions
@@ -116,3 +116,55 @@ class ParameterAnnotationsTest(unittest.TestCase):
         self.assertEqual(reopened.table.item(0, NAME).text(), 'wall')
         self.assertEqual(reopened.table.item(0, COMMENT).text(), 'Thickness of bracket')
         self.assertEqual(reopened.table.item(0, FAVORITE).checkState(), QtCore.Qt.Checked)
+
+    def test_sort_named_and_numeric_values_pins_favorites_and_keeps_document_order(self):
+        graph = FeatureGraph([], ParameterExpressions(
+            {'zeta': 2.000000001, 'tiny': -12, 'alpha': 2.000000002, 'width': 10, 'beta': 'width / 2'},
+            {'width': {'favorite': True}},
+        ))
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        panel = ParametersDialog(owner, graph)
+        self.addCleanup(panel.close)
+        names = lambda: [panel.table.item(row, NAME).text() for row in range(panel.table.rowCount())]
+        self.assertEqual(names(), ['width', 'zeta', 'tiny', 'alpha', 'beta'])
+        panel.sort.setCurrentIndex(panel.sort.findData('name'))
+        self.assertEqual(names(), ['width', 'alpha', 'beta', 'tiny', 'zeta'])
+        panel.sort.setCurrentIndex(panel.sort.findData('name-desc'))
+        self.assertEqual(names(), ['width', 'zeta', 'tiny', 'beta', 'alpha'])
+        panel.sort.setCurrentIndex(panel.sort.findData('value'))
+        self.assertEqual(names(), ['width', 'tiny', 'zeta', 'alpha', 'beta'])
+        panel.sort.setCurrentIndex(panel.sort.findData('value-desc'))
+        self.assertEqual(names(), ['width', 'beta', 'alpha', 'zeta', 'tiny'])
+        self.assertEqual(panel.table.item(2, VALUE).text(), panel.table.item(3, VALUE).text())
+        panel.search.setText('zeta')
+        self.assertEqual([name for row, name in enumerate(names()) if not panel.table.isRowHidden(row)], ['zeta'])
+        panel.search.clear()
+        panel.table.item(1, EXPRESSION).setText('1')
+        self.assertEqual(names(), ['width', 'alpha', 'zeta', 'beta', 'tiny'])
+        self.assertEqual(list(panel.parameters), list(graph.parameters))
+        self.assertEqual(panel.parameters['beta'], '1')
+
+    def test_comment_favorite_and_filter_do_not_recalculate_but_formula_edits_do(self):
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        panel = ParametersDialog(owner, self.sample())
+        self.addCleanup(panel.close)
+        from UI.main import parameter_table
+        with (patch.object(parameter_table, 'resolve_parameters', wraps=parameter_table.resolve_parameters) as solve,
+              patch.object(panel, 'references', wraps=panel.references) as references):
+            panel.table.item(1, COMMENT).setText('Target thickness')
+            panel.table.item(1, FAVORITE).setCheckState(QtCore.Qt.Checked)
+            panel.search.setText('Target')
+            self.assertEqual(panel.parameters.annotations['wall']['comment'], 'Target thickness')
+            solve.assert_not_called()
+            references.assert_not_called()
+            panel.table.item(0, EXPRESSION).setText('width / 3')
+            self.assertEqual(solve.call_count, 1)
+            self.assertEqual(references.call_count, 1)
+            self.assertEqual(panel.table.item(0, VALUE).text(), '3.3333333')
+            panel.table.item(0, EXPRESSION).setText('missing')
+            self.assertIsNone(panel.parameters)
+            self.assertFalse(panel.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
