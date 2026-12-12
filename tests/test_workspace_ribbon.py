@@ -161,7 +161,10 @@ class WorkspaceRibbonTest(unittest.TestCase):
                     owner.action_manager.current_part = part
                     owner.mesh_scene.meshes = meshes
                     owner.mesh_commands.refresh_availability()
-                    palette = CommandPalette(owner.window, entries, settings, workspace, owner.command_unavailable)
+                    palette = CommandPalette(owner.window, entries, settings, workspace, owner.command_unavailable,
+                                             translate=language.text)
+                    self.assertEqual(palette.heading.text(), 'Команды сетки')
+                    self.assertEqual(palette.query.placeholderText(), 'Поиск команд')
                     try:
                         for key, label, enabled, note in (
                                 ('tessellate_body', 'tessellate', has_solid, 'Сначала создайте твёрдое тело.'),
@@ -177,7 +180,14 @@ class WorkspaceRibbonTest(unittest.TestCase):
                             items = [palette.results.item(i) for i in range(palette.results.count())]
                             row = next(item for item in items if item.data(QtCore.Qt.UserRole) == key)
                             self.assertEqual(row.toolTip(), '' if enabled else note)
-                            if not enabled:
+                            palette.results.setCurrentItem(row)
+                            if enabled:
+                                self.assertFalse(row.text().startswith('Недоступно'))
+                                self.assertEqual(palette.details.text(), 'Enter: запустить')
+                            else:
+                                self.assertTrue(row.text().startswith('Недоступно'))
+                                self.assertEqual(palette.details.text(), note)
+                                self.assertEqual(row.data(QtCore.Qt.AccessibleDescriptionRole), note)
                                 self.assertEqual(action.toolTip(), note)
                                 self.assertEqual(group.buttons[key].toolTip(), note)
                                 palette.results.setCurrentItem(row)

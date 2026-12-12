@@ -56,42 +56,43 @@ _HEADINGS = {
 
 
 class CommandPalette(QtWidgets.QDialog):
-    def __init__(self, parent, entries, settings, workspace, available):
+    def __init__(self, parent, entries, settings, workspace, available, *, translate=lambda value: value):
         super().__init__(parent, QtCore.Qt.Popup | QtCore.Qt.FramelessWindowHint)
         self.settings = settings
         self.workspace = f'commands/{workspace}'
         self.available = available
+        self.translate = translate
         self.entries = entries
         self.action = None
         self.anchor = None
         self.pinned = self.read_order('pinned', list(DEFAULT_PINS.get(workspace, ())))
         self.recent = self.read_order('recent')
         self.setObjectName('commandPalette')
-        self.setWindowTitle('Shortcuts')
-        self.setAccessibleName('Command shortcuts')
+        self.setWindowTitle(translate('Shortcuts'))
+        self.setAccessibleName(translate('Command shortcuts'))
         self.setMinimumWidth(328)
         self.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
         layout.setSpacing(5)
-        self.heading = QtWidgets.QLabel(_HEADINGS.get(workspace, 'Design Shortcuts'))
+        self.heading = QtWidgets.QLabel(translate(_HEADINGS.get(workspace, 'Design Shortcuts')))
         self.heading.setObjectName('commandPaletteHeading')
         layout.addWidget(self.heading)
         self.query = QtWidgets.QLineEdit()
-        self.query.setPlaceholderText('Search commands')
-        self.query.setAccessibleName('Search commands')
+        self.query.setPlaceholderText(translate('Search commands'))
+        self.query.setAccessibleName(translate('Search commands'))
         self.query.setClearButtonEnabled(True)
         self.query.textChanged.connect(self.refresh)
         self.query.returnPressed.connect(self.confirm)
         layout.addWidget(self.query)
         self.favorites = QtWidgets.QWidget()
-        self.favorites.setAccessibleName('Pinned command shortcuts')
+        self.favorites.setAccessibleName(translate('Pinned command shortcuts'))
         self.grid = QtWidgets.QGridLayout(self.favorites)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(2)
         layout.addWidget(self.favorites)
         self.results = QtWidgets.QListWidget()
-        self.results.setAccessibleName('Matching commands')
+        self.results.setAccessibleName(translate('Matching commands'))
         self.results.setObjectName('commandPaletteResults')
         self.results.setUniformItemSizes(True)
         self.results.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
@@ -105,7 +106,7 @@ class CommandPalette(QtWidgets.QDialog):
         self.details = QtWidgets.QLabel()
         self.details.setWordWrap(True)
         row.addWidget(self.details, 1)
-        self.pin = chrome_button('pin', 'Add to Shortcuts', self.toggle_pin)
+        self.pin = chrome_button('pin', translate('Add to Shortcuts'), self.toggle_pin)
         self.pin.setCheckable(True)
         row.addWidget(self.pin)
         layout.addWidget(self.footer)
@@ -154,7 +155,7 @@ class CommandPalette(QtWidgets.QDialog):
             button.setIcon(action.icon())
             button.setFixedSize(32, 30)
             reason = self.available(key, action)
-            button.setToolTip(reason or f'{title} · Right-click to remove from Shortcuts')
+            button.setToolTip(reason or f"{title} · {self.translate('Right-click to remove from Shortcuts')}")
             button.setEnabled(not reason)
             # The search row also permits unpinning commands that are currently unavailable.
             button.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
@@ -190,6 +191,8 @@ class CommandPalette(QtWidgets.QDialog):
             item.setData(QtCore.Qt.UserRole, key)
             if reason:
                 item.setToolTip(reason)
+                item.setData(QtCore.Qt.AccessibleDescriptionRole, reason)
+                item.setText(f"{self.translate('Unavailable')} · {label}")
                 item.setForeground(self.palette().brush(QtGui.QPalette.PlaceholderText))
             if folded == phrase:
                 score = 0
@@ -223,12 +226,12 @@ class CommandPalette(QtWidgets.QDialog):
         key = item.data(QtCore.Qt.UserRole) if item is not None else None
         self.pin.setVisible(key is not None)
         self.pin.setChecked(key in self.pinned)
-        label = 'Remove from Shortcuts' if key in self.pinned else 'Add to Shortcuts'
+        label = self.translate('Remove from Shortcuts' if key in self.pinned else 'Add to Shortcuts')
         self.pin.setToolTip(label)
         self.pin.setAccessibleName(label)
-        message = 'Search to add shortcuts' if not self.query.text().strip() else 'No matching commands'
+        message = self.translate('Search to add shortcuts' if not self.query.text().strip() else 'No matching commands')
         if item is not None:
-            message = item.toolTip() or 'Enter to run'
+            message = item.toolTip() or self.translate('Enter to run')
         self.details.setText(message)
 
     def change_pin(self, key, *, focus_search=False):

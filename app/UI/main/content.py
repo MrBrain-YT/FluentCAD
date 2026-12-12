@@ -5496,7 +5496,9 @@ class LayoutManager:
         workspace, entries = self._active_command_catalog()
         if workspace == 'mesh' and (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
             mesh_commands.refresh_availability()
-        palette = CommandPalette(self.window, entries, self.settings, workspace, self.command_unavailable)
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        palette = CommandPalette(self.window, entries, self.settings, workspace, self.command_unavailable,
+                                 translate=translate)
         cursor = QtGui.QCursor.pos()
         anchor = (cursor if self.plotter.rect().contains(self.plotter.mapFromGlobal(cursor))
                   else self.plotter.mapToGlobal(self.plotter.rect().center()))
