@@ -248,8 +248,24 @@ class PreferencesDialog(QtWidgets.QDialog):
             table.setCellWidget(row, 1, field)
         search.textChanged.connect(lambda text: self.filter_shortcuts(table, text))
         reset.clicked.connect(self.reset_shortcuts)
-        tab = self.tabs.addTab(page, 'Shortcuts')
+        tab = self._shortcuts_tab = self.tabs.addTab(page, 'Shortcuts')
         self._tab_labels[tab] = 'Shortcuts', 'Shortcuts'
+
+    def focus_shortcut(self, command):
+        field = self.key_fields.get(command)
+        if field is None:
+            return False
+        self.tabs.setCurrentIndex(self._shortcuts_tab)
+        self._shortcut_search.setText(command)
+        # Match the exact registered name. The user can broaden the search.
+        table = self._shortcut_table
+        for row in range(table.rowCount()):
+            matches = table.item(row, 0).text() == command
+            table.setRowHidden(row, not matches)
+            if matches:
+                table.scrollToItem(table.item(row, 0))
+        field.setFocus()
+        return True
 
     def filter_shortcuts(self, table, text):
         for row in range(table.rowCount()):

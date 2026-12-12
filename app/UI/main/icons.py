@@ -804,6 +804,11 @@ def _draw(g, key):
         g.oval(16, 20, 6, 2.8, fill='#7eadcf')
         g.oval(16, 10, 6, 3, fill='#c9e5f2')
         g.oval(16, 10, 2.8, 1.35, fill='#436985')
+    elif key == 'tessellate_body':
+        g.polygon((4, 12), (14, 6), (27, 11), (17, 18), fill=LIGHT)
+        g.polygon((4, 12), (17, 18), (27, 11), (27, 23), (17, 28), (4, 22), fill='#adcec6')
+        g.line((17, 18), (17, 28))
+        g.line((4, 22), (17, 18), (27, 23))
     elif key == 'mesh_plane_cut':
         g.polygon((4, 17), (14, 6), (27, 16), (18, 24), fill='#adcec6')
         g.line((4, 17), (17, 15), (14, 6))

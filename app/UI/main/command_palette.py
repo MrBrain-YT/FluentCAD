@@ -5,6 +5,7 @@ from UI.main.workspace_controls import chrome_button
 
 
 ALIASES = {
+    'tessellate_body': 'tessellate convert body triangles solid полигональная сетка разбиение',
     'mesh_plane_cut': 'plane cut clip split mesh разрез обрезать сетка плоскость',
     'mesh_reduce_ribbon': 'reduce mesh decimate faces упростить сократить грани сетка',
     'manage_lost_projections': 'потерянные проекции восстановить связь',

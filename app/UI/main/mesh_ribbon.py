@@ -13,6 +13,7 @@ from UI.model.document_mesh import MeshBody
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
 from UI.model.document_mesh_cut import cut_mesh_copy
+from UI.model.document_mesh_tessellate import tessellate_solid_mesh
 from UI.model.document_units import LENGTH_UNITS
 
 
@@ -137,6 +138,35 @@ class CutMeshDialog(QtWidgets.QDialog):
         return self.plane.currentText(), self.offset.value() * self.factor, self.mode.currentData()
 
 
+class TessellateBodyDialog(QtWidgets.QDialog):
+    def __init__(self, names, selection, parent=None, *, translate=lambda value: value):
+        super().__init__(parent)
+        self.setWindowTitle(translate('Tessellate Solid as Mesh'))
+        layout = QtWidgets.QFormLayout(self)
+        self.body = QtWidgets.QComboBox(self)
+        self.body.addItems(names)
+        self.body.setCurrentIndex(selection if selection is not None else (0 if len(names) == 1 else -1))
+        self.quality = QtWidgets.QComboBox(self)
+        self.quality.addItem(translate('Standard'), 'standard')
+        self.quality.addItem(translate('High'), 'high')
+        layout.addRow(translate('Solid body'), self.body)
+        layout.addRow(translate('Refinement'), self.quality)
+        note = QtWidgets.QLabel(translate('Creates an independent mesh without changing the solid or its history.'), self)
+        note.setWordWrap(True)
+        note.setMinimumWidth(270)
+        layout.addRow(note)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel, self)
+        accept = buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        accept.setEnabled(self.body.currentIndex() >= 0)
+        self.body.currentIndexChanged.connect(lambda index: accept.setEnabled(index >= 0))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def options(self):
+        return self.body.currentIndex(), self.quality.currentData()
+
+
 class MeshCommands:
     def __init__(self, owner):
         self.owner = owner
@@ -243,6 +273,59 @@ class MeshCommands:
             before=source.geometry.triangle_count, after=geometry.triangle_count))
         return True
 
+    def tessellate(self):
+        owner = self.owner
+        manager = owner.action_manager
+        scene = getattr(owner, 'mesh_scene', None)
+        if scene is None or not owner._direct_model_allowed():
+            return False
+        part = manager.current_part
+        solids = tuple(part.solids()) if part is not None else ()
+        if not solids:
+            owner.report_status(self.text('Create a solid body first.'))
+            return False
+        before = scene.meshes
+        names = []
+        for index in range(len(solids)):
+            item = owner.model_browser.object_rows.get(('body', index))
+            name = item.text(0) if item is not None else self.text('Body {number}').format(number=index + 1)
+            names.append(name)
+        selected = {index for kind, index in manager.project_selection.keys()
+                    if kind == 'body' and 0 <= index < len(solids)}
+        dialog = TessellateBodyDialog(names, next(iter(selected)) if len(selected) == 1 else None,
+                                      owner.window, translate=self.text)
+
+        def context_unchanged():
+            return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and manager.current_part is part and owner._direct_model_allowed())
+
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return False
+            if not context_unchanged():
+                owner.report_status(self.text('The model changed. No mesh was added.'))
+                return False
+            index, refinement = dialog.options()
+            if index < 0:
+                return False
+            geometry = self.run_mesh_task('Tessellate Solid as Mesh', 'Tessellating solid…',
+                                          lambda cancelled: tessellate_solid_mesh(part, index, refinement,
+                                                                                 cancelled=cancelled))
+            if geometry is None:
+                return False
+            if not context_unchanged():
+                owner.report_status(self.text('The model changed. No mesh was added.'))
+                return False
+            self.append_copies(scene, before, names[index], ((geometry, 'Tessellated mesh'),))
+        except (ValueError, RuntimeError) as error:
+            owner.report_status(self.text(str(error)))
+            return False
+        finally:
+            dialog.deleteLater()
+        owner.report_status(self.text('Tessellated mesh added: {count} faces. Original solid kept.').format(
+            count=geometry.triangle_count))
+        return True
+
     def cut(self):
         owner = self.owner
         choice = self.choose('Plane Cut as Copy')
@@ -267,7 +350,7 @@ class MeshCommands:
                     or not owner._direct_model_allowed()):
                 owner.report_status(self.text('The mesh collection changed. No copy was created.'))
                 return False
-            self.append_copies(scene, before, source, tuple(
+            self.append_copies(scene, before, source.name, tuple(
                 (geometry, 'Positive side' if sign > 0 else 'Negative side') for sign, geometry in result))
         except (ValueError, RuntimeError) as error:
             owner.report_status(self.text(str(error)))
@@ -322,9 +405,9 @@ class MeshCommands:
             progress.deleteLater()
 
     def append_copy(self, scene, before, source, geometry, label):
-        self.append_copies(scene, before, source, ((geometry, label),))
+        self.append_copies(scene, before, source.name, ((geometry, label),))
 
-    def append_copies(self, scene, before, source, items):
+    def append_copies(self, scene, before, source_name, items):
         owner = self.owner
         used = {mesh.name.casefold() for mesh in before}
         copies = []
@@ -333,7 +416,7 @@ class MeshCommands:
             count = 1
             while True:
                 ending = suffix if count == 1 else f'{suffix} {count}'
-                name = source.name[:120 - len(ending)].rstrip() + ending
+                name = source_name[:120 - len(ending)].rstrip() + ending
                 if name.casefold() not in used:
                     break
                 count += 1
@@ -373,6 +456,7 @@ def create_mesh_tab(owner):
     groups = (
         ('create', 'Create', (
             ('insert_mesh', 'Insert Mesh…', owner.open_mesh_import, 'import'),
+            ('tessellate_body', 'Tessellate Solid as Mesh…', commands.tessellate, 'tessellate_body'),
         )),
         ('prepare', 'Prepare', (
             ('mesh_properties_ribbon', 'Mesh Properties…', commands.properties, 'inspect_body'),

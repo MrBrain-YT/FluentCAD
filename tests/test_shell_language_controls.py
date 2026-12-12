@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 import pyvista as pv
 
 from UI.main.content import LayoutManager
@@ -68,6 +68,29 @@ class ShellLanguageControlsTest(unittest.TestCase):
             dialog = PreferencesDialog(ui)
         self.addCleanup(dialog.close)
         return dialog
+
+    def test_shortcut_preferences_focus_exact_command_and_keep_conflict_guard(self):
+        ui = self.owner()
+        ui.apply_preferences = Mock()
+        ui.shortcut_registry = {name: (QtGui.QShortcut(QtGui.QKeySequence(key), ui.window), key)
+                                for name, key in [('Extrude', 'E'), ('Repeat Extrude', 'D'), ('Hole', 'H')]}
+        with patch('UI.main.slicer_preferences.SlicerPreferencesPage', _PrintingStub):
+            dialog = PreferencesDialog(ui)
+        self.addCleanup(dialog.close)
+        self.assertTrue(dialog.focus_shortcut('Extrude'))
+        self.assertEqual(dialog.tabs.currentIndex(), dialog._shortcuts_tab)
+        visible = [dialog._shortcut_table.item(row, 0).text() for row in range(dialog._shortcut_table.rowCount())
+                   if not dialog._shortcut_table.isRowHidden(row)]
+        self.assertEqual(visible, ['Extrude'])
+        field = dialog.key_fields['Extrude']
+        self.assertEqual(field.keySequence().toString(QtGui.QKeySequence.PortableText), 'E')
+        field.setKeySequence(QtGui.QKeySequence('H'))
+        self.assertFalse(dialog.apply())
+        self.assertIn('Hole', dialog.message.text())
+        ui.apply_preferences.assert_not_called()
+        field.setKeySequence(QtGui.QKeySequence('Ctrl+E'))
+        self.assertTrue(dialog.apply())
+        self.assertEqual(ui.apply_preferences.call_args.args[1]['Extrude'], 'Ctrl+E')
 
     def test_apply_language_relabels_open_preferences_and_persists_across_restart(self):
         ui = self.owner()

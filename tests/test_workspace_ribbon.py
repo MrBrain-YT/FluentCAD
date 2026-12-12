@@ -470,6 +470,31 @@ class WorkspaceRibbonTest(unittest.TestCase):
             self.assertNotIn('box', group.buttons)
             group.menu.close()
 
+    def test_ribbon_dots_open_exact_shortcut_without_triggering_model_tool(self):
+        owner = self.workspace(width=900)
+        owner.shortcut_registry = {'Extrude': (object(), 'E')}
+        group = next(group for group in owner.tool_tabs_widgets['solid'].findChildren(RibbonGroup)
+                     if 'extrude' in group.commands)
+        action = group.commands['extrude']
+        group.open_shortcut_settings = Mock()
+        self.assertEqual(group.shortcut_for(action), 'Extrude')
+        self.assertIsNone(group.shortcut_for(group.commands['box']))
+        spy = QtTest.QSignalSpy(action.triggered)
+        for menu in (group.menu, owner.tool_tabs_widgets['solid'].ribbon_overflow.panel_menus[group]):
+            menu.popup(group.label.mapToGlobal(QtCore.QPoint(0, 0)))
+            self.app.processEvents()
+            point = menu.options_rect(action).center()
+            QtTest.QTest.mouseClick(menu, QtCore.Qt.LeftButton, pos=point)
+            options = QtWidgets.QApplication.activePopupWidget()
+            self.assertIsNot(options, menu)
+            change = next(row for row in options.actions() if row.text() == 'Change Keyboard Shortcut…')
+            self.assertTrue(change.isVisible())
+            QtTest.QTest.mouseClick(options, QtCore.Qt.LeftButton, pos=options.actionGeometry(change).center())
+            self.app.processEvents()
+            self.assertFalse(menu.isVisible())
+        self.assertEqual(spy.count(), 0)
+        self.assertEqual(group.open_shortcut_settings.call_args_list, [(('Extrude',), {}), (('Extrude',), {})])
+
     def test_more_popup_keeps_folded_panels_and_highlights_an_active_command(self):
         # Run the native popup test in its own Qt session. A clean baseline
         # also aborts when changing the Data Panel layout after hundreds of

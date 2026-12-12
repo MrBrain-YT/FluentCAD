@@ -11,6 +11,7 @@ _RU = {
     'Plastic': 'Пластик', 'Manage': 'Управление', 'Utilities': 'Инструменты',
     'More commands': 'Другие команды', 'Pin commands': 'Закрепить команды',
     'Pin {command}': 'Закрепить: {command}', 'Drag to reorder': 'Перетащите для перестановки',
+    'Change Keyboard Shortcut…': 'Изменить горячую клавишу…',
     'Unpin from toolbar': 'Открепить от панели', 'Export': 'Экспорт',
     'Design Shortcuts': 'Команды модели', 'Sketch Shortcuts': 'Команды эскиза',
     'Surface Shortcuts': 'Команды поверхностей', 'Mesh Shortcuts': 'Команды сетки',
@@ -22,6 +23,15 @@ _RU = {
     'Screw Boss…': 'Бобышка под винт…', 'Parts List…': 'Список компонентов…',
     'Check Model Geometry…': 'Проверить геометрию модели…',
     'Check Model Geometry': 'Проверить геометрию модели',
+    'Tessellate Solid as Mesh': 'Разбиение тела на сетку', 'Tessellate Solid as Mesh…': 'Разбить тело на сетку…',
+    'Tessellating solid…': 'Разбиение тела на сетку…', 'Tessellated mesh': 'Сетка из тела',
+    'Creates an independent mesh without changing the solid or its history.':
+        'Создаётся отдельная сетка. Твёрдое тело и его история не меняются.',
+    'The model changed. No mesh was added.': 'Модель изменилась. Сетка не добавлена.',
+    'Tessellated mesh added: {count} faces. Original solid kept.':
+        'Сетка добавлена: {count} граней. Исходное тело сохранено.',
+    'The selected solid did not produce a closed, consistent mesh.':
+        'Из выбранного тела не получилась замкнутая корректная сетка.',
     'Plane Cut as Copy': 'Разрез сетки плоскостью', 'Plane Cut as Copy…': 'Разрезать сетку плоскостью…',
     'Split into two copies': 'Разделить на две копии', 'Keep positive side': 'Оставить положительную сторону',
     'Keep negative side': 'Оставить отрицательную сторону', 'Cut mode': 'Режим разреза',

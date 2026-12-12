@@ -521,6 +521,31 @@ class LayoutManager:
         self.shortcut_registry[name] = shortcut, default
         return shortcut
 
+    def ribbon_shortcut_binding(self, action):
+        registry = getattr(self, 'shortcut_registry', {})
+        key = action.property('commandId')
+        if not key:
+            return None
+        if key == 'move':
+            name = 'Move / Copy'
+        elif action.property('sketchRibbonCommand') and key in SKETCH_SHORTCUTS:
+            name = 'Sketch: ' + (action.property('shellOriginal') or action.text())
+        elif not action.property('sketchRibbonCommand'):
+            name = {'extrude': 'Extrude', 'hole': 'Hole', 'press_pull': 'Press Pull',
+                    'fillet_selected': 'Fillet', 'appearance': 'Appearance', 'inspect': 'Measure',
+                    'fit': 'Fit', 'compute_all': 'Compute All'}.get(key)
+        else:
+            name = None
+        return name if name in registry else None
+
+    def open_ribbon_shortcut_settings(self, name):
+        if name not in getattr(self, 'shortcut_registry', {}):
+            return
+        dialog = PreferencesDialog(self)
+        dialog.focus_shortcut(name)
+        dialog.exec()
+        dialog.deleteLater()
+
     def open_preferences(self, section=None):
         dialog = PreferencesDialog(self, section if isinstance(section, str) else None)
         dialog.exec()
@@ -6951,6 +6976,8 @@ class LayoutManager:
         workspace = 'sketch' if sketch else (layout.parentWidget().property('designRibbonKey') or 'solid')
         group = RibbonGroup(label, getattr(self, 'settings', None), f'toolbar/{workspace}/{key}',
                             constraint_panel=sketch and key == 'constraints')
+        group.find_shortcut_binding = self.ribbon_shortcut_binding
+        group.open_shortcut_settings = self.open_ribbon_shortcut_settings
         group.setProperty('ribbonSecondary', workspace == 'solid' and key in ('configure', 'insert', 'assemble'))
         self.add_menu_commands(group.menu, commands, sketch=sketch, ribbon=True)
         if not sketch and key in ('create', 'modify', 'construct', 'assemble'):
@@ -6977,6 +7004,7 @@ class LayoutManager:
             action.setProperty('commandId', key)
             if ribbon:
                 action.setProperty('toolKey', key)
+                action.setProperty('sketchRibbonCommand', sketch)
                 action.triggered.connect(lambda _checked=False, a=action, run=callback:
                                          self.run_ribbon_command(a, run, sketch))
             else:

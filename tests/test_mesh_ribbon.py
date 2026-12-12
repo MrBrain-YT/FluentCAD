@@ -11,7 +11,7 @@ import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.content import LayoutManager
-from UI.main.mesh_ribbon import CutMeshDialog, MoveMeshCopyDialog, ReduceMeshDialog, create_mesh_tab
+from UI.main.mesh_ribbon import CutMeshDialog, MoveMeshCopyDialog, ReduceMeshDialog, TessellateBodyDialog, create_mesh_tab
 from UI.main.mesh_scene import MeshScene
 from UI.main.model_browser import ModelBrowser
 from UI.main.ribbon_group import RibbonGroup
@@ -20,6 +20,7 @@ from UI.model.document_mesh import MeshBody, TriangleGeometry, read_mesh
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
 from UI.model.document_mesh_cut import cut_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
+from UI.model.document_mesh_tessellate import tessellate_solid_mesh
 from UI.model.mesh_diagnostics import diagnose_mesh
 from UI.model.snapshot import load_snapshot, save_snapshot
 
@@ -114,6 +115,19 @@ class MeshCommandsKernelTest(unittest.TestCase):
         # Reaching the original cube face is tangential, not a cut.
         with self.assertRaisesRegex(ValueError, 'crosses'):
             cut_mesh_copy(source, 'XY', 0.5)
+
+    def test_tessellate_native_refinement_uses_world_geometry(self):
+        cylinder = cad.Pos(11, -4, 8) * cad.Cylinder(5, 12)
+        volume = cylinder.volume
+        standard = tessellate_solid_mesh(cylinder, 0, 'standard')
+        high = tessellate_solid_mesh(cylinder, 0, 'high')
+        self.assertGreater(high.triangle_count, standard.triangle_count)
+        for result in (standard, high):
+            self.assertFalse(diagnose_mesh(result).issues)
+            np.testing.assert_allclose(result.points.min(axis=0), [6, -9, 2], atol=.05)
+            np.testing.assert_allclose(result.points.max(axis=0), [16, 1, 14], atol=.05)
+        self.assertAlmostEqual(cylinder.volume, volume)
+        self.assertIsNone(tessellate_solid_mesh(cylinder, 0, 'high', cancelled=lambda: True))
 
     def test_precision_and_topology_survive_indexed_obj_round_trip(self):
         original = triangle()
@@ -216,6 +230,38 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         self.assertIn('2 mesh copies', owner.report_status.call_args.args[0])
         self.assertEqual(owner.model_browser.groups['Mesh Bodies'].childCount(), 3)
 
+    def test_tessellate_from_ribbon_adds_mesh_without_touching_solid_or_timeline(self):
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.plotter = pv.Plotter(off_screen=True, window_size=(460, 360))
+        self.addCleanup(owner.plotter.close)
+        owner.action_manager = ActionManager(owner.plotter)
+        from UI.model.feature_graph import Feature, FeatureGraph
+        graph = FeatureGraph([Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [3, 5, 7]})])
+        owner.action_manager.install_parametric_graph(graph)
+        part = owner.action_manager.current_part
+        owner.plotter.show(auto_close=False)
+        owner.mesh_scene = MeshScene(owner.plotter)
+        owner.model_browser = ModelBrowser(owner.window)
+        owner.command_actions = {}
+        owner.report_status = Mock()
+        ribbon = create_mesh_tab(owner)
+        self.addCleanup(ribbon.close)
+        group = next(group for group in ribbon.findChildren(RibbonGroup) if 'tessellate_body' in group.buttons)
+        def edit(dialog):
+            self.assertEqual(dialog.body.currentIndex(), 0)
+            dialog.quality.setCurrentIndex(1)
+            return QtWidgets.QDialog.Accepted
+        with patch.object(TessellateBodyDialog, 'exec', edit):
+            group.buttons['tessellate_body'].click()
+        mesh, = owner.mesh_scene.meshes
+        self.assertEqual(mesh.geometry.triangle_count, 12)
+        self.assertFalse(diagnose_mesh(mesh.geometry).issues)
+        self.assertIs(owner.action_manager.current_part, part)
+        self.assertIs(owner.action_manager.parametric_graph, graph)
+        self.assertIn('Original solid kept', owner.report_status.call_args.args[0])
+
     def test_ribbon_cancel_and_apply_move_copy_then_export_and_reopen(self):
         plotter = pv.Plotter(off_screen=True, window_size=(460, 360))
         self.addCleanup(plotter.close)
@@ -239,7 +285,7 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         groups = ribbon.findChildren(RibbonGroup, options=QtCore.Qt.FindDirectChildrenOnly)
         self.assertEqual([group.label.property('groupTitle') for group in groups],
                          ['Create', 'Prepare', 'Modify', 'Export'])
-        self.assertEqual(sum(len(group.buttons) for group in groups), 8)
+        self.assertEqual(sum(len(group.buttons) for group in groups), 9)
         plotter.show(auto_close=False)
         original = owner.mesh_scene.meshes
         original_actor = owner.mesh_scene.actors[source.identity]

@@ -88,6 +88,9 @@ class RibbonCommandMenu(QtWidgets.QMenu):
         self._pin_here = self._options.addAction('Pin to Toolbar')
         self._pin_here.setCheckable(True)
         self._pin_here.triggered.connect(self._set_pin)
+        self._edit_shortcut = self._options.addAction('Change Keyboard Shortcut…')
+        self._edit_shortcut.setVisible(False)
+        self._edit_shortcut.triggered.connect(self._configure_shortcut)
         self._options.aboutToHide.connect(self.update)
         self._press = None
         self.aboutToHide.connect(self._reset)
@@ -153,6 +156,17 @@ class RibbonCommandMenu(QtWidgets.QMenu):
         if key in self._pin_actions:
             self._pin_actions[key].setChecked(checked)
 
+    def _configure_shortcut(self):
+        name = self._edit_shortcut.data()
+        if name and self.group.open_shortcut_settings is not None:
+            self._options.close()
+            menu = self
+            while isinstance(menu, QtWidgets.QMenu):
+                parent = menu.parentWidget()
+                menu.close()
+                menu = parent
+            self.group.open_shortcut_settings(name)
+
     def options_rect(self, action):
         if action is None or action.property('toolKey') not in self._pin_actions or not action.isEnabled():
             return QtCore.QRect()
@@ -187,6 +201,9 @@ class RibbonCommandMenu(QtWidgets.QMenu):
         self._hide_constraint_help()
         self._pin_here.setData(key)
         self._pin_here.setChecked(self._pin_actions[key].isChecked())
+        binding = self.group.shortcut_for(action)
+        self._edit_shortcut.setData(binding)
+        self._edit_shortcut.setVisible(bool(binding))
         self._options.popup(self.mapToGlobal(rect.bottomRight() + QtCore.QPoint(1, 1)))
         return True
 
@@ -292,6 +309,8 @@ class RibbonGroup(QtWidgets.QFrame):
         self.pin_icon_size = 32
         self.pin_actions = {}
         self.dragged_button = None
+        self.open_shortcut_settings = None
+        self.find_shortcut_binding = None
         self.drop_indicator = QtWidgets.QFrame(self)
         self.drop_indicator.setObjectName('ribbonDropIndicator')
         self.drop_indicator.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
@@ -539,9 +558,19 @@ class RibbonGroup(QtWidgets.QFrame):
         self.drop_indicator.hide()
         return True
 
+    def shortcut_for(self, action):
+        if self.find_shortcut_binding is not None and self.open_shortcut_settings is not None:
+            return self.find_shortcut_binding(action)
+        return None
+
     def _button_menu(self, key, button, position):
         menu = QtWidgets.QMenu(button)
-        unpin = menu.addAction('Unpin from toolbar')
-        if menu.exec(button.mapToGlobal(position)) is unpin:
-            self.pin_actions[key].setChecked(False)
+        unpin = menu.addAction(self.translate('Unpin from toolbar'))
+        binding = self.shortcut_for(self.commands[key])
+        edit = menu.addAction(self.translate('Change Keyboard Shortcut…')) if binding else None
+        selected = menu.exec(button.mapToGlobal(position))
         menu.deleteLater()
+        if selected is unpin:
+            self.pin_actions[key].setChecked(False)
+        elif edit is not None and selected is edit:
+            self.open_shortcut_settings(binding)
