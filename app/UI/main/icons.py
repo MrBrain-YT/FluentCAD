@@ -804,6 +804,12 @@ def _draw(g, key):
         g.oval(16, 20, 6, 2.8, fill='#7eadcf')
         g.oval(16, 10, 6, 3, fill='#c9e5f2')
         g.oval(16, 10, 2.8, 1.35, fill='#436985')
+    elif key == 'mesh_reduce_ribbon':
+        g.polygon((4, 17), (14, 6), (27, 16), (18, 24), fill='#adcec6')
+        g.line((4, 17), (17, 15), (14, 6))
+        g.line((17, 15), (27, 16))
+        g.line((17, 15), (18, 24))
+        g.arrow((26, 22), (26, 29), TEAL)
     elif key == 'parts_list':
         g.rect(5, 5, 22, 23, fill='#c6dce7', radius=2)
         for y in (11, 17, 23):

@@ -5425,19 +5425,26 @@ class LayoutManager:
         if hasattr(self, 'model_browser'):
             self.model_browser.set_document_name(name, str(path) if path else name)
 
-    def show_command_search(self):
-        manager = self.action_manager
-        if manager.interaction_locked:
-            return
-        workspace = 'sketch' if manager.sketch_editing else 'solid'
-        tab = self.tool_tabs_widgets[workspace] if manager.sketch_editing else self.tool_tabs.currentWidget()
-        actions = [*tab.findChildren(QtGui.QAction), *self.global_actions]
+    def _active_command_catalog(self):
+        tab = self.tool_tabs_widgets['sketch'] if self.action_manager.sketch_editing else self.tool_tabs.currentWidget()
+        index = self.tool_tabs.indexOf(tab)
+        workspace = self.tool_tabs.tabBar().tabData(index) if index >= 0 else None
+        workspace = workspace or 'solid'
         entries = {}
-        for action in actions:
-            if action.isSeparator() or not action.text() or action.property('toolbarCustomization'):
-                continue
-            key = action.property('commandId') or action.text()
-            entries.setdefault(key, action)
+        # The menu tree also contains panel captions and pin controls. Only
+        # actual registered ribbon commands belong in search.
+        for group in tab.findChildren(RibbonGroup) if tab is not None else ():
+            for key, action in group.commands.items():
+                entries.setdefault(key, action)
+        for action in self.global_actions:
+            if not action.isSeparator() and action.text() and action.menu() is None:
+                entries.setdefault(action.property('commandId') or action.text(), action)
+        return workspace, entries
+
+    def show_command_search(self):
+        if self.action_manager.interaction_locked:
+            return
+        workspace, entries = self._active_command_catalog()
         palette = CommandPalette(self.window, entries, self.settings, workspace, self.command_unavailable)
         cursor = QtGui.QCursor.pos()
         anchor = (cursor if self.plotter.rect().contains(self.plotter.mapFromGlobal(cursor))

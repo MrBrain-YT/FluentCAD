@@ -5,6 +5,7 @@ from UI.main.workspace_controls import chrome_button
 
 
 ALIASES = {
+    'mesh_reduce_ribbon': 'reduce mesh decimate faces упростить сократить грани сетка',
     'manage_lost_projections': 'потерянные проекции восстановить связь',
     'sketch': 'эскиз чертить', 'extrude': 'вытянуть выдавить', 'revolve': 'вращение вращать',
     'sweep': 'вытянуть вдоль траектории', 'loft': 'лофт сечения', 'shell': 'оболочка',
@@ -31,6 +32,19 @@ ALIASES = {
 DEFAULT_PINS = {
     'solid': ('sketch', 'extrude', 'revolve', 'hole', 'fillet_selected', 'inspect'),
     'sketch': ('line', 'rectangle', 'circle', 'trim', 'offset', 'dimension'),
+    'surface': ('sketch', 'patch_surface', 'extrude_surface', 'offset_surface'),
+    'mesh': ('insert_mesh', 'mesh_properties_ribbon', 'mesh_repair_ribbon', 'mesh_move_ribbon'),
+    'sheet_metal': ('sketch', 'sheet_base_flange'),
+    'plastic': ('sketch', 'plastic_screw_boss', 'rib', 'shell'),
+    'manage': ('parts_list',),
+    'utilities': ('inspect', 'check_model_geometry'),
+}
+
+
+_HEADINGS = {
+    'sketch': 'Sketch Shortcuts', 'surface': 'Surface Shortcuts', 'mesh': 'Mesh Shortcuts',
+    'sheet_metal': 'Sheet Metal Shortcuts', 'plastic': 'Plastic Shortcuts',
+    'manage': 'Manage Shortcuts', 'utilities': 'Utilities Shortcuts',
 }
 
 
@@ -53,7 +67,7 @@ class CommandPalette(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
         layout.setSpacing(5)
-        self.heading = QtWidgets.QLabel('Sketch Shortcuts' if workspace == 'sketch' else 'Design Shortcuts')
+        self.heading = QtWidgets.QLabel(_HEADINGS.get(workspace, 'Design Shortcuts'))
         self.heading.setObjectName('commandPaletteHeading')
         layout.addWidget(self.heading)
         self.query = QtWidgets.QLineEdit()

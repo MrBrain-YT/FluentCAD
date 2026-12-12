@@ -2,17 +2,38 @@
 from PySide6 import QtCore, QtGui, QtWidgets
 from shiboken6 import isValid
 
+from UI.main.ribbon_group import RibbonGroup
+
 
 _RU = {
     'File': 'Файл', 'Design': 'Модель', 'Solid': 'Тела', 'Sketch': 'Эскиз', 'Create': 'Создание',
     'Surface': 'Поверхность', 'Mesh': 'Сетка', 'Sheet Metal': 'Листовой металл',
     'Plastic': 'Пластик', 'Manage': 'Управление', 'Utilities': 'Инструменты',
+    'More commands': 'Другие команды', 'Pin commands': 'Закрепить команды',
+    'Pin {command}': 'Закрепить: {command}', 'Drag to reorder': 'Перетащите для перестановки',
+    'Unpin from toolbar': 'Открепить от панели', 'Export': 'Экспорт',
+    'Design Shortcuts': 'Команды модели', 'Sketch Shortcuts': 'Команды эскиза',
+    'Surface Shortcuts': 'Команды поверхностей', 'Mesh Shortcuts': 'Команды сетки',
+    'Sheet Metal Shortcuts': 'Команды листового металла', 'Plastic Shortcuts': 'Команды пластика',
+    'Manage Shortcuts': 'Команды управления', 'Utilities Shortcuts': 'Инструменты модели',
     'Configure': 'Настроить', 'Insert': 'Вставить', 'Assemble': 'Сборка',
     'Prepare': 'Подготовить', 'Parts List': 'Список компонентов', 'Make': 'Сделать',
     'Base Flange': 'Базовый фланец', 'Screw Boss': 'Бобышка под винт',
     'Screw Boss…': 'Бобышка под винт…', 'Parts List…': 'Список компонентов…',
     'Check Model Geometry…': 'Проверить геометрию модели…',
     'Check Model Geometry': 'Проверить геометрию модели',
+    'Reduce Mesh as Copy': 'Упрощение сетки с копированием', 'Reduce Mesh as Copy…': 'Упростить сетку с копированием…',
+    'Proportion': 'Доля', 'Face Count': 'Число граней', 'Original faces': 'Граней в оригинале',
+    'Reducing mesh…': 'Упрощение сетки…',
+    'Reduction target': 'Цель упрощения', 'Reduced copy': 'Упрощённая копия',
+    'The copy may need more faces than requested to keep its topology and boundary. The original stays unchanged.':
+        'Для сохранения топологии и границ в копии может остаться больше граней, чем указано. Оригинал не изменится.',
+    'Select exactly one mesh in the Browser.': 'Выберите ровно одну сетку в дереве проекта.',
+    'A mesh needs more than four faces to reduce.': 'Для упрощения нужно больше четырёх граней.',
+    'Repair the mesh before reducing it.': 'Исправьте сетку перед упрощением.',
+    'No safe reduction was found. The original mesh was kept.': 'Безопасно упростить сетку не удалось. Оригинал сохранён.',
+    'Reduction changed the open boundary or created invalid triangles.': 'Упрощение изменило контур или создало некорректные треугольники.',
+    'Reduced mesh: {before} → {after} faces. Original kept.': 'Сетка упрощена: {before} → {after} граней. Оригинал сохранён.',
     'Mesh Properties…': 'Свойства сетки…', 'Repair Mesh as Copy…': 'Исправить сетку в копии…',
     'Move Mesh as Copy…': 'Переместить сетку с копированием…',
     'Export Mesh Body as OBJ…': 'Экспорт сетки в OBJ…',
@@ -1189,6 +1210,8 @@ class ShellLanguage(QtCore.QObject):
         language_changed = self.locale != locale
         self.locale = locale
         self.tooltips = tooltips
+        if not tooltips:
+            QtWidgets.QToolTip.hideText()
         self.translate_tree(self.owner.window)
         tabs = self.owner.tool_tabs
         titles = getattr(self.owner, '_design_tab_titles', {'solid': 'Solid', 'sketch': 'Sketch'})
@@ -1196,6 +1219,11 @@ class ShellLanguage(QtCore.QObject):
             index = tabs.indexOf(self.owner.tool_tabs_widgets[key])
             if index >= 0:
                 tabs.setTabText(index, self.text(title).upper())
+        for tab in self.owner.tool_tabs_widgets.values():
+            for group in tab.findChildren(RibbonGroup):
+                group.set_language(self.text, self.locale)
+            if overflow := getattr(tab, 'ribbon_overflow', None):
+                overflow.set_language(self.text)
         if language_changed:
             if refresh_browser := getattr(getattr(self.owner, 'model_browser', None), 'set_language', None):
                 refresh_browser(self.text)

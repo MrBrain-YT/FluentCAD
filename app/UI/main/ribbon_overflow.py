@@ -9,6 +9,7 @@ class RibbonOverflow(QtCore.QObject):
 
     def __init__(self, scroll, ribbon):
         super().__init__(scroll)
+        self.translate = lambda value: value
         self.scroll = scroll
         self.ribbon = ribbon
         self.layout = ribbon.layout()
@@ -48,6 +49,16 @@ class RibbonOverflow(QtCore.QObject):
         scroll.viewport().installEventFilter(self)
         ribbon.installEventFilter(self)
 
+    def set_language(self, translate):
+        self.translate = translate
+        self.button.setText(translate('More') + '  ▾')
+        self.button.setAccessibleName(translate('More commands'))
+        self.button.updateGeometry()
+        for group, panel in self.panel_menus.items():
+            panel.setTitle(translate(group.original_title))
+        self._highlight_more()
+        self.queue()
+
     def eventFilter(self, watched, event):
         if event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.LayoutRequest, QtCore.QEvent.Show):
             self.queue()
@@ -61,7 +72,9 @@ class RibbonOverflow(QtCore.QObject):
         active = next((a for group in self.folded for a in group.commands.values() if a.isChecked()), None)
         if bool(self.button.property('currentTool')) != (active is not None):
             highlight_ribbon_control(self.button, active)
-        name = f'More commands: {active.text()}' if active is not None else 'More commands'
+        name = self.translate('More commands')
+        if active is not None:
+            name += ': ' + active.text()
         if name != self.button.toolTip():
             self.button.setToolTip(name)
 

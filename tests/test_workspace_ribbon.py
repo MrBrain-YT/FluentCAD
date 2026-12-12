@@ -128,6 +128,84 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertIs(tabs.currentWidget(), surface)
         self.assertFalse(tabs.isTabVisible(tabs.indexOf(mapping['sketch'])))
 
+    def test_surface_palette_keeps_its_own_pins_and_excludes_menu_rows(self):
+        from UI.main.command_palette import CommandPalette
+        with tempfile.TemporaryDirectory() as directory:
+            settings = QtCore.QSettings(str(Path(directory) / 'ribbon.ini'), QtCore.QSettings.IniFormat)
+            owner = self.workspace(width=620, settings=settings)
+            settings.setValue('commands/solid/pinned', ['hole'])
+            owner.tool_tabs.setCurrentWidget(owner.tool_tabs_widgets['surface'])
+            workspace, commands = owner._active_command_catalog()
+            surface = CommandPalette(owner.window, commands, settings, workspace, lambda *_: '')
+            self.assertEqual(workspace, 'surface')
+            self.assertIn('patch_surface', surface.pinned)
+            self.assertNotIn('hole', commands)
+            self.assertNotIn('Pin commands', commands)
+            self.assertNotIn('Pin Patch', commands)
+            surface.change_pin('surface_thicken')
+            self.assertIn('surface_thicken', settings.value('commands/surface/pinned'))
+            self.assertEqual(settings.value('commands/solid/pinned'), ['hole'])
+            surface.deleteLater()
+
+    def test_ribbon_labels_and_overflow_retranslate_in_both_directions(self):
+        from UI.main.shell_language import ShellLanguage
+        owner = self.workspace(width=620)
+        language = ShellLanguage(owner)
+        surface = owner.tool_tabs_widgets['surface']
+        owner.tool_tabs.setCurrentWidget(surface)
+        group = surface.findChildren(RibbonGroup)[0]
+        overflow = surface.ribbon_overflow
+        language.configure('Russian', True)
+        self.settle_ribbon()
+        self.assertEqual(group.label.text(), 'СОЗДАНИЕ  ▾')
+        self.assertEqual(overflow.panel_menus[group].title(), 'Создание')
+        self.assertEqual(overflow.button.text(), 'Ещё  ▾')
+        self.assertEqual(group.locale, 'Russian')
+        language.configure('English', True)
+        self.settle_ribbon()
+        self.assertEqual(group.label.text(), 'CREATE  ▾')
+        self.assertEqual(overflow.panel_menus[group].title(), 'Create')
+        self.assertEqual(overflow.button.text(), 'More  ▾')
+        self.assertEqual(group.locale, 'English')
+
+    def test_long_hover_illustration_from_pin_and_overflow_respects_preference(self):
+        from UI.main.ribbon_help import ribbon_help_html
+        from UI.main.shell_language import ShellLanguage
+        owner = self.workspace(width=1400)
+        language = ShellLanguage(owner)
+        language.configure('Russian', True)
+        solid = owner.tool_tabs_widgets['solid']
+        group = next(group for group in solid.findChildren(RibbonGroup) if 'extrude' in group.commands)
+        action = group.commands['extrude']
+        button = group.buttons['extrude']
+        self.assertTrue(button.isVisible())
+        # Qt itself must resolve the embedded PNG, not merely display alt text.
+        markup = ribbon_help_html(action, 'Russian', 2)
+        doc = QtGui.QTextDocument()
+        doc.setHtml(markup)
+        pic = doc.resource(QtGui.QTextDocument.ImageResource,
+                           QtCore.QUrl(markup.split('src="', 1)[1].split('"', 1)[0]))
+        self.assertIsInstance(pic, (QtGui.QImage, QtGui.QPixmap))
+        self.assertEqual(pic.size(), QtCore.QSize(500, 240))
+        self.assertIn('замкнутый профиль', doc.toPlainText())
+        from unittest.mock import patch
+        with patch.object(QtWidgets.QToolTip, 'showText') as show:
+            point = button.rect().center()
+            self.app.sendEvent(button, QtGui.QHelpEvent(QtCore.QEvent.ToolTip, point, button.mapToGlobal(point)))
+            self.assertEqual(show.call_count, 1)
+            self.assertIn('data:image/png;base64,', show.call_args.args[1])
+            menu = solid.ribbon_overflow.panel_menus[group]
+            menu.ensurePolished()
+            menu.adjustSize()
+            point = menu.actionGeometry(action).topLeft() + QtCore.QPoint(25, 4)
+            self.app.sendEvent(menu, QtGui.QHelpEvent(QtCore.QEvent.ToolTip, point, menu.mapToGlobal(point)))
+            self.assertEqual(show.call_count, 2)
+            language.configure('Russian', False)
+            point = button.rect().center()
+            self.app.sendEvent(button, QtGui.QHelpEvent(QtCore.QEvent.ToolTip, point, button.mapToGlobal(point)))
+            self.app.sendEvent(menu, QtGui.QHelpEvent(QtCore.QEvent.ToolTip, point, menu.mapToGlobal(point)))
+            self.assertEqual(show.call_count, 2)
+
     def test_short_sketch_palette_scrolls_but_finish_stays_on_the_canvas(self):
         owner = self.workspace()
         owner.viewport = QtWidgets.QWidget(owner.window)

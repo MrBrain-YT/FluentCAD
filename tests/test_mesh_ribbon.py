@@ -11,19 +11,26 @@ import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.content import LayoutManager
-from UI.main.mesh_ribbon import MoveMeshCopyDialog, create_mesh_tab
+from UI.main.mesh_ribbon import MoveMeshCopyDialog, ReduceMeshDialog, create_mesh_tab
 from UI.main.mesh_scene import MeshScene
 from UI.main.model_browser import ModelBrowser
 from UI.main.ribbon_group import RibbonGroup
 from UI.model.ActionManager import ActionManager
 from UI.model.document_mesh import MeshBody, TriangleGeometry, read_mesh
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
+from UI.model.document_mesh_reduce import reduce_mesh_copy
+from UI.model.mesh_diagnostics import diagnose_mesh
 from UI.model.snapshot import load_snapshot, save_snapshot
 
 
 def triangle():
     return TriangleGeometry(np.asarray([(3, 5, 2), (7, 5, 2), (3, 8, 3)], dtype='<f8').tobytes(),
                             np.asarray([(0, 1, 2)], dtype='<u4').tobytes())
+
+
+def from_polydata(mesh):
+    return TriangleGeometry(np.asarray(mesh.points, dtype='<f8').tobytes(),
+                            np.asarray(mesh.faces.reshape(-1, 4)[:, 1:], dtype='<u4').tobytes())
 
 
 class MeshCommandsKernelTest(unittest.TestCase):
@@ -44,6 +51,29 @@ class MeshCommandsKernelTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             rigid_mesh_copy(geometry, (1e9, 0, 0), (0, 0, 0))
 
+    def test_reduce_closed_shell_and_preserve_exact_open_boundary(self):
+        closed = from_polydata(pv.Sphere(theta_resolution=35, phi_resolution=30))
+        packed = closed.pack()
+        self.assertIsNone(reduce_mesh_copy(closed, 600, cancelled=lambda: True))
+        result = reduce_mesh_copy(closed, 600)
+        self.assertLess(result.triangle_count, 650)
+        self.assertGreater(result.triangle_count, 500)
+        self.assertFalse(diagnose_mesh(result).issues)
+        self.assertEqual(2 * result.point_count - result.triangle_count, 4)  # closed sphere Euler characteristic
+        self.assertEqual(closed.pack(), packed)
+        grid = from_polydata(pv.Plane(i_resolution=14, j_resolution=12).triangulate())
+        small = reduce_mesh_copy(grid, 130)
+        self.assertLess(small.triangle_count, grid.triangle_count)
+        self.assertEqual(diagnose_mesh(small).boundary_edges, 52)
+        def boundary_coordinates(geometry):
+            return {tuple(point) for point in geometry.points if max(abs(point[0]), abs(point[1])) == .5}
+        self.assertEqual(boundary_coordinates(grid), boundary_coordinates(small))
+        with self.assertRaisesRegex(ValueError, 'target'):
+            reduce_mesh_copy(closed, closed.triangle_count)
+        duplicate = TriangleGeometry(closed.coordinates, closed.indices + closed.indices[:12])
+        with self.assertRaisesRegex(ValueError, 'Repair'):
+            reduce_mesh_copy(duplicate, 600)
+
     def test_precision_and_topology_survive_indexed_obj_round_trip(self):
         original = triangle()
         precise = rigid_mesh_copy(original, (.123456789012345, 3, 0), (7, -13, 69))
@@ -60,6 +90,59 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def test_reduce_button_uses_browser_selection_and_saves_independent_copy(self):
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.plotter = Mock()
+        owner.action_manager = ActionManager(None)
+        owner.mesh_scene = MeshScene(owner.plotter)
+        owner.model_browser = ModelBrowser(owner.window)
+        owner.command_actions = {}
+        owner.report_status = Mock()
+        source = MeshBody(uuid4().hex, 'Round body', from_polydata(pv.Sphere(theta_resolution=23, phi_resolution=24)))
+        same_name = MeshBody(uuid4().hex, source.name, triangle())
+        owner.mesh_scene.install((same_name, source))
+        owner.model_browser.set_mesh_rows(owner.document_meshes())
+        folder = owner.model_browser.groups['Mesh Bodies']
+        folder.setExpanded(True)
+        owner.model_browser.setCurrentItem(folder.child(1))
+        self.assertIn(folder.child(1), owner.model_browser.selectedItems())
+        ribbon = create_mesh_tab(owner)
+        self.addCleanup(ribbon.close)
+        group = next(group for group in ribbon.findChildren(RibbonGroup) if 'mesh_reduce_ribbon' in group.buttons)
+        errors = []
+        def edit(accept):
+            dialog = self.app.activeModalWidget()
+            try:
+                self.assertIsInstance(dialog, ReduceMeshDialog)
+                self.assertEqual(dialog.source_count, source.geometry.triangle_count)
+                self.assertEqual(dialog.target(), source.geometry.triangle_count // 2)
+                dialog.kind.setCurrentIndex(1)
+                dialog.count.setValue(350)
+                self.assertEqual(dialog.target(), 350)
+                (dialog.accept if accept else dialog.reject)()
+            except Exception as error:
+                errors.append(error)
+                dialog.reject()
+        with patch.object(QtWidgets.QInputDialog, 'getItem', side_effect=AssertionError('Use the selected mesh')):
+            for accept in (False, True):
+                QtCore.QTimer.singleShot(0, lambda selected=accept: edit(selected))
+                group.buttons['mesh_reduce_ribbon'].click()
+                if errors:
+                    raise errors[0]
+                self.assertEqual(len(owner.mesh_scene.meshes), 3 if accept else 2)
+        first, original, copy = owner.mesh_scene.meshes
+        self.assertIs(first, same_name)
+        self.assertIs(original, source)
+        self.assertNotEqual(copy.identity, original.identity)
+        self.assertLess(copy.geometry.triangle_count, original.geometry.triangle_count)
+        self.assertIn('Original kept', owner.report_status.call_args.args[0])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'reduced.fcad'
+            save_snapshot(path, None, [], [], meshes=owner.mesh_scene.meshes)
+            self.assertEqual(load_snapshot(path, include_meshes=True)[-1], owner.mesh_scene.meshes)
 
     def test_ribbon_cancel_and_apply_move_copy_then_export_and_reopen(self):
         plotter = pv.Plotter(off_screen=True, window_size=(460, 360))
@@ -84,7 +167,7 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         groups = ribbon.findChildren(RibbonGroup, options=QtCore.Qt.FindDirectChildrenOnly)
         self.assertEqual([group.label.property('groupTitle') for group in groups],
                          ['Create', 'Prepare', 'Modify', 'Export'])
-        self.assertEqual(sum(len(group.buttons) for group in groups), 6)
+        self.assertEqual(sum(len(group.buttons) for group in groups), 7)
         plotter.show(auto_close=False)
         original = owner.mesh_scene.meshes
         original_actor = owner.mesh_scene.actors[source.identity]

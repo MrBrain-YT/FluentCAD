@@ -972,7 +972,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             group.takeChildren()
             for mesh in meshes:
                 row = self._add_item(group, mesh.name, 'box')
-                row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
+                # Mesh commands accept preselection in the Browser. This
+                # deliberately does not assign OBJECT_ROLE (solid selection).
                 row.setData(0, QtCore.Qt.UserRole, ('mesh', mesh.identity))
                 row.setData(0, QtCore.Qt.UserRole + 1, f'mesh_properties:{mesh.identity}')
                 row.setToolTip(0, f'{mesh.geometry.triangle_count:,} triangles')

@@ -1,5 +1,6 @@
 """Mesh workspace ribbon and commands for imported triangle bodies."""
 
+from threading import Event
 from uuid import uuid4
 
 from PySide6 import QtCore, QtWidgets
@@ -7,8 +8,10 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.icons import tool_icon
 from UI.main.mesh_export import save_mesh_command
 from UI.main.ribbon_group import RibbonGroup
-from UI.model.document_mesh import MeshBody, mesh_document
+from UI.main.slicer_preferences import BackgroundTask
+from UI.model.document_mesh import MeshBody
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
+from UI.model.document_mesh_reduce import reduce_mesh_copy
 from UI.model.document_units import LENGTH_UNITS
 
 
@@ -55,6 +58,51 @@ class MoveMeshCopyDialog(QtWidgets.QDialog):
                 tuple(field.value() for field in self.rotation))
 
 
+class ReduceMeshDialog(QtWidgets.QDialog):
+    def __init__(self, source, parent=None, *, translate=lambda value: value):
+        super().__init__(parent)
+        self.setWindowTitle(translate('Reduce Mesh as Copy'))
+        self.source_count = source.geometry.triangle_count
+        layout = QtWidgets.QFormLayout(self)
+        self.kind = QtWidgets.QComboBox(self)
+        self.kind.addItem(translate('Proportion'), 'proportion')
+        self.kind.addItem(translate('Face Count'), 'count')
+        self.proportion = QtWidgets.QDoubleSpinBox(self)
+        self.proportion.setRange(0.1, 99.9)
+        self.proportion.setDecimals(1)
+        self.proportion.setValue(50.)
+        self.proportion.setSuffix(' %')
+        self.proportion.setAccessibleName(translate('Proportion'))
+        self.count = QtWidgets.QSpinBox(self)
+        self.count.setRange(4, self.source_count - 1)
+        self.count.setValue(max(4, self.source_count // 2))
+        self.count.setAccessibleName(translate('Face Count'))
+        layout.addRow(translate('Original faces'), QtWidgets.QLabel(str(self.source_count), self))
+        layout.addRow(translate('Reduction target'), self.kind)
+        layout.addRow(translate('Proportion'), self.proportion)
+        layout.addRow(translate('Face Count'), self.count)
+        self.kind.currentIndexChanged.connect(self._mode_changed)
+        self._mode_changed()
+        note = QtWidgets.QLabel(translate('The copy may need more faces than requested to keep its topology and boundary. The original stays unchanged.'), self)
+        note.setWordWrap(True)
+        note.setMinimumWidth(270)
+        layout.addRow(note)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel, self)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def _mode_changed(self):
+        count = self.kind.currentData() == 'count'
+        self.count.setEnabled(count)
+        self.proportion.setEnabled(not count)
+
+    def target(self):
+        if self.kind.currentData() == 'count':
+            return self.count.value()
+        return min(self.source_count - 1, max(4, round(self.source_count * self.proportion.value() / 100)))
+
+
 class MeshCommands:
     def __init__(self, owner):
         self.owner = owner
@@ -70,6 +118,16 @@ class MeshCommands:
         before = scene.meshes
         if not before:
             owner.report_status(self.text('Insert a mesh first.'))
+            return None
+        browser = getattr(owner, 'model_browser', None)
+        selected_ids = {value[1] for item in (browser.selectedItems() if browser is not None else ())
+                        if isinstance(value := item.data(0, QtCore.Qt.UserRole), (tuple, list))
+                        and len(value) == 2 and value[0] == 'mesh'}
+        if selected_ids:
+            selected = [mesh for mesh in before if mesh.identity in selected_ids]
+            if len(selected) == 1 and len(selected_ids) == 1:
+                return scene, before, selected[0]
+            owner.report_status(self.text('Select exactly one mesh in the Browser.'))
             return None
         if len(before) == 1:
             return scene, before, before[0]
@@ -104,30 +162,112 @@ class MeshCommands:
                 return False
             geometry = rigid_mesh_copy(source.geometry, *dialog.options(), center=dialog.center.currentData(),
                                        ground=dialog.ground.isChecked())
-            used = {mesh.name.casefold() for mesh in before}
-            suffix = ' · ' + self.text('Moved copy')
-            count = 1
-            while True:
-                ending = suffix if count == 1 else f'{suffix} {count}'
-                name = source.name[:120 - len(ending)].rstrip() + ending
-                if name.casefold() not in used:
-                    break
-                count += 1
-            copy = MeshBody(uuid4().hex, name, geometry)
-            mesh_document((*before, copy))
-            scene.append(copy)
+            self.append_copy(scene, before, source, geometry, 'Moved copy')
         except (ValueError, RuntimeError) as error:
             owner.report_status(str(error))
             return False
         finally:
             dialog.deleteLater()
+        owner.report_status(self.text('Moved copy added under Mesh Bodies. The source mesh was not changed.'))
+        return True
+
+    def reduce(self):
+        owner = self.owner
+        selected = self.choose('Reduce Mesh as Copy')
+        if selected is None:
+            return False
+        scene, before, source = selected
+        if source.geometry.triangle_count <= 4:
+            owner.report_status(self.text('A mesh needs more than four faces to reduce.'))
+            return False
+        dialog = ReduceMeshDialog(source, owner.window, translate=self.text)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return False
+            if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
+                    or not owner._direct_model_allowed()):
+                owner.report_status(self.text('The mesh collection changed. No copy was created.'))
+                return False
+            result = self.reduce_in_background(source.geometry, dialog.target())
+            if result is None:
+                return False
+            if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
+                    or not owner._direct_model_allowed()):
+                owner.report_status(self.text('The mesh collection changed. No copy was created.'))
+                return False
+            geometry = result
+            self.append_copy(scene, before, source, geometry, 'Reduced copy')
+        except (ValueError, RuntimeError) as error:
+            owner.report_status(self.text(str(error)))
+            return False
+        finally:
+            dialog.deleteLater()
+        owner.report_status(self.text('Reduced mesh: {before} → {after} faces. Original kept.').format(
+            before=source.geometry.triangle_count, after=geometry.triangle_count))
+        return True
+
+    def reduce_in_background(self, geometry, target):
+        # The worker owns only immutable triangle bytes and its VTK pipeline.
+        # Keep Qt and scene mutations on the GUI thread, and drop late results
+        # when this progress window is cancelled or the document changed.
+        progress = QtWidgets.QDialog(self.owner.window)
+        progress.setWindowTitle(self.text('Reduce Mesh as Copy'))
+        layout = QtWidgets.QVBoxLayout(progress)
+        layout.addWidget(QtWidgets.QLabel(self.text('Reducing mesh…'), progress))
+        bar = QtWidgets.QProgressBar(progress)
+        bar.setRange(0, 0)
+        layout.addWidget(bar)
+        cancel = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel, progress)
+        cancel.rejected.connect(progress.reject)
+        layout.addWidget(cancel)
+        task = BackgroundTask(progress)
+        result = []
+        errors = []
+        cancelled = Event()
+
+        def done(value):
+            result.append(value)
+            progress.accept()
+
+        def failed(message):
+            errors.append(message)
+            progress.reject()
+
+        task.completed.connect(done)
+        task.failed.connect(failed)
+        def work(_emit):
+            return reduce_mesh_copy(geometry, target, cancelled=cancelled.is_set)
+
+        QtCore.QTimer.singleShot(0, progress, lambda: task.start(work))
+        try:
+            if progress.exec() == QtWidgets.QDialog.Accepted and result:
+                return result[0]
+            if errors:
+                raise ValueError(errors[0])
+            return None
+        finally:
+            cancelled.set()
+            task.timer.stop()
+            progress.deleteLater()
+
+    def append_copy(self, scene, before, source, geometry, label):
+        owner = self.owner
+        used = {mesh.name.casefold() for mesh in before}
+        suffix = ' · ' + self.text(label)
+        count = 1
+        while True:
+            ending = suffix if count == 1 else f'{suffix} {count}'
+            name = source.name[:120 - len(ending)].rstrip() + ending
+            if name.casefold() not in used:
+                break
+            count += 1
+        copy = MeshBody(uuid4().hex, name, geometry)
+        scene.append(copy)
         owner.model_browser.set_mesh_rows(scene.meshes)
         owner.action_manager.refresh_camera_clipping()
         owner.plotter.render()
         if (documents := getattr(owner, 'documents', None)) is not None:
             documents.refresh()
-        owner.report_status(self.text('Moved copy added under Mesh Bodies. The source mesh was not changed.'))
-        return True
 
     def export(self):
         owner = self.owner
@@ -163,6 +303,7 @@ def create_mesh_tab(owner):
         )),
         ('modify', 'Modify', (
             ('mesh_move_ribbon', 'Move Mesh as Copy…', commands.move, 'move'),
+            ('mesh_reduce_ribbon', 'Reduce Mesh as Copy…', commands.reduce, 'mesh_reduce_ribbon'),
         )),
         ('export', 'Export', (
             ('mesh_export_obj', 'Export Mesh Body as OBJ…', commands.export, 'export'),

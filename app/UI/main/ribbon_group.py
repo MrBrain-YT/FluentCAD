@@ -1,6 +1,8 @@
 """A command menu and its pinned ribbon buttons."""
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.main.ribbon_help import show_ribbon_help
+
 
 SHORT_TITLES = {
     'sketch': 'Sketch', 'move': 'Move / Copy', 'clear_selection': 'Clear',
@@ -79,6 +81,7 @@ class RibbonCommandMenu(QtWidgets.QMenu):
         super().__init__(parent if parent is not None else group)
         self.setObjectName('constraintCommandMenu' if group.constraint_panel else 'ribbonCommandMenu')
         self.constraint_panel = group.constraint_panel
+        self.group = group
         self.setToolTipsVisible(True)
         self._pin_actions = group.pin_actions
         self._options = QtWidgets.QMenu(self)
@@ -98,6 +101,12 @@ class RibbonCommandMenu(QtWidgets.QMenu):
             self._help.hide()
 
     def event(self, event):
+        group = getattr(self, 'group', None)
+        if group is not None and not self.constraint_panel and event.type() == QtCore.QEvent.ToolTip:
+            action = self.actionAt(event.pos())
+            if (action is not None and not self.options_rect(action).contains(event.pos())
+                    and show_ribbon_help(self, action, event.globalPos(), self.actionGeometry(action), group.locale)):
+                return True
         if getattr(self, 'constraint_panel', False):
             if event.type() == QtCore.QEvent.ToolTip:
                 action = self.actionAt(event.pos())
@@ -255,6 +264,11 @@ class RibbonButton(QtWidgets.QToolButton):
         super().mouseReleaseEvent(event)
 
     def event(self, event):
+        if event.type() == QtCore.QEvent.ToolTip and not self.moved and self.isEnabled():
+            group = self.parentWidget()
+            action = group.commands.get(self.tool_key)
+            if action is not None and show_ribbon_help(self, action, event.globalPos(), self.rect(), group.locale):
+                return True
         if event.type() in (QtCore.QEvent.UngrabMouse, QtCore.QEvent.WindowDeactivate,
                             QtCore.QEvent.Hide, QtCore.QEvent.EnabledChange):
             group = self.parentWidget()
@@ -267,6 +281,9 @@ class RibbonGroup(QtWidgets.QFrame):
     def __init__(self, title, settings, settings_key, *, constraint_panel=False):
         super().__init__()
         self.constraint_panel = constraint_panel
+        self.original_title = title
+        self.locale = 'English'
+        self.translate = lambda value: value
         self.settings = settings
         self.settings_key = settings_key
         self.buttons = {}
@@ -306,6 +323,30 @@ class RibbonGroup(QtWidgets.QFrame):
             layout.addWidget(self.label)
         else:
             layout.addWidget(self.label, alignment=QtCore.Qt.AlignHCenter)
+
+    def set_language(self, translate, locale):
+        self.translate = translate
+        self.locale = locale
+        title = translate(self.original_title)
+        self.label.setProperty('groupTitle', title)
+        self.label.setText(title.upper() + '  ▾')
+        self.label.setAccessibleName(title)
+        self.label.updateGeometry()
+        for key, button in self.buttons.items():
+            self._button_text(button, self.commands[key])
+            self._configure_button(button)
+        for key, toggle in self.pin_actions.items():
+            toggle.setText(translate('Pin {command}').format(command=self.commands[key].text()))
+        self.refresh_controls()
+        self.updateGeometry()
+
+    def _button_text(self, button, command):
+        title = self.translate(SHORT_TITLES.get(button.tool_key, command.text()))
+        button.setText(title)
+        button.setAccessibleName(command.text())
+        tip = self.translate(command.toolTip())
+        suffix = self.translate('Drag to reorder')
+        button.setToolTip(f'{command.text()}\n{tip}' if self.constraint_panel else f'{tip}\n{suffix}')
 
     def _caption_popup_state(self, opened):
         self.label.setProperty('popupOpen', opened)
@@ -409,10 +450,7 @@ class RibbonGroup(QtWidgets.QFrame):
         button.setProperty('ribbon', True)
         if self.constraint_panel:
             button.setProperty('constraintRibbon', True)
-        button.setToolTip(f'{command.text()}\n{command.toolTip()}' if self.constraint_panel else
-                          f'{command.toolTip()}\nDrag to reorder')
-        button.setAccessibleName(command.text())
-        button.setText(SHORT_TITLES.get(key, command.text()))
+        self._button_text(button, command)
         self._configure_button(button)
         button.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         button.customContextMenuRequested.connect(lambda position: self._button_menu(key, button, position))

@@ -157,10 +157,15 @@ class FusionShortcutsTest(unittest.TestCase):
         owner.tool_tabs_widgets = {key: QtWidgets.QWidget() for key in ('solid', 'sketch')}
         owner.global_actions = []
         owner.command_unavailable = Mock(return_value='')
+        from UI.main.ribbon_group import RibbonGroup
         for key, tab in owner.tool_tabs_widgets.items():
-            owner.tool_tabs.addTab(tab, key)
-            action = QtGui.QAction(key, tab)
-            action.setProperty('commandId', key)
+            index = owner.tool_tabs.addTab(tab, key)
+            owner.tool_tabs.tabBar().setTabData(index, key)
+            group = RibbonGroup('Create', self.settings, f'toolbar/{key}/create')
+            group.setParent(tab)
+            action = group.menu.addAction(key)
+            action.setProperty('toolKey', key)
+            group.populate({key})
         owner.tool_tabs.setCurrentIndex(0)
         with patch('UI.main.content.CommandPalette') as popup:
             popup.return_value.exec.return_value = QtWidgets.QDialog.Rejected

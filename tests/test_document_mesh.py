@@ -191,7 +191,14 @@ class MeshWorkflowTest(unittest.TestCase):
         self.assertNotIn('main_part', plotter.actors)
         selected = browser.groups['Mesh Bodies'].child(0)
         self.assertEqual(selected.text(0), 'plate')
-        self.assertFalse(selected.flags() & QtCore.Qt.ItemIsSelectable)
+        # Mesh ribbon commands use Browser preselection, without adding a
+        # solid object selection or enabling the mesh's viewport picker.
+        self.assertTrue(selected.flags() & QtCore.Qt.ItemIsSelectable)
+        browser.setCurrentItem(selected)
+        self.assertEqual(browser.selectedItems(), [selected])
+        self.assertIsNone(selected.data(0, browser.OBJECT_ROLE))
+        self.assertFalse(manager.project_selection.keys())
+        self.assertFalse(actor.GetPickable())
         fingerprint = owner.document_fingerprint()
         selected.setCheckState(0, QtCore.Qt.Unchecked)
         self.assertFalse(actor.GetVisibility())
