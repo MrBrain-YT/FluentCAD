@@ -618,6 +618,31 @@ class FeatureGraph:
                         blocked[feature.id] = 'The Base Flange sketch is suppressed or blocked.'
                         continue
                     result = build_edge_flange(results[sheet.input_id], sheet.parameters, source, args, number)
+                elif feature.kind == 'sheet_flat_pattern':
+                    from UI.model.sheet_flat_pattern import rebuild_flat_pattern
+
+                    prior = {item.id: item for item in features[:index]}
+                    edge = prior.get(feature.input_id)
+                    base = prior.get(edge.input_id) if edge is not None else None
+                    if edge is None or edge.kind != 'sheet_edge_flange' or base is None or base.kind != 'sheet_base_flange':
+                        raise ValueError('Flat Pattern needs a prior Edge Flange and Base Flange.')
+                    if base.input_id not in results:
+                        blocked[feature.id] = 'The Base Flange sketch is suppressed or blocked.'
+                        continue
+                    if any(item.kind == 'sheet_flat_pattern' and item.input_id == edge.id and item.id in results
+                           for item in features[:index]):
+                        raise ValueError('This Edge Flange already has a saved Flat Pattern.')
+
+                    def numbers_before(identity):
+                        scope = resolve_parameters(parameters)
+                        for item in features[:index]:
+                            if item.id == identity:
+                                break
+                            scope.update(measurements.get(item.id, {}))
+                        return lambda value: evaluate_expression(value, scope) if isinstance(value, str) else float(value)
+
+                    result = rebuild_flat_pattern(results[base.input_id], base.parameters, edge.parameters, args,
+                                                  numbers_before(base.id), numbers_before(edge.id))
                 elif feature.kind == 'stitch_closed_solid':
                     from UI.model.closed_surface_stitch import closed_stitch_surface_ids, stitch_closed_rectangular_solid
                     from UI.model.solid_operations import combine_solid

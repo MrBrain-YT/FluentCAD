@@ -1269,6 +1269,9 @@ class LayoutManager:
         if feature.kind == 'plastic_screw_boss':
             from UI.main.plastic_screw_boss_dialog import open_screw_boss
             return None if from_preview else lambda: open_screw_boss(self, editing=feature)
+        if feature.kind == 'sheet_flat_pattern':
+            from UI.main.sheet_flat_pattern_dialog import open_flat_pattern
+            return None if from_preview else lambda: open_flat_pattern(self, edit_id=feature.id)
         if feature.kind == 'sheet_edge_flange':
             from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
             return None if from_preview else lambda: open_sheet_edge_flange(self, edit_id=feature.id)
@@ -2051,6 +2054,9 @@ class LayoutManager:
         if feature.kind == 'plastic_screw_boss':
             from UI.main.plastic_screw_boss_dialog import open_screw_boss
             return open_screw_boss(self, editing=feature)
+        if feature.kind == 'sheet_flat_pattern':
+            from UI.main.sheet_flat_pattern_dialog import open_flat_pattern
+            return open_flat_pattern(self, edit_id=feature.id)
         if feature.kind == 'sheet_edge_flange':
             from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
             return open_sheet_edge_flange(self, edit_id=feature.id)

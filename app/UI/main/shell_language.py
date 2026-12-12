@@ -19,6 +19,9 @@ _RU = {
     'Manage Shortcuts': 'Команды управления', 'Utilities Shortcuts': 'Инструменты модели',
     'Configure': 'Настроить', 'Insert': 'Вставить', 'Assemble': 'Сборка',
     'Prepare': 'Подготовить', 'Parts List': 'Список компонентов', 'Make': 'Сделать',
+    'Save pattern in project': 'Сохранить развёртку в проекте',
+    'Update saved pattern': 'Обновить сохранённую развёртку',
+    'Flat pattern saved and linked to its bend.': 'Развёртка сохранена и связана с гибом.',
     'Flat Pattern': 'Развёртка', 'Flat Pattern Preview': 'Предпросмотр развёртки',
     'Include bend center line': 'Добавить осевую линию гиба', 'Include bend extent lines': 'Добавить границы гиба',
     'One supported bend. The folded model stays unchanged. DXF is written in millimeters.':

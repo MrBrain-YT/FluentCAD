@@ -15,8 +15,11 @@ from UI.main.sheet_flat_pattern_dialog import FlatPatternDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature
 from UI.model.sheet_edge_flange import EDGE_FLANGE_KIND, edge_flange_parameters
-from UI.model.sheet_flat_pattern import export_flat_pattern_dxf, flat_pattern_input
+from UI.model.sheet_flat_pattern import (SHEET_FLAT_PATTERN_KIND, export_flat_pattern_dxf,
+                                         flat_pattern_input, flat_pattern_parameters)
+from UI.model.snapshot import load_snapshot, save_snapshot
 from test_sheet_edge_flange import flat
+from test_sheet_base_flange import archive_version
 
 
 def bent(side='y-min', direction='negative', *, rotated=False):
@@ -44,6 +47,34 @@ class FlatPatternKernelTest(unittest.TestCase):
             self.assertAlmostEqual(latest.allowance, 4.4 * math.pi / 3)
             with self.assertRaises(ValueError):
                 flat_pattern_input(graph, edge.id).develop(1.1)
+
+    def test_saved_pattern_updates_and_v35_has_no_solid_or_topology_change(self):
+        graph, edge = bent('x-max')
+        solid = graph.latest_solid
+        args = flat_pattern_parameters(.32, False, True)
+        flat_feature = Feature.create('Blank for this bend', SHEET_FLAT_PATTERN_KIND, args, edge.id)
+        recorded = graph.inserting(len(graph.features), [flat_feature])
+        expected = flat_pattern_input(graph, edge.id).develop(.32)
+        self.assertIs(recorded.latest_solid, solid)
+        self.assertEqual(recorded.results[flat_feature.id], expected)
+        self.assertEqual(recorded.latest_solid_id, edge.id)
+        with self.assertRaisesRegex(ValueError, 'already has a saved Flat Pattern'):
+            recorded.inserting(len(recorded.features), [Feature.create('Duplicate', SHEET_FLAT_PATTERN_KIND, args, edge.id)])
+        recorded.set_parameters({**recorded.parameters, 'straight': 23., 'gauge': 1.})
+        updated = recorded.results[flat_feature.id]
+        self.assertEqual(updated.straight, 23.)
+        self.assertAlmostEqual(updated.allowance, (3 + .32) * math.pi / 2)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'developed-sheet.fcad'
+            save_snapshot(path, graph.latest_solid, [], [], feature_graph=graph,
+                          graph_history={'undo': [], 'redo': [recorded.to_data()]})
+            self.assertEqual(archive_version(path), 35)
+            save_snapshot(path, recorded.latest_solid, [], [], feature_graph=recorded)
+            self.assertEqual(archive_version(path), 35)
+            _, _, _, loaded = load_snapshot(path, include_feature_graph=True)
+            self.assertEqual(loaded.features[-1], flat_feature)
+            self.assertEqual(loaded.results[flat_feature.id], updated)
+            self.assertEqual(loaded.latest_solid_id, edge.id)
 
     def test_dxf_exact_closed_outline_directions_and_independent_guides(self):
         for direction in ('positive', 'negative'):
@@ -128,3 +159,27 @@ class FlatPatternWorkflowTest(unittest.TestCase):
         self.assertIs(manager.parametric_graph, first)
         self.assertEqual(manager.parametric_graph.to_data(), original)
         self.assertEqual(owner.report_status.call_args.args[0], 'Flat pattern exported in millimeters.')
+        folded = manager.current_part
+        def save(dialog):
+            dialog.k.setValue(.27)
+            dialog.extents.setChecked(True)
+            dialog.save_pattern()
+            return dialog.result()
+        with patch.object(FlatPatternDialog, 'exec', save), \
+                patch.object(QtWidgets.QFileDialog, 'getSaveFileName') as prompt:
+            button.click()
+            prompt.assert_not_called()
+        linked = manager.parametric_graph.features[-1]
+        self.assertEqual(linked.kind, SHEET_FLAT_PATTERN_KIND)
+        self.assertEqual(linked.parameters, flat_pattern_parameters(.27, True, True))
+        self.assertIs(manager.current_part, folded)
+        def edit(dialog):
+            self.assertAlmostEqual(dialog.k.value(), .27)
+            dialog.k.setValue(.36)
+            dialog.save_pattern()
+            return dialog.result()
+        with patch.object(FlatPatternDialog, 'exec', edit):
+            self.assertTrue(owner.edit_feature_settings(linked))
+        self.assertEqual(manager.parametric_graph.features[-1].id, linked.id)
+        self.assertAlmostEqual(manager.parametric_graph.features[-1].parameters['k'], .36)
+        self.assertIs(manager.current_part, folded)

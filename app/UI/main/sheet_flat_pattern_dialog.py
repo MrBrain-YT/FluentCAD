@@ -4,8 +4,10 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.model.document_units import LENGTH_UNITS
+from UI.model.feature_graph import Feature
 from UI.model.sheet_edge_flange import EDGE_FLANGE_KIND
-from UI.model.sheet_flat_pattern import export_flat_pattern_dxf, flat_pattern_input
+from UI.model.sheet_flat_pattern import (SHEET_FLAT_PATTERN_KIND, export_flat_pattern_dxf, flat_pattern_input,
+                                         flat_pattern_parameters)
 
 
 class FlatPatternView(QtWidgets.QWidget):
@@ -52,9 +54,11 @@ class FlatPatternView(QtWidgets.QWidget):
 
 
 class FlatPatternDialog(QtWidgets.QDialog):
-    def __init__(self, owner, spec, unit, translate):
+    def __init__(self, owner, spec, unit, translate, *, saved=None):
         super().__init__(owner.window)
         self.spec, self.unit, self.translate = spec, unit, translate
+        self.action = 'export'
+        settings = saved or {'k': .5, 'centerline': True, 'extents': False}
         self.setWindowTitle(translate('Flat Pattern Preview'))
         layout = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
@@ -62,12 +66,13 @@ class FlatPatternDialog(QtWidgets.QDialog):
         self.k.setRange(0., 1.)
         self.k.setDecimals(4)
         self.k.setSingleStep(.01)
-        self.k.setValue(.5)
+        self.k.setValue(settings['k'])
         self.k.setAccessibleName(translate('K-factor'))
         form.addRow(translate('K-factor'), self.k)
         self.centerline = QtWidgets.QCheckBox(translate('Include bend center line'))
-        self.centerline.setChecked(True)
+        self.centerline.setChecked(settings['centerline'])
         self.extents = QtWidgets.QCheckBox(translate('Include bend extent lines'))
+        self.extents.setChecked(settings['extents'])
         form.addRow(self.centerline)
         form.addRow(self.extents)
         layout.addLayout(form)
@@ -81,6 +86,9 @@ class FlatPatternDialog(QtWidgets.QDialog):
         layout.addWidget(note)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
         buttons.addButton(translate('Export DXF…'), QtWidgets.QDialogButtonBox.AcceptRole)
+        save = buttons.addButton(translate('Update saved pattern' if saved else 'Save pattern in project'),
+                                 QtWidgets.QDialogButtonBox.ActionRole)
+        save.clicked.connect(self.save_pattern)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -88,6 +96,10 @@ class FlatPatternDialog(QtWidgets.QDialog):
         self.centerline.toggled.connect(self.refresh)
         self.extents.toggled.connect(self.refresh)
         self.refresh()
+
+    def save_pattern(self):
+        self.action = 'save'
+        self.accept()
 
     def refresh(self, *_):
         self.pattern = self.spec.develop(self.k.value())
@@ -98,7 +110,7 @@ class FlatPatternDialog(QtWidgets.QDialog):
             allowance=f'{self.pattern.allowance / scale:.6g}', unit=self.unit))
 
 
-def open_flat_pattern(owner):
+def open_flat_pattern(owner, *, edit_id=None):
     if not owner._direct_model_allowed():
         return False
     manager = owner.action_manager
@@ -109,19 +121,41 @@ def open_flat_pattern(owner):
             or feature is None or feature.kind != EDGE_FLANGE_KIND or graph.latest_solid is not manager.current_part):
         owner.report_status(translate('Flat Pattern needs an active Edge Flange.'))
         return False
+    existing = next((item for item in reversed(graph.features)
+                     if item.input_id == feature.id and item.kind == SHEET_FLAT_PATTERN_KIND
+                     and not item.suppressed), None)
+    if edit_id is not None and (existing is None or existing.id != edit_id):
+        owner.report_status(translate('Flat Pattern needs an active Edge Flange.'))
+        return False
     try:
         spec = flat_pattern_input(graph, feature.id)
     except ValueError as exc:
         owner.report_status(translate(str(exc)))
         return False
     original = graph.to_data()
-    dialog = FlatPatternDialog(owner, spec, manager.document_units, translate)
+    dialog = FlatPatternDialog(owner, spec, manager.document_units, translate,
+                               saved=existing.parameters if existing else None)
     try:
         if dialog.exec() != QtWidgets.QDialog.Accepted:
             return False
         if manager.parametric_graph is not graph or graph.to_data() != original:
             owner.report_status(translate('The sheet changed. Reopen Flat Pattern to export the updated blank.'))
             return False
+        if dialog.action == 'save':
+            params = flat_pattern_parameters(dialog.k.value(), dialog.centerline.isChecked(), dialog.extents.isChecked())
+            if existing is not None and existing.parameters == params:
+                return False
+            if existing is None:
+                saved = Feature.create(translate('Flat Pattern'), SHEET_FLAT_PATTERN_KIND, params, feature.id)
+                updated = graph.inserting(len(graph.features), [saved])
+            else:
+                saved = Feature(existing.id, existing.name, existing.kind, params, existing.input_id)
+                updated = graph.replacing(saved)
+            if updated.latest_solid is not manager.current_part:
+                raise ValueError('The sheet changed. Reopen Flat Pattern to export the updated blank.')
+            manager.install_parametric_graph(updated, allow_empty=True, preserve_camera=True)
+            owner.report_status(translate('Flat pattern saved and linked to its bend.'))
+            return True
         answer, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, translate('Export Flat Pattern DXF'), '',
                                                          translate('DXF files (*.dxf)'),
                                                          options=QtWidgets.QFileDialog.DontConfirmOverwrite)
