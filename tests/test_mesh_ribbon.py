@@ -116,6 +116,47 @@ class MeshCommandsKernelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'crosses'):
             cut_mesh_copy(source, 'XY', 0.5)
 
+    def test_plane_fill_keeps_subdivided_seams_and_volume_in_all_planes(self):
+        source = from_polydata(pv.Cube(x_length=2, y_length=3, z_length=4).triangulate())
+        original = source.pack()
+        for plane, axis in (('YZ', 0), ('XZ', 1), ('XY', 2)):
+            with self.subTest(plane=plane):
+                outputs = cut_mesh_copy(source, plane, .2, fill=True)
+                def signed_volume(mesh):
+                    a, b, c = mesh.points[mesh.faces].transpose(1, 0, 2)
+                    return np.einsum('ij,ij->', a, np.cross(b, c)) / 6
+                self.assertAlmostEqual(sum(signed_volume(mesh) for _, mesh in outputs), 24.)
+                for sign, mesh in outputs:
+                    self.assertGreater(signed_volume(mesh), 0.)
+                    self.assertFalse(diagnose_mesh(mesh).issues)
+                    cap_points = mesh.points[mesh.faces]
+                    cap = cap_points[np.all(cap_points[:, :, axis] == .2, axis=1)]
+                    self.assertEqual(len(cap), 8)
+                    normals = np.cross(cap[:, 1] - cap[:, 0], cap[:, 2] - cap[:, 0])
+                    self.assertTrue((normals[:, axis] * sign < 0.).all())
+        self.assertEqual(source.pack(), original)
+
+    def test_plane_fill_refuses_open_sources_and_separate_loops(self):
+        sheet = from_polydata(pv.Plane(i_resolution=3, j_resolution=3).triangulate())
+        with self.assertRaisesRegex(ValueError, 'closed source'):
+            cut_mesh_copy(sheet, 'YZ', .1, fill=True)
+        a = from_polydata(pv.Cube(center=(-2, 0, 0)).triangulate())
+        b = from_polydata(pv.Cube(center=(2, 0, 0)).triangulate())
+        two = TriangleGeometry(a.coordinates + b.coordinates,
+                               np.vstack((a.faces, b.faces + a.point_count)).astype('<u4').tobytes())
+        self.assertEqual(len(cut_mesh_copy(two, 'XY', .1)), 2)
+        with self.assertRaisesRegex(ValueError, 'one simple convex'):
+            cut_mesh_copy(two, 'XY', .1, fill=True)
+
+    def test_plane_fill_rejects_a_concave_section_without_changing_original(self):
+        solid = cad.Box(4, 2, 2).fuse(cad.Pos(-1, 1, 0) * cad.Box(2, 4, 2))
+        source = tessellate_solid_mesh(solid, 0, 'standard')
+        original = source.pack()
+        self.assertEqual(len(cut_mesh_copy(source, 'XY', .17)), 2)
+        with self.assertRaisesRegex(ValueError, 'one simple convex'):
+            cut_mesh_copy(source, 'XY', .17, fill=True)
+        self.assertEqual(source.pack(), original)
+
     def test_tessellate_native_refinement_uses_world_geometry(self):
         cylinder = cad.Pos(11, -4, 8) * cad.Cylinder(5, 12)
         volume = cylinder.volume
@@ -219,6 +260,7 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         def edit(dialog):
             dialog.plane.setCurrentIndex(2)  # YZ cuts in X
             dialog.offset.setValue(.2)
+            dialog.fill.setCurrentIndex(1)
             return QtWidgets.QDialog.Accepted
         with patch.object(CutMeshDialog, 'exec', edit):
             group.buttons['mesh_plane_cut'].click()
@@ -227,6 +269,8 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         self.assertEqual(positive.geometry.points[:, 0].min(), 2.)
         self.assertEqual(negative.geometry.points[:, 0].max(), 2.)
         self.assertEqual(len({original.identity, positive.identity, negative.identity}), 3)
+        self.assertFalse(diagnose_mesh(positive.geometry).issues)
+        self.assertFalse(diagnose_mesh(negative.geometry).issues)
         self.assertIn('2 mesh copies', owner.report_status.call_args.args[0])
         self.assertEqual(owner.model_browser.groups['Mesh Bodies'].childCount(), 3)
 

@@ -36,6 +36,11 @@ _RU = {
     'Split into two copies': 'Разделить на две копии', 'Keep positive side': 'Оставить положительную сторону',
     'Keep negative side': 'Оставить отрицательную сторону', 'Cut mode': 'Режим разреза',
     'Offset from origin': 'Смещение от начала координат', 'Cutting mesh…': 'Разрез сетки…',
+    'Fill Type': 'Тип заполнения', 'No fill': 'Не закрывать', 'Close convex cut': 'Закрыть выпуклый разрез',
+    'Fill supports one convex cut on a closed mesh. The original stays unchanged.':
+        'Можно закрыть один выпуклый контур разреза замкнутой сетки. Исходная сетка не изменится.',
+    'Fill needs a closed source mesh.': 'Для закрытия разреза исходная сетка должна быть замкнутой.',
+    'Fill needs one simple convex cut loop.': 'Для закрытия нужен один простой выпуклый контур разреза.',
     'Positive side': 'Положительная сторона', 'Negative side': 'Отрицательная сторона',
     'The cut stays open. The original mesh is not changed.': 'Разрез остаётся открытым. Исходная сетка не изменится.',
     'Use a plane that crosses the mesh.': 'Выберите плоскость, пересекающую сетку.',

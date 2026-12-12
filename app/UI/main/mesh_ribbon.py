@@ -125,7 +125,11 @@ class CutMeshDialog(QtWidgets.QDialog):
         layout.addRow(translate('Plane'), self.plane)
         layout.addRow(translate('Offset from origin'), self.offset)
         layout.addRow(translate('Cut mode'), self.mode)
-        note = QtWidgets.QLabel(translate('The cut stays open. The original mesh is not changed.'), self)
+        self.fill = QtWidgets.QComboBox(self)
+        self.fill.addItem(translate('No fill'), False)
+        self.fill.addItem(translate('Close convex cut'), True)
+        layout.addRow(translate('Fill Type'), self.fill)
+        note = QtWidgets.QLabel(translate('Fill supports one convex cut on a closed mesh. The original stays unchanged.'), self)
         note.setWordWrap(True)
         note.setMinimumWidth(270)
         layout.addRow(note)
@@ -341,9 +345,11 @@ class MeshCommands:
                 owner.report_status(self.text('The mesh collection changed. No copy was created.'))
                 return False
             settings = dialog.options()
+            fill = dialog.fill.currentData()
             original = source.geometry
             result = self.run_mesh_task('Plane Cut as Copy', 'Cutting mesh…',
-                                        lambda cancelled: cut_mesh_copy(original, *settings, cancelled=cancelled))
+                                        lambda cancelled: cut_mesh_copy(original, *settings, fill=fill,
+                                                                         cancelled=cancelled))
             if result is None:
                 return False
             if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before

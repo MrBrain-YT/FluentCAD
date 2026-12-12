@@ -1,10 +1,11 @@
-"""Clip indexed triangles by a world coordinate plane, without capping."""
+"""Clip indexed triangles by a world coordinate plane, optionally closing a convex cut."""
 import itertools
 import math
 
 import numpy as np
 
 from UI.model.document_mesh import TriangleGeometry
+from UI.model.document_mesh_cap import close_convex_cut
 from UI.model.mesh_diagnostics import diagnose_mesh
 
 
@@ -66,8 +67,8 @@ def _clip_side(faces, codes, edge_ids, points, original_count, sign, cancelled):
     return geometry
 
 
-def cut_mesh_copy(geometry, plane, offset, mode='split', *, cancelled=None):
-    """Return one or both independent open sides; original geometry is immutable."""
+def cut_mesh_copy(geometry, plane, offset, mode='split', *, fill=False, cancelled=None):
+    """Return one or both independent sides; original geometry is immutable."""
     if plane not in _PLANE_AXIS or mode not in ('positive', 'negative', 'split'):
         raise ValueError('Choose a supported plane and cut mode.')
     axis = _PLANE_AXIS[plane]
@@ -93,6 +94,8 @@ def cut_mesh_copy(geometry, plane, offset, mode='split', *, cancelled=None):
     if (original.non_manifold_edges or original.inconsistent_edges or original.duplicate_faces
             or original.degenerate_faces or original.coincident_vertices):
         raise ValueError('Repair the mesh before cutting it.')
+    if fill and original.boundary_edges:
+        raise ValueError('Fill needs a closed source mesh.')
     if cancelled is not None and cancelled():
         return None
     # Snap shared vertices, not one coordinate per triangle.
@@ -105,5 +108,9 @@ def cut_mesh_copy(geometry, plane, offset, mode='split', *, cancelled=None):
         result = _clip_side(faces, codes, edge_ids, output_points, len(points), sign, cancelled)
         if result is None:
             return None
+        if fill:
+            result = close_convex_cut(result, axis, offset, cancelled=cancelled)
+            if result is None:
+                return None
         outputs.append((sign, result))
     return tuple(outputs)
