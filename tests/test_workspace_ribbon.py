@@ -784,19 +784,24 @@ class WorkspaceRibbonTest(unittest.TestCase):
     def test_workspace_picker_stays_separate_from_scroll_and_tracks_context(self):
         owner = self.workspace(670)
         menu = owner.workspace_switcher.menu()
-        design = ('Surface', 'Mesh', 'Sheet Metal', 'Plastic', 'Manage', 'Utilities')
         owner.refresh_workspace_menu()
         self.assertEqual([(a.text(), a.isChecked(), a.isEnabled()) for a in menu.actions() if not a.isSeparator()],
-                         [('Solid', True, True), *[(name, False, True) for name in design],
-                          ('3D Printing', False, True)])
+                         [('Solid', True, True), ('3D Printing', False, True)])
+        for key in ('surface', 'mesh', 'sheet_metal', 'plastic', 'manage', 'utilities'):
+            self.assertTrue(owner.tool_tabs.isTabVisible(owner.tool_tabs.indexOf(owner.tool_tabs_widgets[key])))
+        owner.tool_tabs.setCurrentWidget(owner.tool_tabs_widgets['mesh'])
+        owner.refresh_workspace_menu()
+        self.assertEqual([(a.text(), a.isChecked()) for a in menu.actions() if not a.isSeparator()],
+                         [('Solid', False), ('3D Printing', False)])
+        menu.actions()[0].trigger()
+        self.assertIs(owner.tool_tabs.currentWidget(), owner.tool_tabs_widgets['solid'])
         self.assertIsNone(owner.tool_tabs.cornerWidget(QtCore.Qt.TopLeftCorner))
         self.assertIs(owner.workspace_switcher.parentWidget(), owner.workspace_ribbon)
         owner.action_manager.sketch_editing = True
         owner.update_tool_state()
         owner.refresh_workspace_menu()
         self.assertEqual([(a.text(), a.isChecked(), a.isEnabled()) for a in menu.actions() if not a.isSeparator()],
-                         [('Solid', False, True), *[(name, False, True) for name in design],
-                          ('Sketch', True, True), ('3D Printing', False, False)])
+                         [('Solid', False, True), ('Sketch', True, True), ('3D Printing', False, False)])
         menu.actions()[0].trigger()
         self.assertIs(owner.tool_tabs.currentWidget(), owner.tool_tabs_widgets['solid'])
         self.assertTrue(owner.finish_sketch_button.isVisible())

@@ -5298,17 +5298,18 @@ class LayoutManager:
         if printing:
             menu.addAction('Design', self.leave_printing_workspace)
         current = self.tool_tabs.currentWidget()
-        titles = getattr(self, '_design_tab_titles', {'solid': 'Solid', 'sketch': 'Sketch'})
-        for key, title in titles.items():
-            widget = self.tool_tabs_widgets[key]
-            if not self.tool_tabs.isTabVisible(self.tool_tabs.indexOf(widget)):
-                continue
-            if printing:
-                continue
+        if not printing:
+            titles = getattr(self, '_design_tab_titles', {'solid': 'Solid', 'sketch': 'Sketch'})
             translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
-            action = menu.addAction(translate(title), lambda _checked=False, tab=widget: self.tool_tabs.setCurrentWidget(tab))
-            action.setCheckable(True)
-            action.setChecked(widget is current)
+            # Specialized command tabs belong on the Design ribbon, not in this picker.
+            for key in ('solid', 'sketch'):
+                widget = self.tool_tabs_widgets.get(key)
+                if widget is None or not self.tool_tabs.isTabVisible(self.tool_tabs.indexOf(widget)):
+                    continue
+                action = menu.addAction(translate(titles[key]),
+                                        lambda _checked=False, tab=widget: self.tool_tabs.setCurrentWidget(tab))
+                action.setCheckable(True)
+                action.setChecked(widget is current)
         menu.addSeparator()
         action = menu.addAction('3D Printing', self.enter_printing_workspace)
         action.setCheckable(True)
