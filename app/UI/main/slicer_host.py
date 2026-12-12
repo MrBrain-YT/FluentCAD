@@ -1,4 +1,4 @@
-"""Optional Windows hosting for a slicer we launched, with a reversible fallback."""
+"""Optional Windows hosting for a verified slicer, with a reversible fallback."""
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -548,6 +548,7 @@ class NativeSlicerHost(QtWidgets.QFrame):
         self.stable_polls = 0
         self.deadline = 0.
         self.attach_retry_at = 0.
+        self.maximize_on_fallback = True
         self.position_registration = None
         self.process_alive = None
         self.startup_windows = None
@@ -577,11 +578,12 @@ class NativeSlicerHost(QtWidgets.QFrame):
     def active(self):
         return self.session is not None or self.process_id != 0
 
-    def watch(self, pid, *, vendor='', process_alive=None, shield_startup=False):
+    def watch(self, pid, *, vendor='', process_alive=None, shield_startup=False, maximize_on_fallback=True):
         if not self.supported or pid <= 0 or not self.release():
             return False
         self.vendor = vendor
         self.process_alive = process_alive
+        self.maximize_on_fallback = maximize_on_fallback
         self.process_id = pid
         self.candidate = self.stable_polls = 0
         wait = self._BAMBU_WAIT_SECONDS if vendor == 'bambu' else self._WAIT_SECONDS
@@ -594,6 +596,12 @@ class NativeSlicerHost(QtWidgets.QFrame):
         return True
 
     def poll(self):
+        if self.process_id and self.process_alive is not None and not self.process_alive():
+            # Never manipulate stale HWNDs after a verified process exits.
+            self.session = None
+            self.release()
+            self.state_changed.emit('closed')
+            return
         if self.session is not None:
             if not self.backend.belongs_to(self.session.handle, self.session.pid):
                 self.session = None
@@ -607,10 +615,6 @@ class NativeSlicerHost(QtWidgets.QFrame):
                 self.pin_window()  # Also works when the hook is unavailable.
             return
         if not self.process_id:
-            return
-        if self.process_alive is not None and not self.process_alive():
-            self.release()
-            self.state_changed.emit('closed')
             return
         if self.startup_windows is not None:
             self.startup_windows.refresh()
@@ -659,9 +663,9 @@ class NativeSlicerHost(QtWidgets.QFrame):
             guard.finish()
 
     def fallback(self, handle):
-        pid = self.process_id
+        pid, maximize = self.process_id, self.maximize_on_fallback
         if self.release():
-            if handle:
+            if handle and maximize:
                 self.backend.maximize_separate(handle, pid)
             self.state_changed.emit('fallback')
 

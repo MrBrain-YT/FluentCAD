@@ -11,11 +11,11 @@ from UI.main.slicer_transfer_format import (
     TransferDropPanel, TransferFormatDialog, transfer_policy,
 )
 from UI.main.slicer_icons import slicer_icon
-from UI.main.slicer_shutdown import SlicerShutdown
+from UI.main.slicer_shutdown import SlicerShutdown, WindowsSlicerProcesses
 from UI.main.slicer_preferences import BackgroundTask, configured_slicers, scan_slicers
 from UI.model import slicer_catalog as catalog
 from UI.model.slicer_handoff import export_slicer_transfer, project_paths
-from UI.model.slicer_processes import launch_hidden_windows, pid_is_running
+from UI.model.slicer_processes import launch_hidden_windows, pid_is_running, windows_slicer_matches
 
 
 class PrintingWorkspace(QtWidgets.QFrame):
@@ -34,6 +34,7 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self._hosts = {}
         self._waiting_models = {}
         self._hidden_processes = {}
+        self._adopted = {}
         self._launched = set()
         self._processes = {}
         self._active_exe = ''
@@ -346,9 +347,11 @@ class PrintingWorkspace(QtWidgets.QFrame):
     def release_slicers(self):
         # Detach before WM_CLOSE so the slicer's own save dialog can be
         # reached even when its host is hidden in the Design workspace.
-        for host in tuple(self._hosts.values()):
+        for exe, host in tuple(self._hosts.items()):
             if host.active and not host.release():
                 return False
+            if tracker := self._adopted.pop(exe, None):
+                tracker.dispose()
         return True
 
     def close_slicer_process(self, pid):
@@ -358,6 +361,9 @@ class PrintingWorkspace(QtWidgets.QFrame):
         return False
 
     def native_state_changed(self, exe, state):
+        adopted = exe in self._adopted
+        if adopted and state in ('fallback', 'closed'):
+            self._adopted.pop(exe).dispose()
         if state == 'closed':
             self._launched.discard(exe)
             self._hidden_processes.pop(exe, None)
@@ -378,7 +384,10 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if state in ('embedded', 'fallback', 'closed'):
             if waiting := self._waiting_models.pop(exe, None):
                 vendor, paths = waiting
-                self.launch(exe, vendor, paths, wait_for_window=False)
+                if adopted and state != 'embedded':
+                    self.status('Use Show exported files to import the model manually.')
+                else:
+                    self.launch(exe, vendor, paths, wait_for_window=False)
 
     def ensure_running(self):
         if not self.isVisible():
@@ -388,8 +397,44 @@ class PrintingWorkspace(QtWidgets.QFrame):
         self.update_empty()
         host = self._hosts.get(executable)
         self.viewport.setCurrentWidget(host if host and host.session else self.empty)
-        if executable and executable not in self._launched and not self.pending_paths and self.export.pending is None:
+        needs_window = (sys.platform == 'win32' and host is not None and host.supported and not host.active)
+        if (executable and (executable not in self._launched or needs_window)
+                and not self.pending_paths and self.export.pending is None):
             self.launch(executable, self.vendor)
+
+    def reuse_windows_slicer(self, exe, vendor, host, models, *, allow_attach=True):
+        """Return None only if no matching running process can be found."""
+        tracker = None
+        try:
+            pids, uncertain = windows_slicer_matches(exe)
+            if not pids and not uncertain:
+                return None
+            if not allow_attach:
+                self.status('Use Show exported files to import the model manually.')
+                return False
+            if len(pids) == 1 and not uncertain:
+                pid, = pids
+                tracker = WindowsSlicerProcesses()
+                if tracker.record(exe, pid) and pid in tracker.live_pids():
+                    self._adopted[exe] = tracker
+                    if models:
+                        self._waiting_models[exe] = (vendor, tuple(models))
+                    if host.watch(pid, vendor=vendor, process_alive=lambda: pid in tracker.live_pids(),
+                                  maximize_on_fallback=False):
+                        self._launch_errors.pop(exe, None)
+                        self.update_empty()
+                        return True
+        except (OSError, RuntimeError, ValueError, AttributeError):
+            pass
+        self._adopted.pop(exe, None)
+        self._waiting_models.pop(exe, None)
+        if tracker is not None:
+            tracker.dispose()
+        message = 'Could not identify one running slicer window. No second instance was started.'
+        self._launch_errors[exe] = message
+        self.status(message)
+        self.update_empty()
+        return False
 
     def launch(self, exe, vendor, models=(), *, wait_for_window=True):
         if self.shutdown.waiting:
@@ -403,11 +448,23 @@ class PrintingWorkspace(QtWidgets.QFrame):
         if models and host.send_models(vendor, exe, models):
             self.status('Model sent to the active slicer.')
             return True
-        if not models and exe in self._launched:
+        native_windows = sys.platform == 'win32' and host.supported
+        if exe in self._adopted or (native_windows and host.active):
+            if models:
+                self.status('Use Show exported files to import the model manually.')
+                return False
+            return True
+        if not models and (host.active or (exe in self._launched and not native_windows)):
             return True
         if not exe or not Path(exe).is_file():
             self.status('Install or locate this slicer in Preferences.')
             return False
+        if native_windows and not host.active:
+            result = self.reuse_windows_slicer(exe, vendor, host, models, allow_attach=wait_for_window)
+            if result is not None:
+                return result
+            if not models and exe in self._launched:
+                self._launched.discard(exe)
         child = None
         try:
             if sys.platform == 'win32' and host.supported and not host.active and wait_for_window:

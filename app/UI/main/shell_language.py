@@ -287,6 +287,10 @@ _RU = {
     "The slicer window was closed.": "Окно слайсера закрыто.",
     "Could not detach the slicer. Close its window or try again.": "Не удалось отсоединить слайсер. Закройте его окно или повторите попытку.",
     "Slicer is in a separate window.": "Слайсер открыт в отдельном окне.",
+    "Could not identify one running slicer window. No second instance was started.":
+        "Не удалось однозначно определить окно слайсера. Второй экземпляр не запущен.",
+    "Use Show exported files to import the model manually.":
+        "Откройте «Показать экспортированные файлы» и импортируйте модель вручную.",
     "STEP sent. If it did not appear here, check the separate slicer window or import the STEP manually.": "STEP передан. Если модели здесь нет, проверьте отдельное окно слайсера или импортируйте STEP вручную.",
     "Active slicer": "Активный слайсер",
     "Drop .fcad here": "Перетащите .fcad сюда",

@@ -44,6 +44,8 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.enterContext(patch('UI.main.printing_workspace.export_slicer_transfer',
                                 new=partial(export_slicer_transfer, export_root=self.directory / 'exports')))
         self.launch = self.enterContext(patch.object(QtCore.QProcess, 'startDetached', return_value=(True, 0)))
+        self.existing = self.enterContext(patch('UI.main.printing_workspace.windows_slicer_matches',
+                                                return_value=((), False)))
         self.hidden_launch = self.enterContext(patch('UI.main.printing_workspace.launch_hidden_windows',
             side_effect=lambda exe, models: SimpleNamespace(
                 pid=self.launch(exe, [str(p) for p in models], str(Path(exe).parent))[1], poll=lambda: None)))
@@ -237,6 +239,100 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.assertFalse(printing.loading_ring.isVisible())
         self.assertFalse(printing.loading_ring.timer.isActive())
         self.assertTrue(printing.restart.isEnabled())
+
+    def test_windows_reuses_verified_external_frame_without_launching_or_owning_it(self):
+        printing = self.enter()
+        exe = str(self.bambu)
+        host = printing.host_for(exe)
+        host.backend = Mock()
+        self.existing.return_value = ((321,), False)
+        tracker = Mock()
+        tracker.record.return_value = True
+        tracker.live_pids.return_value = {321}
+        model = self.directory / 'part.step'
+        with patch('UI.main.printing_workspace.sys', SimpleNamespace(platform='win32')), \
+                patch('UI.main.printing_workspace.WindowsSlicerProcesses', return_value=tracker), \
+                patch.object(printing.shutdown, 'record') as owned, \
+                patch.object(host, 'watch', wraps=host.watch) as watch:
+            self.assertTrue(printing.launch(exe, 'bambu', (model,)))
+            self.assertTrue(printing.launch(exe, 'bambu'))
+            self.assertTrue(watch.call_args.kwargs['process_alive']())
+            self.assertFalse(watch.call_args.kwargs['maximize_on_fallback'])
+            self.assertIsNone(host.startup_windows)
+            self.assertEqual(host.process_id, 321)
+            self.assertEqual(printing._waiting_models[exe], ('bambu', (model,)))
+            host.session = Mock()
+            with patch.object(host, 'send_models', return_value=True) as deliver:
+                printing.native_state_changed(exe, 'embedded')
+                deliver.assert_called_once_with('bambu', exe, (model,))
+            host.backend.detach.return_value = True
+            self.assertTrue(printing.release_slicers())
+            host.backend.detach.assert_called_once()
+            tracker.dispose.assert_called_once()
+            owned.assert_not_called()
+        tracker.record.assert_called_once_with(exe, 321)
+        self.hidden_launch.assert_not_called()
+        self.launch.assert_not_called()
+        self.assertNotIn(exe, printing._processes)
+        self.assertNotIn(exe, printing._adopted)
+
+    def test_windows_multiple_or_unverified_matches_never_launch_a_duplicate(self):
+        printing = self.enter()
+        exe = str(self.bambu)
+        host = printing.host_for(exe)
+        host.backend = Mock()
+        with patch('UI.main.printing_workspace.sys', SimpleNamespace(platform='win32')), \
+                patch('UI.main.printing_workspace.WindowsSlicerProcesses') as trackers:
+            for matches in (((21, 22), False), ((), True), ((21,), True)):
+                self.existing.return_value = matches
+                self.assertFalse(printing.launch(exe, 'bambu'))
+            trackers.assert_not_called()
+        self.assertFalse(host.active)
+        self.hidden_launch.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_windows_reenter_rechecks_a_previously_detached_slicer_and_never_relaunches_to_send(self):
+        printing = self.enter()
+        exe = str(self.bambu)
+        host = printing.host_for(exe)
+        host.backend = Mock()
+        printing._launched.add(exe)
+        self.existing.return_value = ((321,), False)
+        tracker = Mock()
+        tracker.record.return_value = True
+        tracker.live_pids.return_value = {321}
+        with patch('UI.main.printing_workspace.sys', SimpleNamespace(platform='win32')), \
+                patch('UI.main.printing_workspace.WindowsSlicerProcesses', return_value=tracker), \
+                patch.object(printing, 'selected_executable', return_value=exe):
+            with patch.object(host, 'watch', wraps=host.watch) as watch:
+                self.assertFalse(printing.launch(exe, 'bambu', (self.directory / 'part.step',),
+                                                 wait_for_window=False))
+                watch.assert_not_called()
+                printing.ensure_running()
+                watch.assert_called_once()
+            self.assertTrue(host.active)
+            self.assertTrue(printing.release_slicers())
+        self.hidden_launch.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_windows_external_fallback_leaves_it_alone_and_does_not_send_by_relaunch(self):
+        printing = self.enter()
+        exe = str(self.bambu)
+        host = printing.host_for(exe)
+        host.backend = Mock()
+        self.existing.return_value = ((321,), False)
+        tracker = Mock()
+        tracker.record.return_value = True
+        tracker.live_pids.return_value = {321}
+        with patch('UI.main.printing_workspace.sys', SimpleNamespace(platform='win32')), \
+                patch('UI.main.printing_workspace.WindowsSlicerProcesses', return_value=tracker):
+            self.assertTrue(printing.launch(exe, 'bambu', (self.directory / 'part.step',)))
+            host.fallback(120)
+            host.backend.maximize_separate.assert_not_called()
+            self.assertNotIn(exe, printing._waiting_models)
+        tracker.dispose.assert_called_once()
+        self.hidden_launch.assert_not_called()
+        self.launch.assert_not_called()
 
     def test_project_drop_while_slicer_is_starting_waits_for_the_open_window(self):
         self.installed['orca'] = [('v2.3', self.exe)]
