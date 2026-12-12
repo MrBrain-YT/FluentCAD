@@ -402,19 +402,23 @@ def spline_endpoint(points, end):
     return point, tangent, (second - tangent * np.dot(second, tangent)) / speed**2
 
 
-def fit_spline(points):
-    """Interpolating cubic spline with uniform parameters and not-a-knot ends."""
+def fit_spline(points, parameters=None):
+    """Interpolating cubic spline with optional explicit parameters and not-a-knot ends."""
     points = np.asarray(points, dtype=float)
     if points.ndim != 2 or len(points) < 3 or not np.isfinite(points).all():
         raise ValueError('Fit spline requires at least three finite points.')
     if any(np.linalg.norm(b - a) < 1e-9 for a, b in zip(points, points[1:])):
         raise ValueError('Adjacent fit points must be distinct.')
-    return CubicSpline(np.arange(len(points)), points, axis=0)
+    t = np.arange(len(points)) if parameters is None else np.asarray(parameters, dtype=float)
+    if (t.shape != (len(points),) or not np.isfinite(t).all() or t[0] != 0
+            or t[-1] > 99 or np.any(np.diff(t) <= 1e-9)):
+        raise ValueError('Fit spline parameters must increase strictly from zero.')
+    return CubicSpline(t, points, axis=0)
 
 
-def fit_spline_endpoint(points, end):
-    curve = fit_spline(points)
-    t = 0 if end == 0 else len(points) - 1
+def fit_spline_endpoint(points, end, parameters=None):
+    curve = fit_spline(points, parameters)
+    t = curve.x[0 if end == 0 else -1]
     point, first, second = curve(t), curve(t, 1), curve(t, 2)
     speed = np.linalg.norm(first)
     if speed < 1e-9: raise ValueError('Spline endpoint tangent must be non-zero.')

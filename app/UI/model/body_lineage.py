@@ -65,7 +65,7 @@ def body_names_for_feature(feature, result, results, names, parameters):
         if len(output) <= len(inputs) or not all(a.is_same(b) for a, b in zip(output, inputs)):
             raise ValueError('Imported project did not preserve the existing bodies.')
         return (*input_names, *(f'body:{feature.id}:{index + 1}' for index in range(len(output) - len(inputs))))
-    if feature.kind == 'path_pattern':
+    if feature.kind in ('path_pattern', 'path_direction_pattern'):
         indices = resolve_body_targets(feature.parameters['body_targets'], inputs, input_names)
         if len(output) < len(inputs) or not all(a.is_same(b) for a, b in zip(output, inputs)):
             raise ValueError('The path pattern did not preserve the source body order.')

@@ -25,6 +25,8 @@ def commit_parametric_operation(manager, dialog):
             params = {**anchors, 'copy': c['copy'].isChecked(),
                       'body_targets': [solid_body_reference(bodies, tuple(body_names or ()), index)
                                        for index in dialog.move_target_indices()]}
+        elif hasattr(dialog, 'free_move_parameters'):
+            params = dialog.free_move_parameters()
         else:
             params = {'translation': point('d'), 'rotation': point('r'), 'pivot': point('p'), 'copy': c['copy'].isChecked()}
     elif kind == 'scale':

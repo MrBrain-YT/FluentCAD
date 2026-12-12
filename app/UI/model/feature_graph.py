@@ -1098,10 +1098,13 @@ class FeatureGraph:
                         plane = mirror_plane(selection, full_source, feature.input_id,
                                              body_names.get(feature.input_id), results)
                     result = mirror_model(source, plane, number(args.get('offset', 0)), bool(args.get('copy', True)))
-                elif feature.kind == 'path_pattern':
-                    from UI.model.path_pattern import build_path_pattern, open_path
+                elif feature.kind in ('path_pattern', 'path_direction_pattern'):
+                    from UI.model.path_pattern import PATH_DIRECTION_PATTERN_KIND, build_path_pattern, open_path
                     if source is None:
                         raise ValueError('Pattern on Path requires solid bodies.')
+                    follow = feature.kind == PATH_DIRECTION_PATTERN_KIND
+                    if follow and set(args) != {'path', 'body_targets', 'count', 'reverse', 'path_distribution', 'distance'}:
+                        raise ValueError('Invalid Path Direction pattern settings.')
                     path = args.get('path')
                     if (not isinstance(path, list) or not path or any(not isinstance(key, list) or len(key) != 2
                                                                      or not isinstance(key[0], str) for key in path)):
@@ -1116,7 +1119,8 @@ class FeatureGraph:
                     indices = resolve_body_targets(args.get('body_targets'), list(source.solids()),
                                                    body_names.get(feature.input_id, ()))
                     result = build_path_pattern(source, indices, wire, count(args['count']),
-                                                args.get('path_distribution', 'full_path'), number(args.get('distance', 0)))
+                                                args.get('path_distribution', 'full_path'), number(args.get('distance', 0)),
+                                                follow=follow)
                 elif feature.kind == 'rectangular_pattern':
                     if source is None: raise ValueError('Pattern requires an input feature.')
                     from UI.model.pattern_axis import pattern_direction

@@ -1,10 +1,16 @@
-"""Identically oriented solid copies at exact arc-length stations of an open sketch path."""
+"""Rigid solid copies at exact arc-length stations of an open sketch path."""
 import math
 
 import build123d as cad
+from OCP.BRepAdaptor import BRepAdaptor_Curve
+from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 
 from UI.model.sketch_sweep import sweep_chain, sweep_curves
 from UI.model.transforms import MAX_PATTERN_BODIES
+
+PATH_PATTERN_KIND = 'path_pattern'
+PATH_DIRECTION_PATTERN_KIND = 'path_direction_pattern'
+PATH_PATTERN_KINDS = (PATH_PATTERN_KIND, PATH_DIRECTION_PATTERN_KIND)
 
 
 def open_path(path, results, reverse=False):
@@ -54,7 +60,7 @@ def eligible_sketch_paths(features, results):
         yield feature.name, path, wire
 
 
-def path_pattern_translations(wire, quantity, distribution, distance):
+def _path_pattern_stations(wire, quantity, distribution, distance):
     if type(quantity) is not int or not 2 <= quantity <= MAX_PATTERN_BODIES:
         raise ValueError('Choose between 2 and 100 total instances, including the original.')
     if not math.isfinite(distance):
@@ -71,23 +77,74 @@ def path_pattern_translations(wire, quantity, distribution, distance):
     if extent > length + 1e-8 * max(length, 1.):
         raise ValueError('The last instance would go past the end of the sketch path.')
     origin = wire.position_at(0)
-    offsets = [wire.position_at(min(length, extent) * slot / (quantity - 1), cad.PositionMode.LENGTH) - origin
-               for slot in range(1, quantity)]
+    travel = [min(length, extent) * slot / (quantity - 1) for slot in range(1, quantity)]
+    offsets = [wire.position_at(station, cad.PositionMode.LENGTH) - origin for station in travel]
     if any((offset - earlier).length <= 1e-7 for i, offset in enumerate(offsets)
            for earlier in (cad.Vector(0, 0, 0), *offsets[:i])):
         raise ValueError('Two stations land on the same point of the path.')
-    return offsets
+    return origin, list(zip(travel, offsets))
 
 
-def build_path_pattern(shape, indices, wire, quantity, distribution, distance):
+def path_pattern_translations(wire, quantity, distribution, distance):
+    _, stations = _path_pattern_stations(wire, quantity, distribution, distance)
+    return [offset for _, offset in stations]
+
+
+def _rotate_about_normal(vector, axis, angle):
+    cosine, sine = math.cos(angle), math.sin(angle)
+    return vector * cosine + axis.cross(vector) * sine + axis * (axis.dot(vector) * (1. - cosine))
+
+
+def _following_frames(wire, origin, stations):
+    """Transport a rigid seed frame along one native line or circular arc."""
+    edges = list(wire.edges())
+    if len(edges) != 1 or edges[0].geom_type not in (cad.GeomType.LINE, cad.GeomType.CIRCLE):
+        raise ValueError('Path Direction currently needs one straight segment or one open circular arc.')
+    edge = edges[0]
+    start = wire.tangent_at(0)
+    if edge.geom_type == cad.GeomType.LINE:
+        return [cad.Pos(*offset) for _, offset in stations]
+    circle = BRepAdaptor_Curve(edge.wrapped).Circle()
+    radius = circle.Radius()
+    if not math.isfinite(radius) or radius <= 1.e-7:
+        raise ValueError('Could not resolve a nondegenerate tangent frame on the circular path.')
+    center = cad.Vector(circle.Location().Coord())
+    normal = cad.Vector(circle.Axis().Direction().Coord())
+    radial = (origin - center).normalized()
+    traverse = normal.dot(radial.cross(start))
+    if abs(traverse) < 1. - 1.e-8:
+        raise ValueError('Could not resolve a consistent start tangent on the circular path.')
+    sign = math.copysign(1., traverse)
+    rotations = []
+    for station, offset in stations:
+        # Circle arc length gives the continuous signed angle even after
+        # crossing 180°, without an arbitrary shortest-turn/twist choice.
+        angle = sign * station / radius
+        expected_radial = (origin + offset - center) / radius
+        tangent = wire.tangent_at(station, cad.PositionMode.LENGTH)
+        if ((_rotate_about_normal(radial, normal, angle) - expected_radial).length > 1.e-8
+                or (_rotate_about_normal(start, normal, angle) - tangent).length > 1.e-8):
+            raise ValueError('The circular path tangent or arc-length station is inconsistent.')
+        # Maps the seed attachment frame at path start to this station; an
+        # off-path seed offset rotates too, preserving the whole rigid group.
+        transform = gp_Trsf()
+        transform.SetRotation(gp_Ax1(gp_Pnt(*origin), gp_Dir(*normal)), angle)
+        transform.SetTranslationPart(gp_Vec(transform.TranslationPart()).Added(gp_Vec(*offset)))
+        rotations.append(cad.Location(transform))
+    return rotations
+
+
+def build_path_pattern(shape, indices, wire, quantity, distribution, distance, *, follow=False):
     bodies = list(shape.solids())
     if (not indices or len(set(indices)) != len(indices)
             or any(type(index) is not int or not 0 <= index < len(bodies) for index in indices)):
         raise ValueError('Choose one or more bodies to pattern.')
+    origin, stations = _path_pattern_stations(wire, quantity, distribution, distance)
     if len(bodies) + len(indices) * (quantity - 1) > MAX_PATTERN_BODIES:
         raise ValueError('Pattern on Path is limited to 100 resulting bodies.')
-    offsets = path_pattern_translations(wire, quantity, distribution, distance)
-    result = cad.Part([*bodies, *(bodies[index].moved(cad.Pos(*delta)) for delta in offsets for index in indices)])
+    poses = (_following_frames(wire, origin, stations) if follow
+             else [cad.Pos(*offset) for _, offset in stations])
+    result = cad.Part([*bodies, *(bodies[index].moved(pose) for pose in poses for index in indices)])
     if not result.is_valid:
         raise ValueError('The path pattern did not produce valid solid bodies.')
     return result

@@ -1909,6 +1909,11 @@ class ActionManager():
         self.sketch_modifier = SketchBreakSession(self)
         self.sketch_modifier.preselect(self._selected_sketch_segment_actors())
 
+    def start_sketch_fit_insert(self, index):
+        from UI.model.sketch_fit_insert_session import SketchFitInsertSession
+        self._prepare_named_sketch()
+        self.sketch_modifier = SketchFitInsertSession(self, index)
+
     def start_sketch_blend(self):
         from UI.model.sketch_blend_session import SketchBlendSession
         self._prepare_named_sketch()

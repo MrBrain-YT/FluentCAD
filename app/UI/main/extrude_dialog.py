@@ -1273,9 +1273,9 @@ class TransformDialog(ExtrudeDialog):
             allow_clear(self.body_button, self.clear_move_target)
             form.addRow(self.translate('Bodies'), self.body_button)
             self.form = form
-        def number(key, label, value=0., minimum=-1000000., maximum=1000000.):
+        def number(key, label, value=0., minimum=-1000000., maximum=1000000., *, on_change=None):
             widget = self.number(value, minimum, maximum)
-            widget.valueChanged.connect(self.request_preview)
+            widget.valueChanged.connect(on_change or self.request_preview)
             self.controls[key] = widget
             form.addRow(label, widget)
         def integer(key, label, value):
@@ -1304,6 +1304,8 @@ class TransformDialog(ExtrudeDialog):
             self.move_anchors = {'origin': None, 'destination': None, 'pivot': None}
             self._move_pivot_ghost = None
             self.move_pivot_set = False
+            self._move_pivot = (0., 0., 0.)
+            self._move_offset_residual = [0., 0., 0.]
             self.move_anchor_buttons = {}
             self.move_anchor_actors = []
             self.move_anchor_pick = None
@@ -1316,13 +1318,17 @@ class TransformDialog(ExtrudeDialog):
                 form.addRow(self.translate(title), button)
             for axis in 'XYZ':
                 number('t' + axis, self.translate('Destination ' + axis))
-            for axis in 'XYZ': number('d' + axis, 'Translation ' + axis)
+            for index, axis in enumerate('XYZ'):
+                number('d' + axis, 'Translation ' + axis,
+                       on_change=lambda _value, key=index: self._edit_move_offset(key))
             for axis in 'XYZ': number('r' + axis, 'Rotation ' + axis + ' (°)', 0, -360, 360)
             self.pivot_button = QtWidgets.QPushButton()
             self.pivot_button.clicked.connect(lambda: self.select_move_anchor('pivot'))
             self.pivot_button.setToolTip(self.translate('Move the rotation center without moving the bodies.'))
             form.addRow(self.translate('Rotation pivot'), self.pivot_button)
-            for axis in 'XYZ': number('p' + axis, 'Pivot ' + axis)
+            for axis in 'XYZ':
+                number('p' + axis, 'Pivot ' + axis, on_change=self._edit_move_pivot)
+                self.controls['p' + axis].setToolTip(self.pivot_button.toolTip())
             copy_option()
             if align:
                 hidden_copy = self.controls['copy']
@@ -1680,6 +1686,22 @@ class TransformDialog(ExtrudeDialog):
         self.move_anchors[role] = candidates[0]
         return candidates[0]
 
+    def _edit_move_offset(self, index):
+        self._move_offset_residual[index] = 0.
+        self.request_preview()
+
+    def _edit_move_pivot(self, _value):
+        fields = tuple(self.controls['p' + axis] for axis in 'XYZ')
+        try:
+            self._set_move_pivot(tuple(field.value() for field in fields))
+        except ValueError as exc:
+            for field, value in zip(fields, self._move_pivot):
+                with QtCore.QSignalBlocker(field):
+                    field.setValue(value)
+            self.message.setText(self.translate(str(exc)))
+            return
+        self.request_preview()
+
     def _set_move_pivot(self, point):
         translation, rotation, old, _ = self._move_values()
         pivot_fields = tuple(self.controls['p' + axis] for axis in 'XYZ')
@@ -1692,7 +1714,17 @@ class TransformDialog(ExtrudeDialog):
         for field, value in zip(fields, values):
             with QtCore.QSignalBlocker(field):
                 field.setValue(value)
+        self._move_pivot = new
+        # The offset fields show three decimals. Keep the unrounded
+        # compensation for preview and history so repeated pivot edits
+        # cannot accumulate physical drift.
+        self._move_offset_residual[:] = [value - field.value() for field, value in zip(offset_fields, rebased)]
         self.move_pivot_set = True
+
+    def free_move_parameters(self):
+        translation, rotation, pivot, copying = self._move_values()
+        return {'translation': list(translation), 'rotation': list(rotation),
+                'pivot': list(pivot), 'copy': copying}
 
     def move_anchor_parameters(self, source_id, shape, body_names):
         from UI.model.geometry_references import make_reference
@@ -2009,9 +2041,9 @@ class TransformDialog(ExtrudeDialog):
                 # legacy face-target path used by existing timeline files.
                 if len(indices) == 1 and self.move_body_at_face(self.target_face_index) == indices[0]:
                     return functions.apply_to_body(shape, indices[0], lambda body: functions.move_copy(
-                        body, translation, rotation, point('p'), copying))
-                return functions.move_copy_bodies(shape, indices, translation, rotation, point('p'), copying)
-            return functions.move_copy(shape, translation, rotation, point('p'), copying)
+                        body, translation, rotation, pivot, copying))
+                return functions.move_copy_bodies(shape, indices, translation, rotation, pivot, copying)
+            return functions.move_copy(shape, translation, rotation, pivot, copying)
 
         def transform(target):
             if self.kind == 'scale':
@@ -2053,7 +2085,10 @@ class TransformDialog(ExtrudeDialog):
         copying = self.controls['copy'].isChecked()
         mode = self.move_mode.currentData()
         if mode == 'free':
-            return (*(tuple(self.controls[prefix + axis].value() for axis in 'XYZ') for prefix in 'drp'), copying)
+            offset = tuple(self.controls['d' + axis].value() + remainder
+                           for axis, remainder in zip('XYZ', self._move_offset_residual))
+            rotation = tuple(self.controls['r' + axis].value() for axis in 'XYZ')
+            return offset, rotation, self._move_pivot, copying
         if mode == 'align':
             return (*align_faces(self.manager.current_part, self.move_target_indices(), self.move_anchors['origin'],
                                  self.move_anchors['destination'], flip=self.controls['flip'].isChecked()), False)

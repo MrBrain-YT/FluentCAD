@@ -40,11 +40,12 @@ def native_sketch_edges(tools, normal, tolerance=1e-6):
         elif tool.type == 'fit_spline':
             from UI.model.constraints import fit_spline
             if len(points) < 3: continue
-            curve = fit_spline(points)
-            for i in range(len(points) - 1):
-                a, b = curve(i), curve(i + 1)
-                edges.append(cad.Edge.make_bezier(tuple(a), tuple(a + curve(i, 1) / 3),
-                                                  tuple(b - curve(i + 1, 1) / 3), tuple(b)))
+            curve = fit_spline(points, getattr(tool, 'fit_parameters', None))
+            for start, end in zip(curve.x, curve.x[1:]):
+                a, b = curve(start), curve(end)
+                step = (end - start) / 3
+                edges.append(cad.Edge.make_bezier(tuple(a), tuple(a + curve(start, 1) * step),
+                                                  tuple(b - curve(end, 1) * step), tuple(b)))
         elif tool.type == 'curve' and len(points) >= 3:
             try:
                 edges.append(cad.Edge.make_three_point_arc(points[0], points[2], points[1]))

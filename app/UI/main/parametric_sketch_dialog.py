@@ -365,8 +365,8 @@ class ParametricSketchDialog(QtWidgets.QDialog):
                     path = QtGui.QPainterPath()
             elif entity['type'] == 'fit_spline':
                 try:
-                    curve = fit_spline([(p.x(), p.y()) for p in points])
-                    for t in np.linspace(0, len(points) - 1, max(65, 24 * len(points)))[1:]:
+                    curve = fit_spline([(p.x(), p.y()) for p in points], entity.get('fit_parameters'))
+                    for t in np.linspace(curve.x[0], curve.x[-1], max(65, 24 * len(points)))[1:]:
                         position = curve(float(t))
                         path.lineTo(*position)
                 except ValueError:

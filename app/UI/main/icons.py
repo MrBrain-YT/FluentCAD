@@ -375,7 +375,7 @@ def _modify(g, key):
         g.line((16, 3), (16, 29), color=VIOLET, dashed=True)
         g.polygon((5, 8), (12, 15), (5, 24), fill=MID)
         g.polygon((27, 8), (20, 15), (27, 24), fill=LIGHT, color=TEAL)
-    elif key == 'path_pattern':
+    elif key in ('path_pattern', 'path_direction_pattern'):
         g.line((4, 24), (10, 20), (15, 13), (21, 10), (28, 12), color=TEAL)
         for x, y in ((4, 24), (13, 16), (20, 10), (28, 12)):
             g.oval(x, y, 2.6, fill=LIGHT, color=TEAL)
@@ -782,7 +782,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
-MODIFY = set('trim extend break blend offset offset_copy move align scale mirror rectangular_pattern circular_pattern path_pattern'.split())
+MODIFY = set('trim extend break blend offset offset_copy move align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern'.split())
 LINK = set('project project_face project_silhouette project_curve project_vertex project_surface include include_curve '
            'intersect intersect_face intersect_edge relink break_link manage_lost_projections'.split())
 

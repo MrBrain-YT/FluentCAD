@@ -89,6 +89,7 @@ from UI.main.spatial_sketch_dialog import SpatialSketchDialog
 from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_selections, reference_slots
 from UI.main.feature_pattern_dialog import FeaturePatternDialog
 from UI.main.path_pattern_dialog import PathPatternDialog
+from UI.model.path_pattern import PATH_PATTERN_KINDS
 from UI.main.plane_along_path_dialog import PlaneAlongPathDialog, PointAlongPathDialog
 from UI.main.sketch_guide import SKETCH_SHORTCUTS, SPLINE_TOOLS, drawing_hint, finishable_drawing
 from UI.main.sketch_trim_gesture import SketchTrimGesture
@@ -1239,6 +1240,8 @@ class LayoutManager:
         if feature.kind == 'rigid_joint_aligned':
             from UI.main.rigid_joint_dialog import edit_rigid_joint
             return None if from_preview else lambda: edit_rigid_joint(self, feature.id)
+        if feature.kind in PATH_PATTERN_KINDS:
+            return None if from_preview else lambda: self.open_path_pattern(editing=feature)
         if feature.kind == 'loft':
             return lambda: self.edit_loft(feature.id)
         if SplitFaceDialog.can_edit(graph, feature):
@@ -1385,16 +1388,33 @@ class LayoutManager:
         action.setEnabled(self.can_insert_timeline_fillet())
         return action
 
+    def can_insert_timeline_chamfer(self):
+        return (self.can_insert_timeline_fillet()
+                and self.action_manager.active_component_occurrence is None
+                and 0 < self.timeline_widget.marker_row < len(self.timeline_preview.features))
+
+    def add_insert_chamfer_action(self, menu):
+        action = menu.addAction(tool_icon('chamfer'), 'Chamfer at Marker…', self.insert_chamfer_at_marker)
+        action.setEnabled(self.can_insert_timeline_chamfer())
+        return action
+
     def insert_fillet_at_marker(self):
+        return self._insert_edge_treatment_at_marker(chamfer=False)
+
+    def insert_chamfer_at_marker(self):
+        return self._insert_edge_treatment_at_marker(chamfer=True)
+
+    def _insert_edge_treatment_at_marker(self, *, chamfer):
         from UI.main.timeline_fillet_dialog import TimelineFilletDialog
-        if not self.can_insert_timeline_fillet():
+        permitted = self.can_insert_timeline_chamfer if chamfer else self.can_insert_timeline_fillet
+        if not permitted():
             return False
         self.cancel_sketch_face_pick()
         self.pause_history_playback()
         preview = self.timeline_preview
         step = self.timeline_widget.marker_row
         manager = self.action_manager
-        dialog = TimelineFilletDialog(preview, step, manager)
+        dialog = TimelineFilletDialog(preview, step, manager, chamfer=chamfer)
         self._history_move_open = True
         self.timeline_widget.setEnabled(False)
         manager.operation_scene_click = dialog.scene_click
@@ -1421,7 +1441,8 @@ class LayoutManager:
             self.move_history_marker(step)
             self.report_status(str(exc))
             return False
-        self.report_status('Fillet inserted. Later operations were rebuilt.')
+        name = 'Chamfer' if chamfer else 'Fillet'
+        self.report_status(f'{name} inserted. Later operations were rebuilt.')
         return True
 
     def history_preview_context_menu(self, item, position):
@@ -1436,6 +1457,7 @@ class LayoutManager:
         self.add_insert_sketch_menu(menu)
         self.add_insert_move_action(menu)
         self.add_insert_fillet_action(menu)
+        self.add_insert_chamfer_action(menu)
         menu.addAction('Return to current model', lambda: self.history_preview_action.setChecked(False))
         self.execute_timeline_menu(menu, position)
 
@@ -1982,6 +2004,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind in PATH_PATTERN_KINDS:
+            return self.open_path_pattern(editing=feature)
         if feature.kind == 'ball_joint_center':
             from UI.main.rigid_joint_dialog import edit_ball_joint
             return edit_ball_joint(self, feature.id)
@@ -4911,7 +4935,8 @@ class LayoutManager:
                     elif isinstance(dialog, (SolidDetailDialog, ReferenceRepairDialog, FeaturePatternDialog, PathPatternDialog, ShellDialog, DraftDialog)) and dialog.graph is not None:
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError(f'The model changed. Open {title} again to refresh the selection.')
-                        manager.install_parametric_graph(dialog.candidate, allow_empty=isinstance(dialog, ReferenceRepairDialog))
+                        if not isinstance(dialog, PathPatternDialog) or dialog.candidate is not dialog.graph:
+                            manager.install_parametric_graph(dialog.candidate, allow_empty=isinstance(dialog, ReferenceRepairDialog))
                     elif (isinstance(dialog, (SweepDialog, LoftDialog))
                             or isinstance(dialog, (CombineDialog, SplitFaceDialog)) and dialog.feature_id is not None):
                         if manager.parametric_graph is not dialog.graph:
@@ -5353,6 +5378,7 @@ class LayoutManager:
         self.history_insert_sketch_menu = self.add_insert_sketch_menu(menu)
         self.history_insert_move_action = self.add_insert_move_action(menu)
         self.history_insert_fillet_action = self.add_insert_fillet_action(menu)
+        self.history_insert_chamfer_action = self.add_insert_chamfer_action(menu)
         menu.addSeparator()
 
         self.history_popup_controls = QtWidgets.QWidgetAction(menu)
@@ -5420,6 +5446,8 @@ class LayoutManager:
             action.setEnabled(self.can_insert_timeline_move())
         if (action := getattr(self, 'history_insert_fillet_action', None)) is not None:
             action.setEnabled(self.can_insert_timeline_fillet())
+        if (action := getattr(self, 'history_insert_chamfer_action', None)) is not None:
+            action.setEnabled(self.can_insert_timeline_chamfer())
         with QtCore.QSignalBlocker(self.history_slider):
             self.history_slider.setRange(0, max(0, last))
             self.history_slider.setValue(max(0, position))
@@ -6128,16 +6156,25 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
 
-    def open_path_pattern(self):
+    def open_path_pattern(self, *, editing=None):
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
-            return
-        if (manager.parametric_graph is None or manager.parametric_graph.latest_solid_id is None
-                or manager.current_part is None):
+            return False
+        graph = manager.parametric_graph
+        if graph is None or graph.latest_solid_id is None or manager.current_part is None:
             self.report_status('Create a parametric solid and a named open sketch path first.')
-            return
+            return False
+        if editing is not None and not any(item == editing and item.kind in PATH_PATTERN_KINDS
+                                           and item.id in graph.results for item in graph.features):
+            return False
         translate = getattr(getattr(self, 'shell_language', None), 'text', None)
-        self.show_scene_operation(PathPatternDialog(manager, self.window, translate=translate), 'Pattern on Path')
+        try:
+            dialog = PathPatternDialog(manager, self.window, editing=editing, translate=translate)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        self.show_scene_operation(dialog, dialog.windowTitle())
+        return True
 
     def open_feature_pattern(self, *, feature=None, from_faces=False):
         manager = self.action_manager
@@ -6490,14 +6527,23 @@ class LayoutManager:
                     menu.addAction('Edit Conic Rho', lambda: self.edit_sketch_selection('conic_rho'))
                 else:
                     menu.addAction('NURBS weights and knots', lambda: self.edit_sketch_selection('nurbs'))
-            if entity.get('type') in ('spline', 'fit_spline', 'nurbs'):
+            if entity.get('type') == 'fit_spline':
+                index = selection[1]
+                def insert_fit_point():
+                    try:
+                        manager.start_sketch_fit_insert(index)
+                    except (ValueError, RuntimeError) as exc:
+                        self.report_status(str(exc))
+                menu.addAction('Insert Spline Fit Point', insert_fit_point)
+            if entity.get('type') in ('spline', 'fit_spline', 'nurbs') and not entity.get('fit_parameters'):
                 menu.addAction('Tangent to curve', lambda: self.edit_sketch_selection('spline_tangent'))
                 menu.addAction('Curvature to curve', lambda: self.edit_sketch_selection('spline_curvature'))
             if entity.get('type') in ('ellipse', 'slot', 'polyline_slot', 'arc_slot', 'spline_slot', 'composite_path_slot'):
                 menu.addAction('Edit geometry parameters', lambda: self.edit_sketch_selection('geometry'))
             if entity.get('type') == 'text':
                 menu.addAction('Edit Text', lambda: self.edit_sketch_text(index=selection[1]))
-            if entity.get('type') in ('line', 'arc', 'circle', 'ellipse', 'spline', 'fit_spline', 'nurbs', 'periodic_nurbs'):
+            if (entity.get('type') in ('line', 'arc', 'circle', 'ellipse', 'spline', 'fit_spline', 'nurbs', 'periodic_nurbs')
+                    and not entity.get('fit_parameters')):
                 menu.addAction('Curvature between curves', lambda: self.edit_sketch_selection('curve_curvature'))
             menu.addAction('Add constraint…', lambda: self.edit_sketch_selection('constraint'))
             menu.addAction('Delete element', lambda: self.edit_sketch_selection('delete'))

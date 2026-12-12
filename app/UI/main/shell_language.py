@@ -38,6 +38,7 @@ _RU = {
         'Переместите тело на этом шаге. Перед применением последующие операции будут пересчитаны.',
     'Move inserted. Later operations were rebuilt.': 'Перемещение вставлено. Последующие операции пересчитаны.',
     'Fillet at Marker…': 'Скруглить у маркера…', 'Fillet at Marker': 'Скругление у маркера',
+    'Chamfer at Marker…': 'Снять фаску у маркера…', 'Chamfer at Marker': 'Фаска у маркера',
     'Select an edge on the rolled-back body.': 'Выберите ребро тела на этом шаге.',
     'One edge selected. Pick another edge to replace it.': 'Выбрано одно ребро. Можно заменить его другим.',
     'Fillet inserted. Later operations were rebuilt.': 'Скругление вставлено. Последующие операции пересчитаны.',
@@ -162,6 +163,12 @@ _RU = {
         'Для сохранения оригинала в центре задайте нечётное количество.',
     'Direction X': 'Направление X', 'Direction Y': 'Направление Y',
     'The two active pattern directions cannot be parallel.': 'Два активных направления массива не могут быть параллельны.',
+    'Edit Pattern on Path': 'Изменить массив по траектории',
+    'Orientation': 'Ориентация', 'Identical': 'Как у оригинала', 'Path Direction': 'По касательной',
+    'Identical keeps the original pose. Path Direction follows the tangent of one straight segment or circular arc.':
+        'Первый режим сохраняет ориентацию оригинала. Второй разворачивает копии по касательной к одному отрезку или круговой дуге.',
+    'Path Direction currently needs one straight segment or one open circular arc.':
+        'Для поворота по касательной выберите один прямой отрезок или одну незамкнутую круговую дугу.',
     'Pattern on Path': 'Массив по траектории', 'Choose a sketch path': 'Выберите траекторию эскиза',
     'Sketch path': 'Траектория эскиза', 'Path length': 'Длина траектории', 'Reverse path': 'Обратное направление',
     'Full path': 'Вся траектория', 'Total count': 'Всего экземпляров', 'Distribution': 'Распределение',

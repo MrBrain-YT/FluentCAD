@@ -2044,6 +2044,75 @@ class FusionModifyFlowTest(unittest.TestCase):
         np.testing.assert_allclose(move.parameters['pivot'], vertex, atol=.0006)
         self.assertTrue(manager.undo_solid())
 
+    def test_numeric_pivot_keeps_two_rotated_bodies_exactly_in_place(self):
+        import numpy as np
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        graph = manager.parametric_graph
+        third = Feature.create('Third', 'primitive', {
+            'type': 'box', 'dimensions': [2, 4, 6], 'position': [40, 0, 0],
+        }, graph.features[-1].id)
+        manager.install_parametric_graph(FeatureGraph([*graph.features, third]), reset_history=True)
+        original = manager.current_part
+        manager.selected_face_ids.update(i for i, face in enumerate(original.faces()) if abs(face.center().X) < 30)
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        indices = dialog.move_target_indices()
+        self.assertEqual(len(indices), 2)
+
+        def type_value(key, value):
+            field = dialog.controls[key]
+            field.setFocus()
+            editor = field.lineEdit()
+            editor.selectAll()
+            QtTest.QTest.keyClicks(editor, value)
+            QtTest.QTest.keyClick(editor, QtCore.Qt.Key_Tab)
+
+        # Arbitrary free pivot alone cannot commit a move.
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        type_value('pX', '2.123')
+        dialog.finish_move_drag()
+        self.assertEqual(dialog.controls['pX'].value(), 2.123)
+        self.assertFalse(ok.isEnabled())
+
+        for key, value in (('dX', 3.5), ('dY', -2.3), ('rX', 12.7), ('rZ', 43.1)):
+            dialog.controls[key].setValue(value)
+        dialog.finish_move_drag()
+        actor = dialog._move_display.actors['moving']
+
+        def matrix():
+            user = actor.GetUserMatrix()
+            return np.asarray([[user.GetElement(r, c) for c in range(4)] for r in range(4)])
+
+        def centers(shape):
+            return np.asarray(sorted(tuple(body.center()) for body in shape.solids()))
+
+        expected, expected_centers = matrix(), centers(dialog.build_shape())
+        for key, value in (('pX', '18.245'), ('pY', '-13.021'), ('pZ', '33.021'),
+                           ('pX', '2.123'), ('pY', '11.099'), ('pZ', '-5.341')):
+            type_value(key, value)
+            dialog.finish_move_drag()
+            self.assertEqual(dialog.controls[key].value(), float(value))
+            self.assertEqual(dialog.move_target_indices(), indices)
+            np.testing.assert_allclose(matrix(), expected, atol=2e-13, rtol=0.)
+        self.assertIs(dialog._move_display.actors['moving'], actor)
+        np.testing.assert_allclose(centers(dialog.build_shape()), expected_centers, atol=1e-10, rtol=0.)
+        self.assertIs(manager.current_part, original)
+        self.assertTrue(ok.isEnabled())
+
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.parameters['pivot'], [2.123, 11.099, -5.341])
+        self.assertEqual(len(feature.parameters['body_targets']), 2)
+        reopened = FeatureGraph.from_data(result.to_data())
+        np.testing.assert_allclose(centers(reopened.results[feature.id]), expected_centers, atol=1e-10, rtol=0.)
+        np.testing.assert_allclose(expected_centers[-1], (40., 0., 0.), atol=1e-10, rtol=0.)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.parametric_graph.features), 3)
+        self.assertTrue(manager.redo_solid())
+        np.testing.assert_allclose(centers(manager.current_part), expected_centers, atol=1e-10, rtol=0.)
+
     def test_point_through_three_real_planar_faces_reopen_resize_and_undo(self):
         from dataclasses import replace
 
