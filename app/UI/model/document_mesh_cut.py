@@ -1,11 +1,11 @@
-"""Clip indexed triangles by a world coordinate plane, optionally closing a convex cut."""
+"""Clip indexed triangles by a world coordinate plane, optionally closing a planar cut."""
 import itertools
 import math
 
 import numpy as np
 
 from UI.model.document_mesh import TriangleGeometry
-from UI.model.document_mesh_cap import close_convex_cut
+from UI.model.document_mesh_cap import close_planar_cut
 from UI.model.mesh_diagnostics import diagnose_mesh
 
 
@@ -109,7 +109,7 @@ def cut_mesh_copy(geometry, plane, offset, mode='split', *, fill=False, cancelle
         if result is None:
             return None
         if fill:
-            result = close_convex_cut(result, axis, offset, cancelled=cancelled)
+            result = close_planar_cut(result, axis, offset, cancelled=cancelled)
             if result is None:
                 return None
         outputs.append((sign, result))

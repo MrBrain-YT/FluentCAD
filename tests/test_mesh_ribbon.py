@@ -136,7 +136,7 @@ class MeshCommandsKernelTest(unittest.TestCase):
                     self.assertTrue((normals[:, axis] * sign < 0.).all())
         self.assertEqual(source.pack(), original)
 
-    def test_plane_fill_refuses_open_sources_and_separate_loops(self):
+    def test_plane_fill_refuses_open_sources_and_supports_separate_loops(self):
         sheet = from_polydata(pv.Plane(i_resolution=3, j_resolution=3).triangulate())
         with self.assertRaisesRegex(ValueError, 'closed source'):
             cut_mesh_copy(sheet, 'YZ', .1, fill=True)
@@ -145,17 +145,34 @@ class MeshCommandsKernelTest(unittest.TestCase):
         two = TriangleGeometry(a.coordinates + b.coordinates,
                                np.vstack((a.faces, b.faces + a.point_count)).astype('<u4').tobytes())
         self.assertEqual(len(cut_mesh_copy(two, 'XY', .1)), 2)
-        with self.assertRaisesRegex(ValueError, 'one simple convex'):
-            cut_mesh_copy(two, 'XY', .1, fill=True)
+        for _, piece in cut_mesh_copy(two, 'XY', .1, fill=True):
+            self.assertFalse(diagnose_mesh(piece).issues)
 
-    def test_plane_fill_rejects_a_concave_section_without_changing_original(self):
-        solid = cad.Box(4, 2, 2).fuse(cad.Pos(-1, 1, 0) * cad.Box(2, 4, 2))
-        source = tessellate_solid_mesh(solid, 0, 'standard')
-        original = source.pack()
-        self.assertEqual(len(cut_mesh_copy(source, 'XY', .17)), 2)
-        with self.assertRaisesRegex(ValueError, 'one simple convex'):
-            cut_mesh_copy(source, 'XY', .17, fill=True)
-        self.assertEqual(source.pack(), original)
+    def test_plane_fill_concave_and_holed_sections_preserve_cap_area(self):
+        concave = cad.Box(4, 2, 2).fuse(cad.Pos(-1, 1, 0) * cad.Box(2, 4, 2))
+        holed = cad.Box(5, 5, 4) - cad.Box(2, 2, 5)
+        for solid, area in ((concave, 12.), (holed, 21.)):
+            source = tessellate_solid_mesh(solid, 0, 'standard')
+            original = source.pack()
+            pieces = cut_mesh_copy(source, 'XY', .17, fill=True)
+            self.assertEqual(len(pieces), 2)
+            for sign, mesh in pieces:
+                self.assertFalse(diagnose_mesh(mesh).issues)
+                points = mesh.points[mesh.faces]
+                cap = points[np.all(points[:, :, 2] == .17, axis=1)]
+                normals = np.cross(cap[:, 1] - cap[:, 0], cap[:, 2] - cap[:, 0])
+                self.assertTrue((normals[:, 2] * sign < 0.).all())
+                self.assertAlmostEqual(np.abs(normals[:, 2]).sum() / 2, area)
+                if solid is holed:
+                    self.assertFalse(np.any((np.abs(cap.mean(axis=1)[:, :2]) < 1.).all(axis=1)))
+            self.assertEqual(source.pack(), original)
+
+    def test_crossed_fill_seams_are_rejected(self):
+        from UI.model.document_mesh_contours import triangulate_cut_loops
+        points = np.array([(0., 0., 0.), (2., 2., 0.), (0., 2., 0.), (2., 0., 0.)])
+        edges = np.array([(0, 1), (1, 2), (2, 3), (3, 0)])
+        with self.assertRaisesRegex(ValueError, 'crossings'):
+            triangulate_cut_loops(points, edges, 2)
 
     def test_tessellate_native_refinement_uses_world_geometry(self):
         cylinder = cad.Pos(11, -4, 8) * cad.Cylinder(5, 12)

@@ -36,9 +36,15 @@ _RU = {
     'Split into two copies': 'Разделить на две копии', 'Keep positive side': 'Оставить положительную сторону',
     'Keep negative side': 'Оставить отрицательную сторону', 'Cut mode': 'Режим разреза',
     'Offset from origin': 'Смещение от начала координат', 'Cutting mesh…': 'Разрез сетки…',
-    'Fill Type': 'Тип заполнения', 'No fill': 'Не закрывать', 'Close convex cut': 'Закрыть выпуклый разрез',
-    'Fill supports one convex cut on a closed mesh. The original stays unchanged.':
-        'Можно закрыть один выпуклый контур разреза замкнутой сетки. Исходная сетка не изменится.',
+    'Fill Type': 'Тип заполнения', 'No fill': 'Не закрывать', 'Close cut contours': 'Закрыть контуры',
+    'Fill closes simple cut contours on a closed mesh. The original stays unchanged.':
+        'Заполнение закрывает простые контуры разреза замкнутой сетки. Исходная сетка не изменится.',
+    'Fill needs simple cut contours without crossings or touching loops.':
+        'Нужны контуры без пересечений и касаний.',
+    'Only edges on the cut plane can be filled.': 'Можно закрыть только кромки на плоскости разреза.',
+    'The filled cut could not be verified as closed.': 'Не удалось получить замкнутый разрез.',
+    'The cut has too many contour edges to fill.': 'Слишком много рёбер контура для заполнения.',
+    'The cut has too many contours to fill.': 'Слишком много контуров для заполнения.',
     'Fill needs a closed source mesh.': 'Для закрытия разреза исходная сетка должна быть замкнутой.',
     'Fill needs one simple convex cut loop.': 'Для закрытия нужен один простой выпуклый контур разреза.',
     'Positive side': 'Положительная сторона', 'Negative side': 'Отрицательная сторона',

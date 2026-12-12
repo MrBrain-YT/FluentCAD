@@ -1,7 +1,8 @@
-"""Close a simple convex planar mesh boundary with consistently wound faces."""
+"""Close planar mesh boundaries with consistently wound faces."""
 import numpy as np
 
 from UI.model.document_mesh import TriangleGeometry
+from UI.model.document_mesh_contours import triangulate_cut_loops
 from UI.model.mesh_diagnostics import diagnose_mesh
 
 
@@ -39,7 +40,7 @@ def _cross(a, b):
     return a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
 
 
-def close_convex_cut(geometry, axis, offset, *, cancelled=None):
+def close_planar_cut(geometry, axis, offset, *, cancelled=None):
     """Preserve every indexed seam edge, including collinear subdivisions."""
     if cancelled is not None and cancelled():
         return None
@@ -47,7 +48,24 @@ def close_convex_cut(geometry, axis, offset, *, cancelled=None):
     faces = geometry.faces
     edges = _directed_boundary(faces, len(points))
     if not len(edges) or np.any(points[edges, axis] != offset):
-        raise ValueError(_UNSUPPORTED)
+        raise ValueError('Only edges on the cut plane can be filled.')
+    try:
+        cap_points, cap = _convex_cap(points, edges, axis, offset)
+    except ValueError:
+        cap_points = points
+        cap = triangulate_cut_loops(points, edges, axis, cancelled=cancelled)
+        if cap is None:
+            return None
+    if cancelled is not None and cancelled():
+        return None
+    result = TriangleGeometry(cap_points.astype('<f8', copy=False).tobytes(),
+                              np.vstack((faces, cap)).astype('<u4', copy=False).tobytes())
+    if diagnose_mesh(result).issues:
+        raise ValueError('The filled cut could not be verified as closed.')
+    return result
+
+
+def _convex_cap(points, edges, axis, offset):
     loop = _one_loop(edges)
     plane = np.delete(points[loop], axis, axis=1)
     center = plane[0] + (plane - plane[0]).mean(axis=0)
@@ -64,14 +82,8 @@ def close_convex_cut(geometry, axis, offset, *, cancelled=None):
     longest_squared = float(np.max(np.einsum('ij,ij->i', edges_2d, edges_2d)))
     if (oriented < -64 * np.finfo(float).eps * longest_squared).any():
         raise ValueError(_UNSUPPORTED)
-    if cancelled is not None and cancelled():
-        return None
     center3 = np.insert(center, axis, offset)
     new_index = len(points)
     # Reverse the existing directed edge at the seam.
     cap = np.column_stack((np.roll(loop, -1), loop, np.full(len(loop), new_index)))
-    result = TriangleGeometry(np.vstack((points, center3)).astype('<f8', copy=False).tobytes(),
-                              np.vstack((faces, cap)).astype('<u4', copy=False).tobytes())
-    if diagnose_mesh(result).issues:
-        raise ValueError(_UNSUPPORTED)
-    return result
+    return np.vstack((points, center3)), cap
