@@ -2291,7 +2291,21 @@ class LayoutManager:
         try:
             candidate = FeatureGraph(graph.features, dialog.parameters, previous=graph)
             if candidate.to_data() != graph.to_data():
+                browser = getattr(self, 'model_browser', None)
+                legacy = styles = ()
+                # Editing only parameter annotations leaves the model intact.
+                if browser is not None and dict(candidate.parameters) != dict(graph.parameters):
+                    legacy = styles = browser.body_appearance_snapshot()
+                    if legacy:
+                        from UI.model.legacy_appearance_rebuild import preserve_legacy_appearance_on_parameter_edit
+                        try:
+                            styles = preserve_legacy_appearance_on_parameter_edit(legacy, graph, candidate)
+                        except (ValueError, RuntimeError):
+                            # An optional legacy witness must not block a valid rebuild.
+                            pass
                 manager.install_parametric_graph(candidate, preserve_camera=True)
+                if styles != legacy:
+                    browser.set_body_appearances(styles)
         except Exception as exc:
             if not self.offer_reference_repair(exc):
                 QtWidgets.QMessageBox.warning(self.window, 'Parametric rebuild', str(exc))

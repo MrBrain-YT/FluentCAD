@@ -937,7 +937,7 @@ class ViewControls:
         self._sync_home_label()
         self.owner.model_browser.set_named_views(self.named)
         self.owner.model_browser.restore_expansion(settings.get('expanded', []))
-        self.owner.model_browser.set_body_appearances(settings.get('body_appearances', []))
+        self.owner.model_browser.set_body_appearances(settings.get('body_appearances', []), bind_legacy=True)
         self.owner.model_browser.set_appearance_palette(settings.get('appearance_palette', []))
         self.layout_grid = settings.get('layout_grid', validate_layout_grid(None))
         self.grid_lock_mm = settings.get('grid_lock_mm')

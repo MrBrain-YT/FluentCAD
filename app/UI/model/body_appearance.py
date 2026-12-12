@@ -99,6 +99,41 @@ def resolve_body_appearances(entries, bodies, names, *, descriptions=None):
             if 'color' in style}
 
 
+def bind_legacy_body_appearances(entries, bodies, names, *, descriptions=None):
+    """Bind resolved legacy colors before a parametric edit changes their witness."""
+    unique = {}
+    for index, name in enumerate(names):
+        if name is not None:
+            unique[name] = index if name not in unique else None
+    if not any(index is not None for index in unique.values()):
+        return entries
+
+    legacy = (entry for entry in entries if isinstance(entry['body'], dict))
+    promoted = {}
+    bodies_with_legacy = {}
+    for index, entry in _resolved_entries(legacy, bodies, names, descriptions=descriptions):
+        name = names[index] if index < len(names) else None
+        if name is None or unique.get(name) != index:
+            continue
+        promoted[id(entry)] = name
+        bodies_with_legacy.setdefault(name, {}).update((key, entry[key]) for key in ('color', 'opacity') if key in entry)
+    if not promoted:
+        return entries
+
+    result = []
+    for entry in entries:
+        if id(entry) in promoted:
+            continue
+        ref = entry['body']
+        if isinstance(ref, str) and ref in bodies_with_legacy:
+            # Just like resolve_body_styles: an explicit name wins per property.
+            bodies_with_legacy[ref].update((key, entry[key]) for key in ('color', 'opacity') if key in entry)
+        else:
+            result.append(entry)
+    result.extend({'body': name, **appearance} for name, appearance in bodies_with_legacy.items())
+    return validate_body_appearances(result)
+
+
 def edit_body_appearances(entries, bodies, names, targets, color=_OMITTED, *, opacity=_OMITTED):
     """Edit only specified properties; None clears an override."""
     indices = set(targets)

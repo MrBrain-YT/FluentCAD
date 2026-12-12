@@ -8,7 +8,7 @@ from UI.main.icons import chrome_icon, tool_icon
 from UI.main.workspace_controls import set_chrome_glyph
 from UI.model.appearance_palette import validate_appearance_palette
 from UI.model.object_visibility import OBJECT_CATEGORIES
-from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, edit_body_appearances,
+from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, bind_legacy_body_appearances, edit_body_appearances,
                                      resolve_body_styles, validate_body_appearances)
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
@@ -1873,8 +1873,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def set_appearance_palette(self, entries):
         self._appearance_palette = validate_appearance_palette(entries)
 
-    def set_body_appearances(self, entries):
-        self._body_appearances = validate_body_appearances(entries)
+    def set_body_appearances(self, entries, *, bind_legacy=False):
+        entries = validate_body_appearances(entries)
+        manager = self.manager
+        if (bind_legacy and manager is not None and manager.parametric_graph is not None
+                and manager.current_part is not None and any(isinstance(entry['body'], dict) for entry in entries)):
+            bodies = tuple(manager.current_part.solids())
+            names = self._current_body_ids()
+            if any(names):
+                entries = bind_legacy_body_appearances(entries, bodies, names,
+                                                       descriptions=self._body_descriptions(bodies))
+        self._body_appearances = entries
         self.preview_body_appearances(None)
 
     def preview_body_appearances(self, entries):
