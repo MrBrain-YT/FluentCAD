@@ -1269,6 +1269,9 @@ class LayoutManager:
         if feature.kind == 'plastic_screw_boss':
             from UI.main.plastic_screw_boss_dialog import open_screw_boss
             return None if from_preview else lambda: open_screw_boss(self, editing=feature)
+        if feature.kind == 'sheet_edge_flange':
+            from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
+            return None if from_preview else lambda: open_sheet_edge_flange(self, edit_id=feature.id)
         if feature.kind == 'sheet_base_flange':
             from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
             return None if from_preview else lambda: open_sheet_base_flange(self, edit_id=feature.id)
@@ -2048,6 +2051,9 @@ class LayoutManager:
         if feature.kind == 'plastic_screw_boss':
             from UI.main.plastic_screw_boss_dialog import open_screw_boss
             return open_screw_boss(self, editing=feature)
+        if feature.kind == 'sheet_edge_flange':
+            from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
+            return open_sheet_edge_flange(self, edit_id=feature.id)
         if feature.kind == 'sheet_base_flange':
             from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
             return open_sheet_base_flange(self, edit_id=feature.id)
@@ -5210,12 +5216,14 @@ class LayoutManager:
 
     def create_sheet_metal_tab(self):
         from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
+        from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
         ribbon, layout = self.ribbon_layout()
         ribbon.setProperty('designRibbonKey', 'sheet_metal')
         self.ribbon_group(layout, 'create', 'Create', [
             ('sketch', 'Create sketch', self.open_sketch_command),
             ('sheet_base_flange', 'Base Flange', lambda: open_sheet_base_flange(self)),
-        ], {'sketch', 'sheet_base_flange'})
+            ('sheet_edge_flange', 'Edge Flange', lambda: open_sheet_edge_flange(self)),
+        ], {'sketch', 'sheet_base_flange', 'sheet_edge_flange'})
         layout.addStretch(1)
         return ribbon
 

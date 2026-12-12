@@ -325,6 +325,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 32
     if has_component_manifest(manifest, ('plastic_screw_boss',)):
         manifest['version'] = 33
+    if has_component_manifest(manifest, ('sheet_edge_flange',)):
+        manifest['version'] = 34
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -498,7 +500,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 34)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 35)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -568,8 +570,10 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid spline end tangent or straight-edge Align data version in snapshot.')
             if version < 33 and (version == 32) != has_component_manifest(manifest, ('sheet_base_flange',)):
                 raise ValueError('Invalid Sheet Metal Base Flange data version in snapshot.')
-            if (version == 33) != has_component_manifest(manifest, ('plastic_screw_boss',)):
+            if version < 34 and (version == 33) != has_component_manifest(manifest, ('plastic_screw_boss',)):
                 raise ValueError('Invalid Screw Boss data version in snapshot.')
+            if (version == 34) != has_component_manifest(manifest, ('sheet_edge_flange',)):
+                raise ValueError('Invalid Sheet Metal Edge Flange data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

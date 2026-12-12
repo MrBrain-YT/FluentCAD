@@ -5,6 +5,7 @@ from UI.main.workspace_controls import chrome_button
 
 
 ALIASES = {
+    'sheet_edge_flange': 'edge flange bend sheet metal сгиб отгиб фланец кромка лист',
     'tessellate_body': 'tessellate convert body triangles solid полигональная сетка разбиение',
     'mesh_plane_cut': 'plane cut clip split mesh разрез обрезать сетка плоскость',
     'mesh_reduce_ribbon': 'reduce mesh decimate faces упростить сократить грани сетка',
@@ -36,7 +37,7 @@ DEFAULT_PINS = {
     'sketch': ('line', 'rectangle', 'circle', 'trim', 'offset', 'dimension'),
     'surface': ('sketch', 'patch_surface', 'extrude_surface', 'offset_surface'),
     'mesh': ('insert_mesh', 'mesh_properties_ribbon', 'mesh_repair_ribbon', 'mesh_move_ribbon'),
-    'sheet_metal': ('sketch', 'sheet_base_flange'),
+    'sheet_metal': ('sketch', 'sheet_base_flange', 'sheet_edge_flange'),
     'plastic': ('sketch', 'plastic_screw_boss', 'rib', 'shell'),
     'manage': ('parts_list',),
     'utilities': ('inspect', 'check_model_geometry'),

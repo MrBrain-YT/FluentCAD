@@ -59,6 +59,11 @@ def body_names_for_feature(feature, result, results, names, parameters):
             raise ValueError('The new body operation did not preserve the existing solid bodies.')
         originals = tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
         return (*originals, f'body:{feature.id}')
+    if feature.kind == 'sheet_edge_flange':
+        if (not inputs or len(output) != len(inputs) or len(input_names) != len(inputs)
+                or any(not before.is_same(after) for before, after in zip(inputs[:-1], output[:-1]))):
+            raise ValueError('Edge Flange did not preserve the sheet body identity.')
+        return tuple(input_names)
     if feature.kind == 'frozen_body' and feature.parameters.get('imported_project') is True:
         # This operation appends the stored solids without rebuilding or
         # reordering the parent's bodies, even when two bodies overlap.

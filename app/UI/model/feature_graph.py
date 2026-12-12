@@ -607,6 +607,17 @@ class FeatureGraph:
                     if base_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('Base Flange no longer matches the active solid at this Timeline position.')
                     result = build_base_flange(source, args, results.get(base_id), number)
+                elif feature.kind == 'sheet_edge_flange':
+                    from UI.model.sheet_edge_flange import build_edge_flange
+
+                    sheet = next((item for item in features[:index] if item.id == feature.input_id
+                                  and item.kind == 'sheet_base_flange'), None)
+                    if sheet is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Edge Flange needs the active flat Base Flange as its source.')
+                    if sheet.input_id not in results:
+                        blocked[feature.id] = 'The Base Flange sketch is suppressed or blocked.'
+                        continue
+                    result = build_edge_flange(results[sheet.input_id], sheet.parameters, source, args, number)
                 elif feature.kind == 'stitch_closed_solid':
                     from UI.model.closed_surface_stitch import closed_stitch_surface_ids, stitch_closed_rectangular_solid
                     from UI.model.solid_operations import combine_solid

@@ -798,6 +798,11 @@ def _draw(g, key):
         g.polygon((4, 17), (18, 8), (28, 12), (14, 21), fill='#bccfdd')
         g.polygon((4, 17), (14, 21), (28, 12), (28, 16), (14, 25), (4, 21), fill='#7195b4')
         g.oval(16, 15, 3.4, 1.8, fill='#e7f2f7')
+    elif key == 'sheet_edge_flange':
+        g.polygon((4, 17), (18, 11), (28, 15), (14, 22), fill='#bccfdd')
+        g.polygon((4, 17), (14, 22), (28, 15), (28, 18), (14, 25), (4, 20), fill='#7195b4')
+        g.polygon((18, 11), (28, 15), (28, 7), (18, 3), fill='#8fbce0')
+        g.line((18, 11), (28, 15), color=TEAL, width=1.5)
     elif key == 'plastic_screw_boss':
         g.polygon((4, 22), (15, 16), (28, 21), (18, 27), fill='#a0c9e2')
         g.rect(10, 10, 12, 10, fill='#7eadcf')

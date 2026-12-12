@@ -19,6 +19,23 @@ _RU = {
     'Manage Shortcuts': 'Команды управления', 'Utilities Shortcuts': 'Инструменты модели',
     'Configure': 'Настроить', 'Insert': 'Вставить', 'Assemble': 'Сборка',
     'Prepare': 'Подготовить', 'Parts List': 'Список компонентов', 'Make': 'Сделать',
+    'Edge Flange': 'Отгиб кромки', 'Outside edge': 'Наружная кромка',
+    'Sketch X minimum': 'Сторона X− по эскизу', 'Sketch X maximum': 'Сторона X+ по эскизу',
+    'Sketch Y minimum': 'Сторона Y− по эскизу', 'Sketch Y maximum': 'Сторона Y+ по эскизу',
+    'Towards sketch normal': 'По нормали эскиза', 'Away from sketch normal': 'Против нормали эскиза',
+    'Bend direction': 'Направление сгиба', 'Inside bend radius': 'Внутренний радиус сгиба',
+    'Straight flange length': 'Длина прямого участка', 'Bend angle': 'Угол сгиба',
+    'One full straight edge of a rectangular flat sheet. Straight length starts at the end of the bend.':
+        'Одна целая прямая кромка прямоугольного листа. Длина прямого участка отсчитывается от конца сгиба.',
+    'Edge Flange needs the active flat Base Flange as its source.': 'Сначала активируйте плоский базовый фланец.',
+    'The flange touches another body; change the bend or its length.': 'Отгиб касается другого тела. Измените угол или длину.',
+    'Edge Flange needs a rectangular Base Flange aligned to its sketch axes, without cutouts.':
+        'Нужен прямоугольный базовый фланец без вырезов, выровненный по осям эскиза.',
+    'Use positive radius and straight length, and a bend angle from 1 to 175°.':
+        'Укажите положительный радиус и длину участка, угол от 1 до 175°.',
+    'Edge Flange did not join the side as a single valid sheet.': 'Не удалось получить единое корректное листовое тело.',
+    'Select one complete straight outside edge of the flat sheet.': 'Выберите одну полную прямую наружную кромку листа.',
+    'Edge Flange updated the sheet.': 'Отгиб добавлен к листу.',
     'Base Flange': 'Базовый фланец', 'Screw Boss': 'Бобышка под винт',
     'Screw Boss…': 'Бобышка под винт…', 'Parts List…': 'Список компонентов…',
     'Check Model Geometry…': 'Проверить геометрию модели…',
