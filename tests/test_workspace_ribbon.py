@@ -56,6 +56,48 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.app.processEvents()
         return owner
 
+    def test_arc_family_is_nested_in_create_and_overflow_without_losing_commands(self):
+        from UI.main.shell_language import ShellLanguage
+
+        owner = self.workspace(width=1200)
+        sketch = owner.tool_tabs_widgets['sketch']
+        create = next(group for group in sketch.findChildren(RibbonGroup) if 'curve' in group.commands)
+        keys = ('curve', 'center_arc', 'tangent_arc')
+        names = ('3-Point Arc', 'Center Point Arc', 'Tangent Arc')
+        locale = ShellLanguage(owner)
+        self.addCleanup(self.app.removeEventFilter, locale)
+        menus = (create.menu, sketch.ribbon_overflow.panel_menus[create])
+
+        for menu in menus:
+            top_level = menu.actions()
+            row = next(a for a in top_level if a.text() == 'Arc')
+            index = top_level.index(row)
+            self.assertEqual(top_level[index - 1].property('toolKey'), 'circle_tangent_3')
+            self.assertEqual(top_level[index + 1].property('toolKey'), 'polygon')
+            self.assertEqual(row.menu().actions(), [create.commands[k] for k in keys])
+            self.assertEqual(tuple(a.text() for a in row.menu().actions()), names)
+            self.assertTrue(all(not a.icon().isNull() for a in row.menu().actions()))
+            self.assertEqual(len({a.icon().cacheKey() for a in row.menu().actions()}), 3)
+            self.assertNotIn(create.commands['curve'], top_level)
+            self.assertNotIn(create.commands['ellipse_arc'], row.menu().actions())
+        self.assertNotIn('curve', create.buttons)
+        create.pin_actions['center_arc'].setChecked(True)
+        self.assertIsNotNone(create.buttons.get('center_arc'))
+        owner.action_manager.sketch_editing = True
+        owner.update_tool_state()
+        workspace, catalog = owner._active_command_catalog()
+        self.assertEqual(workspace, 'sketch')
+        self.assertTrue(all(catalog[k] is create.commands[k] for k in keys))
+
+        for language, title, labels in (
+            ('Russian', 'Дуга', ('Дуга по трём точкам', 'Дуга из центра', 'Касательная дуга')),
+            ('English', 'Arc', names),
+        ):
+            locale.configure(language, True)
+            for menu in menus:
+                row = next(a for a in menu.actions() if a.text() == title)
+                self.assertEqual(tuple(a.text() for a in row.menu().actions()), labels)
+
     def test_create_sketch_waits_for_plane_and_finish_remains_outside_overflow(self):
         owner = self.workspace()
         manager = owner.action_manager

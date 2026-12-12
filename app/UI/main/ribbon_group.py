@@ -30,6 +30,20 @@ CONSTRAINT_RIBBON_HELP = {
 
 
 def add_ribbon_menu_sections(menu, commands):
+    commands = tuple(commands)
+    families = {}
+    for action in commands:
+        if family := action.property('commandFamily'):
+            families.setdefault(family, []).append(action)
+    for title, rows in families.items():
+        submenu = RibbonCommandMenu(menu.group, parent=menu)
+        submenu.setTitle(title)
+        submenu.setIcon(rows[0].icon())
+        menu.insertMenu(rows[0], submenu)
+        for action in rows:
+            menu.removeAction(action)
+            submenu.addAction(action)
+
     advanced = [action for action in commands if action.property('advancedConstraint')]
     if advanced:
         for action in advanced:

@@ -537,6 +537,8 @@ _RU = {
     'Highlight visible sketch geometry that can still change': 'Выделить видимую геометрию, которую ещё можно изменить',
     'Toggle Driven': 'Сделать справочным', 'Toggle Driving': 'Сделать управляющим',
     'Polygon': 'Многоугольник',
+    '3-Point Arc': 'Дуга по трём точкам',
+    'Center Point Arc': 'Дуга из центра', 'Tangent Arc': 'Касательная дуга',
     'Delete Coincident': 'Удалить совпадение',
     'Horizontal/Vertical': 'Горизонталь / вертикаль', 'Fix/UnFix': 'Закрепить / открепить',
     'MidPoint': 'Середина', 'Advanced constraints': 'Дополнительные ограничения',

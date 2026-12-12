@@ -7019,6 +7019,10 @@ class LayoutManager:
             for action in group.menu.actions():
                 if action.property('toolKey') not in ('box', 'cylinder', 'sphere', 'cone', 'torus'):
                     action.setProperty('requiresRootContext', True)
+        if sketch and key == 'create':
+            for action in group.menu.actions():
+                if action.property('toolKey') in ('curve', 'center_arc', 'tangent_arc'):
+                    action.setProperty('commandFamily', 'Arc')
         if group.constraint_panel:
             for action in group.menu.actions():
                 key = action.property('toolKey').removeprefix('constraint_')
@@ -8052,14 +8056,17 @@ class LayoutManager:
             ("circle_3point", "3-point circle", lambda: start_point_circle("three_point")),
             ("circle_tangent_2", "2-Tangent Circle", lambda: start_tangent_circle(2)),
             ("circle_tangent_3", "3-Tangent Circle", lambda: start_tangent_circle(3)),
-            ("curve", "3-point arc", start_curve),
+            ("curve", "3-Point Arc", start_curve),
+            ("center_arc", "Center Point Arc", lambda: start_arc_variant("center")),
             ("tangent_arc", "Tangent Arc", lambda: start_curve(tangent=True)),
+            ("polygon", "Inscribed polygon", lambda: start_shape("polygon")),
+            ("circumscribed_polygon", "Circumscribed polygon", lambda: start_shape("circumscribed_polygon")),
+            ("edge_polygon", "Edge polygon", lambda: start_shape("edge_polygon")),
             ("spline", "Bezier spline", lambda: start_spline('spline')),
             ("fit_spline", "Fit-point spline", lambda: start_spline('fit_spline')),
             ("nurbs", "NURBS", lambda: start_spline('nurbs')),
             ("periodic_nurbs", "Periodic NURBS", lambda: start_spline('periodic_nurbs')),
             ("conic", "Conic Curve", lambda: start_spline('conic')),
-            ("center_arc", "Center-point arc", lambda: start_arc_variant("center")),
             ("ellipse", "Ellipse", start_ellipse_arc),
             ("ellipse_arc", "Elliptical arc", lambda: start_arc_variant("ellipse")),
             ("point", "Point", start_point),
@@ -8070,9 +8077,7 @@ class LayoutManager:
             ("slot_arc", "Arc slot", lambda: start_parametric_slot('create_arc_slot')),
             ("slot_spline", "Spline slot", lambda: start_parametric_slot('create_spline_slot')),
             ("slot_composite", "Composite curve slot", lambda: start_parametric_slot('create_composite_slot')),
-            ("polygon", "Inscribed polygon", lambda: start_shape("polygon")),
-            ("circumscribed_polygon", "Circumscribed polygon", lambda: start_shape("circumscribed_polygon")),
-            ("edge_polygon", "Edge polygon", lambda: start_shape("edge_polygon")),
+
         ]
         create_commands.extend([
             ('sketch_text', 'Text', self.edit_sketch_text),
@@ -8080,7 +8085,7 @@ class LayoutManager:
             ('sketch_text_path', 'Text on Path', lambda: self.edit_sketch_text(on_path=True)),
         ])
         self.ribbon_group(top_layout, 'create', "Create", create_commands,
-                          {"line", "rectangle", "circle", "curve", "ellipse", "spline"})
+                          {"line", "rectangle", "circle", "ellipse", "spline"})
         self.sketch_tools = SketchToolSettings(self)
         self.start_sketch_move_command = lambda: self.sketch_tools.start('move')
 
