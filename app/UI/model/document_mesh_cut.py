@@ -21,6 +21,16 @@ class DatumCutFrame:
     x_direction: tuple
     normal: tuple
 
+    @classmethod
+    def from_planar_face(cls, face):
+        from build123d import GeomType, Plane
+
+        if face.geom_type != GeomType.PLANE:
+            return None
+        frame = cls(tuple(face.center()), tuple(Plane(face).x_dir), tuple(face.normal_at()))
+        frame.basis()  # Do not offer a nearly singular or invalid frame in the UI.
+        return frame
+
     def basis(self):
         origin, x, z = (np.asarray(row, dtype=float) for row in (self.origin, self.x_direction, self.normal))
         if any(row.shape != (3,) or not np.isfinite(row).all() for row in (origin, x, z)):

@@ -114,7 +114,7 @@ class ReduceMeshDialog(QtWidgets.QDialog):
 
 
 class CutMeshDialog(QtWidgets.QDialog):
-    def __init__(self, unit, parent=None, *, translate=lambda value: value, datum_planes=()):
+    def __init__(self, unit, parent=None, *, translate=lambda value: value, datum_planes=(), selected_face=None):
         super().__init__(parent)
         self.setWindowTitle(translate('Plane Cut as Copy'))
         self.factor = LENGTH_UNITS[unit]
@@ -122,6 +122,10 @@ class CutMeshDialog(QtWidgets.QDialog):
         self.plane = QtWidgets.QComboBox(self)
         for axis in ('XY', 'XZ', 'YZ'):
             self.plane.addItem(axis, axis)
+        pick_index = None
+        if selected_face is not None:
+            pick_index = self.plane.count()
+            self.plane.addItem(translate('Selected planar face'), selected_face)
         for name, frame in datum_planes:
             self.plane.addItem(name, frame)
         self.offset = QtWidgets.QDoubleSpinBox(self)
@@ -154,6 +158,8 @@ class CutMeshDialog(QtWidgets.QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
+        if pick_index is not None:
+            self.plane.setCurrentIndex(pick_index)
 
     def options(self):
         return self.plane.currentData(), self.offset.value() * self.factor, self.mode.currentData()
@@ -629,11 +635,12 @@ class MeshCommands:
             return False
         scene, before, source = choice
         manager = owner.action_manager
-        graph = manager.parametric_graph
+        graph, part = manager.parametric_graph, manager.current_part
 
         def unchanged():
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
-                    and manager.parametric_graph is graph and owner._direct_model_allowed())
+                    and manager.parametric_graph is graph and manager.current_part is part
+                    and owner._direct_model_allowed())
 
         datums = []
         if graph is not None:
@@ -643,7 +650,20 @@ class MeshCommands:
                 if isinstance(datum, Plane):
                     frame = DatumCutFrame(tuple(datum.origin), tuple(datum.x_dir), tuple(datum.z_dir))
                     datums.append((f'{len(datums) + 1}. {feature.name}', frame))
-        dialog = CutMeshDialog(manager.document_units, owner.window, translate=self.text, datum_planes=datums)
+        selected_face = None
+        face_ids = set(manager.selected_face_ids)
+        if manager.selected_face_id >= 0:
+            face_ids.add(manager.selected_face_id)
+        if part is not None and len(face_ids) == 1:
+            index, = face_ids
+            faces = part.faces()
+            if 0 <= index < len(faces):
+                try:
+                    selected_face = DatumCutFrame.from_planar_face(faces[index])
+                except (ValueError, RuntimeError):
+                    pass  # World and named planes are still available.
+        dialog = CutMeshDialog(manager.document_units, owner.window, translate=self.text,
+                               datum_planes=datums, selected_face=selected_face)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted:
                 return False

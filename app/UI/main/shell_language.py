@@ -138,6 +138,7 @@ _RU = {
     'Plane Cut as Copy': 'Разрез сетки плоскостью', 'Plane Cut as Copy…': 'Разрезать сетку плоскостью…',
     'Split into two copies': 'Разделить на две копии', 'Keep positive side': 'Оставить положительную сторону',
     'Keep negative side': 'Оставить отрицательную сторону', 'Cut mode': 'Режим разреза',
+    'Selected planar face': 'Выбранная плоская грань',
     'Cut plane': 'Плоскость разреза', 'Offset along normal': 'Смещение по нормали',
     'Choose a valid construction plane for the cut.': 'Выберите корректную рабочую плоскость для разреза.',
     'The mesh or construction plane changed. No copy was created.':

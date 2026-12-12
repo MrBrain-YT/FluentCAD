@@ -352,6 +352,60 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         self.assertFalse(diagnose_mesh(positive.geometry).issues)
         self.assertFalse(diagnose_mesh(negative.geometry).issues)
 
+    def test_plane_cut_ribbon_defaults_to_one_preselected_planar_face(self):
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.plotter = Mock()
+        manager = owner.action_manager = ActionManager(None)
+        manager.document_units = 'cm'
+        part = manager.current_part = cad.Rot(0., 27., 0.) * cad.Box(4., 4., 2.)
+        top = max(range(len(part.faces())), key=lambda i: part.faces()[i].center().Z)
+        face = part.faces()[top]
+        origin, normal = np.asarray(tuple(face.center())), np.asarray(tuple(face.normal_at()))
+        manager.selected_face_ids = {top}
+        manager.selected_face_id = top
+        owner.mesh_scene = MeshScene(owner.plotter)
+        owner.model_browser = ModelBrowser(owner.window)
+        owner.command_actions = {}
+        owner.report_status = Mock()
+        source = MeshBody(uuid4().hex, 'Stock',
+                          from_polydata(pv.Cube(x_length=20., y_length=20., z_length=20.).triangulate()))
+        owner.mesh_scene.append(source)
+        owner.model_browser.set_mesh_rows(owner.document_meshes())
+        ribbon = create_mesh_tab(owner)
+        self.addCleanup(ribbon.close)
+        group = next(g for g in ribbon.findChildren(RibbonGroup) if 'mesh_plane_cut' in g.buttons)
+
+        def edit(dialog):
+            self.assertEqual(dialog.plane.currentText(), 'Selected planar face')
+            self.assertIsInstance(dialog.plane.currentData(), DatumCutFrame)
+            dialog.offset.setValue(.2)
+            dialog.mode.setCurrentIndex(1)  # positive side
+            dialog.fill.setCurrentIndex(1)
+            return QtWidgets.QDialog.Accepted
+
+        with patch.object(CutMeshDialog, 'exec', edit):
+            group.buttons['mesh_plane_cut'].click()
+        original, copy = owner.mesh_scene.meshes
+        self.assertIs(original, source)
+        self.assertIs(manager.current_part, part)
+        self.assertEqual(manager.selected_face_ids, {top})
+        signed = (copy.geometry.points - origin) @ normal
+        self.assertAlmostEqual(signed.min(), 2.)
+        self.assertFalse(diagnose_mesh(copy.geometry).issues)
+
+        manager.selected_face_ids.add((top + 1) % len(part.faces()))
+        owner.model_browser.setCurrentItem(owner.model_browser.groups['Mesh Bodies'].child(0))
+        def edit_multiple(dialog):
+            self.assertEqual(dialog.plane.currentText(), 'XY')
+            self.assertEqual(dialog.plane.count(), 3)
+            return QtWidgets.QDialog.Rejected
+
+        with patch.object(CutMeshDialog, 'exec', edit_multiple):
+            group.buttons['mesh_plane_cut'].click()
+        self.assertEqual(owner.mesh_scene.meshes, (source, copy))
+
     def test_tessellate_from_ribbon_adds_mesh_without_touching_solid_or_timeline(self):
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()

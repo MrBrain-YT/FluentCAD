@@ -70,6 +70,18 @@ class DatumMeshCutTest(unittest.TestCase):
             centers = (cap.mean(axis=1) - self.origin) @ self.basis
             self.assertFalse(((np.abs(centers[:, 0]) < 1.5) & (np.abs(centers[:, 1]) < 1.)).any())
 
+    def test_planar_face_witness_keeps_location_and_outward_normal(self):
+        part = cad.Pos(3., -4., 7.) * cad.Rot(12., 31., -8.) * cad.Box(4., 6., 8.)
+        face = min(part.faces(), key=lambda item: item.center().Z)
+        frame = DatumCutFrame.from_planar_face(face)
+        origin, basis = frame.basis()
+        np.testing.assert_allclose(origin, tuple(face.center()), atol=1.e-10)
+        np.testing.assert_allclose(basis[:, 2], tuple(face.normal_at()), atol=1.e-10)
+        for vertex in face.vertices():
+            self.assertAlmostEqual(np.dot(np.asarray(tuple(vertex.center())) - origin, basis[:, 2]), 0., places=10)
+        curved = next(item for item in cad.Cylinder(2., 6.).faces() if item.geom_type == cad.GeomType.CYLINDER)
+        self.assertIsNone(DatumCutFrame.from_planar_face(curved))
+
     def test_invalid_frame_or_non_crossing_offset_are_refused(self):
         with self.assertRaisesRegex(ValueError, 'construction plane'):
             cut_mesh_copy(self.mesh, DatumCutFrame((0, 0, 0), (1, 0, 1), (0, 0, 1)), 0.)
