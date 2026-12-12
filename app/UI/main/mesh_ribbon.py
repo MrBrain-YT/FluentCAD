@@ -16,7 +16,7 @@ from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
 from UI.model.document_mesh_cut import cut_mesh_copy
 from UI.model.document_mesh_groups import combine_face_groups, generate_face_groups
-from UI.model.document_mesh_tessellate import tessellate_solid_mesh
+from UI.model.document_mesh_tessellate import tessellate_solid_groups
 from UI.model.document_units import LENGTH_UNITS
 
 
@@ -391,15 +391,16 @@ class MeshCommands:
             index, refinement = dialog.options()
             if index < 0:
                 return False
-            geometry = self.run_mesh_task('Tessellate Solid as Mesh', 'Tessellating solid…',
-                                          lambda cancelled: tessellate_solid_mesh(part, index, refinement,
-                                                                                 cancelled=cancelled))
-            if geometry is None:
+            tessellated = self.run_mesh_task('Tessellate Solid as Mesh', 'Tessellating solid…',
+                                          lambda cancelled: tessellate_solid_groups(part, index, refinement,
+                                                                                    cancelled=cancelled))
+            if tessellated is None:
                 return False
             if not context_unchanged():
                 owner.report_status(self.text('The model changed. No mesh was added.'))
                 return False
-            self.append_copies(scene, before, names[index], ((geometry, 'Tessellated mesh'),))
+            geometry, groups = tessellated
+            self.append_copies(scene, before, names[index], ((geometry, 'Tessellated mesh'),), face_groups=groups)
         except (ValueError, RuntimeError) as error:
             owner.report_status(self.text(str(error)))
             return False

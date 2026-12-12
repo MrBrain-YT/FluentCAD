@@ -20,7 +20,7 @@ from UI.model.document_mesh import MeshBody, TriangleGeometry, read_mesh
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
 from UI.model.document_mesh_cut import cut_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
-from UI.model.document_mesh_tessellate import tessellate_solid_mesh
+from UI.model.document_mesh_tessellate import tessellate_solid_groups, tessellate_solid_mesh
 from UI.model.mesh_diagnostics import diagnose_mesh
 from UI.model.snapshot import load_snapshot, save_snapshot
 
@@ -187,6 +187,23 @@ class MeshCommandsKernelTest(unittest.TestCase):
         self.assertAlmostEqual(cylinder.volume, volume)
         self.assertIsNone(tessellate_solid_mesh(cylinder, 0, 'high', cancelled=lambda: True))
 
+    def test_tessellate_groups_follow_cad_caps_and_curved_face(self):
+        cylinder = cad.Pos(11, -4, 8) * cad.Cylinder(5, 12)
+        for refinement in ('standard', 'high'):
+            geometry, packed = tessellate_solid_groups(cylinder, 0, refinement)
+            labels = np.frombuffer(packed, dtype='<u4')
+            coords = geometry.points[geometry.faces]
+            bottom = np.all(coords[:, :, 2] == 2, axis=1)
+            top = np.all(coords[:, :, 2] == 14, axis=1)
+            side = ~(bottom | top)
+            expected = (set(labels[bottom]), set(labels[top]), set(labels[side]))
+            self.assertTrue(all(len(item) == 1 for item in expected))
+            self.assertEqual(len(set.union(*expected)), 3)
+            self.assertFalse(diagnose_mesh(geometry).issues)
+        body, face_groups = tessellate_solid_groups(cad.Sphere(4.), 0, 'standard')
+        self.assertEqual(set(np.frombuffer(face_groups, dtype='<u4')), {0})
+        self.assertFalse(diagnose_mesh(body).issues)
+
     def test_precision_and_topology_survive_indexed_obj_round_trip(self):
         original = triangle()
         precise = rigid_mesh_copy(original, (.123456789012345, 3, 0), (7, -13, 69))
@@ -317,6 +334,7 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         with patch.object(TessellateBodyDialog, 'exec', edit):
             group.buttons['tessellate_body'].click()
         mesh, = owner.mesh_scene.meshes
+        self.assertEqual(mesh.group_count, 6)
         self.assertEqual(mesh.geometry.triangle_count, 12)
         self.assertFalse(diagnose_mesh(mesh.geometry).issues)
         self.assertIs(owner.action_manager.current_part, part)
