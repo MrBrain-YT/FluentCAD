@@ -828,6 +828,12 @@ def _draw(g, key):
         g.polygon((14, 6), (27, 16), (17, 15), fill='#e7ae75')
         g.polygon((4, 17), (17, 15), (18, 24), fill='#9dc4a5')
         g.polygon((17, 15), (27, 16), (18, 24), fill='#b9aadf')
+    elif key == 'mesh_convert_faceted':
+        g.polygon((4, 16), (12, 5), (20, 16), (12, 22), fill='#a7c8dc')
+        g.line((4, 16), (20, 16))
+        g.line((12, 5), (12, 22))
+        g.arrow((20, 12), (27, 12), TEAL)
+        g.polygon((19, 22), (25, 17), (30, 22), (25, 27), fill='#bddad1')
     elif key == 'mesh_plane_cut':
         g.polygon((4, 17), (14, 6), (27, 16), (18, 24), fill='#adcec6')
         g.line((4, 17), (17, 15), (14, 6))

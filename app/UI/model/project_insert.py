@@ -27,6 +27,11 @@ def import_saved_projects(manager, paths):
         title = f'Insert: {Path(paths[0]).stem}'[:128]
     else:
         title = f'Insert {len(paths)} projects'
+    return append_frozen_solids(manager, imported, title)
+
+
+def append_frozen_solids(manager, imported, title):
+    """Append independent exact bodies in either document history mode."""
     graph = manager.parametric_graph
     if graph is None:
         result = combine_solid(imported, 'new_body', manager.current_part)

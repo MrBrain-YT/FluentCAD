@@ -15,9 +15,11 @@ from UI.model.document_mesh import MeshBody
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
 from UI.model.document_mesh_cut import cut_mesh_copy
+from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, convert_faceted_mesh
 from UI.model.document_mesh_groups import combine_face_groups, generate_face_groups
 from UI.model.document_mesh_tessellate import tessellate_solid_groups
 from UI.model.document_units import LENGTH_UNITS
+from UI.model.project_insert import append_frozen_solids
 
 
 class MoveMeshCopyDialog(QtWidgets.QDialog):
@@ -410,6 +412,57 @@ class MeshCommands:
             count=geometry.triangle_count))
         return True
 
+    def convert_faceted(self):
+        owner = self.owner
+        manager = owner.action_manager
+        if getattr(manager, 'active_component_occurrence', None) is not None:
+            owner.report_status(self.text('Activate the root component before converting a mesh.'))
+            return False
+        choice = self.choose('Convert Mesh')
+        if choice is None:
+            return False
+        scene, before, source = choice
+        geometry = source.geometry
+        if not 4 <= geometry.triangle_count <= MAX_FACETED_TRIANGLES:
+            owner.report_status(self.text('Faceted conversion supports 4–1200 triangles.'))
+            return False
+        graph, part = manager.parametric_graph, manager.current_part
+
+        def unchanged():
+            return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and manager.parametric_graph is graph and manager.current_part is part
+                    and getattr(manager, 'active_component_occurrence', None) is None
+                    and owner._direct_model_allowed())
+
+        dialog = QtWidgets.QMessageBox(owner.window)
+        dialog.setWindowTitle(self.text('Convert Mesh'))
+        dialog.setTextFormat(QtCore.Qt.PlainText)
+        dialog.setText(self.text('Create a faceted solid from {name}?').format(name=source.name))
+        dialog.setInformativeText(self.text('Creates an independent base feature. One mesh triangle becomes one solid face. The original mesh stays unchanged.'))
+        dialog.setStandardButtons(QtWidgets.QMessageBox.Ok | QtWidgets.QMessageBox.Cancel)
+        dialog.setDefaultButton(QtWidgets.QMessageBox.Cancel)
+        try:
+            if dialog.exec() != QtWidgets.QMessageBox.Ok:
+                return False
+        finally:
+            dialog.deleteLater()
+        if not unchanged():
+            return False
+        try:
+            solid = self.run_mesh_task('Convert Mesh', 'Converting mesh to a solid…',
+                                       lambda cancelled: convert_faceted_mesh(geometry, cancelled=cancelled))
+            if solid is None:
+                return False
+            if not unchanged():
+                owner.report_status(self.text('The model changed. No solid was added.'))
+                return False
+            append_frozen_solids(manager, solid, self.text('Convert Mesh: {name}').format(name=source.name)[:128])
+        except (ValueError, RuntimeError) as error:
+            owner.report_status(self.text(str(error)))
+            return False
+        owner.report_status(self.text('Faceted solid added. Hide the original under Mesh Bodies to inspect the solid.'))
+        return True
+
     def cut(self):
         owner = self.owner
         choice = self.choose('Plane Cut as Copy')
@@ -555,6 +608,7 @@ def create_mesh_tab(owner):
             ('mesh_move_ribbon', 'Move Mesh as Copy…', commands.move, 'move'),
             ('mesh_reduce_ribbon', 'Reduce Mesh as Copy…', commands.reduce, 'mesh_reduce_ribbon'),
             ('mesh_plane_cut', 'Plane Cut as Copy…', commands.cut, 'mesh_plane_cut'),
+            ('mesh_convert_faceted', 'Convert Mesh…', commands.convert_faceted, 'mesh_convert_faceted'),
         )),
         ('export', 'Export', (
             ('mesh_export_obj', 'Export Mesh Body as OBJ…', commands.export, 'export'),

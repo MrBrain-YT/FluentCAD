@@ -341,6 +341,58 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         self.assertIs(owner.action_manager.parametric_graph, graph)
         self.assertIn('Original solid kept', owner.report_status.call_args.args[0])
 
+    def test_convert_mesh_from_ribbon_preserves_source_and_persists_exact_solid(self):
+        from UI.model.feature_graph import Feature, FeatureGraph
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.plotter = pv.Plotter(off_screen=True, window_size=(460, 360))
+        self.addCleanup(owner.plotter.close)
+        manager = owner.action_manager = ActionManager(owner.plotter)
+        graph = FeatureGraph([Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [1, 1, 1]})])
+        manager.install_parametric_graph(graph)
+        owner.plotter.show(auto_close=False)
+        owner.mesh_scene = MeshScene(owner.plotter)
+        owner.model_browser = ModelBrowser(owner.window)
+        owner.command_actions = {}
+        owner.report_status = Mock()
+        geometry = tessellate_solid_mesh(cad.Box(2, 3, 4).moved(cad.Location((10, 0, 0))), 0, 'standard')
+        source = MeshBody(uuid4().hex, 'Test mesh', geometry)
+        owner.mesh_scene.install((source,))
+        owner.model_browser.set_mesh_rows(owner.document_meshes())
+        ribbon = create_mesh_tab(owner)
+        self.addCleanup(ribbon.close)
+        group = next(group for group in ribbon.findChildren(RibbonGroup) if 'mesh_convert_faceted' in group.buttons)
+        button = group.buttons['mesh_convert_faceted']
+        with patch.object(QtWidgets.QMessageBox, 'exec', return_value=QtWidgets.QMessageBox.Cancel):
+            button.click()
+        self.assertIs(manager.parametric_graph, graph)
+        with patch.object(QtWidgets.QMessageBox, 'exec', return_value=QtWidgets.QMessageBox.Ok):
+            button.click()
+        self.assertIn('Faceted solid added', owner.report_status.call_args.args[0])
+        self.assertIs(owner.mesh_scene.meshes[0], source)
+        self.assertEqual(len(manager.parametric_graph.features), 2)
+        self.assertEqual(manager.parametric_graph.features[-1].kind, 'frozen_body')
+        self.assertEqual(sorted(len(s.faces()) for s in manager.current_part.solids()), [6, 12])
+        self.assertAlmostEqual(manager.current_part.volume, 25.0)
+        candidate = manager.parametric_graph
+        manager.undo_solid()
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+        self.assertEqual(len(manager.current_part.solids()), 1)
+        self.assertIs(owner.mesh_scene.meshes[0], source)
+        manager.redo_solid()
+        self.assertEqual(manager.parametric_graph.to_data(), candidate.to_data())
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'converted.fcad'
+            save_snapshot(path, manager.current_part, [], [], feature_graph=candidate,
+                          meshes=owner.mesh_scene.meshes)
+            reopened, _, _, saved_graph, saved_meshes = load_snapshot(
+                path, include_feature_graph=True, include_meshes=True)
+            self.assertEqual(saved_graph.to_data(), candidate.to_data())
+            self.assertEqual(saved_meshes, (source,))
+            self.assertEqual(sorted(len(s.faces()) for s in reopened.solids()), [6, 12])
+            self.assertAlmostEqual(reopened.volume, 25.0)
+
     def test_ribbon_cancel_and_apply_move_copy_then_export_and_reopen(self):
         plotter = pv.Plotter(off_screen=True, window_size=(460, 360))
         self.addCleanup(plotter.close)
@@ -364,7 +416,7 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         groups = ribbon.findChildren(RibbonGroup, options=QtCore.Qt.FindDirectChildrenOnly)
         self.assertEqual([group.label.property('groupTitle') for group in groups],
                          ['Create', 'Prepare', 'Modify', 'Export'])
-        self.assertEqual(sum(len(group.buttons) for group in groups), 10)
+        self.assertEqual(sum(len(group.buttons) for group in groups), 11)
         plotter.show(auto_close=False)
         original = owner.mesh_scene.meshes
         original_actor = owner.mesh_scene.actors[source.identity]

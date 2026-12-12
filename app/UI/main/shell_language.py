@@ -56,6 +56,25 @@ _RU = {
     'Check Model Geometry…': 'Проверить геометрию модели…',
     'Check Model Geometry': 'Проверить геометрию модели',
     'Tessellate Solid as Mesh': 'Разбиение тела на сетку', 'Tessellate Solid as Mesh…': 'Разбить тело на сетку…',
+    'Convert Mesh': 'Преобразование сетки', 'Convert Mesh…': 'Преобразовать сетку…',
+    'Convert Mesh: {name}': 'Преобразование сетки: {name}',
+    'Create a faceted solid from {name}?': 'Создать гранёное тело из сетки «{name}»?',
+    'Creates an independent base feature. One mesh triangle becomes one solid face. The original mesh stays unchanged.':
+        'Создаётся независимая базовая операция. Каждый треугольник становится гранью тела. Исходная сетка не меняется.',
+    'Converting mesh to a solid…': 'Преобразование сетки в твёрдое тело…',
+    'Faceted conversion supports 4–1200 triangles.': 'Поддерживаются сетки от 4 до 1200 треугольников.',
+    'Faceted conversion requires a watertight mesh with consistent face orientation.':
+        'Нужна замкнутая сетка с согласованной ориентацией граней.',
+    'Faceted conversion requires one connected shell.': 'Нужна одна связная оболочка.',
+    'Faceted conversion requires distinct, nondegenerate triangles.': 'Уберите повторяющиеся и вырожденные треугольники.',
+    'Faceted conversion does not support nonmanifold vertices.': 'Исправьте неманифолдные вершины перед преобразованием.',
+    'Faceted conversion does not support triangles below the CAD tolerance.':
+        'Сетка содержит треугольники меньше точности CAD.',
+    'The mesh does not enclose a positive volume.': 'Сетка не ограничивает положительный объём.',
+    'Activate the root component before converting a mesh.': 'Перед преобразованием активируйте корневой компонент.',
+    'The model changed. No solid was added.': 'Модель изменилась. Тело не добавлено.',
+    'Faceted solid added. Hide the original under Mesh Bodies to inspect the solid.':
+        'Гранёное тело добавлено. Чтобы его осмотреть, скройте оригинал в разделе «Полигональные тела».',
     'Tessellating solid…': 'Разбиение тела на сетку…', 'Tessellated mesh': 'Сетка из тела',
     'Creates an independent mesh without changing the solid or its history.':
         'Создаётся отдельная сетка. Твёрдое тело и его история не меняются.',
