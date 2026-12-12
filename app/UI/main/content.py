@@ -5217,6 +5217,7 @@ class LayoutManager:
     def create_sheet_metal_tab(self):
         from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
         from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
+        from UI.main.sheet_flat_pattern_dialog import open_flat_pattern
         ribbon, layout = self.ribbon_layout()
         ribbon.setProperty('designRibbonKey', 'sheet_metal')
         self.ribbon_group(layout, 'create', 'Create', [
@@ -5224,6 +5225,9 @@ class LayoutManager:
             ('sheet_base_flange', 'Base Flange', lambda: open_sheet_base_flange(self)),
             ('sheet_edge_flange', 'Edge Flange', lambda: open_sheet_edge_flange(self)),
         ], {'sketch', 'sheet_base_flange', 'sheet_edge_flange'})
+        self.ribbon_group(layout, 'flat_pattern', 'Flat Pattern', [
+            ('sheet_flat_pattern', 'Flat Pattern Preview', lambda: open_flat_pattern(self)),
+        ], {'sheet_flat_pattern'})
         layout.addStretch(1)
         return ribbon
 

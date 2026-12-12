@@ -5,6 +5,7 @@ from UI.main.workspace_controls import chrome_button
 
 
 ALIASES = {
+    'sheet_flat_pattern': 'flat pattern unfold sheet metal dxf развёртка раскрой лист экспорт',
     'sheet_edge_flange': 'edge flange bend sheet metal сгиб отгиб фланец кромка лист',
     'tessellate_body': 'tessellate convert body triangles solid полигональная сетка разбиение',
     'mesh_plane_cut': 'plane cut clip split mesh разрез обрезать сетка плоскость',

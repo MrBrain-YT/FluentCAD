@@ -19,6 +19,18 @@ _RU = {
     'Manage Shortcuts': 'Команды управления', 'Utilities Shortcuts': 'Инструменты модели',
     'Configure': 'Настроить', 'Insert': 'Вставить', 'Assemble': 'Сборка',
     'Prepare': 'Подготовить', 'Parts List': 'Список компонентов', 'Make': 'Сделать',
+    'Flat Pattern': 'Развёртка', 'Flat Pattern Preview': 'Предпросмотр развёртки',
+    'Include bend center line': 'Добавить осевую линию гиба', 'Include bend extent lines': 'Добавить границы гиба',
+    'One supported bend. The folded model stays unchanged. DXF is written in millimeters.':
+        'Один поддерживаемый гиб. Согнутая модель не меняется. DXF сохраняется в миллиметрах.',
+    'Blank: {length} × {width} {unit} · Bend allowance: {allowance} {unit}':
+        'Заготовка: {length} × {width} {unit} · Припуск на гиб: {allowance} {unit}',
+    'Flat Pattern needs an active Edge Flange.': 'Для развёртки нужен активный отгиб кромки.',
+    'Flat Pattern needs a valid Base Flange.': 'Для развёртки нужен корректный базовый фланец.',
+    'The sheet changed. Reopen Flat Pattern to export the updated blank.':
+        'Лист изменился. Откройте развёртку заново, чтобы экспортировать новую заготовку.',
+    'Export Flat Pattern DXF': 'Экспорт развёртки в DXF', 'Replace the existing DXF file?': 'Заменить существующий DXF?',
+    'Flat pattern exported in millimeters.': 'Развёртка экспортирована в миллиметрах.',
     'Edge Flange': 'Отгиб кромки', 'Outside edge': 'Наружная кромка',
     'Sketch X minimum': 'Сторона X− по эскизу', 'Sketch X maximum': 'Сторона X+ по эскизу',
     'Sketch Y minimum': 'Сторона Y− по эскизу', 'Sketch Y maximum': 'Сторона Y+ по эскизу',

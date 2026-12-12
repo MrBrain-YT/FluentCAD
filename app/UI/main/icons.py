@@ -798,6 +798,10 @@ def _draw(g, key):
         g.polygon((4, 17), (18, 8), (28, 12), (14, 21), fill='#bccfdd')
         g.polygon((4, 17), (14, 21), (28, 12), (28, 16), (14, 25), (4, 21), fill='#7195b4')
         g.oval(16, 15, 3.4, 1.8, fill='#e7f2f7')
+    elif key == 'sheet_flat_pattern':
+        g.polygon((5, 9), (24, 6), (28, 22), (9, 25), fill='#bccfdd')
+        g.line((13, 8), (17, 24), color='#5c84aa', width=1.6)
+        g.line((18, 7), (22, 23), color='#5c84aa', width=1.6)
     elif key == 'sheet_edge_flange':
         g.polygon((4, 17), (18, 11), (28, 15), (14, 22), fill='#bccfdd')
         g.polygon((4, 17), (14, 22), (28, 15), (28, 18), (14, 25), (4, 20), fill='#7195b4')
