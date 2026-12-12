@@ -450,9 +450,9 @@ class RibbonGroup(QtWidgets.QFrame):
         if self.label.toolTip() != current or bool(self.label.property('currentTool')) != (active is not None):
             highlight_ribbon_control(self.label, active)
 
-    def populate(self, defaults):
+    def populate(self, defaults, *, moved_pins=()):
         self.commands = {action.property('toolKey'): action for action in self.menu.actions()}
-        pinned = self._saved_pins(defaults)
+        pinned = self._saved_pins(defaults, moved_pins)
         add_ribbon_menu_sections(self.menu, self.commands.values())
         self.menu.addSeparator()
         pin_menu = self.menu.addMenu('Pin commands')
@@ -469,15 +469,32 @@ class RibbonGroup(QtWidgets.QFrame):
             self._add_button(key)
         self.refresh_controls()
 
-    def _saved_pins(self, defaults):
-        if self.settings is None or not self.settings.contains(self.settings_key):
-            return [key for key in self.commands if key in defaults]
-        saved = self.settings.value(self.settings_key)
+    def _read_pins(self, settings_key, allowed, defaults):
+        if self.settings is None or not self.settings.contains(settings_key):
+            return [key for key in allowed if key in defaults]
+        saved = self.settings.value(settings_key)
         if isinstance(saved, str):
             saved = [saved]
         if not isinstance(saved, (list, tuple)):
             return []
-        return list(dict.fromkeys(key for key in saved if isinstance(key, str) and key in self.commands))
+        return list(dict.fromkeys(key for key in saved if isinstance(key, str) and key in allowed))
+
+    def _saved_pins(self, defaults, moved_pins=()):
+        marker = f'{self.settings_key}_merged_pins_v1'
+        read = self._read_pins
+        if not moved_pins or self.settings is None or self.settings.contains(marker) or not any(
+            self.settings.contains(key) for key in (self.settings_key, *(x[0] for x in moved_pins))
+        ):
+            return read(self.settings_key, self.commands, defaults)
+        moved_keys = {key for _, group_keys, _ in moved_pins for key in group_keys}
+        pinned = read(self.settings_key, self.commands, defaults - moved_keys)
+        for settings_key, group_keys, group_defaults in moved_pins:
+            pinned.extend(read(settings_key, group_keys, group_defaults))
+        pinned = list(dict.fromkeys(pinned))
+        self.settings.setValue(self.settings_key, pinned)
+        self.settings.setValue(marker, True)
+        self.settings.sync()
+        return pinned
 
     def _pin_command(self, key, pinned):
         if pinned:

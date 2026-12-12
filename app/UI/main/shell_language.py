@@ -429,7 +429,7 @@ _RU = {
     'This angle touches outside the selected cylindrical face.': 'При таком угле точка касания находится вне выбранной грани.',
     'The model changed while creating the tangent plane.': 'Модель изменилась во время создания касательной плоскости.',
     'Move / Copy': 'Переместить / копировать', 'Scale': 'Масштаб', 'Dimension': 'Размер',
-    'Sketch Dimension': 'Размер эскиза', 'Split Face': 'Разделить грань', 'Split Body': 'Разделить тело',
+    'Sketch Dimension': 'Размер эскиза', 'Project / Include': 'Проецировать / включить', 'Split Face': 'Разделить грань', 'Split Body': 'Разделить тело',
     'Zoom to fit': 'Вписать модель', 'Undo': 'Отменить действие', 'Redo': 'Повторить действие',
     'Rename body': 'Переименовать тело', 'Delete body…': 'Удалить тело…', 'Select body': 'Выбрать тело',
     'Invert Selection': 'Обратить выделение',

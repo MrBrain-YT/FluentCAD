@@ -7008,7 +7008,7 @@ class LayoutManager:
             self.add_style()
             self.refresh_timeline()
 
-    def ribbon_group(self, layout, key, label, commands, visible):
+    def ribbon_group(self, layout, key, label, commands, visible, *, families=(), moved_pins=()):
         sketch = bool(layout.parentWidget().property('sketchRibbon'))
         workspace = 'sketch' if sketch else (layout.parentWidget().property('designRibbonKey') or 'solid')
         group = RibbonGroup(label, getattr(self, 'settings', None), f'toolbar/{workspace}/{key}',
@@ -7021,10 +7021,10 @@ class LayoutManager:
             for action in group.menu.actions():
                 if action.property('toolKey') not in ('box', 'cylinder', 'sphere', 'cone', 'torus'):
                     action.setProperty('requiresRootContext', True)
-        if sketch and key == 'create':
-            for action in group.menu.actions():
-                if action.property('toolKey') in ('curve', 'center_arc', 'tangent_arc'):
-                    action.setProperty('commandFamily', 'Arc')
+        family_by_key = {tool: family for family, tools in families for tool in tools}
+        for action in group.menu.actions():
+            if family := family_by_key.get(action.property('toolKey')):
+                action.setProperty('commandFamily', family)
         if group.constraint_panel:
             for action in group.menu.actions():
                 key = action.property('toolKey').removeprefix('constraint_')
@@ -7032,7 +7032,7 @@ class LayoutManager:
                     action.setToolTip(CONSTRAINT_RIBBON_HELP[key])
                 else:
                     action.setProperty('advancedConstraint', True)
-        group.populate(visible)
+        group.populate(visible, moved_pins=moved_pins)
         layout.addWidget(group)
         separator = QtWidgets.QFrame()
         separator.setFixedWidth(1)
@@ -7551,6 +7551,24 @@ class LayoutManager:
             ("delete_body", "Delete selected body", delete_selected_body),
         ], {"move", "press_pull", "fillet_selected", "chamfer_selected", "shell", "combine"})
 
+        self.ribbon_group(top_layout, 'assemble', "Assemble", [
+            ("joint_origin", "Joint Origin (Root XYZ)…", self.create_joint_origin),
+            ("joint_origin_between_faces", "Joint Origin Between Faces…", self.create_joint_between_faces),
+            ("joint_origin_edge_intersection", "Joint Origin at Edge Intersection (Root XYZ)…",
+             self.create_joint_edge_intersection),
+            ("joint_origin_circle_center", "Joint Origin at Circular Center…", self.create_joint_circle_center),
+            ("joint_origin_face_center", "Joint Origin at Planar Face Center…", self.create_joint_face_center),
+            ("rigid_joint_aligned", "Rigid Joint…", self.create_rigid_joint),
+            ("rigid_joint_as_built", "As-Built Rigid Joint…", self.create_as_built_joint),
+            ("revolute_joint_circle", "Revolute Joint…", self.create_revolute_joint),
+            ("slider_joint_axis", "Slider Joint…", self.create_slider_joint),
+            ("cylindrical_joint_axis", "Cylindrical Joint…", self.create_cylindrical_joint),
+            ("pin_slot_joint_orthogonal", "Pin-Slot Joint…", self.create_pin_slot_joint),
+            ("planar_joint_face", "Planar Joint…", self.create_planar_joint),
+            ("ball_joint_center", "Ball Joint…", self.create_ball_joint),
+            ("rigid_group_native", "Rigid Group…", self.create_rigid_group),
+        ], {"rigid_joint_aligned", "rigid_joint_as_built"})
+
         self.ribbon_group(top_layout, 'configure', "Configure", [
             ("parametric_parameters", "Edit named parameters", self.edit_graph_parameters),
             ("document_units", "Document Units", self.choose_document_units),
@@ -7773,24 +7791,6 @@ class LayoutManager:
             ("import_dxf", "Import Sketch DXF", self.import_dxf),
             ("insert_svg", "Insert SVG as Sketch…", self.insert_svg),
         ], {"import", "insert_canvas", "insert_mesh"})
-        self.ribbon_group(top_layout, 'assemble', "Assemble", [
-            ("joint_origin", "Joint Origin (Root XYZ)…", self.create_joint_origin),
-            ("joint_origin_between_faces", "Joint Origin Between Faces…", self.create_joint_between_faces),
-            ("joint_origin_edge_intersection", "Joint Origin at Edge Intersection (Root XYZ)…",
-             self.create_joint_edge_intersection),
-            ("joint_origin_circle_center", "Joint Origin at Circular Center…", self.create_joint_circle_center),
-            ("joint_origin_face_center", "Joint Origin at Planar Face Center…", self.create_joint_face_center),
-            ("rigid_joint_aligned", "Rigid Joint…", self.create_rigid_joint),
-            ("rigid_joint_as_built", "As-Built Rigid Joint…", self.create_as_built_joint),
-            ("revolute_joint_circle", "Revolute Joint…", self.create_revolute_joint),
-            ("slider_joint_axis", "Slider Joint…", self.create_slider_joint),
-            ("cylindrical_joint_axis", "Cylindrical Joint…", self.create_cylindrical_joint),
-            ("pin_slot_joint_orthogonal", "Pin-Slot Joint…", self.create_pin_slot_joint),
-            ("planar_joint_face", "Planar Joint…", self.create_planar_joint),
-            ("ball_joint_center", "Ball Joint…", self.create_ball_joint),
-            ("rigid_group_native", "Rigid Group…", self.create_rigid_group),
-        ], {"rigid_joint_aligned", "rigid_joint_as_built"})
-
         self.ribbon_group(top_layout, 'select', "Select", [
             ("clear_selection", "Clear selection", lambda: self.action_manager.clear_scene_selection()),
             ("invert_selection", "Invert Selection", self.invert_view_selection),
@@ -8086,8 +8086,54 @@ class LayoutManager:
             ('sketch_text_frame', 'Text Frame', lambda: self.edit_sketch_text(frame=True)),
             ('sketch_text_path', 'Text on Path', lambda: self.edit_sketch_text(on_path=True)),
         ])
-        self.ribbon_group(top_layout, 'create', "Create", create_commands,
-                          {"line", "rectangle", "circle", "ellipse", "spline"})
+        def start_dimension(mode):
+            self.disable_active_tool()
+            try:
+                self.action_manager.start_sketch_dimension(mode, inline=self.start_inline_dimension_input)
+            except (ValueError, RuntimeError) as exc:
+                self.action_manager.status_callback(str(exc))
+
+        dimension_commands = [
+            ('dimension', 'Sketch Dimension', lambda: start_dimension('auto')),
+            ('dimension_distance', 'Distance', lambda: start_dimension('distance')),
+            ('dimension_horizontal', 'Horizontal distance', lambda: start_dimension('horizontal_distance')),
+            ('dimension_vertical', 'Vertical distance', lambda: start_dimension('vertical_distance')),
+            ('dimension_angle', 'Angle', lambda: start_dimension('angle')),
+            ('dimension_radius', 'Radius', lambda: start_dimension('radius')),
+            ('dimension_diameter', 'Diameter', lambda: start_dimension('diameter')),
+            ('dimension_axis_diameter', 'Centerline Diameter', lambda: start_dimension('axis_diameter')),
+            ('dimension_center_distance', 'Circle / Arc Center Distance', lambda: start_dimension('center_distance')),
+            ('dimension_circle_tangent', 'Circle Tangent Distance', lambda: start_dimension('circle_tangent_distance')),
+            ('dimension_ellipse_axis', 'Ellipse Semi-axis', lambda: start_dimension('ellipse_axis_radius')),
+        ]
+
+        project_commands = [
+            ('project', 'Project Entities', lambda: self.start_sketch_link_command('project', 'entities')),
+            ('project_vertex', 'Project vertices', lambda: self.start_sketch_link_command('project', 'vertex')),
+            ('project_face', 'Project faces', lambda: self.start_sketch_link_command('project', 'face')),
+            ('project_silhouette', 'Project body silhouette', lambda: self.start_sketch_link_command('project', 'body')),
+            ('project_curve', 'Project curves from another sketch', lambda: self.start_sketch_link_command('project', 'sketch_curve')),
+            ('project_surface', 'Project to Surface', self.start_sketch_surface_projection),
+            ('include', 'Include 3D Geometry — Edges', lambda: self.start_sketch_link_command('include', 'edge')),
+            ('include_curve', 'Include 3D Geometry — Sketch curves', lambda: self.start_sketch_link_command('include', 'sketch_curve')),
+            ('intersect', 'Intersect bodies', lambda: self.start_sketch_link_command('intersect', 'body')),
+            ('intersect_face', 'Intersect faces', lambda: self.start_sketch_link_command('intersect', 'face')),
+            ('intersect_edge', 'Intersect edges', lambda: self.start_sketch_link_command('intersect', 'edge')),
+            ('manage_lost_projections', 'Manage Lost Projections…', self.manage_lost_projections),
+            ('relink', 'Relink…', lambda: self.manage_sketch_link(relink=True)),
+            ('break_link', 'Break Link…', lambda: self.manage_sketch_link(relink=False)),
+        ]
+
+        dimension_keys = tuple(command[0] for command in dimension_commands)
+        project_keys = tuple(command[0] for command in project_commands)
+        self.ribbon_group(
+            top_layout, 'create', 'Create', create_commands + dimension_commands + project_commands,
+            {'line', 'rectangle', 'circle', 'ellipse', 'spline', 'dimension'},
+            families=(('Arc', ('curve', 'center_arc', 'tangent_arc')),
+                      ('Dimension', dimension_keys[1:]), ('Project / Include', project_keys)),
+            moved_pins=(('toolbar/sketch/dimension', dimension_keys, ('dimension',)),
+                        ('toolbar/sketch/project', project_keys, ())),
+        )
         self.sketch_tools = SketchToolSettings(self)
         self.start_sketch_move_command = lambda: self.sketch_tools.start('move')
 
@@ -8106,44 +8152,6 @@ class LayoutManager:
             ('rectangular_pattern', 'Rectangular Pattern', lambda: self.sketch_tools.start('rectangular')),
             ('circular_pattern', 'Circular Pattern', lambda: self.sketch_tools.start('circular')),
         ], {'trim', 'extend', 'offset', 'offset_copy'})
-
-        def start_dimension(mode):
-            self.disable_active_tool()
-            try:
-                self.action_manager.start_sketch_dimension(mode, inline=self.start_inline_dimension_input)
-            except (ValueError, RuntimeError) as exc:
-                self.action_manager.status_callback(str(exc))
-
-        self.ribbon_group(top_layout, 'dimension', 'Dimension', [
-            ('dimension', 'Sketch Dimension', lambda: start_dimension('auto')),
-            ('dimension_distance', 'Distance', lambda: start_dimension('distance')),
-            ('dimension_horizontal', 'Horizontal distance', lambda: start_dimension('horizontal_distance')),
-            ('dimension_vertical', 'Vertical distance', lambda: start_dimension('vertical_distance')),
-            ('dimension_angle', 'Angle', lambda: start_dimension('angle')),
-            ('dimension_radius', 'Radius', lambda: start_dimension('radius')),
-            ('dimension_diameter', 'Diameter', lambda: start_dimension('diameter')),
-            ('dimension_axis_diameter', 'Centerline Diameter', lambda: start_dimension('axis_diameter')),
-            ('dimension_center_distance', 'Circle / Arc Center Distance', lambda: start_dimension('center_distance')),
-            ('dimension_circle_tangent', 'Circle Tangent Distance', lambda: start_dimension('circle_tangent_distance')),
-            ('dimension_ellipse_axis', 'Ellipse Semi-axis', lambda: start_dimension('ellipse_axis_radius')),
-        ], {'dimension'})
-
-        self.ribbon_group(top_layout, 'project', 'Project / Include', [
-            ('project', 'Project Entities', lambda: self.start_sketch_link_command('project', 'entities')),
-            ('project_vertex', 'Project vertices', lambda: self.start_sketch_link_command('project', 'vertex')),
-            ('project_face', 'Project faces', lambda: self.start_sketch_link_command('project', 'face')),
-            ('project_silhouette', 'Project body silhouette', lambda: self.start_sketch_link_command('project', 'body')),
-            ('project_curve', 'Project curves from another sketch', lambda: self.start_sketch_link_command('project', 'sketch_curve')),
-            ('project_surface', 'Project to Surface', self.start_sketch_surface_projection),
-            ('include', 'Include 3D Geometry — Edges', lambda: self.start_sketch_link_command('include', 'edge')),
-            ('include_curve', 'Include 3D Geometry — Sketch curves', lambda: self.start_sketch_link_command('include', 'sketch_curve')),
-            ('intersect', 'Intersect bodies', lambda: self.start_sketch_link_command('intersect', 'body')),
-            ('intersect_face', 'Intersect faces', lambda: self.start_sketch_link_command('intersect', 'face')),
-            ('intersect_edge', 'Intersect edges', lambda: self.start_sketch_link_command('intersect', 'edge')),
-            ('manage_lost_projections', 'Manage Lost Projections…', self.manage_lost_projections),
-            ('relink', 'Relink…', lambda: self.manage_sketch_link(relink=True)),
-            ('break_link', 'Break Link…', lambda: self.manage_sketch_link(relink=False)),
-        ], set())
 
         def scene_commands():
             if not self.action_manager.sketch_editing:

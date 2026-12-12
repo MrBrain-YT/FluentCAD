@@ -98,6 +98,66 @@ class WorkspaceRibbonTest(unittest.TestCase):
                 row = next(a for a in menu.actions() if a.text() == title)
                 self.assertEqual(tuple(a.text() for a in row.menu().actions()), labels)
 
+    def test_sketch_create_groups_projection_and_dimension_and_migrates_existing_pins(self):
+        from UI.main.shell_language import ShellLanguage
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / 'ribbon.ini')
+
+            def open_ribbon():
+                settings = QtCore.QSettings(path, QtCore.QSettings.IniFormat)
+                owner = self.workspace(width=620, settings=settings)
+                sketch = owner.tool_tabs_widgets['sketch']
+                groups = sketch.findChildren(RibbonGroup)
+                return owner, sketch, next(group for group in groups if 'curve' in group.commands), groups
+
+            settings = QtCore.QSettings(path, QtCore.QSettings.IniFormat)
+            settings.setValue('toolbar/sketch/create', ['spline', 'line'])
+            settings.setValue('toolbar/sketch/dimension', ['dimension_radius'])  # Auto was unpinned.
+            settings.setValue('toolbar/sketch/project', ['project_face', 'project', 'invalid'])
+            settings.sync()
+            owner, sketch, create, groups = open_ribbon()
+            self.assertNotIn('Dimension', [group.label.property('groupTitle') for group in groups])
+            self.assertNotIn('Project / Include', [group.label.property('groupTitle') for group in groups])
+            self.assertEqual(list(create.buttons), ['spline', 'line', 'dimension_radius', 'project_face', 'project'])
+
+            owner.action_manager.sketch_editing = True
+            owner.update_tool_state()
+            menus = (create.menu, sketch.ribbon_overflow.panel_menus[create])
+            locale = ShellLanguage(owner)
+            self.addCleanup(self.app.removeEventFilter, locale)
+            for language, dimension, project in (
+                ('English', 'Dimension', 'Project / Include'),
+                ('Russian', 'Размер', 'Проецировать / включить'),
+            ):
+                locale.configure(language, True)
+                for menu in menus:
+                    self.assertIn(create.commands['dimension'], menu.actions())
+                    for title, key in ((dimension, 'dimension_radius'), (project, 'project_face')):
+                        submenu = next(a.menu() for a in menu.actions() if a.text() == title)
+                        self.assertIn(create.commands[key], submenu.actions())
+            _, catalog = owner._active_command_catalog()
+            self.assertIs(catalog['project_face'], create.commands['project_face'])
+            create.pin_actions['project_face'].setChecked(False)
+            create.pin_actions['dimension_radius'].setChecked(False)
+            _, _, reopened, _ = open_ribbon()
+            self.assertEqual(list(reopened.buttons), ['spline', 'line', 'project'])
+
+    def test_sketch_dimension_pin_default_and_explicit_empty_legacy_group(self):
+        owner = self.workspace()
+        sketch = owner.tool_tabs_widgets['sketch']
+        create = next(group for group in sketch.findChildren(RibbonGroup) if 'curve' in group.commands)
+        self.assertIn('dimension', create.buttons)
+        with tempfile.TemporaryDirectory() as directory:
+            settings = QtCore.QSettings(str(Path(directory) / 'ribbon.ini'), QtCore.QSettings.IniFormat)
+            settings.setValue('toolbar/sketch/dimension', [])
+            settings.sync()
+            owner = self.workspace(settings=settings)
+            sketch = owner.tool_tabs_widgets['sketch']
+            create = next(group for group in sketch.findChildren(RibbonGroup) if 'curve' in group.commands)
+            self.assertNotIn('dimension', create.buttons)
+            self.assertIn('line', create.buttons)
+
     def test_create_sketch_waits_for_plane_and_finish_remains_outside_overflow(self):
         owner = self.workspace()
         manager = owner.action_manager
@@ -446,7 +506,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
         overflow = solid.ribbon_overflow
         groups = solid.findChildren(RibbonGroup)
         titles = [group.label.property('groupTitle') for group in groups]
-        self.assertEqual(titles, ['Create', 'Modify', 'Configure', 'Construct', 'Inspect', 'Insert', 'Assemble', 'Select'])
+        self.assertEqual(titles, ['Create', 'Modify', 'Assemble', 'Configure', 'Construct', 'Inspect', 'Insert', 'Select'])
         self.assertTrue(all(not pin.isHidden() for group in groups for pin in group.buttons.values()))
         modify = groups[1]
         self.assertEqual(list(modify.buttons)[:2], ['press_pull', 'fillet_selected'])
