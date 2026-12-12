@@ -507,6 +507,65 @@ class WorkspaceRibbonTest(unittest.TestCase):
             self.app.sendEvent(menu, QtGui.QHelpEvent(QtCore.QEvent.ToolTip, point, menu.mapToGlobal(point)))
             self.assertEqual(show.call_count, 2)
 
+    def test_arc_hover_illustrations_in_nested_menus_and_on_a_pinned_tool(self):
+        from unittest.mock import patch
+        from UI.main.ribbon_help import ribbon_help_html
+        from UI.main.shell_language import ShellLanguage
+
+        owner = self.workspace(width=1400)
+        locale = ShellLanguage(owner)
+        self.addCleanup(self.app.removeEventFilter, locale)
+        owner.action_manager.sketch_editing = True
+        owner.update_tool_state()
+        sketch = owner.tool_tabs_widgets['sketch']
+        create = next(group for group in sketch.findChildren(RibbonGroup) if 'curve' in group.commands)
+        locale.configure('Russian', True)
+        create.pin_actions['center_arc'].setChecked(True)
+        self.settle_ribbon()
+        pinned = create.buttons['center_arc']
+        self.assertTrue(pinned.isVisible())
+
+        cases = (('curve', 'третьей точки'), ('center_arc', 'угол раствора'), ('tangent_arc', 'касательность'))
+        docs = set()
+        for key, phrase in cases:
+            markup = ribbon_help_html(create.commands[key], 'Russian', 2)
+            doc = QtGui.QTextDocument()
+            doc.setHtml(markup)
+            url = markup.split('src="', 1)[1].split('"', 1)[0]
+            pix = doc.resource(QtGui.QTextDocument.ImageResource, QtCore.QUrl(url))
+            self.assertIsInstance(pix, (QtGui.QImage, QtGui.QPixmap))
+            self.assertEqual(pix.size(), QtCore.QSize(500, 240))
+            self.assertIn(phrase, doc.toPlainText())
+            image = pix.toImage() if isinstance(pix, QtGui.QPixmap) else pix
+            self.assertTrue(any(image.pixelColor(x, y).blue() > 150
+                                for x in range(100, 400, 3) for y in range(30, 200, 3)))
+            docs.add(url)
+        self.assertEqual(len(docs), 3)
+
+        def hover(widget, point):
+            self.app.sendEvent(widget, QtGui.QHelpEvent(QtCore.QEvent.ToolTip, point, widget.mapToGlobal(point)))
+
+        def arc_hover_targets():
+            for menu in (create.menu, sketch.ribbon_overflow.panel_menus[create]):
+                arc = next(action.menu() for action in menu.actions() if action.text() == 'Дуга')
+                arc.ensurePolished()
+                arc.adjustSize()
+                for key, phrase in cases:
+                    row = arc.actionGeometry(create.commands[key])
+                    yield arc, row.topLeft() + QtCore.QPoint(25, 4), phrase
+            yield pinned, pinned.rect().center(), cases[1][1]
+
+        with patch.object(QtWidgets.QToolTip, 'showText') as show:
+            for index, (widget, point, phrase) in enumerate(arc_hover_targets(), 1):
+                hover(widget, point)
+                self.assertEqual(show.call_count, index)
+                self.assertIn(phrase, show.call_args.args[1])
+                self.assertIn('data:image/png;base64,', show.call_args.args[1])
+            locale.configure('Russian', False)
+            for widget, point, _ in arc_hover_targets():
+                hover(widget, point)
+            self.assertEqual(show.call_count, 7)
+
     def test_short_sketch_palette_scrolls_but_finish_stays_on_the_canvas(self):
         owner = self.workspace()
         owner.viewport = QtWidgets.QWidget(owner.window)

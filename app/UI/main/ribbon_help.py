@@ -1,4 +1,4 @@
-"""Small original tool clips for the Design toolbar (no scene or network access)."""
+"""Small original tool clips for the Design and Sketch toolbars (no scene or network access)."""
 from functools import lru_cache
 from html import escape
 
@@ -8,6 +8,12 @@ from PySide6 import QtCore, QtGui, QtSvg, QtWidgets
 # Each diagram highlights the input in blue and the resulting geometry in grey.
 _BOX = ('M52 57l62-23 51 21-62 23z M52 57v28l51 21V78 M103 106l62-24V55')
 _UP = 'M191 85V42m-9 10 9-10 9 10'
+
+
+def _sketch_points(*points):
+    return ' '.join(f'M{x - 3} {y}a3 3 0 1 0 6 0a3 3 0 1 0-6 0' for x, y in points)
+
+
 _DIAGRAMS = {
     'extrude': (_BOX, 'M52 85l62-23 51 20-62 24z ' + _UP),
     'move': (_BOX + ' M85 37l62-23 51 21-34 13', 'M131 81l65 12m-12-11 12 11-15 6 M131 81V19m-9 10 9-10 9 10'),
@@ -22,6 +28,12 @@ _DIAGRAMS = {
                     'M64 87l58-65 62 59-58 21z'),
     'inspect': ('M66 70l77-31 50 21-77 31z M66 70v17l50 21 77-31V60',
                 'M62 50l78-30m-68 31-10-1 6-8m62-21 10-1-6 8 M66 61v-7m77-18V25'),
+    'curve': ('M60 67.5H190', 'M60 67.5A75 75 0 0 1 190 67.5 ' +
+              _sketch_points((60, 67.5), (125, 30), (190, 67.5))),
+    'center_arc': ('M118 30V90H178', 'M178 90A60 60 0 0 0 118 30 ' +
+                   _sketch_points((118, 30), (118, 90), (178, 90))),
+    'tangent_arc': ('M48 91H105', 'M105 91A66 66 0 0 0 171 25 ' +
+                    _sketch_points((105, 91), (171, 25))),
 }
 
 _HELP = {
@@ -41,6 +53,12 @@ _HELP = {
                     'Импортируйте STL, OBJ или 3MF как отдельную сетку треугольников, без преобразования в твёрдое тело.'),
     'inspect': ('Select model geometry to measure distances or angles without changing the model.',
                 'Выберите геометрию модели, чтобы измерить расстояние или угол без изменения модели.'),
+    'curve': ('Pick the two endpoints, then a point on the arc. To set the size exactly, enter a radius before placing the third point.',
+              'Выберите два конца, затем точку на дуге. Для точного размера введите радиус перед размещением третьей точки.'),
+    'center_arc': ('Set the center, then the start. Pick the end or enter a sweep angle.',
+                   'Укажите центр, затем начало дуги. Выберите конец или введите угол раствора.'),
+    'tangent_arc': ('Start at the end of a line or an arc to keep tangency. Pick the second endpoint or enter a radius.',
+                    'Начните с конца отрезка или дуги, чтобы сохранить касательность. Выберите второй конец или введите радиус.'),
 }
 
 

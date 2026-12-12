@@ -2,7 +2,7 @@
 from PySide6 import QtCore, QtGui, QtWidgets
 from shiboken6 import isValid
 
-from UI.main.ribbon_group import RibbonGroup
+from UI.main.ribbon_group import RibbonCommandMenu, RibbonGroup
 
 
 _RU = {
@@ -1409,8 +1409,13 @@ class ShellLanguage(QtCore.QObject):
             return False
         if not isValid(self.owner.window) or not isValid(watched):
             return False
-        if watched.window() is not self.owner.window and not self.owner.window.isAncestorOf(watched):
-            return False
+        host = self.owner.window
+        if watched.window() is not host and not host.isAncestorOf(watched):
+            # A nested ribbon popup is a separate Qt window. Its group still
+            # identifies the owner even when Qt's widget ancestry stops there.
+            group = getattr(watched, 'group', None) if isinstance(watched, RibbonCommandMenu) else None
+            if group is None or not isValid(group) or group.window() is not host:
+                return False
         if kind == QtCore.QEvent.ToolTip and not self.tooltips:
             return True
         if kind == QtCore.QEvent.Show and isinstance(watched, (QtWidgets.QMenu, QtWidgets.QDialog)):
