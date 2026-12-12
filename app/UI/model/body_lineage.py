@@ -37,12 +37,12 @@ def body_names_for_feature(feature, result, results, names, parameters):
         return ()
     output = list(result.solids())
     parent_id = feature.input_id
-    if feature.kind in ('extrude', 'revolve', 'sweep', 'loft', 'thicken_surface', 'stitch_closed_solid', *CYLINDRICAL_THICKEN_KINDS):
+    if feature.kind in ('extrude', 'revolve', 'sweep', 'loft', 'thicken_surface', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
         parent_id = feature.parameters.get('base_id')
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
-    if feature.kind in ('thicken_surface', 'stitch_closed_solid', *CYLINDRICAL_THICKEN_KINDS):
+    if feature.kind in ('thicken_surface', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
         from UI.model.surface_body import thicken_cut_target
         target = (cylindrical_thicken_cut_target(feature.parameters) if feature.kind == CYLINDRICAL_THICKEN_CUT_KIND
                   else thicken_cut_target(feature.parameters) if feature.kind == 'thicken_surface' else None)
@@ -90,6 +90,12 @@ def body_names_for_feature(feature, result, results, names, parameters):
         return originals
     if feature.kind == 'draft' and 'draft_type' in feature.parameters and len(output) == len(input_names):
         return input_names
+    if feature.kind == 'plastic_screw_boss':
+        index = resolve_solid_body_reference(feature.parameters['target'], inputs, input_names)
+        if (len(output) != len(inputs) or any(i != index and not old.is_same(new)
+                for i, (old, new) in enumerate(zip(inputs, output)))):
+            raise ValueError('Screw Boss did not preserve all other solid bodies.')
+        return tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
     if feature.kind == 'shell' and 'target' in feature.parameters and len(output) == len(input_names):
         # Shell replaces a single body in place without splitting or reordering it.
         return input_names

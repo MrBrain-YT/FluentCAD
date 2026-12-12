@@ -9,6 +9,16 @@ from UI.main.move_plane_handle import MOVE_PLANES, MovePlaneQuads, plane_axes, p
 from UI.model.incremental_move import incremented_value
 
 
+# A compact cue, not three competing full circles.
+MOVE_ARC_ANGLES = np.linspace(-np.pi * .16, np.pi * .16, 33)
+MOVE_RING_PALETTES = [
+    dict(_fill=pv.Color('#a3b2bd').float_rgb, _knob_fill=pv.Color('#e3edf2').float_rgb,
+         _knob_dot=pv.Color('#24313b').float_rgb),
+    dict(_fill=pv.Color('#61baff').float_rgb, _knob_fill=pv.Color('#9fd7ff').float_rgb,
+         _knob_dot=pv.Color('#164266').float_rgb),
+]
+
+
 def apply_handle_drag(handle, field, initial, delta, *, angular=False, dimensionless=False):
     manager = getattr(getattr(handle, 'dialog', None), 'manager', None)
     settings = None if dimensionless else getattr(manager, 'move_increments', None)
@@ -586,9 +596,10 @@ class ParameterHandles:
         self.drag_start, self.updating = None, False
         self.move_preview_managed = mode == 'rotate' and hasattr(dialog, 'finish_move_drag')
         self.hit_filter = None
+        self._hovered_ring = self._lit_ring = None
         if self.move_preview_managed and hasattr(self.plotter, 'installEventFilter'):
             from UI.main.arrow_hit_filter import ArrowHitFilter
-            self.hit_filter = ArrowHitFilter(self)
+            self.hit_filter = ArrowHitFilter(self, hover=self.set_hovered_ring)
         self.colors = {'X': (.58, .62, .65), 'Y': (.58, .62, .65),
                        'Z': (.58, .62, .65), 'S': (.22, .56, .8)}
         for key in self.keys:
@@ -628,15 +639,19 @@ class ParameterHandles:
         if self.updating:
             return
         center, length = self.center_and_size()
+        signs = move_gizmo_signs(self.plotter, center) if self.move_preview_managed else None
         for key in self.keys:
             name = 'parameter_handle_' + self.mode + key
             if self.mode == 'rotate':
                 axis = np.eye(3)['XYZ'.index(key)]
-                reference = np.eye(3)[('XYZ'.index(key) + 1) % 3]
+                reference_index = ('XYZ'.index(key) + 1) % 3
+                reference = np.eye(3)[reference_index]
                 angle = np.radians(self.dialog.controls['r' + key].value())
+                if signs is not None and signs[reference_index] < 0:
+                    angle += np.pi
                 tangent = np.cross(axis, reference)
                 handle_point = center + length * (np.cos(angle) * reference + np.sin(angle) * tangent)
-                theta = (angle + np.linspace(-.75 * np.pi, .75 * np.pi, 97)
+                theta = (angle + MOVE_ARC_ANGLES
                          if self.move_preview_managed else np.linspace(0, 2 * np.pi, 97))
                 points = center + length * (np.cos(theta)[:, None] * reference + np.sin(theta)[:, None] * tangent)
             else:
@@ -657,6 +672,26 @@ class ParameterHandles:
             self.representations[key].SetWorldPosition(tuple(handle_point))
         if render:
             self.plotter.render()
+
+    def set_hovered_ring(self, key):
+        self._hovered_ring = key
+        self._sync_ring_highlight()
+
+    def _sync_ring_highlight(self):
+        if not getattr(self, 'move_preview_managed', False):
+            return
+        lit = self.drag_start[0] if self.drag_start is not None else self._hovered_ring
+        if lit == self._lit_ring:
+            return
+        actors = getattr(self.plotter, '_fluent_handle_overlays', {})
+        for key, active in ((self._lit_ring, False), (lit, True)):
+            if key is not None:
+                for suffix, color in MOVE_RING_PALETTES[active].items():
+                    name = 'parameter_handle_rotate' + key + suffix
+                    if name in actors:
+                        actors[name][1].GetProperty().SetColor(*color)
+        self._lit_ring = lit
+        self.plotter.render()
 
     def cursor_ring_angle(self, key):
         center, length = self.center_and_size()
@@ -692,6 +727,7 @@ class ParameterHandles:
             projection = axis_drag_projection(self.plotter, center + direction * length * max(field.value(), .05),
                                               direction)
         self.drag_start = (key, tuple(cursor_position(self)), field.value(), ring_angle, projection, length)
+        self._sync_ring_highlight()
 
     def drag(self, key):
         if self.drag_start is None or self.drag_start[0] != key:
@@ -711,6 +747,7 @@ class ParameterHandles:
     def end_drag(self):
         self.drag_start = None
         self._ring_last_cursor = None
+        self._sync_ring_highlight()
         if getattr(self, 'move_preview_managed', False):
             self.dialog.finish_move_drag()
         else:

@@ -26,7 +26,14 @@ class MoveForegroundGizmoTest(unittest.TestCase):
             def render(self):
                 self.scene.render()
 
+            def mouseMoveEvent(self, event):
+                self.passive_moves += 1
+                super().mouseMoveEvent(event)
+
+
         scene = View()
+        scene.passive_moves = 0
+        scene.setMouseTracking(True)
         scene.resize(640, 500)
         ratio = scene.devicePixelRatioF()
         plotter = scene.scene = pv.Plotter(off_screen=True, window_size=(round(640 * ratio), round(500 * ratio)))
@@ -83,6 +90,36 @@ class MoveForegroundGizmoTest(unittest.TestCase):
         optional_image = os.environ.get('FLUENTCAD_GIZMO_TEST_IMAGE')
         if optional_image:
             scene.screenshot(optional_image)
+        def ring_colors():
+            return {key: lines['parameter_handle_rotate' + key + '_fill'][1].GetProperty().GetColor()
+                    for key in 'XYZ'}
+
+        initial_colors = ring_colors()
+        self.assertEqual(len(set(initial_colors.values())), 1)
+        for key in 'XYZ':
+            arc = scene._fluent_handle_lines['parameter_handle_rotate' + key].points
+            self.assertLess(float(np.linalg.norm(arc[0] - arc[-1])),
+                            1.05 * rotation.center_and_size()[1])
+
+        knob0 = np.asarray(rotation.representations['Z'].GetWorldPosition())
+        # Hover changes only the proper cue and does not swallow viewer hover.
+        before_hover = scene.passive_moves
+        QtTest.QTest.mouseMove(scene, ui(knob0))
+        self.assertGreater(scene.passive_moves, before_hover)
+        hover = ring_colors()
+        self.assertNotEqual(hover['Z'], initial_colors['Z'])
+        self.assertEqual(hover['X'], initial_colors['X'])
+        self.assertEqual(hover['Y'], initial_colors['Y'])
+        if optional_image:
+            scene.screenshot(optional_image.replace('.png', '-hover.png'))
+        # Even a visible curve endpoint is not a knob hit target.
+        arc_end = scene._fluent_handle_lines['parameter_handle_rotateZ'].points[-1]
+        QtTest.QTest.mouseMove(scene, ui(arc_end))
+        self.assertEqual(ring_colors(), initial_colors)
+        QtTest.QTest.mousePress(scene, QtCore.Qt.LeftButton, pos=ui(arc_end))
+        self.assertIsNone(rotation.hit_filter.active)
+        QtTest.QTest.mouseRelease(scene, QtCore.Qt.LeftButton, pos=ui(arc_end))
+
         overlay.DrawOff()
         scene.render()
         plain = scene.screenshot(return_img=True)
@@ -114,7 +151,12 @@ class MoveForegroundGizmoTest(unittest.TestCase):
         QtTest.QTest.mousePress(scene, QtCore.Qt.LeftButton, pos=ui(knob))
         self.assertEqual(rotation.hit_filter.active, 'Z')
         QtTest.QTest.mouseMove(scene, ui(end))
+        self.assertNotEqual(ring_colors()['Z'], initial_colors['Z'])
+        self.assertEqual(ring_colors()['X'], initial_colors['X'])
+        self.assertEqual(ring_colors()['Y'], initial_colors['Y'])
         QtTest.QTest.mouseRelease(scene, QtCore.Qt.LeftButton, pos=ui(end))
+        QtTest.QTest.mouseMove(scene, ui(center))
+        self.assertEqual(ring_colors(), initial_colors)
         self.assertAlmostEqual(dialog.controls['rZ'].value(), np.degrees(.4), delta=4)
         self.assertIs(dialog._move_display.actors['moving'], moved)
         np.testing.assert_allclose(moved.GetUserMatrix().MultiplyPoint((*center, 1.))[:3], anchor)

@@ -14,11 +14,12 @@ def segment_distance(point, start, end):
 
 
 class ArrowHitFilter(QtCore.QObject):
-    def __init__(self, handle):
+    def __init__(self, handle, *, hover=None):
         super().__init__(handle.plotter)
         self.handle, self.plotter = handle, handle.plotter
         self.segments, self.quads = {}, {}
         self.active = None
+        self.hover = hover
         self.plotter.installEventFilter(self)
 
     def cursor(self, event):
@@ -31,6 +32,12 @@ class ArrowHitFilter(QtCore.QObject):
         renderer.SetWorldPoint(*map(float, point), 1.)
         renderer.WorldToDisplay()
         return renderer.GetDisplayPoint()[:2]
+
+    def _segment_at(self, pos, ratio):
+        candidates = ((segment_distance(pos, self.project(start), self.project(end)), key)
+                      for key, (start, end) in self.segments.items())
+        distance, key = min(candidates, default=(float('inf'), None))
+        return key if distance <= 9 * ratio else None
 
     def eventFilter(self, watched, event):
         kind = event.type()
@@ -46,15 +53,14 @@ class ArrowHitFilter(QtCore.QObject):
                     self.active = key
                     return True
                 self.handle._pointer_position = None
-            candidates = [(segment_distance(pos, self.project(start), self.project(end)), key)
-                          for key, (start, end) in self.segments.items()]
-            if candidates:
-                distance, key = min(candidates)
-                if distance <= 9 * self.plotter.devicePixelRatioF():
-                    self.active = key
-                    self.handle._pointer_position = pos
-                    self.handle.start_drag(key)
-                    return True
+            key = self._segment_at(pos, ratio)
+            if self.hover is not None:
+                self.hover(key)
+            if key is not None:
+                self.active = key
+                self.handle._pointer_position = pos
+                self.handle.start_drag(key)
+                return True
         if self.active is not None and kind == QtCore.QEvent.MouseMove:
             self.handle._pointer_position = self.cursor(event)
             self.handle.drag(self.active)
@@ -65,12 +71,22 @@ class ArrowHitFilter(QtCore.QObject):
             self.active = None
             self.handle.end_drag()
             self.handle._pointer_position = None
+            if self.hover is not None:
+                self.hover(self._segment_at(self.cursor(event), self.plotter.devicePixelRatioF()))
             return True
+        if self.hover is not None:
+            # Do not consume passive movements: the viewer still gets its own
+            # model hover/selection events. Ignore drags owned by other tools.
+            if kind == QtCore.QEvent.MouseMove and event.buttons() == QtCore.Qt.NoButton:
+                self.hover(self._segment_at(self.cursor(event), self.plotter.devicePixelRatioF()))
+            elif kind == QtCore.QEvent.Leave:
+                self.hover(None)
         return False
 
     def dispose(self):
         self.plotter.removeEventFilter(self)
         self.setParent(None)
+        self.hover = None
         self.handle = None
         self.plotter = None
         self.deleteLater()

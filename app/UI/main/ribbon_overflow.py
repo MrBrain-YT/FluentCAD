@@ -93,7 +93,9 @@ class RibbonOverflow(QtCore.QObject):
         if total > available and visible:
             total += self.button.sizeHint().width() + spacing
             while total > available and visible:
-                _, _, widths, extras = visible.pop()
+                index = next((i for i in reversed(range(len(visible)))
+                              if visible[i][0].property('ribbonSecondary')), len(visible) - 1)
+                _, _, widths, extras = visible.pop(index)
                 total -= widths[0] + extras
 
         # Allocate one additional pin per panel at a time, in ribbon order.
@@ -109,7 +111,8 @@ class RibbonOverflow(QtCore.QObject):
                     counts[group] = index
                     total += cost
 
-        folded = tuple(row[0] for row in groups[len(visible):])
+        visible_groups = {row[0] for row in visible}
+        folded = tuple(row[0] for row in groups if row[0] not in visible_groups)
         if folded != self.folded and self.menu.isVisible():
             # Close the live popup chain before changing its submenus.
             for group in self.folded:

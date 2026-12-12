@@ -2642,6 +2642,41 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertEqual(len(manager.graph_undo), 1)
         self.assertFalse(any(key.startswith('fluent_move_preview_') for key in manager.plotter.actors))
 
+    def test_plastic_ribbon_launches_real_shell_host_and_commits_screw_boss(self):
+        from UI.main.plastic_screw_boss_dialog import ScrewBossDialog
+        from test_plastic_screw_boss import stock_graph
+        owner, manager = self.owner, self.owner.action_manager
+        graph = stock_graph()
+        manager.install_parametric_graph(graph, reset_history=True)
+        scene = manager.plotter
+        scene.camera_position = [(0., 0., 75.), (0., 0., 0.), (0., 1., 0.)]
+        scene.camera.SetParallelProjection(True)
+        scene.camera.SetParallelScale(22.)
+        manager.refresh_camera_clipping()
+        scene.show(auto_close=False)
+        owner.tool_tabs.setCurrentWidget(owner.tool_tabs_widgets['plastic'])
+        owner.command_actions['plastic_screw_boss'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertIsInstance(dialog, ScrewBossDialog)
+        renderer = scene.renderer
+        renderer.SetWorldPoint(0., 0., 2., 1.)
+        renderer.WorldToDisplay()
+        scene.iren.interactor.SetEventPosition(*map(round, renderer.GetDisplayPoint()[:2]))
+        manager._on_click()
+        self.assertIsNotNone(dialog.candidate)
+        self.assertIs(manager.parametric_graph, graph)
+        dialog.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.kind, 'plastic_screw_boss')
+        owner.edit_feature_settings(feature)
+        editing = owner.active_operation_dialog
+        self.assertEqual(editing.editing.id, feature.id)
+        editing.reject()
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
     def test_move_all_is_explicit_and_abort_does_not_change_model(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

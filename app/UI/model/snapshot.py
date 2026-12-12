@@ -321,6 +321,10 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 30
     if _uses_v31_data(manifest):
         manifest['version'] = 31
+    if has_component_manifest(manifest, ('sheet_base_flange',)):
+        manifest['version'] = 32
+    if has_component_manifest(manifest, ('plastic_screw_boss',)):
+        manifest['version'] = 33
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -494,7 +498,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 32)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 34)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -560,8 +564,12 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid custom Zebra Angle data version in snapshot.')
             if version < 31 and (version == 30) != _uses_v30_data(manifest):
                 raise ValueError('Invalid inserted spline point or Path Direction data version in snapshot.')
-            if (version == 31) != _uses_v31_data(manifest):
+            if version < 32 and (version == 31) != _uses_v31_data(manifest):
                 raise ValueError('Invalid spline end tangent or straight-edge Align data version in snapshot.')
+            if version < 33 and (version == 32) != has_component_manifest(manifest, ('sheet_base_flange',)):
+                raise ValueError('Invalid Sheet Metal Base Flange data version in snapshot.')
+            if (version == 33) != has_component_manifest(manifest, ('plastic_screw_boss',)):
+                raise ValueError('Invalid Screw Boss data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

@@ -1241,6 +1241,12 @@ class LayoutManager:
         if feature.kind == 'rigid_joint_aligned':
             from UI.main.rigid_joint_dialog import edit_rigid_joint
             return None if from_preview else lambda: edit_rigid_joint(self, feature.id)
+        if feature.kind == 'plastic_screw_boss':
+            from UI.main.plastic_screw_boss_dialog import open_screw_boss
+            return None if from_preview else lambda: open_screw_boss(self, editing=feature)
+        if feature.kind == 'sheet_base_flange':
+            from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
+            return None if from_preview else lambda: open_sheet_base_flange(self, edit_id=feature.id)
         if feature.kind in PATH_PATTERN_KINDS:
             return None if from_preview else lambda: self.open_path_pattern(editing=feature)
         if feature.kind == 'loft':
@@ -2014,6 +2020,12 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'plastic_screw_boss':
+            from UI.main.plastic_screw_boss_dialog import open_screw_boss
+            return open_screw_boss(self, editing=feature)
+        if feature.kind == 'sheet_base_flange':
+            from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
+            return open_sheet_base_flange(self, edit_id=feature.id)
         if feature.kind in PATH_PATTERN_KINDS:
             return self.open_path_pattern(editing=feature)
         if feature.kind == 'ball_joint_center':
@@ -4909,6 +4921,7 @@ class LayoutManager:
     def show_scene_operation(self, dialog, title):
         """Keep the scene interactive while preventing conflicting model edits."""
         from UI.main.joint_origin_commands import JointOriginDirectionDialog
+        from UI.main.plastic_screw_boss_dialog import ScrewBossDialog
 
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
                 and not isinstance(dialog, (PrimitiveDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, IsocurveDialog))):
@@ -4916,7 +4929,7 @@ class LayoutManager:
             dialog.deleteLater()
             self.report_status(self._component_context_notice())
             return
-        if isinstance(dialog, ExtrudeDialog):
+        if isinstance(dialog, ExtrudeDialog) and not isinstance(dialog, ScrewBossDialog):
             dialog.set_document_units(self.action_manager.document_units)
         manager = self.action_manager
         self.active_operation_dialog = dialog
@@ -4937,7 +4950,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
-                                                        JointOriginDirectionDialog))
+                                                        JointOriginDirectionDialog, ScrewBossDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -4969,6 +4982,10 @@ class LayoutManager:
                         if manager.parametric_graph is not history.original_graph:
                             raise ValueError('The model changed while editing the operation.')
                         manager.install_parametric_graph(history.rebuild_with(dialog))
+                    elif isinstance(dialog, ScrewBossDialog):
+                        if manager.parametric_graph is not dialog.graph:
+                            raise ValueError('The model changed while editing the screw boss.')
+                        manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
                     elif isinstance(dialog, FeatureEditor):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while editing the operation.')
@@ -5101,6 +5118,11 @@ class LayoutManager:
         self.tool_tabs = QtWidgets.QTabWidget()
         self.tool_tabs.setDocumentMode(True)
         self.tool_tabs.tabBar().setObjectName('workspaceTabs')
+        self.tool_tabs.tabBar().setExpanding(False)
+        self.tool_tabs.tabBar().setUsesScrollButtons(True)
+        self.tool_tabs.tabBar().setElideMode(QtCore.Qt.ElideNone)
+        self._last_design_tab = 'solid'
+        self._design_tab_titles = {}
         self.tool_tabs.setFixedHeight(94)
         self.workspace_ribbon = QtWidgets.QFrame(modeling)
         self.workspace_ribbon.setObjectName('workspaceRibbon')
@@ -5123,8 +5145,8 @@ class LayoutManager:
         self.workspace_ribbon_row = ribbon_row
         self.finish_sketch_button = self.create_finish_sketch_button()
         self.tool_tabs.setCornerWidget(self.finish_sketch_button, QtCore.Qt.TopRightCorner)
-        for key, title, ribbon in (('solid', 'Solid', self.create_solid_tab()),
-                                   ('sketch', 'Sketch', self.create_scetch_tab())):
+        for key, title, builder in (*self.design_ribbon_tabs(), ('sketch', 'Sketch', self.create_scetch_tab)):
+            ribbon = builder()
             scroll = QtWidgets.QScrollArea()
             scroll.setObjectName('ribbonScroll')
             scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -5135,8 +5157,10 @@ class LayoutManager:
             scroll.ribbon_overflow = RibbonOverflow(scroll, ribbon)
             scroll.ribbon_overflow.layout_updated.connect(self.update_ribbon_height)
             self.tool_tabs_widgets[key] = scroll
-            self.tool_tabs.addTab(scroll, title.upper())
-        self.tool_tabs.currentChanged.connect(self.update_ribbon_height)
+            self._design_tab_titles[key] = title
+            index = self.tool_tabs.addTab(scroll, title.upper())
+            self.tool_tabs.tabBar().setTabData(index, key)
+        self.tool_tabs.currentChanged.connect(self._design_tab_changed)
         self.leave_sketch_workspace()
         self.modeling_layout.addWidget(self.workspace_ribbon)
 
@@ -5146,6 +5170,74 @@ class LayoutManager:
         self.printing_workspace = None
         self._printing_shortcuts = ()
 
+    def design_ribbon_tabs(self):
+        from UI.main.mesh_ribbon import create_mesh_tab
+        from UI.main.surface_ribbon import create_surface_tab
+        return (
+            ('solid', 'Solid', self.create_solid_tab),
+            ('surface', 'Surface', lambda: create_surface_tab(self)),
+            ('mesh', 'Mesh', lambda: create_mesh_tab(self)),
+            ('sheet_metal', 'Sheet Metal', self.create_sheet_metal_tab),
+            ('plastic', 'Plastic', self.create_plastic_tab),
+            ('manage', 'Manage', self.create_manage_tab),
+            ('utilities', 'Utilities', self.create_utilities_tab),
+        )
+
+    def create_sheet_metal_tab(self):
+        from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
+        ribbon, layout = self.ribbon_layout()
+        ribbon.setProperty('designRibbonKey', 'sheet_metal')
+        self.ribbon_group(layout, 'create', 'Create', [
+            ('sketch', 'Create sketch', self.open_sketch_command),
+            ('sheet_base_flange', 'Base Flange', lambda: open_sheet_base_flange(self)),
+        ], {'sketch', 'sheet_base_flange'})
+        layout.addStretch(1)
+        return ribbon
+
+    def create_plastic_tab(self):
+        from UI.main.plastic_screw_boss_dialog import open_screw_boss
+        ribbon, layout = self.ribbon_layout()
+        ribbon.setProperty('designRibbonKey', 'plastic')
+        def existing(command):
+            return lambda: self.command_actions[command].trigger()
+        self.ribbon_group(layout, 'create', 'Create', [
+            ('sketch', 'Create sketch', self.open_sketch_command),
+            ('plastic_screw_boss', 'Screw Boss', lambda: open_screw_boss(self)),
+            ('rib', 'Rib', existing('rib')),
+            ('web', 'Web', existing('web')),
+        ], {'sketch', 'plastic_screw_boss', 'rib', 'web'})
+        self.ribbon_group(layout, 'modify', 'Modify', [
+            ('fillet_selected', 'Fillet', existing('fillet_selected')),
+            ('shell', 'Shell', existing('shell')),
+            ('draft', 'Draft', existing('draft')),
+        ], {'fillet_selected', 'shell', 'draft'})
+        layout.addStretch(1)
+        return ribbon
+
+    def create_manage_tab(self):
+        from UI.main.parts_list import show_parts_list
+        ribbon, layout = self.ribbon_layout()
+        ribbon.setProperty('designRibbonKey', 'manage')
+        self.ribbon_group(layout, 'parts', 'Parts List', [
+            ('parts_list', 'Parts List…', lambda: show_parts_list(self)),
+        ], {'parts_list'})
+        layout.addStretch(1)
+        return ribbon
+
+    def create_utilities_tab(self):
+        from UI.main.utilities_ribbon import populate_utilities_ribbon
+        ribbon, layout = self.ribbon_layout()
+        ribbon.setProperty('designRibbonKey', 'utilities')
+        populate_utilities_ribbon(self, layout)
+        layout.addStretch(1)
+        return ribbon
+
+    def _design_tab_changed(self, index):
+        key = self.tool_tabs.tabBar().tabData(index) if index >= 0 else None
+        if key and key != 'sketch' and not self.action_manager.sketch_editing:
+            self._last_design_tab = key
+        self.update_ribbon_height()
+
     def refresh_workspace_menu(self):
         menu = self.workspace_switcher.menu()
         menu.clear()
@@ -5153,13 +5245,15 @@ class LayoutManager:
         if printing:
             menu.addAction('Design', self.leave_printing_workspace)
         current = self.tool_tabs.currentWidget()
-        for key, title in (('solid', 'Solid'), ('sketch', 'Sketch')):
+        titles = getattr(self, '_design_tab_titles', {'solid': 'Solid', 'sketch': 'Sketch'})
+        for key, title in titles.items():
             widget = self.tool_tabs_widgets[key]
             if not self.tool_tabs.isTabVisible(self.tool_tabs.indexOf(widget)):
                 continue
             if printing:
                 continue
-            action = menu.addAction(title, lambda _checked=False, tab=widget: self.tool_tabs.setCurrentWidget(tab))
+            translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+            action = menu.addAction(translate(title), lambda _checked=False, tab=widget: self.tool_tabs.setCurrentWidget(tab))
             action.setCheckable(True)
             action.setChecked(widget is current)
         menu.addSeparator()
@@ -5247,7 +5341,8 @@ class LayoutManager:
                 self.tool_tabs.setFixedHeight(height)
 
     def leave_sketch_workspace(self):
-        self.tool_tabs.setCurrentWidget(self.tool_tabs_widgets['solid'])
+        self.tool_tabs.setCurrentWidget(self.tool_tabs_widgets.get(
+            getattr(self, '_last_design_tab', 'solid'), self.tool_tabs_widgets['solid']))
         self.tool_tabs.setTabVisible(self.tool_tabs.indexOf(self.tool_tabs_widgets['sketch']), False)
         self.update_tool_state()
         if (insertion := getattr(self, '_insert_sketch_return', None)) is not None:
@@ -6846,11 +6941,12 @@ class LayoutManager:
 
     def ribbon_group(self, layout, key, label, commands, visible):
         sketch = bool(layout.parentWidget().property('sketchRibbon'))
-        workspace = 'sketch' if sketch else 'solid'
+        workspace = 'sketch' if sketch else (layout.parentWidget().property('designRibbonKey') or 'solid')
         group = RibbonGroup(label, getattr(self, 'settings', None), f'toolbar/{workspace}/{key}',
                             constraint_panel=sketch and key == 'constraints')
+        group.setProperty('ribbonSecondary', workspace == 'solid' and key in ('configure', 'insert', 'assemble'))
         self.add_menu_commands(group.menu, commands, sketch=sketch, ribbon=True)
-        if not sketch and key in ('create', 'modify', 'construct'):
+        if not sketch and key in ('create', 'modify', 'construct', 'assemble'):
             for action in group.menu.actions():
                 if action.property('toolKey') not in ('box', 'cylinder', 'sphere', 'cone', 'torus'):
                     action.setProperty('requiresRootContext', True)
@@ -7228,15 +7324,6 @@ class LayoutManager:
             ("revolve", "Revolve", revolve),
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
-            ("offset_surface", "Offset Surface", self.open_offset_surface),
-            ("offset_cylindrical_surface", "Offset Cylindrical Surface", self.open_cylindrical_offset),
-            ("patch_surface", "Patch Surface", self.open_patch_surface),
-            ("patch_boundary", "Patch Boundary Edges", self.open_boundary_patch),
-            ("extrude_surface", "Extrude Surface", self.open_extrude_surface),
-            ("revolve_surface", "Revolve Surface", self.open_revolve_surface),
-            ("sweep_surface", "Sweep Surface", self.open_sweep_surface),
-            ("arc_sweep_surface", "Sweep Surface Along Circular Arc", self.open_arc_sweep_surface),
-            ("loft_surface", "Loft Surface", self.open_loft_surface),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("box", "Box", lambda: self.open_primitive_command("box")),
             ("cylinder", "Cylinder", lambda: self.open_primitive_command("cylinder")),
@@ -7386,9 +7473,14 @@ class LayoutManager:
             ("rib", "Rib", lambda: solid_detail('rib')),
             ("web", "Web", lambda: solid_detail('web')),
             ("delete_body", "Delete selected body", delete_selected_body),
+        ], {"move", "press_pull", "fillet_selected", "chamfer_selected", "shell", "combine"})
+
+        self.ribbon_group(top_layout, 'configure', "Configure", [
+            ("parametric_parameters", "Edit named parameters", self.edit_graph_parameters),
+            ("document_units", "Document Units", self.choose_document_units),
             ("compute_all", "Compute All", self.compute_all),
             ("timeline_compute_time", "Timeline Compute Time…", self.show_timeline_compute_time),
-        ], {"move", "press_pull", "fillet_selected", "chamfer_selected", "shell", "combine"})
+        ], {"parametric_parameters", "compute_all"})
 
         def create_offset_plane():
             manager = self.action_manager
@@ -7455,21 +7547,6 @@ class LayoutManager:
             ("point_center", "Point At Center", lambda: self.create_construction('point_center')),
             ("point_three_planes", "Point Through Three Planes", lambda: self.create_construction('point_three_planes')),
             ("point_two_edges", "Point Through Two Edges", lambda: self.create_construction('point_two_edges')),
-            ("joint_origin", "Joint Origin (Root XYZ)…", self.create_joint_origin),
-            ("joint_origin_between_faces", "Joint Origin Between Faces…", self.create_joint_between_faces),
-            ("joint_origin_edge_intersection", "Joint Origin at Edge Intersection (Root XYZ)…",
-             self.create_joint_edge_intersection),
-            ("joint_origin_circle_center", "Joint Origin at Circular Center…", self.create_joint_circle_center),
-            ("joint_origin_face_center", "Joint Origin at Planar Face Center…", self.create_joint_face_center),
-            ("rigid_joint_aligned", "Rigid Joint…", self.create_rigid_joint),
-            ("rigid_joint_as_built", "As-Built Rigid Joint…", self.create_as_built_joint),
-            ("revolute_joint_circle", "Revolute Joint…", self.create_revolute_joint),
-            ("slider_joint_axis", "Slider Joint…", self.create_slider_joint),
-            ("cylindrical_joint_axis", "Cylindrical Joint…", self.create_cylindrical_joint),
-            ("pin_slot_joint_orthogonal", "Pin-Slot Joint…", self.create_pin_slot_joint),
-            ("planar_joint_face", "Planar Joint…", self.create_planar_joint),
-            ("ball_joint_center", "Ball Joint…", self.create_ball_joint),
-            ("rigid_group_native", "Rigid Group…", self.create_rigid_group),
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 
@@ -7612,6 +7689,31 @@ class LayoutManager:
             ("comb_analysis", "Curvature Comb Analysis", lambda: self.inspect_solid_analysis('comb')),
             ("isocurve_analysis", "Isocurve Analysis", lambda: self.inspect_solid_analysis('isocurve')),
         ], {"inspect", "section_analysis"})
+
+        self.ribbon_group(top_layout, 'insert', "Insert", [
+            ("import", "Import STEP as new body", import_step),
+            ("insert_canvas", "Insert Canvas…", lambda: self.canvas_images.insert()),
+            ("insert_mesh", "Insert Mesh", self.open_mesh_import),
+            ("import_dxf", "Import Sketch DXF", self.import_dxf),
+            ("insert_svg", "Insert SVG as Sketch…", self.insert_svg),
+        ], {"import", "insert_canvas", "insert_mesh"})
+        self.ribbon_group(top_layout, 'assemble', "Assemble", [
+            ("joint_origin", "Joint Origin (Root XYZ)…", self.create_joint_origin),
+            ("joint_origin_between_faces", "Joint Origin Between Faces…", self.create_joint_between_faces),
+            ("joint_origin_edge_intersection", "Joint Origin at Edge Intersection (Root XYZ)…",
+             self.create_joint_edge_intersection),
+            ("joint_origin_circle_center", "Joint Origin at Circular Center…", self.create_joint_circle_center),
+            ("joint_origin_face_center", "Joint Origin at Planar Face Center…", self.create_joint_face_center),
+            ("rigid_joint_aligned", "Rigid Joint…", self.create_rigid_joint),
+            ("rigid_joint_as_built", "As-Built Rigid Joint…", self.create_as_built_joint),
+            ("revolute_joint_circle", "Revolute Joint…", self.create_revolute_joint),
+            ("slider_joint_axis", "Slider Joint…", self.create_slider_joint),
+            ("cylindrical_joint_axis", "Cylindrical Joint…", self.create_cylindrical_joint),
+            ("pin_slot_joint_orthogonal", "Pin-Slot Joint…", self.create_pin_slot_joint),
+            ("planar_joint_face", "Planar Joint…", self.create_planar_joint),
+            ("ball_joint_center", "Ball Joint…", self.create_ball_joint),
+            ("rigid_group_native", "Rigid Group…", self.create_rigid_group),
+        ], {"rigid_joint_aligned", "rigid_joint_as_built"})
 
         self.ribbon_group(top_layout, 'select', "Select", [
             ("clear_selection", "Clear selection", lambda: self.action_manager.clear_scene_selection()),

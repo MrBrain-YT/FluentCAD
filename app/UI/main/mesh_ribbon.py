@@ -1,0 +1,185 @@
+"""Mesh workspace ribbon and commands for imported triangle bodies."""
+
+from uuid import uuid4
+
+from PySide6 import QtCore, QtWidgets
+
+from UI.main.icons import tool_icon
+from UI.main.mesh_export import save_mesh_command
+from UI.main.ribbon_group import RibbonGroup
+from UI.model.document_mesh import MeshBody, mesh_document
+from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
+from UI.model.document_units import LENGTH_UNITS
+
+
+class MoveMeshCopyDialog(QtWidgets.QDialog):
+    def __init__(self, source, unit, parent=None, *, translate=lambda value: value):
+        super().__init__(parent)
+        self.setWindowTitle(translate('Move Mesh as Copy'))
+        self.factor = LENGTH_UNITS[unit]
+        layout = QtWidgets.QFormLayout(self)
+        name = QtWidgets.QLabel(source.name, self)
+        name.setTextFormat(QtCore.Qt.PlainText)
+        layout.addRow(translate('Mesh body'), name)
+        self.distance = self.fields(layout, translate('Translation'), ' ' + unit, 1e9 / self.factor, 6)
+        self.rotation = self.fields(layout, translate('Rotation'), '°', 360., 3)
+        self.center = QtWidgets.QComboBox(self)
+        self.center.addItem(translate('Mesh bounds center'), 'bounds')
+        self.center.addItem(translate('Document origin'), 'origin')
+        layout.addRow(translate('Rotation center'), self.center)
+        self.ground = QtWidgets.QCheckBox(translate('Place copy on ground (Z = 0)'), self)
+        layout.addRow(self.ground)
+        help_label = QtWidgets.QLabel(translate('Only the copy is transformed. The source mesh stays unchanged.'), self)
+        help_label.setWordWrap(True)
+        layout.addRow(help_label)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel, self)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def fields(self, layout, label, suffix, limit, decimals):
+        result = []
+        for axis in 'XYZ':
+            field = QtWidgets.QDoubleSpinBox(self)
+            field.setRange(-limit, limit)
+            field.setDecimals(decimals)
+            field.setSuffix(suffix)
+            field.setKeyboardTracking(False)
+            field.setAccessibleName(f'{label} {axis}')
+            layout.addRow(f'{label} {axis}', field)
+            result.append(field)
+        return tuple(result)
+
+    def options(self):
+        return (tuple(field.value() * self.factor for field in self.distance),
+                tuple(field.value() for field in self.rotation))
+
+
+class MeshCommands:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def text(self, value):
+        return getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)(value)
+
+    def choose(self, title):
+        owner = self.owner
+        scene = getattr(owner, 'mesh_scene', None)
+        if scene is None or not owner._direct_model_allowed():
+            return None
+        before = scene.meshes
+        if not before:
+            owner.report_status(self.text('Insert a mesh first.'))
+            return None
+        if len(before) == 1:
+            return scene, before, before[0]
+        labels = [f'{index + 1}. {mesh.name}' for index, mesh in enumerate(before)]
+        ask = getattr(getattr(owner, 'panel_inputs', None), 'getItem', QtWidgets.QInputDialog.getItem)
+        selected, ok = ask(owner.window, self.text(title), self.text('Mesh body'), labels, 0, False)
+        if ok and selected in labels and getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before:
+            return scene, before, before[labels.index(selected)]
+        return None
+
+    def properties(self):
+        selected = self.choose('Mesh Properties')
+        return False if selected is None else self.owner.show_mesh_properties(selected[2].identity)
+
+    def repair(self):
+        selected = self.choose('Repair Mesh as Copy')
+        return False if selected is None else self.owner.repair_mesh_as_copy(selected[2].identity)
+
+    def move(self):
+        owner = self.owner
+        selected = self.choose('Move Mesh as Copy')
+        if selected is None:
+            return False
+        scene, before, source = selected
+        dialog = MoveMeshCopyDialog(source, owner.action_manager.document_units, owner.window, translate=self.text)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return False
+            if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
+                    or not owner._direct_model_allowed()):
+                owner.report_status(self.text('The mesh collection changed. No copy was created.'))
+                return False
+            geometry = rigid_mesh_copy(source.geometry, *dialog.options(), center=dialog.center.currentData(),
+                                       ground=dialog.ground.isChecked())
+            used = {mesh.name.casefold() for mesh in before}
+            suffix = ' · ' + self.text('Moved copy')
+            count = 1
+            while True:
+                ending = suffix if count == 1 else f'{suffix} {count}'
+                name = source.name[:120 - len(ending)].rstrip() + ending
+                if name.casefold() not in used:
+                    break
+                count += 1
+            copy = MeshBody(uuid4().hex, name, geometry)
+            mesh_document((*before, copy))
+            scene.append(copy)
+        except (ValueError, RuntimeError) as error:
+            owner.report_status(str(error))
+            return False
+        finally:
+            dialog.deleteLater()
+        owner.model_browser.set_mesh_rows(scene.meshes)
+        owner.action_manager.refresh_camera_clipping()
+        owner.plotter.render()
+        if (documents := getattr(owner, 'documents', None)) is not None:
+            documents.refresh()
+        owner.report_status(self.text('Moved copy added under Mesh Bodies. The source mesh was not changed.'))
+        return True
+
+    def export(self):
+        owner = self.owner
+        selected = self.choose('Export Mesh Body as OBJ')
+        if selected is None:
+            return False
+        scene, before, source = selected
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, self.text('Export Mesh Body as OBJ'),
+                                                       '', self.text('Wavefront OBJ (*.obj)'))
+        if not path or getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before:
+            return False
+        try:
+            target = export_mesh_obj(path if path.casefold().endswith('.obj') else path + '.obj', source.geometry)
+        except (OSError, ValueError) as error:
+            owner.report_status(str(error))
+            return False
+        owner.report_status(self.text('Exported mesh (millimeters): {name}').format(name=target.name))
+        return True
+
+
+def create_mesh_tab(owner):
+    """Return a real Mesh ribbon compatible with the shared ribbon overflow."""
+    ribbon, layout = owner.ribbon_layout()
+    ribbon.setProperty('workspaceKey', 'mesh')
+    commands = MeshCommands(owner)
+    groups = (
+        ('create', 'Create', (
+            ('insert_mesh', 'Insert Mesh…', owner.open_mesh_import, 'import'),
+        )),
+        ('prepare', 'Prepare', (
+            ('mesh_properties_ribbon', 'Mesh Properties…', commands.properties, 'inspect_body'),
+            ('mesh_repair_ribbon', 'Repair Mesh as Copy…', commands.repair, 'combine'),
+        )),
+        ('modify', 'Modify', (
+            ('mesh_move_ribbon', 'Move Mesh as Copy…', commands.move, 'move'),
+        )),
+        ('export', 'Export', (
+            ('mesh_export_obj', 'Export Mesh Body as OBJ…', commands.export, 'export'),
+            ('save_as_mesh', 'Export Solid Bodies as STL / 3MF…', lambda: save_mesh_command(owner), 'export'),
+        )),
+    )
+    for key, title, entries in groups:
+        group = RibbonGroup(commands.text(title), getattr(owner, 'settings', None), f'toolbar/mesh/{key}')
+        owner.add_menu_commands(group.menu, [(name, commands.text(label), action)
+                                            for name, label, action, _ in entries], ribbon=True)
+        for action, (_, _, _, icon) in zip(group.menu.actions(), entries, strict=True):
+            action.setIcon(tool_icon(icon))
+        group.populate({name for name, _, _, _ in entries})
+        layout.addWidget(group)
+        separator = QtWidgets.QFrame()
+        separator.setFixedWidth(1)
+        separator.setProperty('role', 'ribbonSeparator')
+        layout.addWidget(separator)
+    layout.addStretch()
+    return ribbon

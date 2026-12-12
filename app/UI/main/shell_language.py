@@ -5,6 +5,18 @@ from shiboken6 import isValid
 
 _RU = {
     'File': 'Файл', 'Design': 'Модель', 'Solid': 'Тела', 'Sketch': 'Эскиз', 'Create': 'Создание',
+    'Surface': 'Поверхность', 'Mesh': 'Сетка', 'Sheet Metal': 'Листовой металл',
+    'Plastic': 'Пластик', 'Manage': 'Управление', 'Utilities': 'Инструменты',
+    'Configure': 'Настроить', 'Insert': 'Вставить', 'Assemble': 'Сборка',
+    'Prepare': 'Подготовить', 'Parts List': 'Список компонентов', 'Make': 'Сделать',
+    'Base Flange': 'Базовый фланец', 'Screw Boss': 'Бобышка под винт',
+    'Screw Boss…': 'Бобышка под винт…', 'Parts List…': 'Список компонентов…',
+    'Check Model Geometry…': 'Проверить геометрию модели…',
+    'Check Model Geometry': 'Проверить геометрию модели',
+    'Mesh Properties…': 'Свойства сетки…', 'Repair Mesh as Copy…': 'Исправить сетку в копии…',
+    'Move Mesh as Copy…': 'Переместить сетку с копированием…',
+    'Export Mesh Body as OBJ…': 'Экспорт сетки в OBJ…',
+    'Export Solid Bodies as STL / 3MF…': 'Экспорт тел в STL / 3MF…',
     'DESIGN': 'МОДЕЛЬ', 'Pin to Toolbar': 'Закрепить на панели',
     'Modify': 'Изменение', 'Construct': 'Построения', 'Inspect': 'Проверка', 'Select': 'Выделение',
     'View': 'Вид', 'Timeline': 'История', 'More': 'Ещё', 'All commands': 'Все команды',
@@ -1179,8 +1191,11 @@ class ShellLanguage(QtCore.QObject):
         self.tooltips = tooltips
         self.translate_tree(self.owner.window)
         tabs = self.owner.tool_tabs
-        for key, title in (('solid', 'Solid'), ('sketch', 'Sketch')):
-            tabs.setTabText(tabs.indexOf(self.owner.tool_tabs_widgets[key]), self.text(title).upper())
+        titles = getattr(self.owner, '_design_tab_titles', {'solid': 'Solid', 'sketch': 'Sketch'})
+        for key, title in titles.items():
+            index = tabs.indexOf(self.owner.tool_tabs_widgets[key])
+            if index >= 0:
+                tabs.setTabText(index, self.text(title).upper())
         if language_changed:
             if refresh_browser := getattr(getattr(self.owner, 'model_browser', None), 'set_language', None):
                 refresh_browser(self.text)

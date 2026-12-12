@@ -591,6 +591,22 @@ class FeatureGraph:
                         blocked[feature.id] = 'The second Surface Loft sketch is suppressed or blocked.'
                         continue
                     result = loft_sketch_segments(source, results[section_id], args)
+                elif feature.kind == 'sheet_base_flange':
+                    from UI.model.sheet_base_flange import build_base_flange
+
+                    if not any(item.id == feature.input_id and item.kind == 'planar_sketch'
+                               for item in features[:index]):
+                        raise ValueError('Base Flange needs a saved planar sketch.')
+                    base_id = args.get('base_id')
+                    if base_id is not None:
+                        if not isinstance(base_id, str) or base_id == feature.id or base_id not in seen:
+                            raise ValueError('The Base Flange solid baseline is missing or comes later in the Timeline.')
+                        if base_id not in results:
+                            blocked[feature.id] = 'The Base Flange solid baseline is suppressed or blocked.'
+                            continue
+                    if base_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Base Flange no longer matches the active solid at this Timeline position.')
+                    result = build_base_flange(source, args, results.get(base_id), number)
                 elif feature.kind == 'stitch_closed_solid':
                     from UI.model.closed_surface_stitch import closed_stitch_surface_ids, stitch_closed_rectangular_solid
                     from UI.model.solid_operations import combine_solid
@@ -1280,6 +1296,12 @@ class FeatureGraph:
                             designation=args.get('designation'), tolerance=args.get('tolerance'),
                             modeled=bool(args.get('modeled', True)), left=bool(args.get('left')),
                             drill_point=drill_point, tip_angle=tip_angle)
+                elif feature.kind == 'plastic_screw_boss':
+                    from UI.model.plastic_screw_boss import rebuild_screw_boss
+
+                    if feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Screw Boss must modify the active solid at this Timeline position.')
+                    result = rebuild_screw_boss(source, args, feature.input_id, body_names.get(feature.input_id), number)
                 elif feature.kind == 'combine':
                     from UI.model.combine_bodies import rebuild_combine
 

@@ -794,7 +794,26 @@ LINK = set('project project_face project_silhouette project_curve project_vertex
 
 
 def _draw(g, key):
-    if key == 'sketch_text_frame':
+    if key == 'sheet_base_flange':
+        g.polygon((4, 17), (18, 8), (28, 12), (14, 21), fill='#bccfdd')
+        g.polygon((4, 17), (14, 21), (28, 12), (28, 16), (14, 25), (4, 21), fill='#7195b4')
+        g.oval(16, 15, 3.4, 1.8, fill='#e7f2f7')
+    elif key == 'plastic_screw_boss':
+        g.polygon((4, 22), (15, 16), (28, 21), (18, 27), fill='#a0c9e2')
+        g.rect(10, 10, 12, 10, fill='#7eadcf')
+        g.oval(16, 20, 6, 2.8, fill='#7eadcf')
+        g.oval(16, 10, 6, 3, fill='#c9e5f2')
+        g.oval(16, 10, 2.8, 1.35, fill='#436985')
+    elif key == 'parts_list':
+        g.rect(5, 5, 22, 23, fill='#c6dce7', radius=2)
+        for y in (11, 17, 23):
+            g.line((9, y), (23, y), width=1.3)
+        g.line((16, 8), (16, 26), width=1.2)
+    elif key == 'check_model_geometry':
+        g.polygon((5, 12), (14, 7), (24, 12), (14, 17), fill=LIGHT)
+        g.polygon((5, 12), (14, 17), (24, 12), (24, 22), (14, 27), (5, 22), fill=MID)
+        g.line((15, 20), (20, 24), (28, 16), color=TEAL, width=2.5)
+    elif key == 'sketch_text_frame':
         g.rect(4, 6, 24, 20, color=TEAL)
         g.line((10, 12), (22, 12), width=2.)
         g.line((16, 12), (16, 21), width=2.)

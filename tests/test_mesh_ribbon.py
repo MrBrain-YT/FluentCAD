@@ -1,0 +1,131 @@
+"""Mesh ribbon runs real document-mesh operations without touching B-rep bodies."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+import build123d as cad
+import numpy as np
+import pyvista as pv
+from PySide6 import QtCore, QtWidgets
+
+from UI.main.content import LayoutManager
+from UI.main.mesh_ribbon import MoveMeshCopyDialog, create_mesh_tab
+from UI.main.mesh_scene import MeshScene
+from UI.main.model_browser import ModelBrowser
+from UI.main.ribbon_group import RibbonGroup
+from UI.model.ActionManager import ActionManager
+from UI.model.document_mesh import MeshBody, TriangleGeometry, read_mesh
+from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
+from UI.model.snapshot import load_snapshot, save_snapshot
+
+
+def triangle():
+    return TriangleGeometry(np.asarray([(3, 5, 2), (7, 5, 2), (3, 8, 3)], dtype='<f8').tobytes(),
+                            np.asarray([(0, 1, 2)], dtype='<u4').tobytes())
+
+
+class MeshCommandsKernelTest(unittest.TestCase):
+    def test_exact_native_rotation_preserves_triangles_and_ground_is_explicit(self):
+        geometry = triangle()
+        rotation = (21, -54, 80)
+        translation = (2, 4, -1)
+        center = (geometry.points.max(axis=0) + geometry.points.min(axis=0)) / 2
+        pose = cad.Pos(*(center + translation)) * cad.Rot(*rotation) * cad.Pos(*-center)
+        expected = [tuple(cad.Vertex(*point).moved(pose).center()) for point in geometry.points]
+        moved = rigid_mesh_copy(geometry, translation, rotation)
+        np.testing.assert_allclose(moved.points, expected, atol=1e-12)
+        self.assertEqual(moved.indices, geometry.indices)
+        grounded = rigid_mesh_copy(geometry, translation, rotation, ground=True)
+        self.assertEqual(float(grounded.points[:, 2].min()), 0.)
+        np.testing.assert_array_equal(grounded.points[:, :2], moved.points[:, :2])
+        self.assertIs(rigid_mesh_copy(geometry, (0, 0, 0), (0, 0, 0)), geometry)
+        with self.assertRaises(ValueError):
+            rigid_mesh_copy(geometry, (1e9, 0, 0), (0, 0, 0))
+
+    def test_precision_and_topology_survive_indexed_obj_round_trip(self):
+        original = triangle()
+        precise = rigid_mesh_copy(original, (.123456789012345, 3, 0), (7, -13, 69))
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'Mesh.obj'
+            output.write_bytes(b'old file')
+            self.assertEqual(export_mesh_obj(output, precise), output)
+            self.assertEqual(read_mesh(output).geometry.pack(), precise.pack())
+            self.assertEqual(list(Path(directory).iterdir()), [output])
+            self.assertEqual(original.pack(), triangle().pack())
+
+
+class MeshRibbonWorkflowTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def test_ribbon_cancel_and_apply_move_copy_then_export_and_reopen(self):
+        plotter = pv.Plotter(off_screen=True, window_size=(460, 360))
+        self.addCleanup(plotter.close)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.plotter = plotter
+        manager = owner.action_manager = ActionManager(plotter)
+        manager.document_units = 'cm'
+        owner.mesh_scene = MeshScene(plotter)
+        owner.model_browser = ModelBrowser(owner.window)
+        owner.command_actions = {}
+        owner.report_status = Mock()
+        owner.documents = Mock()
+        source = MeshBody(uuid4().hex, 'Panel', triangle())
+        owner.mesh_scene.append(source)
+        owner.model_browser.set_mesh_rows(owner.document_meshes())
+        ribbon = create_mesh_tab(owner)
+        self.addCleanup(ribbon.close)
+        self.assertEqual(ribbon.property('workspaceKey'), 'mesh')
+        groups = ribbon.findChildren(RibbonGroup, options=QtCore.Qt.FindDirectChildrenOnly)
+        self.assertEqual([group.label.property('groupTitle') for group in groups],
+                         ['Create', 'Prepare', 'Modify', 'Export'])
+        self.assertEqual(sum(len(group.buttons) for group in groups), 6)
+        plotter.show(auto_close=False)
+        original = owner.mesh_scene.meshes
+        original_actor = owner.mesh_scene.actors[source.identity]
+        errors = []
+
+        def edit(accept):
+            dialog = self.app.activeModalWidget()
+            try:
+                self.assertIsInstance(dialog, MoveMeshCopyDialog)
+                dialog.distance[0].setValue(2.)
+                dialog.ground.setChecked(True)
+                (dialog.accept if accept else dialog.reject)()
+            except Exception as error:
+                errors.append(error)
+                dialog.reject()
+
+        for accept in (False, True):
+            QtCore.QTimer.singleShot(0, lambda active=accept: edit(active))
+            groups[2].buttons['mesh_move_ribbon'].click()
+            if errors:
+                raise errors[0]
+            if not accept:
+                self.assertIs(owner.mesh_scene.meshes, original)
+        self.assertEqual(len(owner.mesh_scene.meshes), 2)
+        self.assertIs(owner.mesh_scene.meshes[0], source)
+        self.assertIs(owner.mesh_scene.actors[source.identity], original_actor)
+        copy = owner.mesh_scene.meshes[1]
+        np.testing.assert_array_equal(copy.geometry.points, source.geometry.points + [20, 0, -2])
+        self.assertEqual(copy.geometry.indices, source.geometry.indices)
+        self.assertNotEqual(copy.identity, source.identity)
+        self.assertIsNone(manager.current_part)
+        self.assertTrue(owner.mesh_scene.actors[copy.identity].GetVisibility())
+        self.assertEqual(owner.model_browser.groups['Mesh Bodies'].childCount(), 2)
+
+        with tempfile.TemporaryDirectory() as directory:
+            obj = Path(directory) / 'as-indexed.obj'
+            with patch.object(QtWidgets.QInputDialog, 'getItem', return_value=(f'2. {copy.name}', True)), \
+                    patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(obj), '')):
+                groups[3].buttons['mesh_export_obj'].click()
+            self.assertEqual(read_mesh(obj).geometry.pack(), copy.geometry.pack())
+            path = Path(directory) / 'test.fcad'
+            save_snapshot(path, None, [], [], meshes=owner.mesh_scene.meshes)
+            reopened = load_snapshot(path, include_meshes=True)
+            self.assertEqual(reopened[-1], owner.mesh_scene.meshes)

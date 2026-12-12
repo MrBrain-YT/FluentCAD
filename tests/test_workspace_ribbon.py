@@ -99,6 +99,35 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertFalse(owner.tool_tabs.isTabVisible(index))
         self.assertTrue(finish.isHidden())
 
+    def test_design_tabs_are_real_translated_commands_and_restore_after_sketch(self):
+        from UI.main.shell_language import ShellLanguage
+        owner = self.workspace(width=620)
+        tabs = owner.tool_tabs
+        mapping = owner.tool_tabs_widgets
+        expected = ['solid', 'surface', 'mesh', 'sheet_metal', 'plastic', 'manage', 'utilities', 'sketch']
+        self.assertEqual(list(mapping), expected)
+        self.assertTrue(tabs.tabBar().usesScrollButtons())
+        self.assertTrue(all(mapping[key].findChildren(RibbonGroup) for key in expected))
+        owner.shell_language = language = ShellLanguage(owner)
+        language.configure('Russian', True)
+        labels = ['ТЕЛА', 'ПОВЕРХНОСТЬ', 'СЕТКА', 'ЛИСТОВОЙ МЕТАЛЛ', 'ПЛАСТИК', 'УПРАВЛЕНИЕ', 'ИНСТРУМЕНТЫ', 'ЭСКИЗ']
+        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], labels)
+        surface = mapping['surface']
+        tabs.setCurrentWidget(surface)
+        commands = {key for group in surface.findChildren(RibbonGroup) for key in group.commands}
+        self.assertIn('surface_thicken', commands)
+        self.assertNotIn('surface_thicken', {key for group in mapping['solid'].findChildren(RibbonGroup) for key in group.commands})
+        self.assertEqual(owner._last_design_tab, 'surface')
+        owner.action_manager.sketch_editing = True
+        owner.update_tool_state()
+        self.assertIs(tabs.currentWidget(), mapping['sketch'])
+        tabs.setCurrentWidget(mapping['solid'])
+        self.assertEqual(owner._last_design_tab, 'surface')
+        owner.action_manager.sketch_editing = False
+        owner.leave_sketch_workspace()
+        self.assertIs(tabs.currentWidget(), surface)
+        self.assertFalse(tabs.isTabVisible(tabs.indexOf(mapping['sketch'])))
+
     def test_short_sketch_palette_scrolls_but_finish_stays_on_the_canvas(self):
         owner = self.workspace()
         owner.viewport = QtWidgets.QWidget(owner.window)
@@ -226,7 +255,7 @@ class WorkspaceRibbonTest(unittest.TestCase):
         overflow = solid.ribbon_overflow
         groups = solid.findChildren(RibbonGroup)
         titles = [group.label.property('groupTitle') for group in groups]
-        self.assertEqual(titles, ['Create', 'Modify', 'Construct', 'Inspect', 'Select'])
+        self.assertEqual(titles, ['Create', 'Modify', 'Configure', 'Construct', 'Inspect', 'Insert', 'Assemble', 'Select'])
         self.assertTrue(all(not pin.isHidden() for group in groups for pin in group.buttons.values()))
         modify = groups[1]
         self.assertEqual(list(modify.buttons)[:2], ['press_pull', 'fillet_selected'])
@@ -234,8 +263,12 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.app.processEvents()
         overflow.update()
         self.settle_ribbon()
-        self.assertTrue(all(group.isVisible() for group in groups))
-        self.assertTrue(all(any(not pin.isHidden() for pin in group.buttons.values()) for group in groups))
+        visible_groups = [group for group in groups if group.isVisible()]
+        self.assertTrue(set(groups) - set(overflow.folded) == set(visible_groups))
+        self.assertTrue(all(any(not pin.isHidden() for pin in group.buttons.values()) for group in visible_groups))
+        for folded in overflow.folded:
+            self.assertIn(overflow.panel_menus[folded].menuAction(), overflow.menu.actions())
+            self.assertTrue(set(folded.commands.values()) <= set(overflow.panel_menus[folded].actions()))
         self.assertEqual(solid.horizontalScrollBar().maximum(), 0)
         group = next(group for group in groups if any(button.isHidden() for button in group.buttons.values()))
         button = next(button for button in group.buttons.values() if button.isHidden())
@@ -273,9 +306,14 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.settle_ribbon()
         solid.ribbon_overflow.update()
         self.settle_ribbon()
-        self.assertFalse(solid.ribbon_overflow.folded)
-        self.assertTrue(all(group.label.isVisible() for group in groups))
-        for group in groups:
+        visible = [group for group in groups if group not in solid.ribbon_overflow.folded]
+        self.assertTrue(all(group.label.isVisible() for group in visible))
+        self.assertTrue({'Create', 'Modify', 'Construct', 'Inspect'}
+                        <= {group.label.property('groupTitle') for group in visible})
+        for folded in solid.ribbon_overflow.folded:
+            self.assertIn(solid.ribbon_overflow.panel_menus[folded].menuAction(),
+                          solid.ribbon_overflow.menu.actions())
+        for group in visible:
             self.assertTrue(any(button.isVisible() for button in group.buttons.values()))
             metrics = group.label.fontMetrics()
             self.assertGreaterEqual(group.label.width(), metrics.horizontalAdvance(group.label.text()) + 8)
@@ -470,16 +508,19 @@ class WorkspaceRibbonTest(unittest.TestCase):
     def test_workspace_picker_stays_separate_from_scroll_and_tracks_context(self):
         owner = self.workspace(670)
         menu = owner.workspace_switcher.menu()
+        design = ('Surface', 'Mesh', 'Sheet Metal', 'Plastic', 'Manage', 'Utilities')
         owner.refresh_workspace_menu()
         self.assertEqual([(a.text(), a.isChecked(), a.isEnabled()) for a in menu.actions() if not a.isSeparator()],
-                         [('Solid', True, True), ('3D Printing', False, True)])
+                         [('Solid', True, True), *[(name, False, True) for name in design],
+                          ('3D Printing', False, True)])
         self.assertIsNone(owner.tool_tabs.cornerWidget(QtCore.Qt.TopLeftCorner))
         self.assertIs(owner.workspace_switcher.parentWidget(), owner.workspace_ribbon)
         owner.action_manager.sketch_editing = True
         owner.update_tool_state()
         owner.refresh_workspace_menu()
         self.assertEqual([(a.text(), a.isChecked(), a.isEnabled()) for a in menu.actions() if not a.isSeparator()],
-                         [('Solid', False, True), ('Sketch', True, True), ('3D Printing', False, False)])
+                         [('Solid', False, True), *[(name, False, True) for name in design],
+                          ('Sketch', True, True), ('3D Printing', False, False)])
         menu.actions()[0].trigger()
         self.assertIs(owner.tool_tabs.currentWidget(), owner.tool_tabs_widgets['solid'])
         self.assertTrue(owner.finish_sketch_button.isVisible())

@@ -998,7 +998,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             group.takeChildren()
             for identity, name, visible in rows:
                 row = self._add_item(group, name, 'plane')
-                row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
+                # Surface modelers can use this Browser selection even though
+                # saved surface actors are not globally pickable on the canvas.
                 row.setData(0, QtCore.Qt.UserRole, ('surface_body', identity))
                 if edit := _SURFACE_EDIT_COMMANDS.get(self.surface_operation(identity)):
                     row.setData(0, QtCore.Qt.UserRole + 1, f'surface_body_{edit[1]}:{identity}')
