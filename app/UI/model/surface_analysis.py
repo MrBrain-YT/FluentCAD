@@ -134,6 +134,7 @@ class ZebraSettings:
     opacity: float = 1.
     quality: bool = True
     locked: StripeFrame | None = None
+    angle: float | None = None
 
     def __post_init__(self):
         _boolean(self.vertical)
@@ -143,19 +144,38 @@ class ZebraSettings:
         if self.locked is not None and not isinstance(self.locked, StripeFrame):
             raise ValueError('Invalid locked stripe frame.')
         object.__setattr__(self, 'opacity', _number(self.opacity, 0., 1.))
+        if self.angle is not None:
+            object.__setattr__(self, 'angle', _number(self.angle, -90., 90.))
 
     def serialize(self):
-        return {'vertical': self.vertical, 'repeats': self.repeats, 'opacity': self.opacity,
+        data = {'vertical': self.vertical, 'repeats': self.repeats, 'opacity': self.opacity,
                 'quality': self.quality, 'locked': self.locked.serialize() if self.locked is not None else None}
+        # Preset-only files retain their exact legacy document view schema.
+        if self.angle is not None:
+            data['angle'] = self.angle
+        return data
 
     @classmethod
     def load(cls, data):
-        if not isinstance(data, dict) or set(data) != {'vertical', 'repeats', 'opacity', 'quality', 'locked'}:
+        legacy = {'vertical', 'repeats', 'opacity', 'quality', 'locked'}
+        if not isinstance(data, dict) or set(data) not in (legacy, legacy | {'angle'}):
             raise ValueError('Invalid Zebra Analysis settings.')
         data = dict(data)
+        if 'angle' in data:
+            data['angle'] = _number(data['angle'], -90., 90.)
         if data['locked'] is not None:
             data['locked'] = StripeFrame.load(data['locked'])
         return cls(**data)
+
+
+def has_custom_zebra_manifest(manifest):
+    """Recognize this optional view-data capability, including hidden analyses."""
+    view = manifest.get('view')
+    book = view.get('surface_analyses') if isinstance(view, dict) else None
+    entries = book.get('entries') if isinstance(book, dict) else None
+    return isinstance(entries, list) and any(isinstance(entry, dict) and entry.get('kind') == 'zebra'
+                                             and isinstance(entry.get('settings'), dict)
+                                             and 'angle' in entry['settings'] for entry in entries)
 
 
 @dataclass(frozen=True)

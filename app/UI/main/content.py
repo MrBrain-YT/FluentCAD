@@ -212,6 +212,7 @@ class LayoutManager:
         self.mouse_navigation = MouseNavigation(
             self.plotter, self.action_manager, camera_edit=self.action_manager.defer_camera_clipping,
             fit_view=self.command_actions['fit'].trigger,
+            pivot_shortcut_enabled=lambda: self.timeline_preview is None and not self.ribbon_session(),
         )
         self.mouse_navigation.mode_changed.connect(self.sync_navigation_mode)
         self.scene_selection = SceneSelectionGesture(
@@ -780,7 +781,10 @@ class LayoutManager:
             else:
                 self.history_preview_action.setChecked(False)
             return
-        if getattr(getattr(self, 'mouse_navigation', None), 'mode', None) is not None:
+        navigation = getattr(self, 'mouse_navigation', None)
+        if navigation is not None and navigation.cancel_pivot_click():
+            return
+        if getattr(navigation, 'mode', None) is not None:
             self.set_navigation_mode(None)
             return
         if (dialog := getattr(self, 'active_operation_dialog', None)) is not None:

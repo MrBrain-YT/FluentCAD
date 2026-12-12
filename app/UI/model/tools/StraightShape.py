@@ -3,7 +3,7 @@ import numpy as np
 import pyvista as pv
 
 from UI.model.types import SkecthObj
-from UI.model.sketch_pointer_input import SketchPointerInput
+from UI.model.sketch_pointer_input import POLYGON_DIAMETER_FIELDS, SketchPointerInput
 
 
 POLYGON_KINDS = ('polygon', 'circumscribed_polygon', 'edge_polygon')
@@ -80,6 +80,8 @@ class StraightShape(SkecthObj):
             return None
         manager = self.sketch_instance
         u, v = manager.u_axis, manager.v_axis
+        if self.kind in POLYGON_DIAMETER_FIELDS and self.sides % 2 == 0:
+            return SketchPointerInput(self.clicks[0], u, v, (POLYGON_DIAMETER_FIELDS[self.kind],), scale=2.)
         if self.kind in ('rectangle', 'center_rectangle'):
             return SketchPointerInput(self.clicks[0], u, v, ('Width', 'Height'),
                                       scale=2 if self.kind == 'center_rectangle' else 1)
@@ -94,7 +96,17 @@ class StraightShape(SkecthObj):
         if self.kind not in POLYGON_KINDS or not self.is_drawing or type(count) is not int or not 3 <= count <= 128:
             return False
         if self.sides != count:
+            changed_diameter_stage = self.kind in POLYGON_DIAMETER_FIELDS and self.sides % 2 != count % 2
             self.sides = count
+            if changed_diameter_stage:
+                # An odd polygon has no opposite edge/vertex pair. Never
+                # silently carry a previously typed diameter into that tool.
+                self.precision_values.clear()
+                self.precision_expressions.clear()
+                self.precision_invalid = False
+                callback = getattr(self.sketch_instance, 'sketch_activity_callback', None)
+                if callback is not None:
+                    callback()
             if self.last_preview_position is not None:
                 self.draw_preview(position=self.last_preview_position)
         return True
@@ -103,10 +115,13 @@ class StraightShape(SkecthObj):
         if not self.is_drawing or not self.clicks:
             return
         manager = self.sketch_instance
-        position = self.preview_point(position)
+        raw = self.cursor_on_sketch() if position is None else position
+        if raw is None:
+            return
+        position = self.preview_point(raw)
         if position is None:
             return
-        self.last_preview_position = position
+        self.last_preview_position = raw
         if self.kind == 'three_point_rectangle' and len(self.clicks) == 1:
             points = [self.clicks[0], position] if np.linalg.norm(position - self.clicks[0]) > 1e-9 else None
         else:

@@ -4,6 +4,7 @@
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.model.mesh_export import MESH_REFINEMENT, mesh_output_paths, prepare_mesh, save_mesh
+from UI.model.mesh_export_quality import MAX_ASPECT_RATIO, MAX_EDGE_LENGTH_MM, MIN_EDGE_LENGTH_MM
 
 
 class _PreviewSignals(QtCore.QObject):
@@ -104,6 +105,13 @@ class MeshExportDialog(QtWidgets.QDialog):
         self.angle.setRange(0.1, 90)
         self.angle.setSuffix('°')
         form.addRow('Normal deviation', self.angle)
+        self.edge_enabled, self.max_edge = self._quality_row(
+            form, 'Maximum edge length', MIN_EDGE_LENGTH_MM, MAX_EDGE_LENGTH_MM, 5., ' mm', 4,
+            'Subdivide the existing triangles without changing the approximated surfaces.')
+        self.aspect_enabled, self.max_aspect = self._quality_row(
+            form, 'Maximum aspect ratio', 1.155, MAX_ASPECT_RATIO, 10., '', 3,
+            'Reject over-stretched triangles (longest edge divided by shortest altitude). '
+            'Does not reshape or optimize the mesh.')
         layout.addLayout(form)
 
         self.preview_button = QtWidgets.QPushButton('Preview triangulation')
@@ -135,11 +143,44 @@ class MeshExportDialog(QtWidgets.QDialog):
         self.refinement.currentIndexChanged.connect(self._refinement_changed)
         for box in (self.format, self.structure):
             box.currentIndexChanged.connect(self._invalidate_preview)
-        for spin in (self.deviation, self.angle):
+        for spin in (self.deviation, self.angle, self.max_edge, self.max_aspect):
             spin.setKeyboardTracking(False)
             spin.valueChanged.connect(self._invalidate_preview)
+        for enabled in (self.edge_enabled, self.aspect_enabled):
+            enabled.toggled.connect(self._quality_changed)
         self._selection_changed()
         self._refinement_changed()
+
+    @staticmethod
+    def _quality_row(form, title, lower, upper, initial, suffix, decimals, tooltip):
+        enabled = QtWidgets.QCheckBox(title)
+        enabled.setToolTip(tooltip)
+        value = QtWidgets.QDoubleSpinBox()
+        value.setAccessibleName(title)
+        value.setDecimals(decimals)
+        value.setRange(lower, upper)
+        value.setValue(initial)
+        value.setSuffix(suffix)
+        value.setToolTip(tooltip)
+        row = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(enabled)
+        layout.addWidget(value, 1)
+        form.addRow(row)
+        return enabled, value
+
+    def _quality_options(self):
+        custom = self.refinement.currentData() == 'custom'
+        return dict(max_edge_length=self.max_edge.value() if custom and self.edge_enabled.isChecked() else None,
+                    max_aspect_ratio=self.max_aspect.value() if custom and self.aspect_enabled.isChecked() else None)
+
+    def _quality_changed(self, *_):
+        custom = self.refinement.currentData() == 'custom'
+        for check, value in ((self.edge_enabled, self.max_edge), (self.aspect_enabled, self.max_aspect)):
+            check.setEnabled(custom)
+            value.setEnabled(custom and check.isChecked())
+        self._invalidate_preview()
 
     def selected_indices(self):
         return tuple(index for index in range(self.bodies.count())
@@ -147,12 +188,16 @@ class MeshExportDialog(QtWidgets.QDialog):
 
     def options(self):
         return dict(format_name=self.format.currentData(), separate=self.structure.currentData(),
-                    deviation=self.deviation.value(), normal_angle=self.angle.value())
+                    deviation=self.deviation.value(), normal_angle=self.angle.value(), **self._quality_options())
 
     def _sync_buttons(self):
         selected = bool(self.selected_indices())
-        self.buttons.button(QtWidgets.QDialogButtonBox.Save).setEnabled(selected and not self._preview_busy)
+        validated = self.prepared is not None or not self._needs_quality_validation()
+        self.buttons.button(QtWidgets.QDialogButtonBox.Save).setEnabled(selected and not self._preview_busy and validated)
         self.preview_button.setEnabled(selected and self.part is not None and not self._preview_busy)
+
+    def _needs_quality_validation(self):
+        return self.part is not None and any(value is not None for value in self._quality_options().values())
 
     def _selection_changed(self):
         self._invalidate_preview()
@@ -162,7 +207,9 @@ class MeshExportDialog(QtWidgets.QDialog):
         self.prepared = None
         self._hide_preview()
         self.preview_status.setText('Settings changed. Preview again to see the current triangulation.'
-                                    if self._preview_busy else 'Preview is optional. No files are written.')
+                                    if self._preview_busy else
+                                    'Preview first to validate mesh quality limits. No files are written.'
+                                    if self._needs_quality_validation() else 'Preview is optional. No files are written.')
         self._sync_buttons()
 
     def _hide_preview(self):
@@ -199,6 +246,7 @@ class MeshExportDialog(QtWidgets.QDialog):
             self.preview_status.setText(error)
             return
         self.prepared = result
+        self._sync_buttons()
         count = len(result.key[0])
         label = 'body' if count == 1 else 'bodies'
         faces = 'face' if result.source_face_count == 1 else 'faces'
@@ -261,6 +309,7 @@ class MeshExportDialog(QtWidgets.QDialog):
             self.angle.setValue(preset[1])
         self.deviation.setEnabled(not preset)
         self.angle.setEnabled(not preset)
+        self._quality_changed()
 
 
 def save_mesh_command(owner):
@@ -290,6 +339,8 @@ def save_mesh_command(owner):
     if dialog.exec() != QtWidgets.QDialog.Accepted:
         return
     selected, options, prepared = dialog.selected_indices(), dialog.options(), dialog.prepared
+    if dialog._needs_quality_validation() and prepared is None:
+        return
     if manager.current_part is not part:
         return
     file_dialog_options = (QtWidgets.QFileDialog.DontConfirmOverwrite if options['separate']

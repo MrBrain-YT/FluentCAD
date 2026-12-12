@@ -185,9 +185,22 @@ class SurfaceDialog(QtWidgets.QDialog):
         self.stripes = QtWidgets.QComboBox()
         self.stripes.addItem(self.text('Vertical'), True)
         self.stripes.addItem(self.text('Horizontal'), False)
-        self.stripes.setCurrentIndex(0 if self.initial.vertical else 1)
-        self.stripes.currentIndexChanged.connect(self.queue)
+        self.stripes.addItem(self.text('Custom Angle'), 'angle')
+        self.stripes.setCurrentIndex(2 if self.initial.angle is not None else 0 if self.initial.vertical else 1)
         form.addRow(self.text('Direction'), self.stripes)
+        self.stripe_angle = self._angle(self.initial.angle if self.initial.angle is not None else 45.,
+                                        -90., 90., 1.)
+        label = self.text('Stripe Angle')
+        self.stripe_angle.setAccessibleName(label)
+        self.stripe_angle.setToolTip(self.text('Rotation from vertical. Lock Stripes uses the captured camera as the angle reference.'))
+        form.addRow(label, self.stripe_angle)
+
+        def set_angle_enabled():
+            self.stripe_angle.setEnabled(self.stripes.currentData() == 'angle')
+            self.queue()
+
+        self.stripes.currentIndexChanged.connect(set_angle_enabled)
+        set_angle_enabled()
         self.repeats = QtWidgets.QSpinBox()
         self.repeats.setRange(1, 100)
         self.repeats.setValue(self.initial.repeats)
@@ -390,8 +403,10 @@ class SurfaceDialog(QtWidgets.QDialog):
         if self.mode == 'curvature':
             return CurvatureSettings(self.curvature_kind, self.curvature_limits[self.curvature_kind],
                                      self.opacity.value() / 100., self.curvature_display.currentData())
-        return ZebraSettings(self.stripes.currentData(), self.repeats.value(), self.opacity.value() / 100.,
-                             self.quality.isChecked(), self._pending_frame)
+        direction = self.stripes.currentData()
+        return ZebraSettings(direction is not False, self.repeats.value(), self.opacity.value() / 100.,
+                             self.quality.isChecked(), self._pending_frame,
+                             self.stripe_angle.value() if direction == 'angle' else None)
 
     def queue(self, *_):
         if self._active:

@@ -3,6 +3,8 @@
 Each native pane runs the same shader with its own VTK camera matrices.
 Outward mesh normals are not flipped for back faces or affected by scene lights.
 """
+import math
+
 from vtkmodules.vtkCommonDataModel import vtkDataObject
 
 _VERTEX_DECL = """
@@ -84,7 +86,7 @@ _DRAFT = """
 """
 
 _ZEBRA = """
-    vec3 axis = inspectVertical == 1 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+    vec3 axis = inspectViewAxis;
     vec3 n = normalize(inspectViewNormal);
     vec3 toward = cameraParallel == 1 ? vec3(0.0, 0.0, 1.0) : normalize(-inspectViewPosition);
     if (inspectLocked == 1) {
@@ -112,19 +114,31 @@ def draft_ink(actor, scale, pull, *, quality=True, install=True):
     uniforms.SetUniformi('inspectQuality', int(quality))
 
 
-def zebra_ink(actor, *, vertical=True, repeats=12, quality=True, locked=None, install=True):
+def zebra_ink(actor, *, vertical=True, angle=None, repeats=12, quality=True, locked=None, install=True):
     uniforms = actor.GetShaderProperty().GetFragmentCustomUniforms()
     if install:
         uniforms.RemoveAllUniforms()
         _replace(actor, _ZEBRA)
     pos, outward, right, up, parallel = locked or ((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), (0., 1., 0.), True)
-    for name, value in (('inspectVertical', vertical), ('inspectLocked', locked is not None),
-                        ('inspectParallel', parallel), ('inspectQuality', quality)):
+    for name, value in (('inspectLocked', locked is not None), ('inspectParallel', parallel),
+                        ('inspectQuality', quality)):
         uniforms.SetUniformi(name, int(value))
     uniforms.SetUniformf('inspectPeriods', repeats * 3.141592653589793)
     uniforms.SetUniform3f('inspectEye', pos)
     uniforms.SetUniform3f('inspectOutward', outward)
-    uniforms.SetUniform3f('inspectAxis', right if vertical else up)
+    if angle is None:
+        x, y = (1., 0.) if vertical else (0., 1.)
+    elif angle == 0.:
+        x, y = 1., 0.
+    elif abs(angle) == 90.:
+        x, y = 0., math.copysign(1., angle)
+    else:
+        radians = math.radians(angle)
+        x, y = math.cos(radians), math.sin(radians)
+    uniforms.SetUniform3f('inspectViewAxis', (x, y, 0.))
+    # A locked angle rotates in the captured camera's orthonormal frame, not
+    # the active pane. Unlocked angles are passed in each pane's view space.
+    uniforms.SetUniform3f('inspectAxis', tuple(x * a + y * b for a, b in zip(right, up)))
 
 _CURVATURE = """
     vec3 neutral = vec3(.20, .64, .37);

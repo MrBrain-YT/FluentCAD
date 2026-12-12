@@ -1,7 +1,9 @@
 """Serialized surface inspections and strict geometry references."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 import build123d as cad
 import numpy as np
@@ -9,7 +11,7 @@ from vtkmodules.vtkRenderingCore import vtkCamera
 
 from UI.model.document_view import validate_document_view
 from UI.model.snapshot import load_snapshot, save_snapshot
-from UI.model.surface_analysis import AXES, DraftSettings, StripeFrame, SurfaceBook, ZebraSettings
+from UI.model.surface_analysis import AXES, DraftSettings, StripeFrame, SurfaceBook, ZebraSettings, has_custom_zebra_manifest
 from UI.model.surface_fields import DraftScale
 
 
@@ -32,6 +34,8 @@ class SurfaceSettingsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'surface.fcad'
             save_snapshot(path, shape, [], [], view={'surface_analyses': book.serialize()})
+            with ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 1)
             snapshot = load_snapshot(path, include_view=True)
             saved = SurfaceBook.load(snapshot[-1]['surface_analyses'])
             self.assertEqual(saved, book)
@@ -39,6 +43,42 @@ class SurfaceSettingsTest(unittest.TestCase):
         edited = book.edit(book.entries[0].identity, name='Draft side').show(book.entries[0].identity)
         self.assertEqual(edited.find(edited.active).name, 'Draft side')
         self.assertEqual(edited.remove(edited.active).active, None)
+
+    def test_custom_angle_roundtrips_for_active_and_hidden_analysis_but_legacy_presets_stay_unchanged(self):
+        shape = cad.Sphere(4.).solids()[0]
+        legacy = ZebraSettings(False, 11)
+        self.assertEqual(set(legacy.serialize()), {'vertical', 'repeats', 'opacity', 'quality', 'locked'})
+        self.assertEqual(ZebraSettings.load(legacy.serialize()), legacy)
+        frame = StripeFrame.capture(vtkCamera())
+        for settings in (ZebraSettings(angle=-37.5), ZebraSettings(locked=frame, angle=26.125)):
+            book = SurfaceBook().add('zebra', ['sphere'], legacy).add('zebra', ['sphere'], settings)
+            for shown in (book, book.show(book.entries[-1].identity)):
+                view = {'surface_analyses': shown.serialize()}
+                self.assertTrue(has_custom_zebra_manifest({'view': view}))
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / 'angled-zebra.fcad'
+                    save_snapshot(path, shape, [], [], view=view)
+                    forged = Path(directory) / 'old-zebra.fcad'
+                    with ZipFile(path) as archive, ZipFile(forged, 'w') as output:
+                        for name in archive.namelist():
+                            value = archive.read(name)
+                            if name == 'manifest.json':
+                                manifest = json.loads(value)
+                                self.assertEqual(manifest['version'], 29)
+                                manifest['version'] = 1
+                                value = json.dumps(manifest)
+                            output.writestr(name, value)
+                    with self.assertRaisesRegex(ValueError, 'custom Zebra Angle'):
+                        load_snapshot(forged)
+                    current, _undo, _redo, view = load_snapshot(path, include_view=True)
+                self.assertEqual(SurfaceBook.load(view['surface_analyses']), shown)
+                self.assertAlmostEqual(current.volume, shape.volume)
+        for invalid in (True, -91., 90.1, '45', float('nan'), None, float('inf')):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                ZebraSettings.load({**legacy.serialize(), 'angle': invalid})
+        self.assertFalse(has_custom_zebra_manifest({'view': {'surface_analyses': {'entries': [None]}}}))
+        self.assertFalse(has_custom_zebra_manifest({'view': {'surface_analyses': SurfaceBook().add(
+            'zebra', ['sphere'], legacy).serialize()}}))
 
     def test_invalid_settings_rejected_and_zero_tolerance_is_continuous(self):
         for args in ({'low': -91.}, {'high': 0.}, {'tolerance': 3.}, {'low': float('nan')}):

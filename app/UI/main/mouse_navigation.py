@@ -12,12 +12,14 @@ from UI.model.adaptive_graphics import InteractiveGraphics
 class MouseNavigation(QtCore.QObject):
     mode_changed = QtCore.Signal(object)
 
-    def __init__(self, viewport, manager, *, camera_edit=nullcontext, fit_view=None):
+    def __init__(self, viewport, manager, *, camera_edit=nullcontext, fit_view=None, pivot_shortcut_enabled=lambda: True):
         super().__init__(viewport)
         self.viewport = viewport
         self.manager = manager
         self._camera_edit = camera_edit
         self.fit_view = fit_view
+        self.pivot_shortcut_enabled = pivot_shortcut_enabled
+        self.pivot_click = None
         self.previous = None
         self.active_button = None
         self.mode = None
@@ -49,8 +51,8 @@ class MouseNavigation(QtCore.QObject):
         self._frame_timer.setSingleShot(True)
         self._frame_timer.setTimerType(QtCore.Qt.PreciseTimer)
         self._frame_timer.timeout.connect(self._draw_frame)
-        viewport.installEventFilter(self)
         self._top_level = None
+        viewport.installEventFilter(self)
         self._watch_top_level()
 
     def _watch_top_level(self):
@@ -64,14 +66,20 @@ class MouseNavigation(QtCore.QObject):
             top.installEventFilter(self)
 
     def eventFilter(self, watched, event):
+        # A native Qt teardown event can reach the Python virtual override
+        # after its instance attributes have already been cleared.
+        viewport = getattr(self, 'viewport', None)
+        if viewport is None:
+            return False
         kind = event.type()
-        if watched is not self.viewport:
+        if watched is not viewport:
             if watched is self._top_level and kind in (QtCore.QEvent.Hide, QtCore.QEvent.WindowDeactivate):
                 self._lose_navigation(redraw=kind != QtCore.QEvent.Hide)
             return False
         if kind in (QtCore.QEvent.Show, QtCore.QEvent.ParentChange):
             self._watch_top_level()
         if kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick):
+            self.pivot_click = None
             # Some tools pick from the last rendered buffer on press.
             self.finish_adaptive_navigation()
             self._flush_frame()
@@ -94,15 +102,26 @@ class MouseNavigation(QtCore.QObject):
                     or self.mode is not None and event.button() == QtCore.Qt.LeftButton):
                 self.previous = event.position()
                 self.active_button = event.button()
+                if (kind == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.MiddleButton
+                        and self._pivot_click_allowed(event)
+                        and self.input_rect().contains(self.previous.toPoint())):
+                    self.pivot_click = (self.previous, self.input_rect())
                 return True
         elif kind == QtCore.QEvent.MouseMove and self.previous is not None:
             if self.active_button is None or not event.buttons() & self.active_button:
                 self.previous = self.active_button = None
+                self.pivot_click = None
                 self.pivot_marker.hide()
                 self.finish_adaptive_navigation()
                 self._flush_frame()
                 return False
             current, previous = event.position(), self.previous
+            if self.pivot_click is not None:
+                origin, pane = self.pivot_click
+                if (self._pivot_click_allowed(event) and pane == self.input_rect()
+                        and (current - origin).manhattanLength() < QtWidgets.QApplication.startDragDistance()):
+                    return True
+                self.pivot_click = None
             self.previous = current
             modifiers = event.modifiers()
             shifted = bool(modifiers & QtCore.Qt.ShiftModifier)
@@ -125,11 +144,19 @@ class MouseNavigation(QtCore.QObject):
                 self._navigate(self.pan, previous, current)
             return True
         elif kind == QtCore.QEvent.MouseButtonRelease and event.button() == self.active_button:
+            click, self.pivot_click = self.pivot_click, None
             self.previous = None
             self.active_button = None
             self.pivot_marker.hide()
             self.finish_adaptive_navigation()
             self._flush_frame()
+            if click is not None:
+                origin, pane = click
+                point = event.position()
+                if (self._pivot_click_allowed(event) and pane == self.input_rect()
+                        and self.input_rect().contains(point.toPoint())
+                        and (point - origin).manhattanLength() < QtWidgets.QApplication.startDragDistance()):
+                    self._pick_orbit_center(origin)
             if self.mode == 'orbit_center' and event.button() == QtCore.Qt.LeftButton:
                 position = self._body_at(self._pixel(event.position()))
                 if position is not None:
@@ -166,12 +193,31 @@ class MouseNavigation(QtCore.QObject):
                 return True
         return False
 
+    def _pivot_click_allowed(self, event):
+        return (event.modifiers() == QtCore.Qt.ShiftModifier
+                and self.mode is None and not self.manager.sketch_editing
+                and not getattr(self.manager, 'interaction_locked', False)
+                and self.pivot_shortcut_enabled())
+
+    def cancel_pivot_click(self):
+        if self.pivot_click is None:
+            return False
+        self._lose_navigation(redraw=True)
+        return True
+
+    def _pick_orbit_center(self, point):
+        position = self._body_at(self._pixel(point))
+        if position is not None:
+            self.set_orbit_center(position)
+            self.manager.status_callback('Orbit center set.')
+
     def set_mode(self, mode):
         self.finish_adaptive_navigation()
         self._flush_frame()
         changed = mode != self.mode
         self.mode = mode
         self.look_at_origin = None
+        self.pivot_click = None
         self.previous = self.active_button = None
         self.clear_zoom_window()
         self.pivot_marker.hide()
@@ -296,6 +342,7 @@ class MouseNavigation(QtCore.QObject):
                 self._draw_frame()
 
     def _lose_navigation(self, *, redraw):
+        self.pivot_click = None
         self.previous = self.active_button = None
         self.pivot_marker.hide()
         self.finish_adaptive_navigation(redraw=redraw)

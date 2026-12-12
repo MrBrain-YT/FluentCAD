@@ -4,7 +4,8 @@ import math
 
 import numpy as np
 
-RADIAL_FIELDS = {'Length', 'Radius', 'Diameter', 'Major radius'}
+POLYGON_DIAMETER_FIELDS = {'polygon': 'Circumdiameter', 'circumscribed_polygon': 'Across flats'}
+RADIAL_FIELDS = {'Length', 'Radius', 'Diameter', 'Major radius', *POLYGON_DIAMETER_FIELDS.values()}
 TRANSVERSE_FIELDS = {'Height', 'Minor radius', 'Slot width'}
 
 

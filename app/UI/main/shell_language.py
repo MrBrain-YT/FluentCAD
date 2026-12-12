@@ -408,6 +408,9 @@ _RU = {
         'Фиолетовый и синий: отрицательная · Зелёный: ноль · Жёлтый и красный: положительная · Серый: не определена',
     'Green: meets limit · Red: outside limit · Gray: undefined':
         'Зелёный: в допуске · Красный: вне допуска · Серый: не определена',
+    'Custom Angle': 'Произвольный угол', 'Stripe Angle': 'Угол полос',
+    'Rotation from vertical. Lock Stripes uses the captured camera as the angle reference.':
+        'Поворот от вертикали. При фиксации полос угол отсчитывается от сохранённого ракурса.',
     'Draft Analysis': 'Анализ уклонов', 'Zebra Analysis': 'Анализ «Зебра»',
     'New Draft Analysis…': 'Создать анализ уклонов…', 'New Zebra Analysis…': 'Создать анализ «Зебра»…',
     'Select a straight edge, an axis, or a planar face.': 'Выберите прямое ребро, ось или плоскую грань.',

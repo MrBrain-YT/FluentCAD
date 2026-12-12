@@ -31,6 +31,7 @@ from UI.model.sketch_text_frame import (
     has_sketch_text_frame_alignment_manifest, has_sketch_text_frame_manifest,
 )
 from UI.model.document_view import validate_document_view
+from UI.model.surface_analysis import has_custom_zebra_manifest
 from UI.model.canvas_image import CanvasImage
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
                                       SLIDER_JOINT_KIND, has_component_manifest)
@@ -279,6 +280,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 27
     if _uses_v28_data(manifest):
         manifest['version'] = 28
+    if has_custom_zebra_manifest(manifest):
+        manifest['version'] = 29
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -452,7 +455,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 29)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 30)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -512,8 +515,10 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid Text Frame or symmetric cylindrical Thicken data version in snapshot.')
             if version < 28 and (version == 27) != _uses_v27_data(manifest):
                 raise ValueError('Invalid Text Frame alignment or cylindrical Thicken Cut data version in snapshot.')
-            if (version == 28) != _uses_v28_data(manifest):
+            if version < 29 and (version == 28) != _uses_v28_data(manifest):
                 raise ValueError('Invalid ViewCube Front or cylindrical Extend data version in snapshot.')
+            if (version == 29) != has_custom_zebra_manifest(manifest):
+                raise ValueError('Invalid custom Zebra Angle data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

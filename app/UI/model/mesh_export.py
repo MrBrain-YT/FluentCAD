@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from math import isfinite, pi
 from pathlib import Path
+import struct
 from tempfile import TemporaryDirectory
 
 import build123d as cad
@@ -17,6 +18,7 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 
 from UI.model.body_appearance import DEFAULT_BODY_COLOR
+from UI.model.mesh_export_quality import MAX_CONSTRAINED_TRIANGLES, constrain_triangles, quality_options
 from UI.model.slicer_color_3mf import _mesh, write_slicer_color_3mf
 
 
@@ -37,6 +39,7 @@ class PreparedMesh:
     part: object
     key: tuple
     stl_shapes: tuple = ()
+    stl_meshes: tuple = ()
     meshes_3mf: tuple = ()
     preview: tuple = ()
     triangle_count: int = 0
@@ -54,7 +57,7 @@ def mesh_output_paths(path, body_indices, *, separate=False, format_name='stl-bi
                  for index in body_indices)
 
 
-def _request(part, body_indices, format_name, separate, deviation, normal_angle):
+def _request(part, body_indices, format_name, separate, deviation, normal_angle, max_edge_length, max_aspect_ratio):
     if format_name not in MESH_SUFFIXES:
         raise ValueError('Unsupported export format.')
     bodies = tuple(part.solids()) if part is not None else ()
@@ -64,7 +67,8 @@ def _request(part, body_indices, format_name, separate, deviation, normal_angle)
     if not (type(deviation) in (float, int) and isfinite(deviation) and deviation >= 0.0001
             and type(normal_angle) in (float, int) and isfinite(normal_angle) and 0.1 <= normal_angle <= 90):
         raise ValueError('Surface deviation must be at least 0.0001 mm; normal deviation must be 0.1–90°.')
-    return bodies, (tuple(sorted(set(indices))), format_name, bool(separate), deviation, normal_angle)
+    quality = quality_options(max_edge_length, max_aspect_ratio)
+    return bodies, (tuple(sorted(set(indices))), format_name, bool(separate), deviation, normal_angle, *quality)
 
 
 def _groups(indices, separate):
@@ -111,24 +115,41 @@ def _stl_geometry(meshes, dtype):
 
 
 def prepare_mesh(part, body_indices, *, format_name='stl-binary', separate=False,
-                 deviation=0.1, normal_angle=15.0, include_preview=False):
+                 deviation=0.1, normal_angle=15.0, include_preview=False, max_edge_length=None, max_aspect_ratio=None):
     """Return reusable export data. An opt-in preview adds no IO or CAD edits."""
-    bodies, key = _request(part, body_indices, format_name, separate, deviation, normal_angle)
+    bodies, key = _request(part, body_indices, format_name, separate, deviation, normal_angle,
+                           max_edge_length, max_aspect_ratio)
     indices = key[0]
     source_faces = sum(len(bodies[index].faces()) for index in indices) if include_preview else 0
     angle = normal_angle * pi / 180
-    if format_name == '3mf':
+    constrained = max_edge_length is not None or max_aspect_ratio is not None
+    if format_name == '3mf' or constrained:
         count = 0
         meshes = []
         for index in indices:
             copy = cad.Solid(BRepBuilderAPI_Copy(bodies[index].wrapped, True, False).Shape())
-            points, triangles = _mesh(copy, deviation=deviation, normal_angle=angle)
+            if format_name == '3mf':
+                points, triangles = _mesh(copy, deviation=deviation, normal_angle=angle)
+            else:
+                tessellation = BRepMesh_IncrementalMesh(copy.wrapped, deviation, False, angle, True)
+                if not tessellation.IsDone():
+                    raise ValueError('Could not mesh the selected solids.')
+                native = _stl_geometry(_stl_triangulations(copy.wrapped), np.float64)
+                points, triangles = native.points, native.facets
+            dtype = np.float64
+            if constrained:
+                native = _geometry(points, triangles, dtype=np.float64)
+                points, triangles = constrain_triangles(native.points, native.facets, format_name,
+                                                       max_edge_length, max_aspect_ratio,
+                                                       MAX_CONSTRAINED_TRIANGLES - count)
+                dtype = points.dtype
             count += len(triangles)
             if include_preview and count > MAX_PREVIEW_TRIANGLES:
                 raise ValueError('Too many triangles for the interactive preview. You can still save the mesh.')
-            meshes.append(_geometry(points, triangles, dtype=np.float64))
+            meshes.append(_geometry(points, triangles, dtype=dtype))
         meshes = tuple(meshes)
-        return PreparedMesh(part, key, meshes_3mf=meshes,
+        return PreparedMesh(part, key, stl_meshes=meshes if format_name != '3mf' else (),
+                            meshes_3mf=meshes if format_name == '3mf' else (),
                             preview=meshes if include_preview else (), triangle_count=count,
                             source_face_count=source_faces)
 
@@ -150,20 +171,52 @@ def prepare_mesh(part, body_indices, *, format_name='stl-binary', separate=False
                         source_face_count=source_faces)
 
 
+def _write_constrained_stl(target, meshes, *, ascii_mode):
+    with target.open('wb') as stream:
+        if ascii_mode:
+            stream.write(b'solid FluentCAD\n')
+        else:
+            stream.write(b'FluentCAD'.ljust(80, b' '))
+            stream.write(struct.pack('<I', sum(len(mesh.facets) for mesh in meshes)))
+        for geometry in meshes:
+            for start in range(0, len(geometry.facets), 16384):
+                triangles = geometry.points[geometry.facets[start:start + 16384]].astype(np.float64, copy=False)
+                a, b, c = triangles.transpose(1, 0, 2)
+                normals = np.cross(b - a, c - a)
+                normals /= np.linalg.norm(normals, axis=1)[:, None]
+                if ascii_mode:
+                    template = ('  facet normal %.17g %.17g %.17g\n    outer loop\n'
+                                + '      vertex %.17g %.17g %.17g\n' * 3 + '    endloop\n  endfacet\n')
+                    encoded = ''.join(template % (*normal, *triangle.reshape(-1))
+                                      for normal, triangle in zip(normals, triangles, strict=True))
+                    stream.write(encoded.encode('ascii'))
+                else:
+                    records = np.zeros(len(triangles), dtype=[('values', '<f4', (12,)), ('attribute', '<u2')])
+                    records['values'][:, :3] = normals
+                    records['values'][:, 3:] = triangles.reshape(-1, 9)
+                    stream.write(records.tobytes())
+        if ascii_mode:
+            stream.write(b'endsolid FluentCAD\n')
+
+
 def save_mesh(part, path, body_indices, *, format_name='stl-binary', separate=False,
-              deviation=0.1, normal_angle=15.0, names=(), colors=None, prepared=None):
+              deviation=0.1, normal_angle=15.0, names=(), colors=None, prepared=None,
+              max_edge_length=None, max_aspect_ratio=None):
     """Export the chosen solids at their world placement in model millimeters."""
     if prepared is None:
         prepared = prepare_mesh(part, body_indices, format_name=format_name, separate=separate,
-                                deviation=deviation, normal_angle=normal_angle)
+                                deviation=deviation, normal_angle=normal_angle,
+                                max_edge_length=max_edge_length, max_aspect_ratio=max_aspect_ratio)
     else:
-        _, key = _request(part, body_indices, format_name, separate, deviation, normal_angle)
+        _, key = _request(part, body_indices, format_name, separate, deviation, normal_angle,
+                          max_edge_length, max_aspect_ratio)
         if not isinstance(prepared, PreparedMesh) or prepared.part is not part or prepared.key != key:
             raise ValueError('The preview is stale; prepare the current export settings again.')
     indices = prepared.key[0]
     paths = mesh_output_paths(path, indices, separate=separate, format_name=format_name)
     colors = colors or {}
-    meshes = dict(zip(indices, prepared.meshes_3mf, strict=True)) if format_name == '3mf' else {}
+    indexed_meshes = prepared.meshes_3mf or prepared.stl_meshes
+    meshes = dict(zip(indices, indexed_meshes, strict=True)) if indexed_meshes else {}
     # Stage all IO before replacing requested destinations.
     with TemporaryDirectory(prefix='.fluentcad-mesh-', dir=paths[0].parent) as directory:
         staged = []
@@ -178,6 +231,8 @@ def save_mesh(part, path, body_indices, *, format_name='stl-binary', separate=Fa
                     return mesh.points, mesh.facets
 
                 write_slicer_color_3mf(target, records, output.stem, vendor=None, bed_placement=False, tessellate=tessellate)
+            elif prepared.stl_meshes:
+                _write_constrained_stl(target, tuple(meshes[index] for index in group), ascii_mode=format_name == 'stl-ascii')
             else:
                 writer = StlAPI_Writer()
                 writer.ASCIIMode = format_name == 'stl-ascii'

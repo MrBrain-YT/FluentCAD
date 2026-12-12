@@ -5,6 +5,7 @@ from UI.model.parametric_sketch import circle_radius_name
 from UI.model.sketch_conic import conic_weight_value
 from UI.model.sketch_constraints import arc_placement_constraints, line_placement_constraints
 from UI.model.sketch_line_snap import line_point_name
+from UI.model.sketch_pointer_input import POLYGON_DIAMETER_FIELDS
 from UI.model.sketch_tangent_snap import arc_point_names, circle_center_name
 
 
@@ -19,7 +20,27 @@ def _precision_constraints(tool, entity, entity_index, points):
     if kind in POLYGONS and entity['type'] == 'line':
         from UI.model.sketch_polygon_constraint import polygon_constraint
         names = entity['points']
-        return [polygon_constraint(zip(names, names[1:]), points)]
+        result = [polygon_constraint(zip(names, names[1:]), points)]
+        label = POLYGON_DIAMETER_FIELDS.get(kind)
+        station = entered.get(1, {})
+        count = len(names) - 1
+        if count % 2 or label not in station:
+            return result
+        opposite = count // 2
+        if kind == 'polygon':
+            diameter = {'kind': 'distance', 'entities': [names[0], names[opposite]]}
+        else:
+            first, last = names[:2], names[opposite:opposite + 2]
+            origin, side = map(lambda name: np.asarray(points[name]), first)
+            ray = side - origin
+            end = (np.asarray(points[last[0]]) + np.asarray(points[last[1]])) / 2
+            if np.dot(end - origin, [-ray[1], ray[0]]) < 0:
+                first = first[::-1]
+            # One genuine distance equation across the parallel opposite
+            # faces. Regularity supplies parallelism; this doesn't lock pose.
+            diameter = {'kind': 'parallel_line_distance', 'entities': [first, last]}
+        result.append({**diameter, 'value': station[label]})
+        return result
     if not entered and kind not in RECTANGLES:
         return []
     if entity['type'] == 'circle':

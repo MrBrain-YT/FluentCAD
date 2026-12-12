@@ -123,9 +123,10 @@ class SurfaceOverlay:
             elif isinstance(settings, CurvatureSettings):
                 curvature_ink(self.actor, settings, install=not isinstance(old, CurvatureSettings))
             elif (not isinstance(old, ZebraSettings) or
-                  (old.vertical, old.repeats, old.quality, old.locked) !=
-                  (settings.vertical, settings.repeats, settings.quality, settings.locked)):
-                zebra_ink(self.actor, vertical=settings.vertical, repeats=settings.repeats, quality=settings.quality,
+                  (old.vertical, old.angle, old.repeats, old.quality, old.locked) !=
+                  (settings.vertical, settings.angle, settings.repeats, settings.quality, settings.locked)):
+                zebra_ink(self.actor, vertical=settings.vertical, angle=settings.angle,
+                          repeats=settings.repeats, quality=settings.quality,
                           locked=settings.locked.shader_frame() if settings.locked is not None else None,
                           install=not isinstance(old, ZebraSettings))
             changed = True

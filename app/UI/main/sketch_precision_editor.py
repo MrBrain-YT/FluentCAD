@@ -137,7 +137,13 @@ class SketchPrecisionEditor(QtWidgets.QFrame):
         self.adjustSize()
         snapped, _ = tool.sketch_instance.get_snapped_pos(raw)
         self.cursor_changed(tool, frame, raw, snapped)
-        QtCore.QTimer.singleShot(0, self, lambda: self.focus_field(0) if self.stage is stage else None)
+        def focus_first():
+            current = QtWidgets.QApplication.focusWidget()
+            if self.stage is stage and not (isinstance(current, QtWidgets.QSpinBox)
+                                            and current.accessibleName() == 'Number of polygon sides'):
+                self.focus_field(0)
+
+        QtCore.QTimer.singleShot(0, self, focus_first)
 
     def cursor_changed(self, tool, frame, raw, snapped):
         if self.stage is None or self.stage[0] is not tool:
