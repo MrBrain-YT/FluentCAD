@@ -153,11 +153,22 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertNotIn('preview_line_actor', plotter.actors)
         for point in ((13., 7., 0.), (17., 7., 0.), (13., 11., 0.)):
             self.assertTrue(center.place_sketch_point(point))
-        owner.update_tool_state()
-        self.assertTrue(group.isHidden())
+        next_center = selected('center_arc', CenterArc)
+        self.assertTrue(owner.active_ribbon_action.isChecked())
+        self.assertIsNot(next_center, center)
+        self.assertFalse(next_center.clicks)
+        for point in ((21., 7., 0.), (25., 7., 0.), (21., 11., 0.)):
+            self.assertTrue(next_center.place_sketch_point(point))
+        self.assertIsNot(selected('center_arc', CenterArc), next_center)
 
+        owner.sketch_precision = Mock()
+        owner.sketch_precision.confirm.return_value = False
+        owner.confirm_sketch_input()
+        self.assertTrue(group.isHidden())
+        self.assertIsNone(manager.active_tool)
+        self.assertTrue(manager.sketch_editing)
         draft = manager.merged_history_graph()
-        self.assertEqual([e['type'] for e in draft.features[1].parameters['entities']], ['line', 'arc'])
+        self.assertEqual([e['type'] for e in draft.features[1].parameters['entities']], ['line', 'arc', 'arc'])
         owner.command_actions['center_arc'].trigger()
         selected('center_arc', CenterArc)
         QtTest.QTest.mouseClick(buttons['tangent_arc'], QtCore.Qt.LeftButton)
@@ -171,6 +182,37 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertFalse(any(tool is tangent for tool in geometry))
         self.assertNotIn('preview_line_actor', plotter.actors)
         self.assertEqual(manager.merged_history_graph().to_data(), draft.to_data())
+
+        QtTest.QTest.mouseClick(buttons['tangent_arc'], QtCore.Qt.LeftButton)
+        completed = selected('tangent_arc', TangentArc)
+        self.assertTrue(completed.place_sketch_point((0., 0., 0.)))
+        completed.precision_values['Radius'] = 7.
+        self.assertTrue(completed.place_sketch_point((4., 4., 0.)))
+        again = selected('tangent_arc', TangentArc)
+        self.assertIsNot(again, completed)
+        self.assertFalse(again.points)
+        self.assertFalse(again.precision_values)
+        self.assertNotIn('preview_line_actor', plotter.actors)
+        saved = manager.merged_history_graph()
+        self.assertIn('arc_radius', [c['kind'] for c in saved.features[1].parameters['constraints']])
+        self.assertIn('tangent_line_arc', [c['kind'] for c in saved.features[1].parameters['constraints']])
+        self.assertTrue(again.place_sketch_point((0., 0., 0.)))
+        owner.confirm_sketch_input()
+        self.assertIsNone(manager.active_tool)
+        self.assertTrue(group.isHidden())
+        self.assertEqual(manager.merged_history_graph().to_data(), saved.to_data())
+
+        owner.command_actions['curve'].trigger()
+        final = selected('curve', Curve)
+        for point in ((29., 1., 0.), (33., 1., 0.), (31., 3., 0.)):
+            self.assertTrue(final.place_sketch_point(point))
+        self.assertIsNot(selected('curve', Curve), final)
+        self.assertTrue(owner.active_ribbon_action.isChecked())
+        owner.confirm_sketch_input()
+        self.assertIsNone(manager.active_tool)
+        self.assertTrue(manager.sketch_editing)
+        self.assertEqual([e['type'] for e in manager.merged_history_graph().features[1].parameters['entities']],
+                         ['line', 'arc', 'arc', 'arc', 'arc'])
 
         locale.configure('Russian', True)
         self.assertEqual(buttons['tangent_arc'].text(), 'Касательная дуга')

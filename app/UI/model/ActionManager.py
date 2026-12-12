@@ -2274,6 +2274,9 @@ class ActionManager():
                      or getattr(tool, 'kind', None) == 'conic')):
             self.active_tool = None
             self.publish_sketch_constraints(tool)
+            if continuation := getattr(tool, 'continue_after_placement', None):
+                del tool.continue_after_placement
+                continuation()
         self.sketch_activity_callback()
 
     def publish_sketch_constraints(self, tool):

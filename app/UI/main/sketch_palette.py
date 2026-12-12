@@ -12,6 +12,7 @@ _ARC_CHOICES = (
     ('center_arc', 'Center Point Arc'),
     ('tangent_arc', 'Tangent Arc'),
 )
+PLANAR_ARC_COMMANDS = frozenset(key for key, _ in _ARC_CHOICES)
 
 
 class SketchPalette(QtWidgets.QFrame):

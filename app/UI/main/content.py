@@ -37,7 +37,7 @@ from UI.main.selection_summary import SelectionSummary
 from UI.main.command_palette import CommandPalette
 from UI.main.ribbon_overflow import RibbonOverflow
 from UI.main.view_controls import ViewControls
-from UI.main.sketch_palette import SketchPalette
+from UI.main.sketch_palette import PLANAR_ARC_COMMANDS, SketchPalette
 from UI.main.chamfer_dialog import ChamferDialog
 from UI.main.feature_editor import FeatureEditor
 from UI.main.shell_dialog import ShellDialog
@@ -744,10 +744,18 @@ class LayoutManager:
         if session is not None and session is not previous:
             self.set_ribbon_action(action, session)
             if sketch and session is self.action_manager.active_tool:
+                if action.property('toolKey') in PLANAR_ARC_COMMANDS:
+                    # Reuse the command path without toggling its checked QAction.
+                    session.continue_after_placement = lambda: self.repeat_planar_arc(action, callback)
                 self.plotter.setFocus()
         elif action is getattr(self, 'active_ribbon_action', None):
             action.setChecked(session is not None)
         self.update_tool_state()
+
+    def repeat_planar_arc(self, action, callback):
+        manager = self.action_manager
+        if manager.sketch_editing and not manager.interaction_locked and self.ribbon_session() is None:
+            self.run_ribbon_command(action, callback, sketch=True)
 
     def confirm_sketch_input(self):
         if (editor := getattr(self, 'sketch_dimension_editor', None)) is not None and editor.commit():
@@ -772,8 +780,10 @@ class LayoutManager:
         if self.stop_sketch_modifier() or manager.finish_profile_selection() or not manager.sketch_editing:
             return
         tool = manager.active_tool
-        if tool is not None and (tool.type in SPLINE_TOOLS
-                                 or finishable_drawing(tool) and hasattr(tool, 'finish_drawing')):
+        if tool is not None and getattr(tool, 'continue_after_placement', None) is not None:
+            self.disable_active_tool(cancel_drawing=True)
+        elif tool is not None and (tool.type in SPLINE_TOOLS
+                                   or finishable_drawing(tool) and hasattr(tool, 'finish_drawing')):
             tool.finish_drawing()
         elif finishable_drawing(tool):
             self.disable_active_tool()
