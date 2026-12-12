@@ -464,7 +464,9 @@ class PrintingWorkspace(QtWidgets.QFrame):
             if result is not None:
                 return result
             if not models and exe in self._launched:
-                self._launched.discard(exe)
+                # A missing snapshot entry is not proof that the process we
+                # just requested closed. Keep one launch per activation cycle.
+                return True
         child = None
         try:
             if sys.platform == 'win32' and host.supported and not host.active and wait_for_window:

@@ -315,6 +315,20 @@ class PrintingWorkspaceTest(unittest.TestCase):
         self.hidden_launch.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_windows_no_discovered_pid_keeps_existing_launch_request_across_reentry(self):
+        printing = self.enter()
+        exe = str(self.bambu)
+        host = printing.host_for(exe)
+        host.backend = Mock()
+        printing._launched.add(exe)
+        with patch('UI.main.printing_workspace.sys', SimpleNamespace(platform='win32')), \
+                patch.object(printing, 'selected_executable', return_value=exe):
+            for _ in range(3):
+                printing.ensure_running()
+        self.assertTrue(exe in printing._launched)
+        self.hidden_launch.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_windows_external_fallback_leaves_it_alone_and_does_not_send_by_relaunch(self):
         printing = self.enter()
         exe = str(self.bambu)
