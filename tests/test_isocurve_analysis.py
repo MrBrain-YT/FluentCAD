@@ -1,0 +1,224 @@
+"""Exact trimmed OCC isocurves and temporary native inspection overlays."""
+import math
+import unittest
+
+import build123d as cad
+import numpy as np
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+from OCP.gp import gp_Ax3, gp_Cylinder, gp_Dir, gp_Pln, gp_Pnt
+from PySide6 import QtCore, QtWidgets
+
+from test_planar_patch_surface import _brep
+from test_rendered_measure import RenderedMeasureTest as _MeasureFixture
+from test_cylindrical_surface_offset import step_from_stock, stock
+from UI.main.isocurve_dialog import ISOCURVE_ACTORS
+from UI.main.model_browser import ModelBrowser
+from UI.main.surface_body_scene import SurfaceBodyScene
+from UI.model.cad_curvature import edge_comb
+from UI.model.multi_view_scene import MultiViewScene
+from UI.model.surface_isocurves import face_isocurves
+
+
+class IsocurveModelTest(unittest.TestCase):
+    def test_plane_isos_use_native_u_v_and_clip_against_rotated_entire_rectangle(self):
+        rectangle = cad.Face.make_rect(10., 6.)
+        outer = rectangle.outer_wire().rotate(cad.Axis.Z, 34.)
+        xy = gp_Pln(gp_Pnt(0., 0., 0.), gp_Dir(0., 0., 1.))
+        planar = cad.Face(BRepBuilderAPI_MakeFace(xy, outer.wrapped, True).Face())
+        # Rotate the BRep location in 3D too, independently of its UV trim.
+        face = planar.moved(cad.Location((8., 3., -6.), (15., 50., -28.)))
+        before = _brep(face)
+        actual = face_isocurves(face, 5, 5)
+        self.assertEqual([len(actual.constant_u), len(actual.constant_v)], [5, 5])
+        for direction in (actual.constant_u, actual.constant_v):
+            lengths = [edge.length for edge in direction]
+            self.assertGreater(max(lengths) - min(lengths), 2.)  # not a projected UV bounding box
+            for edge in direction:
+                self.assertEqual(edge.geom_type, cad.GeomType.LINE)
+                self.assertLess(face.outer_wire().distance_to(cad.Vertex(*edge.position_at(0.))), 1.e-7)
+                self.assertLess(face.outer_wire().distance_to(cad.Vertex(*edge.position_at(1.))), 1.e-7)
+                self.assertLess(face.distance_to(cad.Vertex(*edge.position_at(.5))), 1.e-7)
+                self.assertGreater(face.outer_wire().distance_to(cad.Vertex(*edge.position_at(.5))), .1)
+                self.assertTrue(all(t.magnitude_per_mm == 0. for t in edge_comb(edge, 8)))
+        self.assertEqual(_brep(face), before)
+        self.assertEqual(face_isocurves(face, 0, 0).constant_u, ())
+
+    def test_full_native_cylinder_u_lines_v_circles_curvature_axis_and_finite_rims(self):
+        frame = gp_Ax3(gp_Pnt(4., 2., 3.), gp_Dir(2., 1., -3.), gp_Dir(1., -2., 0.))
+        support = gp_Cylinder(frame, 5.)
+        native = cad.Face(BRepBuilderAPI_MakeFace(support, 0., math.tau, -2., 8.).Face())
+        axis = cad.Vector(frame.Direction().Coord())
+        origin = cad.Vector(frame.Location().Coord())
+        for face in (native, -native):
+            before = _brep(face)
+            result = face_isocurves(face, 3, 4)
+            self.assertEqual(result.radius_mm, 5.)
+            for edge in result.constant_u:
+                self.assertEqual(edge.geom_type, cad.GeomType.LINE)
+                self.assertAlmostEqual(edge.length, 10.)
+                self.assertEqual(sorted(round((edge.position_at(t) - origin).dot(axis), 9) for t in (0., 1.)),
+                                 [-2., 8.])
+                self.assertAlmostEqual(abs(edge.tangent_at(.5).dot(axis)), 1.)
+                self.assertTrue(all(t.magnitude_per_mm == 0. for t in edge_comb(edge, 8)))
+            for edge, height in zip(result.constant_v, (0., 2., 4., 6.)):
+                self.assertEqual(edge.geom_type, cad.GeomType.CIRCLE)
+                self.assertTrue(edge.is_closed)
+                self.assertAlmostEqual(edge.length, math.tau * 5.)
+                center = origin + axis * height
+                for tooth in edge_comb(edge, 20):
+                    radial = cad.Vector(tooth.point_mm) - center
+                    self.assertAlmostEqual(radial.dot(axis), 0.)
+                    self.assertAlmostEqual(radial.length, 5.)
+                    self.assertAlmostEqual(tooth.magnitude_per_mm, .2)
+                    self.assertAlmostEqual(cad.Vector(tooth.vector_per_mm).dot(radial), -1.)
+            self.assertEqual(_brep(face), before)
+        sector = cad.Face(BRepBuilderAPI_MakeFace(support, 0., 1.5, -2., 8.).Face())
+        with self.assertRaisesRegex(ValueError, '360°'):
+            face_isocurves(sector, 2, 2)
+        hole = cad.Face(cad.Face.make_rect(10., 10.).outer_wire(), [cad.Wire.make_circle(3.)])
+        with self.assertRaisesRegex(ValueError, 'without holes'):
+            face_isocurves(hole, 1, 1)
+        vertical = next(f for f in cad.Cylinder(5., 6.).faces() if f.geom_type == cad.GeomType.CYLINDER)
+        pierced = vertical.cut(cad.Box(3., 2., 2.).moved(cad.Pos(0., 4.8, 0.)))
+        with self.assertRaisesRegex(ValueError, 'without holes or irregular trims'):
+            face_isocurves(pierced, 1, 1)
+        sphere = cad.Sphere(3.).faces()[0]
+        with self.assertRaisesRegex(ValueError, 'rectangular planar'):
+            face_isocurves(sphere, 2, 2)
+        for count in (-1, True, 17):
+            with self.assertRaisesRegex(ValueError, '0–16'):
+                face_isocurves(native, count, 2)
+
+
+class IsocurveViewportTest(unittest.TestCase):
+    def setUp(self):
+        _MeasureFixture.setUpClass()
+        fixture = self.fixture = _MeasureFixture()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.addCleanup(fixture.close_active)
+        self.layout, self.manager, self.plotter = fixture.layout, fixture.manager, fixture.native
+        self.plotter.show(auto_close=False)
+
+    def test_command_real_solid_face_renders_trimmed_colored_lines_and_esc_restores_model(self):
+        original = self.manager.parametric_graph
+        before_selection = self.manager.project_selection.keys()
+        stock_actor = self.plotter.actors['main_part']
+        pristine = self.plotter.screenshot().copy()
+        self.assertTrue(self.layout.inspect_solid_analysis('isocurve'))
+        dialog = self.layout.active_operation_dialog
+        self.assertIsNone(dialog.rendered)
+        self.fixture.move((0., 0., 1.5))
+        self.manager._on_click()
+        self.assertIsNotNone(dialog.rendered, dialog.message.text())
+        self.assertFalse(dialog.comb.isEnabled())
+        names = ISOCURVE_ACTORS[:2]
+        self.assertTrue(all(name in self.plotter.actors for name in names))
+        self.assertFalse(any(self.plotter.actors[key].GetPickable() for key in names))
+        shown = self.plotter.screenshot()
+        for color in ((63, 169, 255), (255, 158, 66)):
+            pixel_count = np.max(np.abs(shown.astype(int) - np.asarray(color)), axis=2)
+            self.assertGreater(np.count_nonzero(pixel_count < 7), 100)
+        dialog.u_count.setValue(2)
+        self.assertEqual(self.plotter.actors[names[0]].GetMapper().GetInput().GetNumberOfLines(), 2)
+        dialog.v_count.setValue(0)
+        self.assertNotIn(names[1], self.plotter.actors)
+        self.layout.cancel_selection()
+        self.assertIsNone(self.layout.active_operation_dialog)
+        self.assertFalse(any(name in self.plotter.actors for name in ISOCURVE_ACTORS))
+        self.assertIs(self.plotter.actors['main_part'], stock_actor)
+        self.assertIs(self.manager.parametric_graph, original)
+        self.assertFalse(self.manager.graph_undo)
+        self.assertEqual(self.manager.project_selection.keys(), before_selection)
+        np.testing.assert_array_equal(self.plotter.screenshot(), pristine)
+
+    def test_both_iso_families_and_teeth_are_visible_on_an_opaque_cylinder(self):
+        graph, _stock = stock()
+        self.manager.install_parametric_graph(graph, record=False)
+        camera = self.plotter.camera
+        camera.SetPosition(15., 0., 0.)
+        camera.SetFocalPoint(0., 0., 0.)
+        camera.SetViewUp(0., 0., 1.)
+        camera.SetParallelProjection(True)
+        camera.SetParallelScale(8.)
+        self.plotter.reset_camera_clipping_range()
+        self.assertTrue(self.layout.inspect_solid_analysis('isocurve'))
+        dialog = self.layout.active_operation_dialog
+        renderer = self.plotter.renderer
+        renderer.SetWorldPoint(5., 0., 0., 1.)
+        renderer.WorldToDisplay()
+        self.plotter.iren.interactor.SetEventPosition(*map(round, renderer.GetDisplayPoint()[:2]))
+        self.manager._on_click()
+        self.assertTrue(dialog.comb.isEnabled())
+
+        def count_pixels():
+            rgb = self.plotter.screenshot()[:, :, :3].astype(int)
+            return [np.count_nonzero(np.max(np.abs(rgb - np.asarray(color)), axis=2) < 7)
+                    for color in ((63, 169, 255), (255, 158, 66), (69, 230, 174))]
+
+        before = count_pixels()
+        self.assertGreater(before[0], 100)
+        self.assertGreater(before[1], 100)
+        self.assertEqual(before[2], 0)
+        dialog.comb.setChecked(True)
+        side_on = count_pixels()
+        self.assertGreater(side_on[0], 100)
+        self.assertGreater(side_on[2], 100)
+        # A precisely side-on orange circle and its green outer comb can
+        # project to the same screen row; resolve the two in an oblique view.
+        camera.SetPosition(15., 0., 7.)
+        self.plotter.reset_camera_clipping_range()
+        self.plotter.render()
+        oblique = count_pixels()
+        self.assertGreater(min(oblique), 100, oblique)
+        self.layout.cancel_selection()
+
+    def test_named_browser_surface_real_curvature_teeth_quad_and_close_without_persistence(self):
+        base, stock_step = stock()
+        skin = step_from_stock(base, 0.)
+        original = base.inserting(1, [skin])
+        self.manager.install_parametric_graph(original, record=False)
+        self.manager.document_units = 'cm'
+        browser = self.layout.model_browser = ModelBrowser(self.layout.window)
+        scene = self.layout.surface_body_scene = SurfaceBodyScene(self.plotter)
+        browser.command_requested.connect(self.layout.run_browser_command)
+        self.addCleanup(browser.command_requested.disconnect)
+        browser.refresh(self.manager)
+        scene.sync(original)
+        browser.set_surface_body_rows(scene.rows)
+        source = scene.actors[skin.id]
+        context = browser._object_menu(browser.groups['Surface Bodies'].child(0))
+        try:
+            next(a for a in context.actions() if a.text() == 'Isocurve Analysis…').trigger()
+        finally:
+            context.deleteLater()
+        dialog = self.layout.active_operation_dialog
+        self.assertTrue(dialog.comb.isEnabled())
+        self.assertIn('2 cm⁻¹', dialog.message.text())
+        dialog.comb.setChecked(True)
+        name = ISOCURVE_ACTORS[2]
+        actor = self.plotter.actors[name]
+        native_mesh = actor.GetMapper().GetInput()
+        self.assertGreater(native_mesh.GetNumberOfLines(), 180)
+        self.assertFalse(actor.GetPickable())
+        view = MultiViewScene(self.plotter)
+        self.addCleanup(view.close)
+        view.set_layout('quad')
+        self.plotter.render()
+        for pane in view.secondary.values():
+            self.assertIsNotNone(pane.mirror.actor(name))
+        dialog.v_count.setValue(0)
+        self.assertFalse(dialog.comb.isEnabled())
+        self.assertNotIn(name, self.plotter.actors)
+        dialog.v_count.setValue(3)
+        self.assertIn(name, self.plotter.actors)
+        dialog.buttons.button(QtWidgets.QDialogButtonBox.Close).click()
+        self.plotter.render()
+        self.assertIsNone(self.layout.active_operation_dialog)
+        for key in ISOCURVE_ACTORS:
+            self.assertNotIn(key, self.plotter.actors)
+            for pane in view.secondary.values():
+                self.assertIsNone(pane.mirror.actor(key))
+        self.assertIs(scene.actors[skin.id], source)
+        self.assertIs(self.manager.parametric_graph, original)
+        self.assertFalse(self.manager.graph_undo)

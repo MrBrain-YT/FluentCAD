@@ -1909,6 +1909,11 @@ class ActionManager():
         self.sketch_modifier = SketchBreakSession(self)
         self.sketch_modifier.preselect(self._selected_sketch_segment_actors())
 
+    def start_sketch_fit_tangent(self, index, end):
+        from UI.model.sketch_fit_tangent_session import SketchFitTangentSession
+        self._prepare_named_sketch()
+        self.sketch_modifier = SketchFitTangentSession(self, index, end)
+
     def start_sketch_fit_insert(self, index):
         from UI.model.sketch_fit_insert_session import SketchFitInsertSession
         self._prepare_named_sketch()
@@ -2863,6 +2868,9 @@ class ActionManager():
         return points[0] + direction * (np.dot(origin-points[0], normal) / denominator)
 
     def _finish_history_drag(self, *args):
+        if getattr(self.sketch_modifier, 'command', None) == 'fit_tangent':
+            self.sketch_modifier.release()
+            return
         name, self.history_drag_name = self.history_drag_name, None
         start, self.history_drag_start = self.history_drag_start, None
         if name is None or self.history_edit_id is None: return

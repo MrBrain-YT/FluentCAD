@@ -1016,6 +1016,129 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertEqual(len(manager.parametric_graph.features), 3)
         self.assertTrue(manager.redo_solid())
 
+    def test_align_straight_edges_native_flip_multibody_undo_and_rebuild(self):
+        from dataclasses import replace
+        from tempfile import TemporaryDirectory
+        import numpy as np
+        from UI.model.snapshot import load_snapshot, save_snapshot
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        graph = manager.parametric_graph
+        third = Feature.create('Target', 'primitive', {
+            'type': 'box', 'dimensions': [8, 12, 9], 'position': [40, 6, 0],
+        }, graph.latest_solid_id)
+        manager.install_parametric_graph(FeatureGraph([*graph.features, third]), reset_history=True)
+        graph, original = manager.parametric_graph, manager.current_part
+        names = graph.body_names[third.id]
+        faces = original.faces()
+        tops = sorted((i for i, face in enumerate(faces) if face.normal_at().Z > .9),
+                      key=lambda i: faces[i].center().X)
+        manager.selected_face_ids.update(tops[:2])
+        source_name = names[body_index_for_face(original, tops[0])]
+        owner.command_actions['align'].trigger()
+        dialog = owner.active_operation_dialog
+        dialog.align_geometry.setCurrentIndex(dialog.align_geometry.findData('edge'))
+        self.assertEqual(len(dialog.move_target_indices()), 2)
+        ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (20, 0, 120), (20, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 20
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+
+        def click_edge(i, axis):
+            face = faces[tops[i]]
+            edge = min((e for e in face.edges() if abs(tuple(e.tangent_at(.5))[axis]) > .99),
+                       key=lambda e: (e.center().X, e.center().Y))
+            # The native picker first identifies the visible adjacent face.
+            # Offset a fraction of a model unit inward to avoid a raster tie.
+            point = edge.center() + (face.center() - edge.center()).normalized() * .15
+            plotter.renderer.SetWorldPoint(*point, 1.)
+            plotter.renderer.WorldToDisplay()
+            x, y = plotter.renderer.GetDisplayPoint()[:2]
+            plotter.iren.interactor.SetEventPosition(round(x), round(y))
+            self.assertEqual(manager._get_face_under_mouse()[0], tops[i])
+            self.assertTrue(original.edges()[manager._edge_at_cursor(straight_only=True)].is_same(edge))
+            manager._on_click()
+            return edge
+
+        dialog.move_anchor_buttons['origin'].click()
+        source = click_edge(0, 0)
+        click_edge(1, 1)
+        self.assertIn('stationary', dialog.message.text())
+        self.assertFalse(ok.isEnabled())
+        target = click_edge(2, 1)
+        self.assertTrue(ok.isEnabled())
+        self.assertEqual(len(dialog.move_anchor_actors), 2)
+        preview = dialog._move_display.actors['moving']
+        direction = lambda edge: tuple((edge.position_at(1) - edge.position_at(0)).normalized())
+
+        def check_preview(sign):
+            matrix = preview.GetUserMatrix()
+            np.testing.assert_allclose(matrix.MultiplyPoint((*source.center(), 1.))[:3],
+                                       tuple(target.center()), atol=1e-8)
+            np.testing.assert_allclose(matrix.MultiplyPoint((*direction(source), 0.))[:3],
+                                       np.asarray(direction(target)) * sign, atol=1e-8)
+
+        check_preview(1.)
+        dialog.controls['flip'].setChecked(True)
+        dialog.finish_move_drag()
+        check_preview(-1.)
+        self.assertIs(manager.current_part, original)
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertEqual(len(feature.parameters['body_targets']), 2)
+        for key in ('align_origin', 'align_destination'):
+            edge_ref = feature.parameters[key]
+            self.assertEqual(edge_ref['kind'], 'edge')
+            self.assertTrue(edge_ref['body_frame'])
+            self.assertTrue(edge_ref['align_start']['body_frame'])
+        self.assertFalse(dialog.move_anchor_actors)
+
+        with TemporaryDirectory() as folder:
+            import json
+            from zipfile import ZipFile
+
+            path = Path(folder) / 'straight-align.fcad'
+            save_snapshot(path, manager.current_part, [], [], feature_graph=result)
+            reference = load_snapshot(path, include_feature_graph=True)[-1]
+            mislabeled = path.with_name('old-straight-align.fcad')
+            with ZipFile(path) as archive, ZipFile(mislabeled, 'w') as changed:
+                for name in archive.namelist():
+                    value = archive.read(name)
+                    if name == 'manifest.json':
+                        manifest = json.loads(value)
+                        self.assertEqual(manifest['version'], 31)
+                        manifest['version'] = 1
+                        value = json.dumps(manifest)
+                    changed.writestr(name, value)
+            with self.assertRaisesRegex(ValueError, 'straight-edge Align'):
+                load_snapshot(mislabeled)
+            for slot in ('undo', 'redo'):
+                history = {key: [result.to_data()] if key == slot else [] for key in ('undo', 'redo')}
+                save_snapshot(path, original, [], [], graph_history=history,
+                              feature_graph=graph)
+                with ZipFile(path) as archive:
+                    self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 31)
+                load_snapshot(path, include_feature_graph=True, include_graph_history=True)
+
+        def nearest_edge(current, position):
+            body = current.results[feature.id].solids()[names.index(source_name)]
+            return min(body.edges(), key=lambda edge: math.dist(tuple(edge.center()), position))
+
+        center = tuple(target.center())
+        self.assertLess(math.dist(tuple(nearest_edge(reference, center).center()), center), 1.e-8)
+        shifted = reference.replacing(replace(third, parameters={**third.parameters, 'position': [45, 6, 0]}))
+        new_center = (center[0] + 5, *center[1:])
+        self.assertLess(math.dist(tuple(nearest_edge(shifted, new_center).center()), new_center), 1.e-8)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.parametric_graph.features), 3)
+        self.assertTrue(manager.redo_solid())
+
     def test_mirror_plane_face_ribbon_preview_copy_and_rebuild(self):
         from dataclasses import replace
         from UI.model.geometry_references import make_reference

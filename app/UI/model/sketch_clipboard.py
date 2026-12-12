@@ -14,7 +14,7 @@ from UI.model.sketch_projection_curves import sketch_curve_name
 # No external or derived geometry descriptors enter a clipboard snapshot.
 GEOMETRY = {'line': (), 'arc': (), 'circle': (),
             'ellipse': ('radius_x', 'radius_y', 'rotation', 'start_angle', 'end_angle'),
-            'spline': (), 'fit_spline': ('fit_parameters',), 'nurbs': ('knots', 'weights'),
+            'spline': (), 'fit_spline': ('fit_parameters', 'fit_end_tangents'), 'nurbs': ('knots', 'weights'),
             'periodic_nurbs': ('weights', 'spans')}
 RELATIONS = {
     'coincident', 'fixed', 'horizontal', 'vertical', 'parallel', 'perpendicular',

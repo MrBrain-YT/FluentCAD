@@ -19,6 +19,7 @@ ALIASES = {
     'interference': 'пересечение пересечения коллизия overlap',
     'center_of_mass': 'центр масс центр тяжести centroid',
     'draft_analysis': 'уклон уклоны анализ наклона draft',
+    'isocurve_analysis': 'изокривые параметрические линии isocurve uv',
     'zebra_analysis': 'зебра полосы отражение zebra',
     'curvature_analysis': 'карта кривизны карта кривизна',
     'comb_analysis': 'гребёнка гребенка кривизны кривизна',

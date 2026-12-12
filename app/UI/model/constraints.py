@@ -402,7 +402,7 @@ def spline_endpoint(points, end):
     return point, tangent, (second - tangent * np.dot(second, tangent)) / speed**2
 
 
-def fit_spline(points, parameters=None):
+def fit_spline(points, parameters=None, end_tangents=None):
     """Interpolating cubic spline with optional explicit parameters and not-a-knot ends."""
     points = np.asarray(points, dtype=float)
     if points.ndim != 2 or len(points) < 3 or not np.isfinite(points).all():
@@ -413,11 +413,25 @@ def fit_spline(points, parameters=None):
     if (t.shape != (len(points),) or not np.isfinite(t).all() or t[0] != 0
             or t[-1] > 99 or np.any(np.diff(t) <= 1e-9)):
         raise ValueError('Fit spline parameters must increase strictly from zero.')
-    return CubicSpline(t, points, axis=0)
+    boundary = 'not-a-knot'
+    if end_tangents is not None:
+        if not isinstance(end_tangents, (list, tuple)) or len(end_tangents) != 2:
+            raise ValueError('Fit spline requires two endpoint tangent slots.')
+        boundary = []
+        for value in end_tangents:
+            if value is None:
+                boundary.append('not-a-knot')
+                continue
+            derivative = np.asarray(value, dtype=float)
+            if (derivative.shape != (points.shape[1],) or not np.isfinite(derivative).all()
+                    or not 1e-8 < np.linalg.norm(derivative) < 1e7):
+                raise ValueError('A tangent handle needs a finite, non-zero length.')
+            boundary.append((1, derivative))
+    return CubicSpline(t, points, axis=0, bc_type=boundary)
 
 
-def fit_spline_endpoint(points, end, parameters=None):
-    curve = fit_spline(points, parameters)
+def fit_spline_endpoint(points, end, parameters=None, end_tangents=None):
+    curve = fit_spline(points, parameters, end_tangents)
     t = curve.x[0 if end == 0 else -1]
     point, first, second = curve(t), curve(t, 1), curve(t, 2)
     speed = np.linalg.norm(first)

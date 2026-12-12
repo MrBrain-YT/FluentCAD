@@ -40,7 +40,8 @@ def native_sketch_edges(tools, normal, tolerance=1e-6):
         elif tool.type == 'fit_spline':
             from UI.model.constraints import fit_spline
             if len(points) < 3: continue
-            curve = fit_spline(points, getattr(tool, 'fit_parameters', None))
+            curve = fit_spline(points, getattr(tool, 'fit_parameters', None),
+                               getattr(tool, 'fit_end_tangents', None))
             for start, end in zip(curve.x, curve.x[1:]):
                 a, b = curve(start), curve(end)
                 step = (end - start) / 3

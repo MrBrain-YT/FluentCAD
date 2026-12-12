@@ -33,6 +33,7 @@ from UI.model.sketch_text_frame import (
 from UI.model.document_view import validate_document_view
 from UI.model.surface_analysis import has_custom_zebra_manifest
 from UI.model.sketch_fit_insert import has_sketch_fit_insert_manifest
+from UI.model.sketch_fit_tangent import has_sketch_fit_end_tangent_manifest
 from UI.model.path_pattern import PATH_DIRECTION_PATTERN_KIND
 from UI.model.canvas_image import CanvasImage
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
@@ -101,6 +102,33 @@ def _uses_v28_data(manifest):
 def _uses_v30_data(manifest):
     return (has_sketch_fit_insert_manifest(manifest)
             or has_component_manifest(manifest, (PATH_DIRECTION_PATTERN_KIND,)))
+
+
+def _uses_v31_data(manifest):
+    if has_sketch_fit_end_tangent_manifest(manifest):
+        return True
+    graphs = [manifest.get('feature_graph')]
+    history = manifest.get('graph_history')
+    if isinstance(history, dict):
+        for slot in ('undo', 'redo'):
+            records = history.get(slot)
+            if isinstance(records, list):
+                graphs.extend(records)
+    draft = manifest.get('sketch_draft')
+    if isinstance(draft, dict):
+        graphs.append(draft.get('graph'))
+    for graph in graphs:
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for item in graph['features']:
+            if not isinstance(item, dict) or item.get('kind') != 'move':
+                continue
+            params = item.get('parameters')
+            if isinstance(params, dict) and any(isinstance(params.get(key), dict)
+                                               and params[key].get('kind') == 'edge'
+                                               for key in ('align_origin', 'align_destination')):
+                return True
+    return False
 
 
 def _write_shape(shape):
@@ -291,6 +319,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 29
     if _uses_v30_data(manifest):
         manifest['version'] = 30
+    if _uses_v31_data(manifest):
+        manifest['version'] = 31
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -464,7 +494,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 31)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 32)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -528,8 +558,10 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid ViewCube Front or cylindrical Extend data version in snapshot.')
             if version < 30 and (version == 29) != has_custom_zebra_manifest(manifest):
                 raise ValueError('Invalid custom Zebra Angle data version in snapshot.')
-            if (version == 30) != _uses_v30_data(manifest):
+            if version < 31 and (version == 30) != _uses_v30_data(manifest):
                 raise ValueError('Invalid inserted spline point or Path Direction data version in snapshot.')
+            if (version == 31) != _uses_v31_data(manifest):
+                raise ValueError('Invalid spline end tangent or straight-edge Align data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
             actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}

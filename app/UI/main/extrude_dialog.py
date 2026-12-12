@@ -13,7 +13,7 @@ from UI.main.icons import tool_icon
 from UI.main.fillet_sets import FilletSet, FilletSetList, RadiusPoints
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.move_points import point_translation
-from UI.model.align_faces import align_faces
+from UI.model.align_faces import align_edges, align_faces, make_align_edge_anchor
 from UI.model.fillet_radius_law import radius_point_endpoints
 from UI.model.hole_position_refs import hole_reference_distance, hole_reference_offsets
 from UI.model.surface_operations import DEFAULT_HOLE_TIP_ANGLE, HOLE_DRILL_POINTS, hole_drill_point_available, hole_tip_length
@@ -1296,6 +1296,12 @@ class TransformDialog(ExtrudeDialog):
             if align:
                 self.move_mode.addItem(self.translate('Align'), 'align')
                 self.move_mode.hide()
+                self.align_geometry = QtWidgets.QComboBox()
+                self.align_geometry.addItem(self.translate('Planar faces'), 'face')
+                self.align_geometry.addItem(self.translate('Straight edges'), 'edge')
+                self.align_geometry.setToolTip(self.translate('Straight edges are aligned by their midpoints.'))
+                form.addRow(self.translate('Align geometry'), self.align_geometry)
+                self.align_geometry.currentIndexChanged.connect(self.change_align_geometry)
             else:
                 for title, key in (('Free Move', 'free'), ('Point to Point', 'points'), ('Point to Position', 'position')):
                     self.move_mode.addItem(self.translate(title), key)
@@ -1602,6 +1608,17 @@ class TransformDialog(ExtrudeDialog):
             return True
         return super().cancel_geometry_pick()
 
+    def align_uses_edges(self):
+        return self.align_command and self.align_geometry.currentData() == 'edge'
+
+    def change_align_geometry(self):
+        self.move_anchor_pick = None
+        self.move_anchors.update(origin=None, destination=None)
+        self.controls['flip'].setToolTip(self.translate(
+            'Reverse the direction of the destination edge.' if self.align_uses_edges()
+            else 'Point both face normals in the same direction.'))
+        self.update_preview()
+
     def sync_move_anchor_rows(self):
         mode = self.move_mode.currentData()
         for prefix in 'drpt':
@@ -1619,20 +1636,29 @@ class TransformDialog(ExtrudeDialog):
         for key, button in self.move_anchor_buttons.items():
             self.form.setRowVisible(button, key in roles)
             button.setEnabled(bool(self.move_target_indices()) and not self.picking_geometry)
-            if mode == 'align':
+            if self.align_uses_edges():
+                title = ('Click straight edge…' if self.move_anchor_pick == key else
+                         'Edge selected · Change' if self.move_anchors[key] is not None else 'Select straight edge')
+            elif mode == 'align':
                 title = ('Click planar face…' if self.move_anchor_pick == key else
                          'Face selected · Change' if self.move_anchors[key] is not None else 'Select planar face')
             else:
                 title = ('Click model vertex…' if self.move_anchor_pick == key else
                          'Vertex selected · Change' if self.move_anchors[key] is not None else 'Select vertex')
             button.setText(self.translate(title))
+            if mode == 'align':
+                label = ('Source Edge' if key == 'origin' else 'Destination Edge') if self.align_uses_edges() else (
+                    'Source Face' if key == 'origin' else 'Destination Face')
+                self.form.labelForField(button).setText(self.translate(label))
         marks = tuple((key, self.move_anchors[key]) for key in roles if self.move_anchors[key] is not None)
         if marks != self.move_anchor_markers:
             self._clear_move_anchor_actors()
             vertices = () if self.align_command else list(self.manager.current_part.vertices())
             for key, index in marks:
                 color = self.manager.selection_color if key == 'origin' else (0.25, 0.76, 0.43)
-                if self.align_command:
+                if self.align_uses_edges():
+                    actor = self.manager._highlight_geometry(self.manager._edge_mesh(index), color, width=4)
+                elif self.align_command:
                     mesh = self.manager._face_mesh({index})
                     actor = self.manager._highlight_geometry(mesh, color, opacity=.55)
                 else:
@@ -1646,7 +1672,19 @@ class TransformDialog(ExtrudeDialog):
         manager = self.manager
         face, _ = manager._get_face_under_mouse()
         try:
-            if self.align_command:
+            if self.align_uses_edges():
+                index = manager._edge_on_face(face) if face >= 0 else None
+                if index is None or manager.current_part.edges()[index].geom_type != cad.GeomType.LINE:
+                    raise ValueError('Select a finite straight edge.')
+                # The visible face is used for hit-testing, but the persistent
+                # edge itself must belong unambiguously to that body.
+                owner = self.move_body_at_face(face)
+                moving = role == 'origin'
+                if owner is None or (owner in self.move_target_indices()) != moving:
+                    raise ValueError('Select a straight edge on a selected body.' if moving else
+                                     'Select a straight edge on a stationary body.')
+                self.move_anchors[role] = index
+            elif self.align_command:
                 geometry = manager.current_part.faces()
                 if not 0 <= face < len(geometry) or geometry[face].geom_type != cad.GeomType.PLANE:
                     raise ValueError('Align requires planar faces.')
@@ -1732,6 +1770,9 @@ class TransformDialog(ExtrudeDialog):
         if mode == 'free':
             return {}
         def ref(role):
+            if self.align_uses_edges():
+                return make_align_edge_anchor(shape, source_id, body_names, self.move_anchors[role],
+                                              self.move_target_indices(), role == 'origin')
             return make_reference(source_id, shape, 'face' if self.align_command else 'vertex',
                                   self.move_anchors[role], body_names, body_frame=True)
         if self.align_command:
@@ -2090,7 +2131,8 @@ class TransformDialog(ExtrudeDialog):
             rotation = tuple(self.controls['r' + axis].value() for axis in 'XYZ')
             return offset, rotation, self._move_pivot, copying
         if mode == 'align':
-            return (*align_faces(self.manager.current_part, self.move_target_indices(), self.move_anchors['origin'],
+            align = align_edges if self.align_uses_edges() else align_faces
+            return (*align(self.manager.current_part, self.move_target_indices(), self.move_anchors['origin'],
                                  self.move_anchors['destination'], flip=self.controls['flip'].isChecked()), False)
         destination = (self.move_anchors['destination'] if mode == 'points' else
                        tuple(self.controls['t' + axis].value() for axis in 'XYZ'))
@@ -2185,11 +2227,13 @@ class TransformDialog(ExtrudeDialog):
                                   if self.move_mode.currentData() == 'free' else 'The source and destination coincide.'))
             if self.align_command and indices and not self.picking_geometry:
                 if self.move_anchor_pick == 'origin':
-                    detail = 'Select a planar face on a selected body.'
+                    detail = ('Select a straight edge on a selected body.' if self.align_uses_edges()
+                              else 'Select a planar face on a selected body.')
                 elif self.move_anchor_pick == 'destination':
-                    detail = 'Select a planar face on a stationary body.'
+                    detail = ('Select a straight edge on a stationary body.' if self.align_uses_edges()
+                              else 'Select a planar face on a stationary body.')
                 elif problem is None:
-                    detail = 'The faces are already aligned.'
+                    detail = 'The edges are already aligned.' if self.align_uses_edges() else 'The faces are already aligned.'
             self.message.setText(self.translate(detail))
         else:
             try:

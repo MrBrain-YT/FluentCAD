@@ -125,6 +125,14 @@ _RU = {
     'Select a planar source face.': 'Выберите исходную плоскую грань.',
     'Select a planar destination face.': 'Выберите целевую плоскую грань.',
     'Point both face normals in the same direction.': 'Направить обе нормали в одну сторону.',
+    'Align geometry': 'Геометрия совмещения', 'Planar faces': 'Плоские грани', 'Straight edges': 'Прямые рёбра',
+    'Source Edge': 'Исходное ребро', 'Destination Edge': 'Целевое ребро',
+    'Straight edges are aligned by their midpoints.': 'Прямые рёбра совмещаются по серединам.',
+    'Reverse the direction of the destination edge.': 'Развернуть направление целевого ребра.',
+    'Select a finite straight edge.': 'Выберите прямое ребро.',
+    'Select a straight edge on a selected body.': 'Выберите прямое ребро на выбранном теле.',
+    'Select a straight edge on a stationary body.': 'Выберите прямое ребро на неподвижном теле.',
+    'The edges are already aligned.': 'Рёбра уже совмещены.',
     'The faces are already aligned.': 'Грани уже совмещены.',
     'Move Type': 'Тип перемещения', 'Free Move': 'Свободное перемещение',
     'Point to Point': 'Из точки в точку', 'Point to Position': 'Из точки в координаты',
@@ -415,6 +423,28 @@ _RU = {
         'Фиолетовый и синий: отрицательная · Зелёный: ноль · Жёлтый и красный: положительная · Серый: не определена',
     'Green: meets limit · Red: outside limit · Gray: undefined':
         'Зелёный: в допуске · Красный: вне допуска · Серый: не определена',
+    'Isocurve Analysis': 'Анализ изокривых', 'Isocurve Analysis…': 'Анализ изокривых…',
+    'Temporary preview. Choose one rectangular face or one complete cylindrical side.':
+        'Временный предпросмотр. Выберите прямоугольную грань или полную боковую поверхность цилиндра.',
+    'Click one solid face in the canvas.': 'Щёлкните по одной грани твёрдого тела на сцене.',
+    'Solid Face {number}': 'Грань тела №{number}',
+    'Constant U (blue)': 'Постоянное U (синие)', 'Constant V (orange)': 'Постоянное V (оранжевые)',
+    'Show Isocurve Curvature Comb': 'Показать гребёнку кривизны изокривых',
+    'Straight isocurves have zero curvature.': 'Кривизна прямых изокривых равна нулю.',
+    'Circular isocurve curvature: {value} {unit}⁻¹. Comb length is scaled for display.':
+        'Кривизна круговой изокривой: {value} {unit}⁻¹. Длина зубцов масштабирована для отображения.',
+    'Isocurve Analysis supports rectangular planar faces and complete cylindrical sides.':
+        'Поддерживаются плоские прямоугольные грани и полные боковые поверхности цилиндров.',
+    'Cylindrical Isocurve Analysis requires a complete 360° side, not a sector.':
+        'Для изокривых нужна полная боковая поверхность цилиндра (360°), не сектор.',
+    'Cylindrical Isocurve Analysis needs a cylindrical side without holes or irregular trims.':
+        'Для изокривых нужна боковая поверхность цилиндра без отверстий и сложной обрезки.',
+    'Planar Isocurve Analysis requires a rectangular face without holes.':
+        'Для плоских изокривых нужна прямоугольная грань без отверстий.',
+    'Open a solid model or start Isocurve Analysis from a surface in the Browser.':
+        'Откройте твёрдое тело или запустите анализ из меню поверхности в дереве.',
+    'Show the source surface in the Browser before inspecting it.':
+        'Сначала покажите исходную поверхность в дереве.',
     'Custom Angle': 'Произвольный угол', 'Stripe Angle': 'Угол полос',
     'Rotation from vertical. Lock Stripes uses the captured camera as the angle reference.':
         'Поворот от вертикали. При фиксации полос угол отсчитывается от сохранённого ракурса.',

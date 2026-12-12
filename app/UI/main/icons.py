@@ -572,6 +572,12 @@ def _utility(g, key):
         for a, b in (((8, 17), (4, 12)), ((12, 12), (9, 4)), ((17, 11), (17, 3)),
                      ((22, 13), (24, 6)), ((26, 17), (30, 11))):
             g.line(a, b, color=TEAL, width=1.6)
+    elif key == 'isocurve_analysis':
+        g.polygon((4, 21), (10, 8), (24, 5), (28, 20), (21, 28), fill=LIGHT)
+        g.curve((7, 15), (12, 15), (19, 13), (25, 10), color=TEAL, width=1.8)
+        g.curve((6, 20), (13, 22), (22, 19), (27, 16), color=TEAL, width=1.8)
+        g.curve((14, 7), (12, 13), (13, 20), (14, 25), color=ACCENT, width=1.8)
+        g.curve((20, 6), (19, 13), (20, 23), (20, 27), color=ACCENT, width=1.8)
     elif key == 'curvature_analysis':
         g.polygon((4, 21), (11, 7), (21, 6), (28, 12), (25, 24), (10, 28), fill=LIGHT)
         g.curve((8, 24), (11, 16), (12, 11), (19, 7), color=VIOLET, width=2.1)

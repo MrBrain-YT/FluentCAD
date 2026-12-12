@@ -9,7 +9,7 @@ from UI.model.cad_curvature import edge_comb
 COMB_ACTOR = 'curvature_comb_overlay'
 
 
-def comb_geometry(groups, settings):
+def comb_geometry(groups, settings, *, include_baseline=True):
     points, cells = vtkPoints(), vtkCellArray()
     points.SetDataTypeToDouble()
     scale = settings.scale_mm2 * (1. if settings.flip else -1.)
@@ -17,7 +17,7 @@ def comb_geometry(groups, settings):
         previous_tip = previous_base = None
         for item in teeth:
             base = points.InsertNextPoint(*item.point_mm)
-            if previous_base is not None:
+            if include_baseline and previous_base is not None:
                 cells.InsertNextCell(2)
                 cells.InsertCellPoint(previous_base)
                 cells.InsertCellPoint(base)

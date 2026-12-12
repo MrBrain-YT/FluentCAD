@@ -17,7 +17,7 @@ def fit_curve_dependency(ref, index, names):
     return any(fit_curve_dependency(child, index, names) for child in ref)
 
 
-def insertion_source(graph, sketch_id, index):
+def insertion_source(graph, sketch_id, index, *, inserting=True):
     feature = next((item for item in graph.features if item.id == sketch_id), None)
     if feature is None or feature.kind != 'planar_sketch' or sketch_id not in graph.results:
         raise ValueError('Edit a native planar fit-point spline first.')
@@ -26,10 +26,10 @@ def insertion_source(graph, sketch_id, index):
         raise ValueError('Select a fit-point spline.')
     entity = params['entities'][index]
     names = entity.get('points', [])
-    if (entity['type'] != 'fit_spline' or not 3 <= len(names) < 100
+    if (entity['type'] != 'fit_spline' or not 3 <= len(names) <= (99 if inserting else 100)
             or not all(isinstance(name, str) and name in params.get('points', {}) for name in names)
             or len(set(names)) != len(names)):
-        raise ValueError('Select an open, named fit-point spline with fewer than 100 points.')
+        raise ValueError('Select an open named fit-point spline with room for this edit.')
     sketch = graph.results[sketch_id]
     if (entity.get('curve_spans') or getattr(sketch.tools[index], 'corner_limits', {})
             or sketch.profiles or any(item.id != sketch_id and sketch_id in feature_dependencies(item)
@@ -39,19 +39,20 @@ def insertion_source(graph, sketch_id, index):
                    for other in params['entities'])
             or any(fit_curve_dependency(entry.get('entities'), index, names)
                    for entry in params.get('constraints', ()))):
-        raise ValueError('Insert Fit Point currently requires an independent spline in an open sketch.')
+        raise ValueError('This edit requires an independent spline in an open sketch.')
     points = sketch.constraint_status.points
-    return params, entity, fit_spline([points[name] for name in names], entity.get(FIT_PARAMETERS))
+    return params, entity, fit_spline([points[name] for name in names], entity.get(FIT_PARAMETERS),
+                                     entity.get('fit_end_tangents'))
 
 
-def exact_fit_insertion(curve, span, fraction):
+def exact_fit_insertion(curve, span, fraction, end_tangents=None):
     if (type(span) is not int or not 0 <= span < len(curve.x) - 1
             or not .0001 < fraction < .9999):
         raise ValueError('Click inside a spline span, away from its existing fit points.')
     parameter = (1. - fraction) * curve.x[span] + fraction * curve.x[span + 1]
     xn = np.insert(curve.x, span + 1, parameter)
     pn = curve(xn)
-    refined = fit_spline(pn, xn)
+    refined = fit_spline(pn, xn, end_tangents)
     # Four evaluations per subspan uniquely determine the difference of two
     # cubics. This also protects against numerical drift at tiny intervals.
     checks = np.concatenate([np.linspace(a, b, 4) for a, b in zip(xn, xn[1:])])
@@ -62,7 +63,7 @@ def exact_fit_insertion(curve, span, fraction):
 
 def insert_fit_point(graph, sketch_id, index, span, fraction):
     params, entity, curve = insertion_source(graph, sketch_id, index)
-    xn, position = exact_fit_insertion(curve, span, fraction)
+    xn, position = exact_fit_insertion(curve, span, fraction, entity.get('fit_end_tangents'))
     points = params['points']
     counter = 1
     while (name := f'fit_insert_{counter}') in points:
@@ -80,8 +81,7 @@ def insert_fit_point(graph, sketch_id, index, span, fraction):
     return candidate, name
 
 
-def has_sketch_fit_insert_manifest(manifest):
-    """Old readers silently refit with uniform parameters; guard every saved graph."""
+def _has_sketch_fit_manifest(manifest, field):
     def has(graph):
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
             return False
@@ -90,7 +90,7 @@ def has_sketch_fit_insert_manifest(manifest):
                 continue
             params = item.get('parameters')
             if isinstance(params, dict) and isinstance(params.get('entities'), list) and any(
-                isinstance(entity, dict) and entity.get('type') == 'fit_spline' and FIT_PARAMETERS in entity
+                isinstance(entity, dict) and entity.get('type') == 'fit_spline' and field in entity
                 for entity in params['entities']
             ):
                 return True
@@ -106,3 +106,9 @@ def has_sketch_fit_insert_manifest(manifest):
                 return True
     draft = manifest.get('sketch_draft')
     return isinstance(draft, dict) and has(draft.get('graph'))
+
+
+
+def has_sketch_fit_insert_manifest(manifest):
+    """Guard explicit fit-point parameters anywhere in a saved document."""
+    return _has_sketch_fit_manifest(manifest, FIT_PARAMETERS)

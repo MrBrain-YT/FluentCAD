@@ -489,7 +489,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 else:
                     entries = [('Offset Cylindrical Surface…', 'offset_cylinder')]
                     if full:
-                        entries.extend((('Extend Cylindrical Surface…', 'extend_cylinder'), ('Thicken…', 'thicken')))
+                        entries.extend((('Extend Cylindrical Surface…', 'extend_cylinder'), ('Thicken…', 'thicken'),
+                                        ('Isocurve Analysis…', 'isocurve')))
             elif face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
             elif face is not None:
@@ -504,7 +505,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                     ('Patch Rectangle to Interior Point…', 'point_patch'),
                                     ('Patch Rectangle to Two Interior Points…', 'two_point_patch'),
                                     ('Extend Rectangular Surface…', 'extend'),
-                                    ('Extend Two Opposite Edges…', 'extend_opposite')]
+                                    ('Extend Two Opposite Edges…', 'extend_opposite'),
+                                    ('Isocurve Analysis…', 'isocurve')]
             if face is not None and face.geom_type == GeomType.PLANE and graph is not None:
                 step = next((item for item in graph.features if item.id == mesh[1]), None)
                 if step is not None:

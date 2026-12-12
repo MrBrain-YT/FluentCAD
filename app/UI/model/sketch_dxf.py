@@ -1,10 +1,15 @@
 """Exchange planar curves between a FluentCAD sketch and DXF model space."""
 import math
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import build123d as cad
 import ezdxf
-from ezdxf import units
+from ezdxf import units, zoom
+from OCP.BRep import BRep_Tool
+from OCP.Geom import Geom_TrimmedCurve
+from OCP.GeomConvert import GeomConvert
+from OCP.TopAbs import TopAbs_REVERSED
 
 from UI.model.document_units import LENGTH_UNITS, validate_units
 from UI.model.profiles import indexed_sketch_edges
@@ -14,24 +19,68 @@ CONSTRUCTION_LAYER = 'Construction'
 DXF_SKETCH_KINDS = ('planar_sketch', 'rectangle_sketch')
 
 
+def _exact_dxf_spline(edge):
+    """Preserve the exact native finite curve instead of fitting a cubic."""
+    adaptor = edge.geom_adaptor()
+    first, last = adaptor.FirstParameter(), adaptor.LastParameter()
+    source = BRep_Tool.Curve_s(edge.wrapped, first, last)
+    if source is None:
+        raise ValueError('The selected sketch contains a spline without a native curve.')
+    try:
+        curve = GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(source, first, last))
+        if edge.wrapped.Orientation() == TopAbs_REVERSED:
+            curve.Reverse()
+    except RuntimeError as exc:
+        raise ValueError('The selected sketch contains a spline that cannot be exported exactly.') from exc
+    poles, weights, knots = [], [], []
+    for i in range(1, curve.NbPoles() + 1):
+        x, y, z = curve.Pole(i).Coord()
+        weight = curve.Weight(i)
+        if not all(math.isfinite(value) for value in (x, y, z, weight)) or abs(z) > 1.e-6 or weight <= 0.:
+            raise ValueError('The DXF spline must be finite and lie on the sketch plane.')
+        poles.append((x, y, 0.))
+        weights.append(weight)
+    for i in range(1, curve.NbKnots() + 1):
+        knots.extend([curve.Knot(i)] * curve.Multiplicity(i))
+    degree = curve.Degree()
+    if (curve.IsPeriodic() or len(knots) != len(poles) + degree + 1
+            or not all(math.isfinite(knot) for knot in knots) or not knots[-1] > knots[0]):
+        raise ValueError('The selected spline has no exact finite DXF knot representation.')
+    # An affine knot change preserves the curve and standardizes DXF domain.
+    low, span = knots[0], knots[-1] - knots[0]
+    if not math.isfinite(span):
+        raise ValueError('The selected spline parameters exceed the DXF range.')
+    knots = [(knot - low) / span for knot in knots]
+    return poles, weights if curve.IsRational() else (), knots, degree, curve.IsClosed()
+
+
 def export_sketch_dxf(sketch, path):
     exporter = cad.ExportDXF()
     exporter.add_layer(CONSTRUCTION_LAYER)
-    points = []
+    points, splines = [], []
+
+    def add_edge(edge, layer=''):
+        if edge.geom_type in (cad.GeomType.BSPLINE, cad.GeomType.BEZIER):
+            splines.append((layer or '0', _exact_dxf_spline(edge)))
+        else:
+            exporter.add_shape(edge, layer=layer)
+
     if isinstance(sketch, cad.Face):
-        exporter.add_shape(cad.Plane(sketch).to_local_coords(sketch))
+        plane = cad.Plane(sketch)
+        for edge in sketch.edges():
+            add_edge(plane.to_local_coords(edge))
     else:
         plane = sketch.plane
         normal = tuple(plane.z_dir)
         for entity, tool in zip(sketch.entities, sketch.tools):
-            exporter.add_shape([plane.to_local_coords(edge) for _, edge in indexed_sketch_edges(tool, normal)],
-                               layer=CONSTRUCTION_LAYER if entity.get('construction') else '')
+            for _, edge in indexed_sketch_edges(tool, normal):
+                add_edge(plane.to_local_coords(edge), layer=CONSTRUCTION_LAYER if entity.get('construction') else '')
         for name, edge in (*sketch.linked_edges, *sketch.detached_edges, *sketch.offset_edges,
                            *sketch.corner_edges, *sketch.mirror_edges, *sketch.pattern_edges):
             if name in sketch.off_plane_edge_names:
                 continue
             construction = name in sketch.mirror_construction_edges or name in sketch.pattern_construction_edges
-            exporter.add_shape(plane.to_local_coords(edge), layer=CONSTRUCTION_LAYER if construction else '')
+            add_edge(plane.to_local_coords(edge), layer=CONSTRUCTION_LAYER if construction else '')
         if sketch.constraint_status is not None:
             referenced = {ref for entity in sketch.entities for ref in entity.get('points', [entity.get('center')])
                           if isinstance(ref, str)}
@@ -40,12 +89,26 @@ def export_sketch_dxf(sketch, path):
             local = plane.to_local_coords(point)
             if abs(local.Z) <= 1e-6:
                 points.append((local.X, local.Y, 0.))
-    exporter.write(Path(path))
-    if points:
-        drawing = ezdxf.readfile(path)
-        for point in points:
-            drawing.modelspace().add_point(point)
-        drawing.saveas(path)
+    path = Path(path)
+    with TemporaryDirectory(prefix='.fluentcad-dxf-', dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        exporter.write(staged)
+        if points or splines:
+            drawing = ezdxf.readfile(staged)
+            space = drawing.modelspace()
+            for layer, (poles, weights, knots, degree, closed) in splines:
+                attrs = {'layer': layer}
+                if weights:
+                    entity = space.add_rational_spline(poles, weights, degree, knots, attrs)
+                else:
+                    entity = space.add_open_spline(poles, degree, knots, attrs)
+                if closed:
+                    entity.dxf.flags |= entity.CLOSED
+            for point in points:
+                space.add_point(point)
+            zoom.extents(space)
+            drawing.saveas(staged)
+        staged.replace(path)
 
 
 def dxf_layer_names(drawing):

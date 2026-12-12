@@ -89,6 +89,7 @@ from UI.main.spatial_sketch_dialog import SpatialSketchDialog
 from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_selections, reference_slots
 from UI.main.feature_pattern_dialog import FeaturePatternDialog
 from UI.main.path_pattern_dialog import PathPatternDialog
+from UI.main.isocurve_dialog import IsocurveDialog
 from UI.model.path_pattern import PATH_PATTERN_KINDS
 from UI.main.plane_along_path_dialog import PlaneAlongPathDialog, PointAlongPathDialog
 from UI.main.sketch_guide import SKETCH_SHORTCUTS, SPLINE_TOOLS, drawing_hint, finishable_drawing
@@ -1453,6 +1454,15 @@ class LayoutManager:
             edit.setObjectName('timelineEditFeature')
             edit.triggered.connect(lambda: self.edit_from_history_preview(item))
             menu.addSeparator()
+        preview = self.timeline_preview
+        graph = self.action_manager.parametric_graph
+        feature_id = item.data(QtCore.Qt.UserRole)
+        if (graph is not None and preview is not None and preview.graph is graph
+                and 0 < row <= self.timeline_widget.marker_row and feature_id in graph.results
+                and any(feature.id == feature_id and feature.kind in DXF_SKETCH_KINDS for feature in graph.features)):
+            export = menu.addAction(tool_icon('export_dxf'), 'Save As DXF…',
+                                    lambda: self.save_sketch_dxf(feature_id, history_preview=preview))
+            export.setObjectName('timelineExportHistoricalSketchDXF')
         menu.addAction('Roll History Marker Here', lambda: self.move_history_marker(row))
         self.add_insert_sketch_menu(menu)
         self.add_insert_move_action(menu)
@@ -2477,7 +2487,7 @@ class LayoutManager:
 
     def restore_document_state(self, state, path):
         operation = getattr(self, 'active_operation_dialog', None)
-        if isinstance(operation, (MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog)):
+        if isinstance(operation, (MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog)):
             operation.reject()
         if (canvases := getattr(self, 'canvas_images', None)) is not None:
             canvases.restore(None, render=False)
@@ -4278,11 +4288,36 @@ class LayoutManager:
                 self.preferences['select_through'] = manager.selection_through
             manager.clear_scene_hover()
 
+    def open_isocurve_analysis(self, *, surface_id=None):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        surface = actor = name = None
+        if surface_id is not None:
+            graph = manager.parametric_graph
+            result = graph.results.get(surface_id) if graph is not None else None
+            scene = getattr(self, 'surface_body_scene', None)
+            actor = scene.actors.get(surface_id) if scene is not None else None
+            if not isinstance(result, SurfaceBody) or actor is None or not actor.GetVisibility():
+                self.report_status(translate('Show the source surface in the Browser before inspecting it.'))
+                return False
+            surface, name = result.face, graph.feature_name(surface_id)
+        elif manager.current_part is None:
+            self.report_status(translate('Open a solid model or start Isocurve Analysis from a surface in the Browser.'))
+            return False
+        dialog = IsocurveDialog(self, surface=surface, source_actor=actor, name=name, translate=translate)
+        self.show_scene_operation(dialog, dialog.windowTitle())
+        dialog.activate()
+        return True
+
     def inspect_solid_analysis(self, mode):
         if mode == 'section':
             return self.section_analysis.open()
         if mode == 'mass':
             return self.mass_analysis.open()
+        if mode == 'isocurve':
+            return self.open_isocurve_analysis()
         if mode in ('draft', 'zebra', 'curvature', 'comb'):
             return self.surface_analysis.open(mode)
         if mode != 'interference':
@@ -4313,13 +4348,24 @@ class LayoutManager:
             return
         self.save_sketch_dxf(sketches[labels.index(label)].id)
 
-    def save_sketch_dxf(self, feature_id):
+    def save_sketch_dxf(self, feature_id, *, history_preview=None):
         graph = self.action_manager.parametric_graph
-        feature = next((feature for feature in graph.features
-                        if feature.id == feature_id and feature.kind in DXF_SKETCH_KINDS), None) if graph else None
-        if feature is None or feature.id not in graph.results:
+        source = next(((row, item) for row, item in enumerate(graph.features, 1)
+                       if item.id == feature_id and item.kind in DXF_SKETCH_KINDS), None) if graph else None
+        if source is None or feature_id not in graph.results:
             return
-        sketch = graph.results[feature.id]
+        row, feature = source
+        sketch = graph.results[feature_id]
+
+        def source_is_current():
+            if self.action_manager.parametric_graph is not graph or graph.results.get(feature_id) is not sketch:
+                return False
+            return (history_preview is None
+                    or (self.timeline_preview is history_preview and history_preview.graph is graph
+                        and row <= self.timeline_widget.marker_row))
+
+        if not source_is_current():
+            return
         unsafe = '<>:"/\\|?*'
         filename = ''.join('_' if char in unsafe or ord(char) < 32 else char for char in feature.name)
         filename = (filename.strip(' .') or 'Sketch') + '.dxf'
@@ -4334,6 +4380,9 @@ class LayoutManager:
                     QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
                     QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
                 return
+        if not source_is_current():
+            self.report_status('The selected sketch or history marker changed. Choose the sketch again.')
+            return
         try:
             export_sketch_dxf(sketch, path)
         except Exception as exc:
@@ -4848,7 +4897,7 @@ class LayoutManager:
         from UI.main.joint_origin_commands import JointOriginDirectionDialog
 
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
-                and not isinstance(dialog, (PrimitiveDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog))):
+                and not isinstance(dialog, (PrimitiveDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, IsocurveDialog))):
             dialog.reject()
             dialog.deleteLater()
             self.report_status(self._component_context_notice())
@@ -4872,7 +4921,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
         scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
-                                              MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog))
+                                              MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
                                                         JointOriginDirectionDialog))
         if scene_pick:
@@ -5298,7 +5347,7 @@ class LayoutManager:
             return translate('Finish the active command first.')
         needs_body = {'appearance', 'physical_material', 'inspect_model', 'inspect_body', 'inspect_edges',
                       'section_analysis', 'interference', 'center_of_mass', 'draft_analysis', 'zebra_analysis',
-                      'curvature_analysis', 'comb_analysis', 'shell', 'hole', 'fillet_all',
+                      'curvature_analysis', 'comb_analysis', 'isocurve_analysis', 'shell', 'hole', 'fillet_all',
                       'fillet_selected', 'chamfer_selected', 'chamfer_all', 'thread', 'draft', 'split_face', 'split_body', 'combine'}
         if key in needs_body and manager.current_part is None:
             return translate('Create or open a solid body first.')
@@ -5656,6 +5705,8 @@ class LayoutManager:
             return self.open_shell_stitch(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_unstitch:'):
             return self.open_unstitch_surface(command.split(':', 1)[1])
+        if command.startswith('surface_body_isocurve:'):
+            return self.open_isocurve_analysis(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_inspect_shell:'):
             return self.inspect_open_shell(command.split(':', 1)[1])
         if command.startswith('surface_body_stitch:'):
@@ -6454,6 +6505,60 @@ class LayoutManager:
             self.report_status('Offset distance updated.')
         return True
 
+    def edit_fit_tangent(self, index, end, *, precise=False):
+        from UI.model.sketch_fit_tangent import tangent_graph, tangent_source
+        from UI.model.sketch_fit_tangent_session import HANDLE_SCALE, commit_tangent
+        from UI.model.document_units import LENGTH_UNITS
+
+        manager = self.action_manager
+        try:
+            if not precise:
+                manager.start_sketch_fit_tangent(index, end)
+                return True
+            manager._prepare_named_sketch()
+            graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+            _, _, curve = tangent_source(graph, sketch_id, index, end)
+            sign = 1. if end == 0 else -1.
+            dx, dy = sign * curve(curve.x[0 if end == 0 else -1], 1)
+            angle = float(np.degrees(np.arctan2(dy, dx)))
+            unit = manager.document_units
+            scale = LENGTH_UNITS[unit]
+            length = float(np.hypot(dx, dy)) * HANDLE_SCALE / scale
+            panel = QtWidgets.QDialog()
+            panel.setWindowTitle('Tangent Handle')
+            layout = QtWidgets.QFormLayout(panel)
+            direction = QtWidgets.QDoubleSpinBox()
+            direction.setObjectName('tangentDirection')
+            direction.setDecimals(8)
+            direction.setRange(-360., 360.)
+            direction.setValue(angle)
+            layout.addRow('Direction (degrees)', direction)
+            extent = QtWidgets.QDoubleSpinBox()
+            extent.setObjectName('tangentLength')
+            extent.setDecimals(8)
+            extent.setRange(1e-8, 1e6)
+            extent.setValue(length)
+            layout.addRow(f'Length ({unit})', extent)
+            buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+            buttons.accepted.connect(panel.accept)
+            buttons.rejected.connect(panel.reject)
+            layout.addRow(buttons)
+            initial = direction.value(), extent.value()
+            if self.panel_inputs.exec_dialog(panel) != QtWidgets.QDialog.Accepted:
+                return False
+            angle, length = direction.value(), extent.value()
+            if (angle, length) == initial:
+                return True
+            if manager.history_edit_graph is not graph or manager.history_edit_id != sketch_id:
+                raise ValueError('The sketch changed. Select the fit point again.')
+            radians = np.radians(angle)
+            derivative = sign * scale * length / HANDLE_SCALE * np.array([np.cos(radians), np.sin(radians)])
+            commit_tangent(manager, graph, tangent_graph(graph, sketch_id, index, end, derivative))
+            return True
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+
     def add_sketch_context_items(self, menu):
         manager = self.action_manager
         selection = manager.history_selection
@@ -6504,6 +6609,15 @@ class LayoutManager:
             return
         if selection[0] == 'point':
             feature = next(item for item in manager.history_edit_graph.features if item.id == manager.history_edit_id)
+            from UI.model.sketch_fit_tangent import tangent_endpoints
+            endpoints = tangent_endpoints(manager.history_edit_graph, manager.history_edit_id, selection[1])
+            if len(endpoints) == 1:
+                index, end = endpoints[0]
+                label = ('Edit Tangent Handle' if (feature.parameters['entities'][index].get('fit_end_tangents')
+                                                   or [None, None])[end] is not None else 'Activate Tangent Handle')
+                menu.addAction(label, lambda: self.edit_fit_tangent(index, end))
+                menu.addAction('Set Tangent Direction and Length…',
+                               lambda: self.edit_fit_tangent(index, end, precise=True))
             fixed = any(c.get('kind') == 'fixed' and c.get('entities') == [selection[1]]
                         for c in feature.parameters.get('constraints', []))
             menu.addAction('Unfix point' if fixed else 'Fix point', lambda: self.edit_sketch_selection('unfix' if fixed else 'fix'))
@@ -6535,7 +6649,7 @@ class LayoutManager:
                     except (ValueError, RuntimeError) as exc:
                         self.report_status(str(exc))
                 menu.addAction('Insert Spline Fit Point', insert_fit_point)
-            if entity.get('type') in ('spline', 'fit_spline', 'nurbs') and not entity.get('fit_parameters'):
+            if entity.get('type') in ('spline', 'fit_spline', 'nurbs') and not (entity.get('fit_parameters') or entity.get('fit_end_tangents')):
                 menu.addAction('Tangent to curve', lambda: self.edit_sketch_selection('spline_tangent'))
                 menu.addAction('Curvature to curve', lambda: self.edit_sketch_selection('spline_curvature'))
             if entity.get('type') in ('ellipse', 'slot', 'polyline_slot', 'arc_slot', 'spline_slot', 'composite_path_slot'):
@@ -6543,7 +6657,7 @@ class LayoutManager:
             if entity.get('type') == 'text':
                 menu.addAction('Edit Text', lambda: self.edit_sketch_text(index=selection[1]))
             if (entity.get('type') in ('line', 'arc', 'circle', 'ellipse', 'spline', 'fit_spline', 'nurbs', 'periodic_nurbs')
-                    and not entity.get('fit_parameters')):
+                    and not (entity.get('fit_parameters') or entity.get('fit_end_tangents'))):
                 menu.addAction('Curvature between curves', lambda: self.edit_sketch_selection('curve_curvature'))
             menu.addAction('Add constraint…', lambda: self.edit_sketch_selection('constraint'))
             menu.addAction('Delete element', lambda: self.edit_sketch_selection('delete'))
@@ -7482,6 +7596,7 @@ class LayoutManager:
             ("zebra_analysis", "Zebra Analysis", lambda: self.inspect_solid_analysis('zebra')),
             ("curvature_analysis", "Curvature Map Analysis", lambda: self.inspect_solid_analysis('curvature')),
             ("comb_analysis", "Curvature Comb Analysis", lambda: self.inspect_solid_analysis('comb')),
+            ("isocurve_analysis", "Isocurve Analysis", lambda: self.inspect_solid_analysis('isocurve')),
         ], {"inspect", "section_analysis"})
 
         self.ribbon_group(top_layout, 'select', "Select", [

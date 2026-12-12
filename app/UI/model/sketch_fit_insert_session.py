@@ -12,7 +12,8 @@ class SketchFitInsertSession:
         self.manager = manager
         self.index = index
         self.graph = manager.history_edit_graph
-        _, _, self.curve = insertion_source(self.graph, manager.history_edit_id, index)
+        _, entity, self.curve = insertion_source(self.graph, manager.history_edit_id, index)
+        self.end_tangents = entity.get('fit_end_tangents')
         self.preview = self.target = self.preview_key = None
         manager.status_callback('Insert Spline Fit Point: choose an interior point on the selected spline. Esc cancels.')
 
@@ -49,7 +50,7 @@ class SketchFitInsertSession:
                 if np.linalg.norm(pixel - cursor) <= 6. * max(1., ratio):
                     raise ValueError('Click away from the existing fit point.')
             fraction = curve_fraction_at_point(edge, manager._screen_to_sketch_plane())
-            _, position = exact_fit_insertion(self.curve, span, fraction)
+            _, position = exact_fit_insertion(self.curve, span, fraction, self.end_tangents)
         except (ValueError, RuntimeError) as exc:
             self.clear_preview()
             manager.status_callback(str(exc))

@@ -164,8 +164,8 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
             for index in indices:
                 if type(index) is not int or not 0 <= index < len(entities): raise ValueError('Missing path segment.')
                 source = entities[index]
-                if source.get('fit_parameters') is not None:
-                    raise ValueError('This path operation does not support a spline with inserted fit points.')
+                if (source.get('fit_parameters') is not None or source.get('fit_end_tangents') is not None):
+                    raise ValueError('This path operation does not support this edited fit spline.')
                 kind, names = source.get('type'), source.get('points')
                 if kind not in ('line', 'arc', 'spline', 'fit_spline', 'nurbs') or not isinstance(names, list):
                     raise ValueError('Unsupported composite path segment.')
@@ -209,8 +209,8 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 if type(curve) is not int or not 0 <= curve < len(entities) or entities[curve].get('type') not in ('spline', 'fit_spline', 'nurbs'):
                     raise ValueError('Spline slot requires a supported open spline path.')
                 source = entities[curve]
-                if source.get('fit_parameters') is not None:
-                    raise ValueError('Spline Slot does not support a spline with inserted fit points.')
+                if (source.get('fit_parameters') is not None or source.get('fit_end_tangents') is not None):
+                    raise ValueError('Spline Slot does not support this edited fit spline.')
                 names = source['points']
                 if not all(isinstance(point, str) for point in names):
                     raise ValueError('Constrained spline slot requires named points.')
@@ -263,7 +263,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
         from UI.model.sketch_fit_insert import fit_curve_dependency
         fitted_sources = [(index, item['points']) for index, item in enumerate(entities)
                           if isinstance(item, dict) and item.get('type') == 'fit_spline'
-                          and item.get('fit_parameters') is not None]
+                          and (item.get('fit_parameters') is not None or item.get('fit_end_tangents') is not None)]
         for entry in constraints or []:
             if not isinstance(entry, dict) or not isinstance(entry.get('kind'), str) or not isinstance(entry.get('entities'), list):
                 raise ValueError('Invalid sketch constraint.')
@@ -274,7 +274,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
             constraint_entities = entry['entities']
             if fitted_sources and any(fit_curve_dependency(constraint_entities, index, names)
                                       for index, names in fitted_sources):
-                raise ValueError('This relation does not support a spline with inserted fit points.')
+                raise ValueError('This relation does not support this edited fit spline.')
             if entry['kind'] in TANGENT_DIMENSIONS:
                 if tangent_sources is None:
                     segments = set()
@@ -423,10 +423,18 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 raise ValueError('Fit spline requires between 3 and 100 points.')
             control = [point(value) for value in values]
             fit_parameters = entity.get('fit_parameters')
-            fit_spline(control, fit_parameters)
-            fit_spline_endpoint(control, 0, fit_parameters)
-            fit_spline_endpoint(control, 1, fit_parameters)
-            tool = SimpleNamespace(type='fit_spline', points=control, fit_parameters=fit_parameters)
+            end_tangents = entity.get('fit_end_tangents')
+            if end_tangents is not None:
+                local = [named_points[value] if isinstance(value, str) else [number(v) for v in value]
+                         for value in values]
+                fit_spline(local, fit_parameters, end_tangents)  # Validate local directions before mapping.
+                x_axis, y_axis = np.asarray(tuple(plane.x_dir)), np.asarray(tuple(plane.y_dir))
+                end_tangents = [None if vector is None else vector[0]*x_axis + vector[1]*y_axis
+                                for vector in end_tangents]
+            fit_spline_endpoint(control, 0, fit_parameters, end_tangents)
+            fit_spline_endpoint(control, 1, fit_parameters, end_tangents)
+            tool = SimpleNamespace(type='fit_spline', points=control, fit_parameters=fit_parameters,
+                                   fit_end_tangents=end_tangents)
         elif kind == 'nurbs':
             from UI.model.nurbs import nurbs_data, nurbs_contact
             values = entity.get('points')
@@ -543,8 +551,8 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
             if type(index) is not int or not 0 <= index < len(entities) or entities[index].get('type') not in ('spline', 'fit_spline', 'nurbs'):
                 raise ValueError('Spline slot requires a supported open spline path.')
             source = entities[index]
-            if source.get('fit_parameters') is not None:
-                raise ValueError('Spline Slot does not support a spline with inserted fit points.')
+            if (source.get('fit_parameters') is not None or source.get('fit_end_tangents') is not None):
+                raise ValueError('Spline Slot does not support this edited fit spline.')
             values = source['points']
             radius = number(entity['radius'])
             path_kind, degree = source['type'], source.get('degree')
