@@ -11,13 +11,14 @@ import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.content import LayoutManager
-from UI.main.mesh_ribbon import MoveMeshCopyDialog, ReduceMeshDialog, create_mesh_tab
+from UI.main.mesh_ribbon import CutMeshDialog, MoveMeshCopyDialog, ReduceMeshDialog, create_mesh_tab
 from UI.main.mesh_scene import MeshScene
 from UI.main.model_browser import ModelBrowser
 from UI.main.ribbon_group import RibbonGroup
 from UI.model.ActionManager import ActionManager
 from UI.model.document_mesh import MeshBody, TriangleGeometry, read_mesh
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
+from UI.model.document_mesh_cut import cut_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
 from UI.model.mesh_diagnostics import diagnose_mesh
 from UI.model.snapshot import load_snapshot, save_snapshot
@@ -73,6 +74,46 @@ class MeshCommandsKernelTest(unittest.TestCase):
         duplicate = TriangleGeometry(closed.coordinates, closed.indices + closed.indices[:12])
         with self.assertRaisesRegex(ValueError, 'Repair'):
             reduce_mesh_copy(duplicate, 600)
+
+    def test_open_plane_cut_keeps_shared_seam_area_and_winding(self):
+        plane = pv.Plane(i_resolution=6, j_resolution=7,
+                         i_size=8.5, j_size=9.0).triangulate()
+        source = from_polydata(plane)
+        original = source.pack()
+        offset = .37
+        sides = cut_mesh_copy(source, 'YZ', offset)
+        self.assertEqual([sign for sign, _ in sides], [1, -1])
+        positive, negative = [mesh for _, mesh in sides]
+        self.assertTrue(np.all(positive.points[:, 0] >= offset))
+        self.assertTrue(np.all(negative.points[:, 0] <= offset))
+        def seam(mesh):
+            return {tuple(row) for row in mesh.points if row[0] == offset}
+        self.assertGreater(len(seam(positive)), 7)
+        self.assertEqual(seam(positive), seam(negative))
+        self.assertAlmostEqual(sum(diagnose_mesh(side).area_mm2 for _, side in sides),
+                               diagnose_mesh(source).area_mm2, places=10)
+        for _, mesh in sides:
+            xyz = mesh.points[mesh.faces]
+            self.assertTrue(np.all(np.cross(xyz[:, 1] - xyz[:, 0], xyz[:, 2] - xyz[:, 0])[:, 2] > 0))
+        self.assertEqual(cut_mesh_copy(source, 'YZ', offset, 'negative'), ((-1, negative),))
+        self.assertEqual(source.pack(), original)
+        self.assertIsNone(cut_mesh_copy(source, 'YZ', offset, cancelled=lambda: True))
+        with self.assertRaisesRegex(ValueError, 'crosses'):
+            cut_mesh_copy(source, 'YZ', 500)
+
+    def test_plane_split_opens_closed_body_instead_of_faking_caps(self):
+        source = from_polydata(pv.Cube().triangulate())
+        sides = cut_mesh_copy(source, 'XY', 0.1)
+        self.assertFalse(diagnose_mesh(source).issues)
+        for _, mesh in sides:
+            report = diagnose_mesh(mesh)
+            self.assertEqual(report.boundary_edges, 8)
+            self.assertFalse(report.inconsistent_edges)
+            self.assertFalse(report.degenerate_faces)
+            self.assertFalse(report.non_manifold_edges)
+        # Reaching the original cube face is tangential, not a cut.
+        with self.assertRaisesRegex(ValueError, 'crosses'):
+            cut_mesh_copy(source, 'XY', 0.5)
 
     def test_precision_and_topology_survive_indexed_obj_round_trip(self):
         original = triangle()
@@ -144,6 +185,37 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
             save_snapshot(path, None, [], [], meshes=owner.mesh_scene.meshes)
             self.assertEqual(load_snapshot(path, include_meshes=True)[-1], owner.mesh_scene.meshes)
 
+    def test_plane_cut_ribbon_splits_copy_in_document_units(self):
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.plotter = Mock()
+        owner.action_manager = ActionManager(None)
+        owner.action_manager.document_units = 'cm'
+        owner.mesh_scene = MeshScene(owner.plotter)
+        owner.model_browser = ModelBrowser(owner.window)
+        owner.command_actions = {}
+        owner.report_status = Mock()
+        source = MeshBody(uuid4().hex, 'Stock', from_polydata(pv.Cube(x_length=12, y_length=9, z_length=6).triangulate()))
+        owner.mesh_scene.append(source)
+        owner.model_browser.set_mesh_rows(owner.document_meshes())
+        ribbon = create_mesh_tab(owner)
+        self.addCleanup(ribbon.close)
+        group = next(group for group in ribbon.findChildren(RibbonGroup) if 'mesh_plane_cut' in group.buttons)
+        def edit(dialog):
+            dialog.plane.setCurrentIndex(2)  # YZ cuts in X
+            dialog.offset.setValue(.2)
+            return QtWidgets.QDialog.Accepted
+        with patch.object(CutMeshDialog, 'exec', edit):
+            group.buttons['mesh_plane_cut'].click()
+        original, positive, negative = owner.mesh_scene.meshes
+        self.assertIs(original, source)
+        self.assertEqual(positive.geometry.points[:, 0].min(), 2.)
+        self.assertEqual(negative.geometry.points[:, 0].max(), 2.)
+        self.assertEqual(len({original.identity, positive.identity, negative.identity}), 3)
+        self.assertIn('2 mesh copies', owner.report_status.call_args.args[0])
+        self.assertEqual(owner.model_browser.groups['Mesh Bodies'].childCount(), 3)
+
     def test_ribbon_cancel_and_apply_move_copy_then_export_and_reopen(self):
         plotter = pv.Plotter(off_screen=True, window_size=(460, 360))
         self.addCleanup(plotter.close)
@@ -167,7 +239,7 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         groups = ribbon.findChildren(RibbonGroup, options=QtCore.Qt.FindDirectChildrenOnly)
         self.assertEqual([group.label.property('groupTitle') for group in groups],
                          ['Create', 'Prepare', 'Modify', 'Export'])
-        self.assertEqual(sum(len(group.buttons) for group in groups), 7)
+        self.assertEqual(sum(len(group.buttons) for group in groups), 8)
         plotter.show(auto_close=False)
         original = owner.mesh_scene.meshes
         original_actor = owner.mesh_scene.actors[source.identity]

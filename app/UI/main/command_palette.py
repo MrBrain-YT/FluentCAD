@@ -5,6 +5,7 @@ from UI.main.workspace_controls import chrome_button
 
 
 ALIASES = {
+    'mesh_plane_cut': 'plane cut clip split mesh разрез обрезать сетка плоскость',
     'mesh_reduce_ribbon': 'reduce mesh decimate faces упростить сократить грани сетка',
     'manage_lost_projections': 'потерянные проекции восстановить связь',
     'sketch': 'эскиз чертить', 'extrude': 'вытянуть выдавить', 'revolve': 'вращение вращать',

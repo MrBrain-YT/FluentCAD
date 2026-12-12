@@ -804,6 +804,12 @@ def _draw(g, key):
         g.oval(16, 20, 6, 2.8, fill='#7eadcf')
         g.oval(16, 10, 6, 3, fill='#c9e5f2')
         g.oval(16, 10, 2.8, 1.35, fill='#436985')
+    elif key == 'mesh_plane_cut':
+        g.polygon((4, 17), (14, 6), (27, 16), (18, 24), fill='#adcec6')
+        g.line((4, 17), (17, 15), (14, 6))
+        g.line((17, 15), (27, 16))
+        g.line((17, 15), (18, 24))
+        g.polygon((9, 6), (22, 12), (22, 25), (9, 19), color=TEAL)
     elif key == 'mesh_reduce_ribbon':
         g.polygon((4, 17), (14, 6), (27, 16), (18, 24), fill='#adcec6')
         g.line((4, 17), (17, 15), (14, 6))

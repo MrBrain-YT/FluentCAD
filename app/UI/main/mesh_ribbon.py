@@ -12,6 +12,7 @@ from UI.main.slicer_preferences import BackgroundTask
 from UI.model.document_mesh import MeshBody
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
+from UI.model.document_mesh_cut import cut_mesh_copy
 from UI.model.document_units import LENGTH_UNITS
 
 
@@ -103,6 +104,39 @@ class ReduceMeshDialog(QtWidgets.QDialog):
         return min(self.source_count - 1, max(4, round(self.source_count * self.proportion.value() / 100)))
 
 
+class CutMeshDialog(QtWidgets.QDialog):
+    def __init__(self, unit, parent=None, *, translate=lambda value: value):
+        super().__init__(parent)
+        self.setWindowTitle(translate('Plane Cut as Copy'))
+        self.factor = LENGTH_UNITS[unit]
+        layout = QtWidgets.QFormLayout(self)
+        self.plane = QtWidgets.QComboBox(self)
+        self.plane.addItems(('XY', 'XZ', 'YZ'))
+        self.offset = QtWidgets.QDoubleSpinBox(self)
+        self.offset.setRange(-1e9 / self.factor, 1e9 / self.factor)
+        self.offset.setDecimals(6)
+        self.offset.setSuffix(' ' + unit)
+        self.offset.setKeyboardTracking(False)
+        self.mode = QtWidgets.QComboBox(self)
+        self.mode.addItem(translate('Split into two copies'), 'split')
+        self.mode.addItem(translate('Keep positive side'), 'positive')
+        self.mode.addItem(translate('Keep negative side'), 'negative')
+        layout.addRow(translate('Plane'), self.plane)
+        layout.addRow(translate('Offset from origin'), self.offset)
+        layout.addRow(translate('Cut mode'), self.mode)
+        note = QtWidgets.QLabel(translate('The cut stays open. The original mesh is not changed.'), self)
+        note.setWordWrap(True)
+        note.setMinimumWidth(270)
+        layout.addRow(note)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel, self)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def options(self):
+        return self.plane.currentText(), self.offset.value() * self.factor, self.mode.currentData()
+
+
 class MeshCommands:
     def __init__(self, owner):
         self.owner = owner
@@ -188,7 +222,10 @@ class MeshCommands:
                     or not owner._direct_model_allowed()):
                 owner.report_status(self.text('The mesh collection changed. No copy was created.'))
                 return False
-            result = self.reduce_in_background(source.geometry, dialog.target())
+            target = dialog.target()
+            original = source.geometry
+            result = self.run_mesh_task('Reduce Mesh as Copy', 'Reducing mesh…',
+                                        lambda cancelled: reduce_mesh_copy(original, target, cancelled=cancelled))
             if result is None:
                 return False
             if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
@@ -206,14 +243,48 @@ class MeshCommands:
             before=source.geometry.triangle_count, after=geometry.triangle_count))
         return True
 
-    def reduce_in_background(self, geometry, target):
+    def cut(self):
+        owner = self.owner
+        choice = self.choose('Plane Cut as Copy')
+        if choice is None:
+            return False
+        scene, before, source = choice
+        dialog = CutMeshDialog(owner.action_manager.document_units, owner.window, translate=self.text)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return False
+            if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
+                    or not owner._direct_model_allowed()):
+                owner.report_status(self.text('The mesh collection changed. No copy was created.'))
+                return False
+            settings = dialog.options()
+            original = source.geometry
+            result = self.run_mesh_task('Plane Cut as Copy', 'Cutting mesh…',
+                                        lambda cancelled: cut_mesh_copy(original, *settings, cancelled=cancelled))
+            if result is None:
+                return False
+            if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
+                    or not owner._direct_model_allowed()):
+                owner.report_status(self.text('The mesh collection changed. No copy was created.'))
+                return False
+            self.append_copies(scene, before, source, tuple(
+                (geometry, 'Positive side' if sign > 0 else 'Negative side') for sign, geometry in result))
+        except (ValueError, RuntimeError) as error:
+            owner.report_status(self.text(str(error)))
+            return False
+        finally:
+            dialog.deleteLater()
+        owner.report_status(self.text('Plane cut created {count} mesh copies. Original kept.').format(count=len(result)))
+        return True
+
+    def run_mesh_task(self, title, caption, calculate):
         # The worker owns only immutable triangle bytes and its VTK pipeline.
         # Keep Qt and scene mutations on the GUI thread, and drop late results
         # when this progress window is cancelled or the document changed.
         progress = QtWidgets.QDialog(self.owner.window)
-        progress.setWindowTitle(self.text('Reduce Mesh as Copy'))
+        progress.setWindowTitle(self.text(title))
         layout = QtWidgets.QVBoxLayout(progress)
-        layout.addWidget(QtWidgets.QLabel(self.text('Reducing mesh…'), progress))
+        layout.addWidget(QtWidgets.QLabel(self.text(caption), progress))
         bar = QtWidgets.QProgressBar(progress)
         bar.setRange(0, 0)
         layout.addWidget(bar)
@@ -236,7 +307,7 @@ class MeshCommands:
         task.completed.connect(done)
         task.failed.connect(failed)
         def work(_emit):
-            return reduce_mesh_copy(geometry, target, cancelled=cancelled.is_set)
+            return calculate(cancelled.is_set)
 
         QtCore.QTimer.singleShot(0, progress, lambda: task.start(work))
         try:
@@ -251,18 +322,24 @@ class MeshCommands:
             progress.deleteLater()
 
     def append_copy(self, scene, before, source, geometry, label):
+        self.append_copies(scene, before, source, ((geometry, label),))
+
+    def append_copies(self, scene, before, source, items):
         owner = self.owner
         used = {mesh.name.casefold() for mesh in before}
-        suffix = ' · ' + self.text(label)
-        count = 1
-        while True:
-            ending = suffix if count == 1 else f'{suffix} {count}'
-            name = source.name[:120 - len(ending)].rstrip() + ending
-            if name.casefold() not in used:
-                break
-            count += 1
-        copy = MeshBody(uuid4().hex, name, geometry)
-        scene.append(copy)
+        copies = []
+        for geometry, label in items:
+            suffix = ' · ' + self.text(label)
+            count = 1
+            while True:
+                ending = suffix if count == 1 else f'{suffix} {count}'
+                name = source.name[:120 - len(ending)].rstrip() + ending
+                if name.casefold() not in used:
+                    break
+                count += 1
+            used.add(name.casefold())
+            copies.append(MeshBody(uuid4().hex, name, geometry))
+        scene.install((*before, *copies))
         owner.model_browser.set_mesh_rows(scene.meshes)
         owner.action_manager.refresh_camera_clipping()
         owner.plotter.render()
@@ -304,6 +381,7 @@ def create_mesh_tab(owner):
         ('modify', 'Modify', (
             ('mesh_move_ribbon', 'Move Mesh as Copy…', commands.move, 'move'),
             ('mesh_reduce_ribbon', 'Reduce Mesh as Copy…', commands.reduce, 'mesh_reduce_ribbon'),
+            ('mesh_plane_cut', 'Plane Cut as Copy…', commands.cut, 'mesh_plane_cut'),
         )),
         ('export', 'Export', (
             ('mesh_export_obj', 'Export Mesh Body as OBJ…', commands.export, 'export'),
