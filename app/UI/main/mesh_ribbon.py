@@ -15,7 +15,7 @@ from UI.main.slicer_preferences import BackgroundTask
 from UI.model.document_mesh import MeshBody
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
-from UI.model.document_mesh_cut import cut_mesh_copy
+from UI.model.document_mesh_cut import DatumCutFrame, cut_mesh_copy
 from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, convert_faceted_mesh
 from UI.model.document_mesh_groups import combine_face_groups, generate_face_groups
 from UI.model.document_mesh_tessellate import tessellate_solid_groups
@@ -114,13 +114,16 @@ class ReduceMeshDialog(QtWidgets.QDialog):
 
 
 class CutMeshDialog(QtWidgets.QDialog):
-    def __init__(self, unit, parent=None, *, translate=lambda value: value):
+    def __init__(self, unit, parent=None, *, translate=lambda value: value, datum_planes=()):
         super().__init__(parent)
         self.setWindowTitle(translate('Plane Cut as Copy'))
         self.factor = LENGTH_UNITS[unit]
         layout = QtWidgets.QFormLayout(self)
         self.plane = QtWidgets.QComboBox(self)
-        self.plane.addItems(('XY', 'XZ', 'YZ'))
+        for axis in ('XY', 'XZ', 'YZ'):
+            self.plane.addItem(axis, axis)
+        for name, frame in datum_planes:
+            self.plane.addItem(name, frame)
         self.offset = QtWidgets.QDoubleSpinBox(self)
         self.offset.setRange(-1e9 / self.factor, 1e9 / self.factor)
         self.offset.setDecimals(6)
@@ -130,8 +133,12 @@ class CutMeshDialog(QtWidgets.QDialog):
         self.mode.addItem(translate('Split into two copies'), 'split')
         self.mode.addItem(translate('Keep positive side'), 'positive')
         self.mode.addItem(translate('Keep negative side'), 'negative')
-        layout.addRow(translate('Plane'), self.plane)
-        layout.addRow(translate('Offset from origin'), self.offset)
+        layout.addRow(translate('Cut plane'), self.plane)
+        offset_title = QtWidgets.QLabel(translate('Offset from origin'), self)
+        self.plane.currentIndexChanged.connect(lambda _index: offset_title.setText(
+            translate('Offset along normal' if isinstance(self.plane.currentData(), DatumCutFrame)
+                      else 'Offset from origin')))
+        layout.addRow(offset_title, self.offset)
         layout.addRow(translate('Cut mode'), self.mode)
         self.fill = QtWidgets.QComboBox(self)
         self.fill.addItem(translate('No fill'), False)
@@ -142,12 +149,14 @@ class CutMeshDialog(QtWidgets.QDialog):
         note.setMinimumWidth(270)
         layout.addRow(note)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel, self)
+        buttons.button(QtWidgets.QDialogButtonBox.Ok).setText(translate('OK'))
+        buttons.button(QtWidgets.QDialogButtonBox.Cancel).setText(translate('Cancel'))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
 
     def options(self):
-        return self.plane.currentText(), self.offset.value() * self.factor, self.mode.currentData()
+        return self.plane.currentData(), self.offset.value() * self.factor, self.mode.currentData()
 
 
 class TessellateBodyDialog(QtWidgets.QDialog):
@@ -619,13 +628,27 @@ class MeshCommands:
         if choice is None:
             return False
         scene, before, source = choice
-        dialog = CutMeshDialog(owner.action_manager.document_units, owner.window, translate=self.text)
+        manager = owner.action_manager
+        graph = manager.parametric_graph
+
+        def unchanged():
+            return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and manager.parametric_graph is graph and owner._direct_model_allowed())
+
+        datums = []
+        if graph is not None:
+            from build123d import Plane
+            for feature in graph.features:
+                datum = graph.results.get(feature.id) if feature.kind == 'datum_plane' else None
+                if isinstance(datum, Plane):
+                    frame = DatumCutFrame(tuple(datum.origin), tuple(datum.x_dir), tuple(datum.z_dir))
+                    datums.append((f'{len(datums) + 1}. {feature.name}', frame))
+        dialog = CutMeshDialog(manager.document_units, owner.window, translate=self.text, datum_planes=datums)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted:
                 return False
-            if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
-                    or not owner._direct_model_allowed()):
-                owner.report_status(self.text('The mesh collection changed. No copy was created.'))
+            if not unchanged():
+                owner.report_status(self.text('The mesh or construction plane changed. No copy was created.'))
                 return False
             settings = dialog.options()
             fill = dialog.fill.currentData()
@@ -635,9 +658,8 @@ class MeshCommands:
                                                                          cancelled=cancelled))
             if result is None:
                 return False
-            if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
-                    or not owner._direct_model_allowed()):
-                owner.report_status(self.text('The mesh collection changed. No copy was created.'))
+            if not unchanged():
+                owner.report_status(self.text('The mesh or construction plane changed. No copy was created.'))
                 return False
             self.append_copies(scene, before, source.name, tuple(
                 (geometry, 'Positive side' if sign > 0 else 'Negative side') for sign, geometry in result))

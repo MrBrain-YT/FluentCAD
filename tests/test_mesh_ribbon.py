@@ -19,7 +19,7 @@ from UI.main.ribbon_group import RibbonGroup
 from UI.model.ActionManager import ActionManager
 from UI.model.document_mesh import MeshBody, TriangleGeometry, read_mesh
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
-from UI.model.document_mesh_cut import cut_mesh_copy
+from UI.model.document_mesh_cut import DatumCutFrame, cut_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
 from UI.model.document_mesh_tessellate import tessellate_solid_groups, tessellate_solid_mesh
 from UI.model.mesh_diagnostics import diagnose_mesh
@@ -308,6 +308,49 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         self.assertFalse(diagnose_mesh(negative.geometry).issues)
         self.assertIn('2 mesh copies', owner.report_status.call_args.args[0])
         self.assertEqual(owner.model_browser.groups['Mesh Bodies'].childCount(), 3)
+
+    def test_plane_cut_ribbon_uses_saved_datum_with_document_offset(self):
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.plotter = Mock()
+        manager = owner.action_manager = ActionManager(None)
+        manager.document_units = 'cm'
+        normal = np.asarray((1., 0., 1.)) / np.sqrt(2.)
+        datum = Feature.create('Diagonal fixture', 'datum_plane',
+                               {'origin': [0, 0, 0], 'normal': normal.tolist(), 'x_dir': [0, 1, 0]})
+        graph = manager.parametric_graph = FeatureGraph([datum])
+        owner.mesh_scene = MeshScene(owner.plotter)
+        owner.model_browser = ModelBrowser(owner.window)
+        owner.command_actions = {}
+        owner.report_status = Mock()
+        source = MeshBody(uuid4().hex, 'Workpiece',
+                          from_polydata(pv.Cube(x_length=12, y_length=9, z_length=6).triangulate()))
+        owner.mesh_scene.append(source)
+        owner.model_browser.set_mesh_rows(owner.document_meshes())
+        ribbon = create_mesh_tab(owner)
+        self.addCleanup(ribbon.close)
+        group = next(group for group in ribbon.findChildren(RibbonGroup) if 'mesh_plane_cut' in group.buttons)
+        def edit(dialog):
+            self.assertEqual(dialog.plane.count(), 4)
+            dialog.plane.setCurrentIndex(3)
+            self.assertIn('Diagonal fixture', dialog.plane.currentText())
+            self.assertIsInstance(dialog.plane.currentData(), DatumCutFrame)
+            self.assertEqual(dialog.layout().labelForField(dialog.offset).text(), 'Offset along normal')
+            dialog.offset.setValue(.137)
+            dialog.fill.setCurrentIndex(1)
+            return QtWidgets.QDialog.Accepted
+        with patch.object(CutMeshDialog, 'exec', edit):
+            group.buttons['mesh_plane_cut'].click()
+        original, positive, negative = owner.mesh_scene.meshes
+        self.assertIs(original, source)
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertTrue((positive.geometry.points @ normal >= 1.37 - 1.e-9).all())
+        self.assertTrue((negative.geometry.points @ normal <= 1.37 + 1.e-9).all())
+        self.assertFalse(diagnose_mesh(positive.geometry).issues)
+        self.assertFalse(diagnose_mesh(negative.geometry).issues)
 
     def test_tessellate_from_ribbon_adds_mesh_without_touching_solid_or_timeline(self):
         owner = LayoutManager.__new__(LayoutManager)

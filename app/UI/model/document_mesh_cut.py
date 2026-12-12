@@ -1,4 +1,5 @@
-"""Clip indexed triangles by a world coordinate plane, optionally closing a planar cut."""
+"""Clip indexed triangles by a world or datum plane, optionally closing the cut."""
+from dataclasses import dataclass
 import itertools
 import math
 
@@ -11,6 +12,29 @@ from UI.model.mesh_diagnostics import diagnose_mesh
 
 _PLANE_AXIS = {'YZ': 0, 'XZ': 1, 'XY': 2}
 _STATES = tuple(itertools.product((-1, 0, 1), repeat=3))
+
+
+
+@dataclass(frozen=True)
+class DatumCutFrame:
+    origin: tuple
+    x_direction: tuple
+    normal: tuple
+
+    def basis(self):
+        origin, x, z = (np.asarray(row, dtype=float) for row in (self.origin, self.x_direction, self.normal))
+        if any(row.shape != (3,) or not np.isfinite(row).all() for row in (origin, x, z)):
+            raise ValueError('Choose a valid construction plane for the cut.')
+        x_scale, z_scale = np.linalg.norm(x), np.linalg.norm(z)
+        if min(x_scale, z_scale) <= 1.e-12 or not np.isfinite(x_scale + z_scale):
+            raise ValueError('Choose a valid construction plane for the cut.')
+        x, z = x / x_scale, z / z_scale
+        cosine = float(np.dot(x, z))
+        if abs(cosine) > 1.e-8:
+            raise ValueError('Choose a valid construction plane for the cut.')
+        x = x - cosine * z
+        x /= np.linalg.norm(x)
+        return origin, np.column_stack((x, np.cross(z, x), z))
 
 
 def _edge_id(left, right, stride):
@@ -64,16 +88,24 @@ def _clip_side(faces, codes, edge_ids, points, original_count, sign, cancelled):
     after = diagnose_mesh(geometry)
     if after.non_manifold_edges or after.inconsistent_edges or after.degenerate_faces or after.duplicate_faces:
         raise ValueError('The cut produced invalid geometry. No mesh was added.')
-    return geometry
+    return geometry, vertices
 
 
 def cut_mesh_copy(geometry, plane, offset, mode='split', *, fill=False, cancelled=None):
     """Return one or both independent sides; original geometry is immutable."""
-    if plane not in _PLANE_AXIS or mode not in ('positive', 'negative', 'split'):
+    datum = isinstance(plane, DatumCutFrame)
+    if (not datum and (not isinstance(plane, str) or plane not in _PLANE_AXIS)
+            or mode not in ('positive', 'negative', 'split')):
         raise ValueError('Choose a supported plane and cut mode.')
-    axis = _PLANE_AXIS[plane]
+    original_points = geometry.points
+    if datum:
+        origin, basis = plane.basis()
+        points = (original_points - origin) @ basis
+        axis = 2
+    else:
+        axis = _PLANE_AXIS[plane]
+        points = original_points
     offset = float(offset)
-    points = geometry.points
     faces = geometry.faces
     if not math.isfinite(offset):
         raise ValueError('Use a plane that crosses the mesh.')
@@ -102,15 +134,31 @@ def cut_mesh_copy(geometry, plane, offset, mode='split', *, fill=False, cancelle
     snapped = points.copy()
     snapped[on_plane, axis] = offset
     edge_ids, output_points = _shared_cut_edges(faces, states, snapped, axis, offset)
+    if datum:
+        # Preserve every untouched source vertex exactly. Use one set of
+        # world-space intersections for both sides to retain identical seams.
+        unchanged = original_points.copy()
+        unchanged[on_plane] -= distance[on_plane, None] * basis[:, 2]
+        world_points = np.vstack((unchanged, origin + output_points[len(points):] @ basis.T))
     wanted = (1, -1) if mode == 'split' else ((1,) if mode == 'positive' else (-1,))
     outputs = []
     for sign in wanted:
-        result = _clip_side(faces, codes, edge_ids, output_points, len(points), sign, cancelled)
-        if result is None:
+        clipped = _clip_side(faces, codes, edge_ids, output_points, len(points), sign, cancelled)
+        if clipped is None:
             return None
+        result, vertices = clipped
         if fill:
             result = close_planar_cut(result, axis, offset, cancelled=cancelled)
             if result is None:
                 return None
+        if datum:
+            # A convex cap can append a central vertex. Its edges share the
+            # exact same original or intersection vertices carried above.
+            placed = np.vstack((world_points[vertices], origin + result.points[len(vertices):] @ basis.T))
+            result = TriangleGeometry(placed.astype('<f8', copy=False).tobytes(), result.indices)
+            report = diagnose_mesh(result)
+            if (fill and report.issues or report.non_manifold_edges or report.inconsistent_edges
+                    or report.degenerate_faces or report.duplicate_faces or report.coincident_vertices):
+                raise ValueError('The cut produced invalid geometry. No mesh was added.')
         outputs.append((sign, result))
     return tuple(outputs)
