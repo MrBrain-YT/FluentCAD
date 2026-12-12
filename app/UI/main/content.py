@@ -4962,10 +4962,12 @@ class LayoutManager:
     def show_scene_operation(self, dialog, title):
         """Keep the scene interactive while preventing conflicting model edits."""
         from UI.main.joint_origin_commands import JointOriginDirectionDialog
+        from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
         from UI.main.plastic_screw_boss_dialog import ScrewBossDialog
 
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
-                and not isinstance(dialog, (PrimitiveDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, IsocurveDialog))):
+                and not isinstance(dialog, (PrimitiveDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
+                                            IsocurveDialog, CombineFaceGroupsDialog))):
             dialog.reject()
             dialog.deleteLater()
             self.report_status(self._component_context_notice())
@@ -4987,7 +4989,7 @@ class LayoutManager:
                                                                            CombineDialog, SplitBodyDialog, SplitFaceDialog))
         scene_pick = scene_pick or isinstance(dialog, TransformDialog) and dialog.kind in ('move', 'mirror', 'circular', 'rectangular')
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
-        scene_pick = scene_pick or isinstance(dialog, SpatialSketchDialog)
+        scene_pick = scene_pick or isinstance(dialog, (SpatialSketchDialog, CombineFaceGroupsDialog))
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,

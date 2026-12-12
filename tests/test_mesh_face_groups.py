@@ -134,25 +134,73 @@ class FaceGroupsRibbonTest(unittest.TestCase):
         owner.mesh_scene.remove(moved.identity)
         owner.model_browser.set_mesh_rows(owner.document_meshes())
         before = owner.mesh_scene.meshes[0]
-        def edit(dialog, accepted):
+        manager = owner.action_manager
+        opened = []
+
+        def show_operation(dialog, _title):
+            opened.append(dialog)
+            manager.interaction_locked = True
+            manager.operation_scene_click = dialog.scene_click
+
+            def unlock(_result):
+                manager.interaction_locked = False
+                manager.operation_scene_click = None
+                owner.update_tool_state()
+                dialog.deleteLater()
+
+            dialog.finished.connect(unlock)
+            dialog.show()
+
+        owner.show_scene_operation = show_operation
+        action = group.commands['mesh_combine_face_groups']
+        owner.plotter.camera_position = [(3, 2, 3), (0, 0, 0), (0, 0, 1)]
+        owner.plotter.camera.parallel_projection = True
+        owner.plotter.render()
+
+        def pick(point):
+            renderer = owner.plotter.renderer
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            pos = renderer.GetDisplayPoint()
+            owner.plotter.iren.interactor.SetEventPosition(*(round(x) for x in pos[:2]))
+            manager._on_click()
+
+        def edit(accept, *, stale=False):
+            action.trigger()
+            dialog = opened[-1]
+            self.assertTrue(manager.interaction_locked)
+            self.assertIsInstance(dialog, CombineFaceGroupsDialog)
             points = before.geometry.points[before.geometry.faces].mean(axis=1)
-            ids = [int(before.group_labels[np.argmax(points[:, axis])]) for axis in (0, 1)]
-            for index in ids:
-                dialog.list.selectionModel().select(dialog.model.index(index, 0),
-                                                    QtCore.QItemSelectionModel.Select)
+            chosen = tuple(sorted(int(before.group_labels[np.argmax(points[:, axis])]) for axis in (0, 2)))
+            for point in ((.5, 0., 0.), (0., 0., .5)):
+                pick(point)
+                self.assertFalse(owner.mesh_scene.actors[source.identity].GetPickable())
+            self.assertEqual(dialog.selected(), chosen)
             self.assertTrue(dialog.confirm.isEnabled())
             field = owner.mesh_scene.actors[source.identity].GetMapper().GetInput().GetCellData().GetArray('FaceGroupColor')
             painted = vtk_to_numpy(field)
-            self.assertTrue((painted[np.isin(before.group_labels, ids)] == [255, 215, 83]).all())
-            return QtWidgets.QDialog.Accepted if accepted else QtWidgets.QDialog.Rejected
+            self.assertTrue((painted[np.isin(before.group_labels, chosen)] == [255, 215, 83]).all())
+            pick((.5, 0., 0.))
+            self.assertEqual(len(dialog.selected()), 1)
+            self.assertFalse(dialog.confirm.isEnabled())
+            pick((.5, 0., 0.))
+            self.assertEqual(dialog.selected(), chosen)
+            if stale:
+                self.assertTrue(owner.mesh_scene.set_visible(source.identity, False))
+            (dialog.accept if accept else dialog.reject)()
+            self.assertFalse(manager.interaction_locked)
+            self.assertIsNone(manager.operation_scene_click)
 
-        with patch.object(CombineFaceGroupsDialog, 'exec', lambda dialog: edit(dialog, False)):
-            group.commands['mesh_combine_face_groups'].trigger()
+        edit(False)
         self.assertIs(owner.mesh_scene.meshes[0], before)
         field = owner.mesh_scene.actors[source.identity].GetMapper().GetInput().GetCellData().GetArray('FaceGroupColor')
         self.assertFalse((vtk_to_numpy(field) == [255, 215, 83]).all(axis=1).any())
-        with patch.object(CombineFaceGroupsDialog, 'exec', lambda dialog: edit(dialog, True)):
-            group.commands['mesh_combine_face_groups'].trigger()
+        edit(True, stale=True)
+        self.assertEqual(owner.mesh_scene.meshes[0].face_groups, before.face_groups)
+        self.assertFalse((vtk_to_numpy(field) == [255, 215, 83]).all(axis=1).any())
+        self.assertIn('The mesh collection changed', owner.report_status.call_args.args[0])
+        self.assertTrue(owner.mesh_scene.set_visible(source.identity, True))
+        edit(True)
         self.assertEqual(owner.mesh_scene.meshes[0].group_count, 5)
         self.assertIs(owner.mesh_scene.meshes[0].geometry, source.geometry)
         group.commands['mesh_clear_face_groups'].trigger()

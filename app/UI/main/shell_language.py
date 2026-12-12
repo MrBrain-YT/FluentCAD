@@ -118,6 +118,8 @@ _RU = {
     'The selected solid did not produce a closed, consistent mesh.':
         'Из выбранного тела не получилась замкнутая корректная сетка.',
     'Combine Face Groups': 'Объединение групп граней', 'Combine Face Groups…': 'Объединить группы граней…',
+    'Click groups on the mesh or select them in the list. The groups must share edges.':
+        'Щёлкните по группам на сетке или выберите их в списке. У групп должны быть общие рёбра.',
     'Group {number} · {faces} faces': 'Группа {number} · граней: {faces}',
     'Select two or more groups connected by shared edges. Selected faces are highlighted in the model.':
         'Выберите две или больше групп с общими рёбрами. Выбранные грани подсвечиваются на модели.',

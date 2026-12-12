@@ -28,13 +28,18 @@ class FaceGroupListModel(QtCore.QAbstractListModel):
 
 
 class CombineFaceGroupsDialog(QtWidgets.QDialog):
-    def __init__(self, parent, mesh, preview, translate):
+    kind = 'mesh_combine_face_groups'
+    result_shape = None  # Applied by the mesh command, not the CAD solid host.
+
+    def __init__(self, parent, mesh, preview, translate, *, pick_group=None):
         super().__init__(parent)
         self.preview = preview
+        self.pick_group = pick_group
         self.setWindowTitle(translate('Combine Face Groups'))
-        self.setMinimumSize(400, 310)
+        self.setMinimumWidth(320)
         layout = QtWidgets.QVBoxLayout(self)
-        help_label = QtWidgets.QLabel(translate('Select two or more groups connected by shared edges. Selected faces are highlighted in the model.'))
+        help_label = QtWidgets.QLabel(translate(
+            'Click groups on the mesh or select them in the list. The groups must share edges.'))
         help_label.setWordWrap(True)
         layout.addWidget(help_label)
         self.list = QtWidgets.QListView()
@@ -42,14 +47,29 @@ class CombineFaceGroupsDialog(QtWidgets.QDialog):
         self.list.setUniformItemSizes(True)
         self.model = FaceGroupListModel(mesh, translate, self.list)
         self.list.setModel(self.model)
-        layout.addWidget(self.list, 1)
+        self.list.setSizeAdjustPolicy(QtWidgets.QAbstractScrollArea.AdjustIgnored)
+        rows = max(3, min(8, self.model.rowCount()))
+        row_height = max(self.list.fontMetrics().height() + 6, self.list.sizeHintForRow(0))
+        self.list.setFixedHeight(rows * row_height + self.list.frameWidth() * 2 + 2)
+        layout.addWidget(self.list)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.button(QtWidgets.QDialogButtonBox.Cancel).setText(translate('Cancel'))
         self.confirm = buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.confirm.setText(translate('OK'))
         self.confirm.setEnabled(False)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         self.list.selectionModel().selectionChanged.connect(self.selection_changed)
         layout.addWidget(buttons)
+
+    def scene_click(self):
+        group = self.pick_group() if self.pick_group is not None else None
+        if group is None:
+            return
+        index = self.model.index(group, 0)
+        if index.isValid():
+            self.list.selectionModel().select(index, QtCore.QItemSelectionModel.Toggle)
+            self.list.scrollTo(index)
 
     def selected(self):
         return tuple(sorted(index.row() for index in self.list.selectionModel().selectedIndexes()))

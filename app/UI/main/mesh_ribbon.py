@@ -346,22 +346,47 @@ class MeshCommands:
         if source.group_count < 2:
             self.owner.report_status(self.text('Generate at least two face groups first.'))
             return False
-        dialog = CombineFaceGroupsDialog(self.owner.window, source,
-                                         lambda ids: scene.preview_face_groups(source.identity, ids), self.text)
-        try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
-                return False
+        owner = self.owner
+
+        def still_open():
+            return getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+
+        def pick_group():
+            if not still_open():
+                return None
+            return scene.pick_face_group(source.identity, owner.plotter.iren.get_event_position())
+
+        def preview(ids):
+            if still_open():
+                scene.preview_face_groups(source.identity, ids)
+
+        dialog = CombineFaceGroupsDialog(owner.window, source, preview, self.text, pick_group=pick_group)
+
+        def finished(result):
+            if getattr(owner, 'mesh_scene', None) is scene:
+                current = scene.find(source.identity)
+                if current is not None and current.geometry is source.geometry and current.face_groups == source.face_groups:
+                    scene.preview_face_groups(source.identity, ())
+            if result != QtWidgets.QDialog.Accepted:
+                return
+            if not still_open() or not owner._direct_model_allowed():
+                owner.report_status(self.text('The mesh collection changed. No groups were changed.'))
+                return
             selection = dialog.selected()
-        finally:
-            scene.preview_face_groups(source.identity, ())
-            dialog.deleteLater()
-        try:
-            result = self.run_mesh_task('Combine Face Groups', 'Combining mesh face groups…',
-                                        lambda cancelled: combine_face_groups(source, selection, cancelled=cancelled))
-        except (ValueError, RuntimeError) as error:
-            self.owner.report_status(self.text(str(error)))
-            return False
-        return False if result is None else self._apply_groups(scene, before, source, result)
+            try:
+                groups = self.run_mesh_task('Combine Face Groups', 'Combining mesh face groups…',
+                                            lambda cancelled: combine_face_groups(source, selection, cancelled=cancelled))
+            except (ValueError, RuntimeError) as error:
+                owner.report_status(self.text(str(error)))
+                return
+            if groups is not None:
+                self._apply_groups(scene, before, source, groups)
+
+        # The shared host unlocks the scene and queues widget deletion in its
+        # finished slot. Add our slot afterwards to apply the mesh edit safely.
+        owner.show_scene_operation(dialog, self.text('Combine Face Groups'))
+        dialog.finished.connect(finished)
+        return True
 
     def clear_groups(self):
         chosen = self.choose('Clear Face Groups')

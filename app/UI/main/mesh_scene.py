@@ -5,6 +5,7 @@ from dataclasses import replace
 import numpy as np
 import pyvista as pv
 from vtkmodules.util.numpy_support import vtk_to_numpy
+from vtkmodules.vtkRenderingCore import vtkCellPicker
 
 from UI.model.document_mesh import mesh_document
 from UI.model.mesh_diagnostics import diagnose_mesh
@@ -73,6 +74,29 @@ class MeshScene:
         if identity not in self._reports:
             self._reports[identity] = diagnose_mesh(mesh.geometry)
         return mesh, self._reports[identity]
+
+    def pick_face_group(self, identity, display_position):
+        """Pick a visible group on this command's mesh, without enabling CAD selection."""
+        mesh = self.find(identity)
+        actor = self.actors.get(identity)
+        if mesh is None or actor is None or not actor.GetVisibility() or not mesh.face_groups:
+            return None
+        previous = actor.GetPickable()
+        try:
+            actor.SetPickable(True)
+            picker = vtkCellPicker()
+            picker.SetTolerance(.0005)
+            # Use the same renderer and event pixels as native CAD picking;
+            # retain other visible pickable actors so they can occlude this mesh.
+            x, y = display_position
+            if not picker.Pick(float(x), float(y), 0., self.plotter.renderer):
+                return None
+            cell = picker.GetCellId()
+            if picker.GetActor() != actor or not 0 <= cell < mesh.geometry.triangle_count:
+                return None
+            return int(mesh.group_labels[cell])
+        finally:
+            actor.SetPickable(previous)
 
     def preview_face_groups(self, identity, selected):
         mesh = self.find(identity)
