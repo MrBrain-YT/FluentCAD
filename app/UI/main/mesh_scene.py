@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import numpy as np
 import pyvista as pv
+from vtkmodules.util.numpy_support import vtk_to_numpy
 
 from UI.model.document_mesh import mesh_document
 from UI.model.mesh_diagnostics import diagnose_mesh
@@ -14,6 +15,10 @@ _FACE_GROUP_PALETTE = np.asarray([
     (219, 180, 103), (104, 189, 192), (224, 133, 171), (163, 187, 108),
     (174, 178, 221), (209, 157, 109), (125, 195, 175), (214, 172, 208),
 ], dtype=np.uint8)
+
+
+def face_group_color(index):
+    return _FACE_GROUP_PALETTE[index % len(_FACE_GROUP_PALETTE)]
 
 
 class MeshScene:
@@ -68,6 +73,28 @@ class MeshScene:
         if identity not in self._reports:
             self._reports[identity] = diagnose_mesh(mesh.geometry)
         return mesh, self._reports[identity]
+
+    def preview_face_groups(self, identity, selected):
+        mesh = self.find(identity)
+        actor = self.actors.get(identity)
+        if mesh is None or actor is None or not mesh.face_groups:
+            return
+        data = actor.GetMapper().GetInput()
+        field = data.GetCellData().GetArray('FaceGroupColor')
+        if field is None:
+            return
+        ids = mesh.group_labels
+        colors = vtk_to_numpy(field)
+        colors[:] = _FACE_GROUP_PALETTE[ids % len(_FACE_GROUP_PALETTE)]
+        if selected:
+            highlight = np.zeros(mesh.group_count, dtype=bool)
+            highlight[list(selected)] = True
+            marked = highlight[ids]
+            colors[~marked] = colors[~marked] // 2 + 42
+            colors[marked] = (255, 215, 83)
+        field.Modified()
+        data.GetCellData().Modified()
+        self.plotter.render()
 
     def set_visible(self, identity, visible):
         mesh = self.find(identity)

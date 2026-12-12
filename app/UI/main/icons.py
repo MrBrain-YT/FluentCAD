@@ -818,6 +818,11 @@ def _draw(g, key):
         g.polygon((4, 12), (17, 18), (27, 11), (27, 23), (17, 28), (4, 22), fill='#adcec6')
         g.line((17, 18), (17, 28))
         g.line((4, 22), (17, 18), (27, 23))
+    elif key == 'mesh_combine_face_groups':
+        g.polygon((4, 17), (14, 6), (27, 16), (18, 24), fill='#adcec6')
+        g.line((4, 17), (17, 15), (14, 6), width=1.2)
+        g.arrow((8, 24), (15, 20), TEAL)
+        g.arrow((28, 23), (20, 20), TEAL)
     elif key == 'mesh_generate_face_groups':
         g.polygon((4, 17), (14, 6), (17, 15), fill='#90c3e3')
         g.polygon((14, 6), (27, 16), (17, 15), fill='#e7ae75')

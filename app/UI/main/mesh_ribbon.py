@@ -8,13 +8,14 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.icons import tool_icon
 from UI.main.mesh_export import save_mesh_command
+from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
 from UI.main.ribbon_group import RibbonGroup
 from UI.main.slicer_preferences import BackgroundTask
 from UI.model.document_mesh import MeshBody
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
 from UI.model.document_mesh_cut import cut_mesh_copy
-from UI.model.document_mesh_groups import generate_face_groups
+from UI.model.document_mesh_groups import combine_face_groups, generate_face_groups
 from UI.model.document_mesh_tessellate import tessellate_solid_mesh
 from UI.model.document_units import LENGTH_UNITS
 
@@ -258,6 +259,31 @@ class MeshCommands:
         try:
             result = self.run_mesh_task('Generate Face Groups', 'Grouping mesh faces…',
                                         lambda cancelled: generate_face_groups(geometry, angle, cancelled=cancelled))
+        except (ValueError, RuntimeError) as error:
+            self.owner.report_status(self.text(str(error)))
+            return False
+        return False if result is None else self._apply_groups(scene, before, source, result)
+
+    def combine_groups(self):
+        chosen = self.choose('Combine Face Groups')
+        if chosen is None:
+            return False
+        scene, before, source = chosen
+        if source.group_count < 2:
+            self.owner.report_status(self.text('Generate at least two face groups first.'))
+            return False
+        dialog = CombineFaceGroupsDialog(self.owner.window, source,
+                                         lambda ids: scene.preview_face_groups(source.identity, ids), self.text)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted:
+                return False
+            selection = dialog.selected()
+        finally:
+            scene.preview_face_groups(source.identity, ())
+            dialog.deleteLater()
+        try:
+            result = self.run_mesh_task('Combine Face Groups', 'Combining mesh face groups…',
+                                        lambda cancelled: combine_face_groups(source, selection, cancelled=cancelled))
         except (ValueError, RuntimeError) as error:
             self.owner.report_status(self.text(str(error)))
             return False
@@ -521,6 +547,7 @@ def create_mesh_tab(owner):
             ('mesh_properties_ribbon', 'Mesh Properties…', commands.properties, 'inspect_body'),
             ('mesh_repair_ribbon', 'Repair Mesh as Copy…', commands.repair, 'combine'),
             ('mesh_generate_face_groups', 'Generate Face Groups…', commands.group_faces, 'mesh_generate_face_groups'),
+            ('mesh_combine_face_groups', 'Combine Face Groups…', commands.combine_groups, 'mesh_combine_face_groups'),
             ('mesh_clear_face_groups', 'Clear Face Groups', commands.clear_groups, 'clear_selection'),
         )),
         ('modify', 'Modify', (
@@ -539,7 +566,7 @@ def create_mesh_tab(owner):
                                             for name, label, action, _ in entries], ribbon=True)
         for action, (_, _, _, icon) in zip(group.menu.actions(), entries, strict=True):
             action.setIcon(tool_icon(icon))
-        group.populate({name for name, _, _, _ in entries if name != 'mesh_clear_face_groups'})
+        group.populate({name for name, _, _, _ in entries if name not in {'mesh_clear_face_groups', 'mesh_combine_face_groups'}})
         layout.addWidget(group)
         separator = QtWidgets.QFrame()
         separator.setFixedWidth(1)

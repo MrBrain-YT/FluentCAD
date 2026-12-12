@@ -9,16 +9,18 @@ import zipfile
 
 import numpy as np
 import pyvista as pv
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
+from vtkmodules.util.numpy_support import vtk_to_numpy
 
 from UI.main.content import LayoutManager
 from UI.main.mesh_ribbon import MoveMeshCopyDialog, create_mesh_tab
+from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
 from UI.main.mesh_scene import MeshScene
 from UI.main.model_browser import ModelBrowser
 from UI.main.ribbon_group import RibbonGroup
 from UI.model.ActionManager import ActionManager
 from UI.model.document_mesh import MeshBody, TriangleGeometry, mesh_group_entry
-from UI.model.document_mesh_groups import generate_face_groups
+from UI.model.document_mesh_groups import combine_face_groups, generate_face_groups
 from UI.model.snapshot import load_snapshot, save_snapshot
 from test_mesh_ribbon import from_polydata
 from test_sheet_base_flange import archive_version
@@ -44,6 +46,21 @@ class FaceGroupsKernelTest(unittest.TestCase):
                                       np.asarray([0, 1, 2], dtype='<u4').tobytes())
         with self.assertRaisesRegex(ValueError, 'degenerate'):
             generate_face_groups(degenerate, 45)
+
+    def test_combine_adjacent_faces_but_not_opposite_cube_faces(self):
+        g = from_polydata(pv.Cube().triangulate())
+        source = MeshBody('a' * 32, 'cube', g, face_groups=generate_face_groups(g, 25))
+        points = g.points[g.faces].mean(axis=1)
+        tags = {tuple(np.sign(row) for row in np.round(points[source.group_labels == i].mean(axis=0), 8)): i
+                for i in range(source.group_count)}
+        a, neighbor, opposite = tags[(1, 0, 0)], tags[(0, 1, 0)], tags[(-1, 0, 0)]
+        merged = combine_face_groups(source, (a, neighbor))
+        labels = np.frombuffer(merged, '<u4')
+        self.assertEqual(len(set(labels)), 5)
+        self.assertEqual(len(set(labels[np.isin(source.group_labels, [a, neighbor])])), 1)
+        self.assertIsNone(combine_face_groups(source, (a, neighbor), cancelled=lambda: True))
+        with self.assertRaisesRegex(ValueError, 'share edges'):
+            combine_face_groups(source, (a, opposite))
 
     def test_v36_round_trip_and_archive_version_and_data_guards(self):
         g = from_polydata(pv.Cube().triangulate())
@@ -116,6 +133,28 @@ class FaceGroupsRibbonTest(unittest.TestCase):
         self.assertEqual(moved.geometry.indices, grouped.geometry.indices)
         owner.mesh_scene.remove(moved.identity)
         owner.model_browser.set_mesh_rows(owner.document_meshes())
+        before = owner.mesh_scene.meshes[0]
+        def edit(dialog, accepted):
+            points = before.geometry.points[before.geometry.faces].mean(axis=1)
+            ids = [int(before.group_labels[np.argmax(points[:, axis])]) for axis in (0, 1)]
+            for index in ids:
+                dialog.list.selectionModel().select(dialog.model.index(index, 0),
+                                                    QtCore.QItemSelectionModel.Select)
+            self.assertTrue(dialog.confirm.isEnabled())
+            field = owner.mesh_scene.actors[source.identity].GetMapper().GetInput().GetCellData().GetArray('FaceGroupColor')
+            painted = vtk_to_numpy(field)
+            self.assertTrue((painted[np.isin(before.group_labels, ids)] == [255, 215, 83]).all())
+            return QtWidgets.QDialog.Accepted if accepted else QtWidgets.QDialog.Rejected
+
+        with patch.object(CombineFaceGroupsDialog, 'exec', lambda dialog: edit(dialog, False)):
+            group.commands['mesh_combine_face_groups'].trigger()
+        self.assertIs(owner.mesh_scene.meshes[0], before)
+        field = owner.mesh_scene.actors[source.identity].GetMapper().GetInput().GetCellData().GetArray('FaceGroupColor')
+        self.assertFalse((vtk_to_numpy(field) == [255, 215, 83]).all(axis=1).any())
+        with patch.object(CombineFaceGroupsDialog, 'exec', lambda dialog: edit(dialog, True)):
+            group.commands['mesh_combine_face_groups'].trigger()
+        self.assertEqual(owner.mesh_scene.meshes[0].group_count, 5)
+        self.assertIs(owner.mesh_scene.meshes[0].geometry, source.geometry)
         group.commands['mesh_clear_face_groups'].trigger()
         restored, = owner.mesh_scene.meshes
         self.assertEqual(restored, source)

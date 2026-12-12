@@ -64,6 +64,14 @@ _RU = {
         'Сетка добавлена: {count} граней. Исходное тело сохранено.',
     'The selected solid did not produce a closed, consistent mesh.':
         'Из выбранного тела не получилась замкнутая корректная сетка.',
+    'Combine Face Groups': 'Объединение групп граней', 'Combine Face Groups…': 'Объединить группы граней…',
+    'Group {number} · {faces} faces': 'Группа {number} · граней: {faces}',
+    'Select two or more groups connected by shared edges. Selected faces are highlighted in the model.':
+        'Выберите две или больше групп с общими рёбрами. Выбранные грани подсвечиваются на модели.',
+    'Generate at least two face groups first.': 'Сначала создайте хотя бы две группы граней.',
+    'Combining mesh face groups…': 'Объединение групп граней…',
+    'Select two or more valid face groups.': 'Выберите две или больше групп граней.',
+    'Selected groups must share edges as one connected region.': 'Выбранные группы должны образовывать связную область по рёбрам.',
     'Generate Face Groups': 'Создание групп граней', 'Generate Face Groups…': 'Создать группы граней…',
     'Clear Face Groups': 'Убрать группы граней', 'Grouping mesh faces…': 'Группировка граней…',
     'Maximum angle between adjacent faces (°)': 'Максимальный угол между соседними гранями (°)',
