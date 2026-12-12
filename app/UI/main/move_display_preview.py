@@ -4,6 +4,8 @@ import numpy as np
 import pyvista as pv
 import vtk
 
+from UI.main.move_mesh_subset import move_mesh_subset
+
 
 def move_display_matrix(translation, rotation, pivot):
     """Use exactly the same OCC location and Euler convention as move_copy."""
@@ -76,14 +78,14 @@ class MoveDisplayPreview:
             return False
         try:
             self._add('moving', source, mesh if active.all() else
-                      mesh.extract_cells(active).extract_surface(algorithm='dataset_surface'))
+                      move_mesh_subset(mesh, active))
             if not copying:
                 stationary_ids = set().union(*(group for index, group in enumerate(groups) if index not in indices))
                 # Duplicate the common boundary in both groups. After moving
                 # they both still need their formerly coincident faces.
                 stationary = ~active | np.isin(mesh.cell_data['face_id'], list(moving_ids & stationary_ids))
                 if stationary.any():
-                    self._add('stationary', source, mesh.extract_cells(stationary).extract_surface(algorithm='dataset_surface'))
+                    self._add('stationary', source, move_mesh_subset(mesh, stationary))
         except Exception:
             self.close()
             raise
