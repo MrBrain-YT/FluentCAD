@@ -855,6 +855,93 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertEqual(spy.count(), 0)
         self.assertEqual(group.open_shortcut_settings.call_args_list, [(('Extrude',), {}), (('Extrude',), {})])
 
+    def test_arc_dots_assign_a_localized_shortcut_without_stealing_other_keys(self):
+        from unittest.mock import patch
+        from UI.main.preferences import PreferencesDialog, preference_values
+        from UI.main.shell_language import ShellLanguage
+        from test_shell_language_controls import _PrintingStub
+
+        with tempfile.TemporaryDirectory() as folder:
+            config = str(Path(folder) / 'shortcuts.ini')
+            settings = QtCore.QSettings(config, QtCore.QSettings.IniFormat)
+            owner = self.workspace(width=1160, settings=settings)
+            owner.plotter = QtWidgets.QWidget(owner.window)
+            owner.plotter.setGeometry(0, 80, 250, 160)
+            owner.plotter.setFocusPolicy(QtCore.Qt.StrongFocus)
+            owner.plotter.show()
+            owner.shortcut_registry = {}
+            owner.sketch_shortcuts = []
+            owner.preferences = preference_values(settings)
+            owner.shell_language = language = ShellLanguage(owner)
+            self.addCleanup(self.app.removeEventFilter, language)
+            language.configure('Russian', True)
+            owner.register_sketch_tool_shortcuts()
+            owner.action_manager.sketch_editing = True
+            owner.action_manager.activate_curve_mode = Mock()
+            owner.update_tool_state()
+            owner.apply_preferences = lambda _settings, keys: owner.apply_shortcut_preferences(keys)
+
+            sketch = owner.tool_tabs_widgets['sketch']
+            create = next(group for group in sketch.findChildren(RibbonGroup) if 'curve' in group.commands)
+            actions = create.commands
+            names = ('Sketch: 3-Point Arc', 'Sketch: Center Point Arc', 'Sketch: Tangent Arc')
+            for key, name in zip(('curve', 'center_arc', 'tangent_arc'), names):
+                self.assertEqual(create.shortcut_for(actions[key]), name)
+                shortcut, default = owner.shortcut_registry[name]
+                self.assertEqual(default, '')
+                self.assertTrue(shortcut.key().isEmpty())
+            self.assertEqual(owner.shortcut_registry['Sketch: Line'][1], 'L')
+
+            dialogs = []
+            def focus_preferences(name):
+                with patch('UI.main.slicer_preferences.SlicerPreferencesPage', _PrintingStub):
+                    dialog = PreferencesDialog(owner)
+                self.addCleanup(dialog.close)
+                self.assertTrue(dialog.focus_shortcut(name))
+                dialogs.append(dialog)
+
+            create.open_shortcut_settings = focus_preferences
+            arc = next(action.menu() for action in create.menu.actions() if action.text() == 'Дуга')
+            action = actions['tangent_arc']
+            spy = QtTest.QSignalSpy(action.triggered)
+            arc.popup(create.label.mapToGlobal(QtCore.QPoint(0, 0)))
+            self.app.processEvents()
+            QtTest.QTest.mouseClick(arc, QtCore.Qt.LeftButton, pos=arc.options_rect(action).center())
+            options = QtWidgets.QApplication.activePopupWidget()
+            self.assertIsNot(options, arc)
+            change = next(row for row in options.actions() if row.data() == names[-1])
+            QtTest.QTest.mouseClick(options, QtCore.Qt.LeftButton, pos=options.actionGeometry(change).center())
+            self.app.processEvents()
+            self.assertEqual(spy.count(), 0)
+            self.assertFalse(arc.isVisible())
+            dialog, = dialogs
+            table = dialog._shortcut_table
+            self.assertEqual([table.item(i, 0).text() for i in range(table.rowCount()) if not table.isRowHidden(i)],
+                             ['Эскиз: Касательная дуга'])
+            field = dialog.key_fields[names[-1]]
+            field.setKeySequence(QtGui.QKeySequence('L'))
+            self.assertFalse(dialog.apply())
+            self.assertIn('Sketch: Line', dialog.message.text())
+            field.setKeySequence(QtGui.QKeySequence('Ctrl+8'))
+            self.assertTrue(dialog.apply())
+            dialog.close()
+            settings.sync()
+            reopened = QtCore.QSettings(config, QtCore.QSettings.IniFormat)
+            self.assertEqual(reopened.value('shortcuts/' + names[-1]), 'Ctrl+8')
+            self.assertEqual(action.property('shortcutLabel'),
+                             QtGui.QKeySequence('Ctrl+8').toString(QtGui.QKeySequence.NativeText))
+
+            owner.window.activateWindow()
+            owner.plotter.setFocus()
+            self.settle_ribbon()
+            QtTest.QTest.keyClick(owner.plotter, QtCore.Qt.Key_8, QtCore.Qt.ControlModifier)
+            self.assertEqual(spy.count(), 1)
+            owner.action_manager.activate_curve_mode.assert_called_once_with(tangent=True)
+            owner.action_manager.sketch_editing = False
+            owner.update_tool_state()
+            QtTest.QTest.keyClick(owner.plotter, QtCore.Qt.Key_8, QtCore.Qt.ControlModifier)
+            self.assertEqual(spy.count(), 1)
+
     def test_more_popup_keeps_folded_panels_and_highlights_an_active_command(self):
         # Run the native popup test in its own Qt session. A clean baseline
         # also aborts when changing the Data Panel layout after hundreds of

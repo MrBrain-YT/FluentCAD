@@ -32,7 +32,8 @@ DRAWING_STEPS = {
 }
 SPLINE_TOOLS = {'spline', 'fit_spline', 'nurbs', 'periodic_nurbs'}
 SKETCH_SHORTCUTS = {'line': 'L', 'rectangle': 'R', 'circle_center_diameter': 'C',
-                    'dimension': 'D', 'trim': 'T', 'offset': 'O', 'project': 'P'}
+                    'dimension': 'D', 'trim': 'T', 'offset': 'O', 'project': 'P',
+                    'curve': '', 'center_arc': '', 'tangent_arc': ''}
 
 
 def finishable_drawing(tool):

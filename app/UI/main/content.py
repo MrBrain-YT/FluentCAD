@@ -240,12 +240,7 @@ class LayoutManager:
                                               parent=self.plotter)
             shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
             self.shortcuts.append(shortcut)
-        for command, key in SKETCH_SHORTCUTS.items():
-            action = self.sketch_actions[command]
-            shortcut = self.register_shortcut(f'Sketch: {action.text()}', key, action.trigger, parent=self.plotter)
-            shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
-            action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
-            self.sketch_shortcuts.append(shortcut)
+        self.register_sketch_tool_shortcuts()
         construction = self.register_shortcut('Sketch: Normal / Construction', 'X',
                                                 self.sketch_construction_toggle.toggle, parent=self.plotter)
         construction.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
@@ -512,6 +507,15 @@ class LayoutManager:
         self.settings.setValue('selection/shape', shape)
         self.action_manager.clear_scene_hover()
 
+    def register_sketch_tool_shortcuts(self):
+        for command, key in SKETCH_SHORTCUTS.items():
+            action = self.sketch_actions[command]
+            name = self.sketch_shortcut_name(action)
+            shortcut = self.register_shortcut(name, key, action.trigger, parent=self.plotter)
+            shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+            action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
+            self.sketch_shortcuts.append(shortcut)
+
     def register_shortcut(self, name, default, callback, *, parent=None):
         stored = self.settings.value(f'shortcuts/{name}', default, type=str)
         shortcut = QtGui.QShortcut(QtGui.QKeySequence.fromString(stored, QtGui.QKeySequence.PortableText),
@@ -521,6 +525,10 @@ class LayoutManager:
         self.shortcut_registry[name] = shortcut, default
         return shortcut
 
+    @staticmethod
+    def sketch_shortcut_name(action):
+        return 'Sketch: ' + (action.property('shellOriginal') or action.text())
+
     def ribbon_shortcut_binding(self, action):
         registry = getattr(self, 'shortcut_registry', {})
         key = action.property('commandId')
@@ -529,7 +537,7 @@ class LayoutManager:
         if key == 'move':
             name = 'Move / Copy'
         elif action.property('sketchRibbonCommand') and key in SKETCH_SHORTCUTS:
-            name = 'Sketch: ' + (action.property('shellOriginal') or action.text())
+            name = self.sketch_shortcut_name(action)
         elif not action.property('sketchRibbonCommand'):
             name = {'extrude': 'Extrude', 'hole': 'Hole', 'press_pull': 'Press Pull',
                     'fillet_selected': 'Fillet', 'appearance': 'Appearance', 'inspect': 'Measure',
@@ -555,9 +563,7 @@ class LayoutManager:
             printing.ensure_running()
         dialog.deleteLater()
 
-    def apply_preferences(self, settings, keys, *, persist=True):
-        self.preferences = dict(settings)
-        self.refresh_repeat_shortcut()
+    def apply_shortcut_preferences(self, keys):
         for name, key in keys.items():
             shortcut, _ = self.shortcut_registry[name]
             shortcut.setKey(QtGui.QKeySequence.fromString(key, QtGui.QKeySequence.PortableText))
@@ -573,11 +579,15 @@ class LayoutManager:
                 self.command_actions['compute_all'].setProperty(
                     'shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             if name.startswith('Sketch: '):
-                title = name[8:]
                 for action in self.sketch_actions.values():
-                    if action.text() == title or action.property('shellOriginal') == title:
+                    if self.sketch_shortcut_name(action) == name:
                         action.setProperty('shortcutLabel', shortcut.key().toString(QtGui.QKeySequence.NativeText))
             self.settings.setValue(f'shortcuts/{name}', key)
+
+    def apply_preferences(self, settings, keys, *, persist=True):
+        self.preferences = dict(settings)
+        self.refresh_repeat_shortcut()
+        self.apply_shortcut_preferences(keys)
         if persist:
             for key, value in settings.items():
                 self.settings.setValue(f'preferences/{key}', value)
@@ -7064,8 +7074,9 @@ class LayoutManager:
             self.command_actions.setdefault(key, action)
             if sketch:
                 if key in SKETCH_SHORTCUTS:
-                    action.setProperty('shortcutLabel', SKETCH_SHORTCUTS[key])
-                    action.setToolTip(f'{title} ({SKETCH_SHORTCUTS[key]})')
+                    if default := SKETCH_SHORTCUTS[key]:
+                        action.setProperty('shortcutLabel', default)
+                        action.setToolTip(f'{title} ({default})')
                     self.sketch_actions[key] = action
 
     def ribbon_layout(self):

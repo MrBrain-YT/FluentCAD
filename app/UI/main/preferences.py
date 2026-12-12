@@ -238,6 +238,7 @@ class PreferencesDialog(QtWidgets.QDialog):
             row = table.rowCount()
             table.insertRow(row)
             label = QtWidgets.QTableWidgetItem(name)
+            label.setData(QtCore.Qt.UserRole, name)
             label.setFlags(label.flags() & ~QtCore.Qt.ItemIsEditable)
             table.setItem(row, 0, label)
             field = QtWidgets.QKeySequenceEdit(shortcut.key())
@@ -256,14 +257,14 @@ class PreferencesDialog(QtWidgets.QDialog):
         if field is None:
             return False
         self.tabs.setCurrentIndex(self._shortcuts_tab)
-        self._shortcut_search.setText(command)
-        # Match the exact registered name. The user can broaden the search.
         table = self._shortcut_table
+        target = next(item for row in range(table.rowCount())
+                      if (item := table.item(row, 0)).data(QtCore.Qt.UserRole) == command)
+        self._shortcut_search.setText(target.text())
+        # Match the stable action name, not the translated text shown in the table.
         for row in range(table.rowCount()):
-            matches = table.item(row, 0).text() == command
-            table.setRowHidden(row, not matches)
-            if matches:
-                table.scrollToItem(table.item(row, 0))
+            table.setRowHidden(row, row != target.row())
+        table.scrollToItem(target)
         field.setFocus()
         return True
 
