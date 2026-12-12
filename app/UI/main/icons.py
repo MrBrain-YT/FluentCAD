@@ -363,6 +363,13 @@ def _modify(g, key):
         g.arrow((5, 16), (27, 16), TEAL, both=True)
         g.arrow((16, 5), (16, 27), TEAL, both=True)
         g.dot(16, 16, INK)
+    elif key == 'move_linear':
+        g.arrow((4, 17), (28, 17), TEAL, both=True)
+        g.dot(16, 17, ACCENT)
+    elif key == 'move_rotation':
+        g.arc(5, 5, 22, 22, 35, 285, color=TEAL)
+        g.head((18, 8), (24, 9), TEAL)
+        g.dot(16, 16, ACCENT)
     elif key == 'move_between_points':
         g.dot(6, 24, TEAL)
         g.arrow((9, 21), (23, 8), TEAL)
@@ -797,7 +804,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
-MODIFY = set('trim extend break blend offset offset_copy move move_between_points move_absolute_position align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern'.split())
+MODIFY = set('trim extend break blend offset offset_copy move move_linear move_rotation move_between_points move_absolute_position align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern'.split())
 LINK = set('project project_face project_silhouette project_curve project_vertex project_surface include include_curve '
            'intersect intersect_face intersect_edge relink break_link manage_lost_projections'.split())
 

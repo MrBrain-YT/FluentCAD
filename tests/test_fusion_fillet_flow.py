@@ -2563,18 +2563,61 @@ class FusionModifyFlowTest(unittest.TestCase):
         dialog = owner.active_operation_dialog
         graph = manager.parametric_graph
         buttons = dialog.move_mode_group
-        self.assertEqual([buttons.button(i).accessibleName() for i in range(3)],
-                         ['Free Move', 'Point to Point', 'Point to Position'])
-        self.assertEqual(len({buttons.button(i).icon().cacheKey() for i in range(3)}), 3)
+        self.assertEqual([buttons.button(i).accessibleName() for i in range(5)],
+                         ['Free Move', 'Translate', 'Rotate', 'Point to Point', 'Point to Position'])
+        self.assertEqual(len({buttons.button(i).icon().cacheKey() for i in range(5)}), 5)
         self.assertEqual(buttons.checkedId(), 0)
-        buttons.button(1).click()
+        buttons.button(dialog.move_mode.findData('points')).click()
         self.assertEqual(dialog.move_mode.currentData(), 'points')
         self.assertTrue(dialog.form.isRowVisible(dialog.move_anchor_buttons['destination']))
         dialog.move_mode.setCurrentIndex(dialog.move_mode.findData('position'))
-        self.assertEqual(buttons.checkedId(), 2)
+        self.assertEqual(buttons.checkedId(), 4)
         self.assertFalse(dialog.form.isRowVisible(dialog.move_anchor_buttons['destination']))
         self.assertIs(manager.parametric_graph, graph)
         self.assertFalse(manager.graph_undo)
+
+    def test_move_translation_and_rotation_modes_enable_only_requested_motion(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_m(owner.plotter)
+        dialog = owner.active_operation_dialog
+        mode = dialog.move_mode
+        self.assertTrue(dialog.form.isRowVisible(dialog.controls['dX']))
+        dialog.controls['dX'].setValue(9.)
+        dialog.controls['rZ'].setValue(90.)
+
+        dialog.move_mode_group.button(mode.findData('translate')).click()
+        self.assertTrue(dialog.form.isRowVisible(dialog.controls['dX']))
+        self.assertFalse(dialog.form.isRowVisible(dialog.controls['rZ']))
+        self.assertFalse(dialog.form.isRowVisible(dialog.pivot_button))
+        self.assertEqual(dialog._move_values()[:2], ((9., 0., 0.), (0., 0., 0.)))
+        from UI.main.extrude_dialog import MoveAxisHandles
+        self.assertIs(dialog.handle, MoveAxisHandles.return_value)
+        self.assertTrue(dialog.flush_preview())
+        moved = dialog.result_shape
+        self.assertAlmostEqual(moved.center().X, original.center().X + 9.)
+        self.assertAlmostEqual(moved.bounding_box().size.X, original.bounding_box().size.X)
+        self.assertIs(manager.current_part, original)
+
+        dialog.move_mode_group.button(mode.findData('rotate')).click()
+        self.assertFalse(dialog.form.isRowVisible(dialog.controls['dX']))
+        self.assertTrue(dialog.form.isRowVisible(dialog.controls['rZ']))
+        self.assertTrue(dialog.form.isRowVisible(dialog.pivot_button))
+        self.assertEqual(dialog._move_values()[:2], ((0., 0., 0.), (0., 0., 90.)))
+        before_pivot = tuple(dialog.build_shape().center())
+        dialog._set_move_pivot((2., 3., 1.))
+        for observed, expected in zip(dialog.build_shape().center(), before_pivot):
+            self.assertAlmostEqual(observed, expected, places=7)
+        self.assertEqual(dialog.controls['dX'].value(), 9.)
+        dialog.accept()
+        self.assertIsNone(owner.active_operation_dialog)
+        moved = manager.current_part
+        self.assertAlmostEqual(moved.center().X, original.center().X)
+        self.assertAlmostEqual(moved.bounding_box().size.X, original.bounding_box().size.Y)
+        self.assertEqual(manager.parametric_graph.features[-1].kind, 'move')
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.center().X, original.center().X)
+        self.assertAlmostEqual(manager.current_part.bounding_box().size.X, original.bounding_box().size.X)
 
     def test_move_after_open_applies_to_one_body_and_undoes(self):
         owner, manager = self.owner, self.setup_two_bodies()

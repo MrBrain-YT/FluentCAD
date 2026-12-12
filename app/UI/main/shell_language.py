@@ -311,6 +311,8 @@ _RU = {
     'The faces are already aligned.': 'Грани уже совмещены.',
     'Create or import a solid body first.': 'Сначала создайте или импортируйте тело.',
     'Target': 'Объект',
+    'Translate': 'По осям',
+    'Rotate': 'Поворот',
     'Move Type': 'Тип перемещения', 'Free Move': 'Свободное перемещение',
     'Point to Point': 'Из точки в точку', 'Point to Position': 'Из точки в координаты',
     'Source Point': 'Исходная точка', 'Destination Point': 'Целевая точка',

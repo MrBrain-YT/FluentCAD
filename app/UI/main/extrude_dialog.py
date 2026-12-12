@@ -1221,6 +1221,8 @@ class PrimitiveDialog(ExtrudeDialog):
 
 class TransformDialog(ExtrudeDialog):
     """Transform all bodies or an explicit selection of solid bodies."""
+    MANUAL_MOVE_MODES = ('free', 'translate', 'rotate')
+
     def __init__(self, manager, kind, parent=None, *, translate=None, align=False):
         from UI.model import transforms
         QtWidgets.QDialog.__init__(self, parent)
@@ -1247,6 +1249,7 @@ class TransformDialog(ExtrudeDialog):
         if kind == 'move':
             self.target_face_index = manager.selected_face_id
             self._move_handle_attempted = False
+            self._move_handle_mode = None
             self._move_collecting = False
             self._move_pick_actor = None
             self._move_pick_key = ()
@@ -1310,6 +1313,8 @@ class TransformDialog(ExtrudeDialog):
                 options.setSpacing(2)
                 self.move_mode_group = QtWidgets.QButtonGroup(self.move_mode_row)
                 for title, key, icon in (('Free Move', 'free', 'move'),
+                                         ('Translate', 'translate', 'move_linear'),
+                                         ('Rotate', 'rotate', 'move_rotation'),
                                          ('Point to Point', 'points', 'move_between_points'),
                                          ('Point to Position', 'position', 'move_absolute_position')):
                     label = self.translate(title)
@@ -1339,6 +1344,7 @@ class TransformDialog(ExtrudeDialog):
             self._move_pivot = (0., 0., 0.)
             self._move_pivot_targets = None
             self._move_offset_residual = [0., 0., 0.]
+            self._rotate_pivot_compensation = (0., 0., 0.)
             self.move_anchor_buttons = {}
             self.move_anchor_actors = []
             self.move_anchor_pick = None
@@ -1495,26 +1501,30 @@ class TransformDialog(ExtrudeDialog):
             self.handle = None
 
     def _sync_move_handles(self):
-        ready = (self.move_mode.currentData() == 'free' and not self.picking_geometry
-                 and self.move_anchor_pick != 'pivot'
-                 and (self.scope.currentData() == 'all' or self.selected_body is not None))
-        if not ready:
+        mode = self.move_mode.currentData()
+        ready = (mode in self.MANUAL_MOVE_MODES and not self.picking_geometry
+                 and self.move_anchor_pick != 'pivot' and bool(self.move_target_indices()))
+        if not ready or mode != self._move_handle_mode:
             if self.handle is not None:
                 self.handle.close()
                 self.handle = None
             self._move_handle_attempted = False
-        elif self.handle is None and not self._move_handle_attempted:
+        self._move_handle_mode = mode if ready else None
+        if ready and self.handle is None and not self._move_handle_attempted:
             self._move_handle_attempted = True
             try:
-                # Create the overlay even when no sketch/highlight has ever
-                # needed it in this viewport. The solid must not occlude handles.
                 self.manager._viewport_overlay_renderer()
-                move = MoveAxisHandles(self)
-                try:
-                    self.handle = CompositeHandles(move, ParameterHandles(self, 'rotate'))
-                except Exception:
-                    move.close()
-                    raise
+                if mode == 'rotate':
+                    self.handle = ParameterHandles(self, 'rotate')
+                elif mode == 'translate':
+                    self.handle = MoveAxisHandles(self)
+                else:
+                    move = MoveAxisHandles(self)
+                    try:
+                        self.handle = CompositeHandles(move, ParameterHandles(self, 'rotate'))
+                    except Exception:
+                        move.close()
+                        raise
             except (AttributeError, RuntimeError, ValueError):
                 self.handle = None
 
@@ -1654,15 +1664,17 @@ class TransformDialog(ExtrudeDialog):
 
     def sync_move_anchor_rows(self):
         mode = self.move_mode.currentData()
+        visible_fields = {'free': 'drp', 'translate': 'd', 'rotate': 'rp', 'position': 't'}
         for prefix in 'drpt':
-            visible = mode == ('position' if prefix == 't' else 'free')
+            visible = prefix in visible_fields.get(mode, '')
             for axis in 'XYZ':
                 field = self.controls[prefix + axis]
                 if self.form.isRowVisible(field) != visible:
                     self.form.setRowVisible(field, visible)
                 field.setEnabled(visible and bool(self._move_bodies))
-        roles = () if mode == 'free' else ('origin', 'destination') if mode in ('points', 'align') else ('origin',)
-        self.form.setRowVisible(self.pivot_button, mode == 'free')
+        roles = (() if mode in self.MANUAL_MOVE_MODES else
+                 ('origin', 'destination') if mode in ('points', 'align') else ('origin',))
+        self.form.setRowVisible(self.pivot_button, mode in ('free', 'rotate'))
         self.pivot_button.setEnabled(bool(self.move_target_indices()) and not self.picking_geometry)
         self.pivot_button.setText(self.translate('Cancel pivot pick' if self.move_anchor_pick == 'pivot' else
                                                 'Change Pivot…' if self.move_pivot_set else 'Set Pivot…'))
@@ -1762,7 +1774,7 @@ class TransformDialog(ExtrudeDialog):
         self.request_preview()
 
     def _sync_default_move_pivot(self):
-        if self.move_pivot_set or self.move_mode.currentData() != 'free' or self.picking_geometry:
+        if self.move_pivot_set or self.move_mode.currentData() not in self.MANUAL_MOVE_MODES or self.picking_geometry:
             return
         indices = self.move_target_indices()
         if not indices or indices == self._move_pivot_targets:
@@ -1802,7 +1814,8 @@ class TransformDialog(ExtrudeDialog):
         offset_fields = tuple(self.controls['d' + axis] for axis in 'XYZ')
         new = tuple(round(float(value), field.decimals()) for value, field in zip(point, pivot_fields))
         rebased = translation_for_new_pivot(translation, rotation, old, new)
-        fields, values = pivot_fields + offset_fields, new + rebased
+        only_rotation = self.move_mode.currentData() == 'rotate'
+        fields, values = (pivot_fields, new) if only_rotation else (pivot_fields + offset_fields, new + rebased)
         if not all(field.minimum() <= value <= field.maximum() for field, value in zip(fields, values)):
             raise ValueError('The selected pivot would exceed the move coordinate range.')
         for field, value in zip(fields, values):
@@ -1812,7 +1825,10 @@ class TransformDialog(ExtrudeDialog):
         # The offset fields show three decimals. Keep the unrounded
         # compensation for preview and history so repeated pivot edits
         # cannot accumulate physical drift.
-        self._move_offset_residual[:] = [value - field.value() for field, value in zip(offset_fields, rebased)]
+        if only_rotation:
+            self._rotate_pivot_compensation = rebased
+        else:
+            self._move_offset_residual[:] = [value - field.value() for field, value in zip(offset_fields, rebased)]
         self.move_pivot_set = True
 
     def free_move_parameters(self):
@@ -1823,7 +1839,7 @@ class TransformDialog(ExtrudeDialog):
     def move_anchor_parameters(self, source_id, shape, body_names):
         from UI.model.geometry_references import make_reference
         mode = self.move_mode.currentData()
-        if mode == 'free':
+        if mode in self.MANUAL_MOVE_MODES:
             return {}
         def ref(role):
             if self.align_uses_edges():
@@ -2132,7 +2148,7 @@ class TransformDialog(ExtrudeDialog):
             translation, rotation, pivot, copying = self._move_values()
             if not copying and not any(translation + rotation):
                 raise ValueError('Enter an offset or angle, or choose Create Copy.')
-            if self.move_mode.currentData() != 'free':
+            if self.move_mode.currentData() not in self.MANUAL_MOVE_MODES:
                 return functions.move_copy_bodies(shape, self.move_target_indices(), translation, rotation, pivot, copying)
             if self.scope.currentData() == 'selected':
                 indices = self.move_target_indices()
@@ -2183,10 +2199,12 @@ class TransformDialog(ExtrudeDialog):
     def _move_values(self):
         copying = self.controls['copy'].isChecked()
         mode = self.move_mode.currentData()
-        if mode == 'free':
-            offset = tuple(self.controls['d' + axis].value() + remainder
-                           for axis, remainder in zip('XYZ', self._move_offset_residual))
-            rotation = tuple(self.controls['r' + axis].value() for axis in 'XYZ')
+        if mode in self.MANUAL_MOVE_MODES:
+            offset = (self._rotate_pivot_compensation if mode == 'rotate' else
+                      tuple(self.controls['d' + axis].value() + remainder
+                            for axis, remainder in zip('XYZ', self._move_offset_residual)))
+            rotation = ((0., 0., 0.) if mode == 'translate' else
+                        tuple(self.controls['r' + axis].value() for axis in 'XYZ'))
             return offset, rotation, self._move_pivot, copying
         if mode == 'align':
             align = align_edges if self.align_uses_edges() else align_faces
@@ -2287,7 +2305,7 @@ class TransformDialog(ExtrudeDialog):
                       'Click a source vertex on a selected body.' if self.move_anchor_pick == 'origin' else
                       'Click a destination vertex.' if self.move_anchor_pick == 'destination' else
                       problem or ('' if copying else 'Enter an offset or angle, or choose Create Copy.'
-                                  if self.move_mode.currentData() == 'free' else 'The source and destination coincide.'))
+                                  if self.move_mode.currentData() in self.MANUAL_MOVE_MODES else 'The source and destination coincide.'))
             if self.align_command and indices and not self.picking_geometry:
                 if self.move_anchor_pick == 'origin':
                     detail = ('Select a straight edge on a selected body.' if self.align_uses_edges()
