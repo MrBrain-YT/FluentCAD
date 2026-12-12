@@ -1,5 +1,6 @@
 """Mesh workspace ribbon and commands for imported triangle bodies."""
 
+from dataclasses import replace
 from threading import Event
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from UI.model.document_mesh import MeshBody
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
 from UI.model.document_mesh_cut import cut_mesh_copy
+from UI.model.document_mesh_groups import generate_face_groups
 from UI.model.document_mesh_tessellate import tessellate_solid_mesh
 from UI.model.document_units import LENGTH_UNITS
 
@@ -214,6 +216,57 @@ class MeshCommands:
         selected = self.choose('Repair Mesh as Copy')
         return False if selected is None else self.owner.repair_mesh_as_copy(selected[2].identity)
 
+    def _apply_groups(self, scene, before, source, labels):
+        owner = self.owner
+        if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
+                or not owner._direct_model_allowed()):
+            owner.report_status(self.text('The mesh collection changed. No groups were changed.'))
+            return False
+        if labels == source.face_groups:
+            owner.report_status(self.text('The face groups are unchanged.'))
+            return False
+        try:
+            grouped = replace(source, face_groups=labels)
+            scene.install(grouped if mesh.identity == source.identity else mesh for mesh in before)
+        except (ValueError, RuntimeError) as error:
+            owner.report_status(self.text(str(error)))
+            return False
+        owner.model_browser.set_mesh_rows(scene.meshes)
+        # Replacing a Browser row must not make the user hunt for the body.
+        tree = owner.model_browser
+        group = tree.groups['Mesh Bodies']
+        index = next(i for i, mesh in enumerate(scene.meshes) if mesh.identity == source.identity)
+        if item := group.child(index):
+            tree.setCurrentItem(item)
+        owner.plotter.render()
+        if (documents := getattr(owner, 'documents', None)) is not None:
+            documents.refresh()
+        owner.report_status(self.text('Face groups: {count}. Mesh geometry unchanged.').format(count=grouped.group_count))
+        return True
+
+    def group_faces(self):
+        chosen = self.choose('Generate Face Groups')
+        if chosen is None:
+            return False
+        scene, before, source = chosen
+        angle, accepted = QtWidgets.QInputDialog.getDouble(self.owner.window, self.text('Generate Face Groups'),
+                                                          self.text('Maximum angle between adjacent faces (°)'),
+                                                          25., 0., 180., 1)
+        if not accepted:
+            return False
+        geometry = source.geometry
+        try:
+            result = self.run_mesh_task('Generate Face Groups', 'Grouping mesh faces…',
+                                        lambda cancelled: generate_face_groups(geometry, angle, cancelled=cancelled))
+        except (ValueError, RuntimeError) as error:
+            self.owner.report_status(self.text(str(error)))
+            return False
+        return False if result is None else self._apply_groups(scene, before, source, result)
+
+    def clear_groups(self):
+        chosen = self.choose('Clear Face Groups')
+        return False if chosen is None else self._apply_groups(*chosen, b'')
+
     def move(self):
         owner = self.owner
         selected = self.choose('Move Mesh as Copy')
@@ -230,7 +283,7 @@ class MeshCommands:
                 return False
             geometry = rigid_mesh_copy(source.geometry, *dialog.options(), center=dialog.center.currentData(),
                                        ground=dialog.ground.isChecked())
-            self.append_copy(scene, before, source, geometry, 'Moved copy')
+            self.append_copy(scene, before, source, geometry, 'Moved copy', face_groups=source.face_groups)
         except (ValueError, RuntimeError) as error:
             owner.report_status(str(error))
             return False
@@ -410,10 +463,10 @@ class MeshCommands:
             task.timer.stop()
             progress.deleteLater()
 
-    def append_copy(self, scene, before, source, geometry, label):
-        self.append_copies(scene, before, source.name, ((geometry, label),))
+    def append_copy(self, scene, before, source, geometry, label, *, face_groups=b''):
+        self.append_copies(scene, before, source.name, ((geometry, label),), face_groups=face_groups)
 
-    def append_copies(self, scene, before, source_name, items):
+    def append_copies(self, scene, before, source_name, items, *, face_groups=b''):
         owner = self.owner
         used = {mesh.name.casefold() for mesh in before}
         copies = []
@@ -427,7 +480,7 @@ class MeshCommands:
                     break
                 count += 1
             used.add(name.casefold())
-            copies.append(MeshBody(uuid4().hex, name, geometry))
+            copies.append(MeshBody(uuid4().hex, name, geometry, face_groups=face_groups))
         scene.install((*before, *copies))
         owner.model_browser.set_mesh_rows(scene.meshes)
         owner.action_manager.refresh_camera_clipping()
@@ -467,6 +520,8 @@ def create_mesh_tab(owner):
         ('prepare', 'Prepare', (
             ('mesh_properties_ribbon', 'Mesh Properties…', commands.properties, 'inspect_body'),
             ('mesh_repair_ribbon', 'Repair Mesh as Copy…', commands.repair, 'combine'),
+            ('mesh_generate_face_groups', 'Generate Face Groups…', commands.group_faces, 'mesh_generate_face_groups'),
+            ('mesh_clear_face_groups', 'Clear Face Groups', commands.clear_groups, 'clear_selection'),
         )),
         ('modify', 'Modify', (
             ('mesh_move_ribbon', 'Move Mesh as Copy…', commands.move, 'move'),
@@ -484,7 +539,7 @@ def create_mesh_tab(owner):
                                             for name, label, action, _ in entries], ribbon=True)
         for action, (_, _, _, icon) in zip(group.menu.actions(), entries, strict=True):
             action.setIcon(tool_icon(icon))
-        group.populate({name for name, _, _, _ in entries})
+        group.populate({name for name, _, _, _ in entries if name != 'mesh_clear_face_groups'})
         layout.addWidget(group)
         separator = QtWidgets.QFrame()
         separator.setFixedWidth(1)

@@ -976,7 +976,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 # deliberately does not assign OBJECT_ROLE (solid selection).
                 row.setData(0, QtCore.Qt.UserRole, ('mesh', mesh.identity))
                 row.setData(0, QtCore.Qt.UserRole + 1, f'mesh_properties:{mesh.identity}')
-                row.setToolTip(0, f'{mesh.geometry.triangle_count:,} triangles')
+                tip = f'{mesh.geometry.triangle_count:,} triangles'
+                if mesh.face_groups:
+                    tip += f' · {mesh.group_count:,} face groups'
+                row.setToolTip(0, tip)
                 row.setCheckState(0, QtCore.Qt.Checked if mesh.visible else QtCore.Qt.Unchecked)
             self._sync_group_visibility(group)
             group.setHidden(not meshes)

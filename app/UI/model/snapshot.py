@@ -47,8 +47,8 @@ from UI.model.rigid_joint import (JOINT_TARGET_ANGLE, JOINT_TARGET_KEYS, JOINT_T
 from UI.model.joint_origin import (JOINT_ADJUSTMENT_KEYS, JOINT_BETWEEN_FACES, JOINT_BODY_X, JOINT_CENTER_KINDS,
                                    JOINT_DIRECTION, JOINT_EDGE_INTERSECTION, JOINT_ORIGIN, JOINT_ORIGIN_KINDS,
                                    validate_joint_adjustments)
-from UI.model.document_mesh import (MAX_MESHES, MAX_MESH_BYTES, MeshBody, TriangleGeometry, mesh_document,
-                                    mesh_entry, mesh_manifest)
+from UI.model.document_mesh import (MAX_MESHES, MAX_MESH_BYTES, MAX_TRIANGLES, MeshBody, TriangleGeometry, mesh_document,
+                                    mesh_entry, mesh_group_entry, mesh_manifest)
 
 MAX_ENTRY_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
@@ -329,6 +329,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 34
     if has_component_manifest(manifest, ('sheet_flat_pattern',)):
         manifest['version'] = 35
+    if any(mesh.face_groups for mesh in meshes):
+        manifest['version'] = 36
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -342,6 +344,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                 archive.writestr('current.brep', _write_shape(current))
             for mesh in meshes:
                 archive.writestr(mesh.entry, mesh.geometry.pack())
+                if mesh.face_groups:
+                    archive.writestr(mesh_group_entry(mesh.identity), mesh.face_groups)
             for name, shapes in [('undo', undo), ('redo', redo)]:
                 for i, shape in enumerate(shapes):
                     if shape is not None:
@@ -489,7 +493,7 @@ def _snapshot_archive(path):
     try:
         with zipfile.ZipFile(path, 'r') as archive:
             entries = archive.infolist()
-            if (len(entries) > 2 * MAX_HISTORY + 2 + MAX_MESHES or
+            if (len(entries) > 2 * MAX_HISTORY + 2 + 2 * MAX_MESHES or
                     sum(entry.file_size for entry in entries) > MAX_TOTAL_BYTES or
                     len({entry.filename for entry in entries}) != len(entries)):
                 raise ValueError('Snapshot archive is too large or contains duplicate entries.')
@@ -502,7 +506,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 36)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 37)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
@@ -576,13 +580,19 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid Screw Boss data version in snapshot.')
             if version < 35 and (version == 34) != has_component_manifest(manifest, ('sheet_edge_flange',)):
                 raise ValueError('Invalid Sheet Metal Edge Flange data version in snapshot.')
-            if (version == 35) != has_component_manifest(manifest, ('sheet_flat_pattern',)):
+            if version < 36 and (version == 35) != has_component_manifest(manifest, ('sheet_flat_pattern',)):
                 raise ValueError('Invalid Sheet Metal Flat Pattern data version in snapshot.')
             meshes = mesh_manifest(manifest.get('meshes', []))
             mesh_entries = {mesh_entry(entry['id']) for entry in meshes}
-            actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith('meshes/')}
-            if (mesh_entries != actual_mesh_entries
-                    or sum(archive.getinfo(name).file_size for name in mesh_entries) > MAX_MESH_BYTES + 8 * MAX_MESHES):
+            group_entries = {mesh_group_entry(entry['id']) for entry in meshes if entry.get('has_face_groups')}
+            actual_mesh_entries = {entry.filename for entry in entries if entry.filename.startswith(('meshes/', 'mesh-groups/'))}
+            declared = mesh_entries | group_entries
+            if (version == 36) != bool(group_entries):
+                raise ValueError('Invalid mesh face group data version in snapshot.')
+            if (declared != actual_mesh_entries
+                    or sum(archive.getinfo(name).file_size for name in declared) > MAX_MESH_BYTES + 8 * MAX_MESHES
+                    or any(not 4 <= archive.getinfo(name).file_size <= 4 * MAX_TRIANGLES
+                           or archive.getinfo(name).file_size % 4 for name in group_entries)):
                 raise ValueError('Invalid or oversized embedded mesh geometry.')
             yield manifest, read, archive
     except (zipfile.BadZipFile, KeyError, json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -663,7 +673,8 @@ def load_snapshot(path, include_planes=False, include_timeline=False, include_fe
             result += (validate_document_view(manifest.get('view')),)
         if include_meshes:
             result += (mesh_document(MeshBody(item['id'], item['name'],
-                                             TriangleGeometry.unpack(read(mesh_entry(item['id']))), item['visible'])
+                                             TriangleGeometry.unpack(read(mesh_entry(item['id']))), item['visible'],
+                                             read(mesh_group_entry(item['id'])) if item.get('has_face_groups') else b'')
                                      for item in manifest.get('meshes', [])),)
         if include_canvas_image:
             result += (canvas,)

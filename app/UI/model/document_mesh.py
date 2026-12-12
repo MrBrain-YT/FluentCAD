@@ -85,14 +85,36 @@ class MeshBody:
     name: str
     geometry: TriangleGeometry
     visible: bool = True
+    face_groups: bytes = b''
 
     def __post_init__(self):
         _validate_metadata(self.metadata())
-        if not isinstance(self.geometry, TriangleGeometry):
+        if not isinstance(self.geometry, TriangleGeometry) or type(self.face_groups) is not bytes:
             raise ValueError('Invalid mesh body.')
+        if self.face_groups:
+            if len(self.face_groups) != self.geometry.triangle_count * 4:
+                raise ValueError('Invalid mesh face groups.')
+            labels = self.group_labels
+            if (int(labels.max()) >= len(labels) or not np.bincount(labels).all()):
+                raise ValueError('Invalid mesh face groups.')
 
     def metadata(self):
-        return {'id': self.identity, 'name': self.name, 'visible': self.visible}
+        data = {'id': self.identity, 'name': self.name, 'visible': self.visible}
+        if self.face_groups:
+            data['has_face_groups'] = True
+        return data
+
+    @property
+    def group_labels(self):
+        return np.frombuffer(self.face_groups, dtype='<u4')
+
+    @property
+    def group_count(self):
+        return int(self.group_labels.max()) + 1 if self.face_groups else 0
+
+    @property
+    def byte_size(self):
+        return self.geometry.byte_size + len(self.face_groups)
 
     @property
     def entry(self):
@@ -103,8 +125,14 @@ def mesh_entry(identity):
     return f'meshes/{identity}.bin'
 
 
+def mesh_group_entry(identity):
+    return f'mesh-groups/{identity}.bin'
+
+
 def _validate_metadata(item):
-    if (not isinstance(item, dict) or set(item) != {'id', 'name', 'visible'}
+    fields = {'id', 'name', 'visible'}
+    if (not isinstance(item, dict) or set(item) not in (fields, fields | {'has_face_groups'})
+            or ('has_face_groups' in item and item['has_face_groups'] is not True)
             or not isinstance(item['id'], str) or _ID.fullmatch(item['id']) is None
             or not isinstance(item['name'], str) or not item['name'].strip() or len(item['name']) > 120
             or not item['name'].isprintable() or type(item['visible']) is not bool):
@@ -127,7 +155,7 @@ def mesh_document(meshes):
     meshes = tuple(meshes)
     if (len(meshes) > MAX_MESHES or not all(isinstance(item, MeshBody) for item in meshes)
             or len({item.identity for item in meshes}) != len(meshes)
-            or sum(item.geometry.byte_size for item in meshes) > MAX_MESH_BYTES):
+            or sum(item.byte_size for item in meshes) > MAX_MESH_BYTES):
         raise ValueError('The document has too many mesh bodies or exceeds the mesh data limit.')
     return meshes
 

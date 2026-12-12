@@ -9,6 +9,13 @@ from UI.model.document_mesh import mesh_document
 from UI.model.mesh_diagnostics import diagnose_mesh
 
 
+_FACE_GROUP_PALETTE = np.asarray([
+    (121, 177, 229), (239, 157, 125), (136, 194, 149), (190, 160, 224),
+    (219, 180, 103), (104, 189, 192), (224, 133, 171), (163, 187, 108),
+    (174, 178, 221), (209, 157, 109), (125, 195, 175), (214, 172, 208),
+], dtype=np.uint8)
+
+
 class MeshScene:
     def __init__(self, plotter):
         self.plotter = plotter
@@ -25,17 +32,23 @@ class MeshScene:
             self._reports.pop(key, None)
         for mesh in meshes:
             key = mesh.identity
-            if key not in previous or previous[key].geometry is not mesh.geometry:
-                self._reports.pop(key, None)
+            old = previous.get(key)
+            changed_geometry = old is None or old.geometry is not mesh.geometry
+            if changed_geometry or old.face_groups != mesh.face_groups:
+                if changed_geometry:
+                    self._reports.pop(key, None)
                 faces = mesh.geometry.faces
                 cells = np.empty((len(faces), 4), dtype=np.int64)
                 cells[:, 0], cells[:, 1:] = 3, faces
                 # A shallow VTK point view must not make the immutable
                 # document bytes writable via a NumPy/VTK alias.
                 data = pv.PolyData(mesh.geometry.points.copy(), cells)
+                style = {'color': '#92bba8'}
+                if mesh.face_groups:
+                    data.cell_data['FaceGroupColor'] = _FACE_GROUP_PALETTE[mesh.group_labels % len(_FACE_GROUP_PALETTE)]
+                    style = {'scalars': 'FaceGroupColor', 'preference': 'cell', 'rgb': True, 'show_scalar_bar': False}
                 self.actors[key] = self.plotter.add_mesh(
-                    data, name=f'document-mesh-{key}', color='#92bba8',
-                    pickable=False, reset_camera=False, render=False)
+                    data, name=f'document-mesh-{key}', pickable=False, reset_camera=False, render=False, **style)
             self.actors[key].SetVisibility(mesh.visible)
         self.meshes = meshes
 
