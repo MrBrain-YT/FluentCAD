@@ -1312,6 +1312,8 @@ class LayoutManager:
             return lambda: self.edit_loft(feature.id)
         if feature.kind == 'pipe':
             return None if feature.suppressed else lambda: self.open_pipe(editing=feature)
+        if feature.kind == 'coil':
+            return None if feature.suppressed else lambda: self.open_coil(editing=feature)
         if SplitFaceDialog.can_edit(graph, feature):
             return lambda: self.edit_split_face(feature.id)
         if SolidDetailDialog.can_edit_thread(graph, feature):
@@ -2084,7 +2086,7 @@ class LayoutManager:
 
     def can_edit_feature(self, feature):
         return (feature.id in self.action_manager.parametric_graph.results
-                and feature.kind not in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'split_face', 'combine',
+                and feature.kind not in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
                                          'frozen_body', 'delete_body', 'remove_construction_plane', 'rigid_joint_as_built',
                                          RESTORE_OUTER_TRIM_KIND, SPLIT_TRIM_SURFACE_KIND, UNSTITCH_SURFACE_KIND,
@@ -5147,15 +5149,33 @@ class LayoutManager:
             self.report_status(translate(str(exc)))
             return None
 
+    def open_coil(self, *, editing=None):
+        from UI.main.coil_dialog import CoilDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed():
+            self.report_status('Finish or cancel the current operation before opening Coil.')
+            return None
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        try:
+            dialog = CoilDialog(manager, self.window, editing=editing,
+                                hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
+            self.show_scene_operation(dialog, dialog.windowTitle())
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return None
+
     def show_scene_operation(self, dialog, title):
         """Keep the scene interactive while preventing conflicting model edits."""
+        from UI.main.coil_dialog import CoilDialog
         from UI.main.joint_origin_commands import JointOriginDirectionDialog
         from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
         from UI.main.plastic_screw_boss_dialog import ScrewBossDialog
 
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
                 and not (type(dialog) is ExtrudeDialog and dialog.component_context is not None)
-                and not (isinstance(dialog, (PipeDialog, LoftDialog)) and dialog.component_occurrence is not None)
+                and not (isinstance(dialog, (PipeDialog, LoftDialog, CoilDialog)) and dialog.component_occurrence is not None)
                 and not isinstance(dialog, (PrimitiveDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
                                             IsocurveDialog, CombineFaceGroupsDialog))):
             dialog.reject()
@@ -5200,14 +5220,20 @@ class LayoutManager:
             if shortcut is not getattr(self, 'escape_shortcut', None):
                 shortcut.setEnabled(False)
         cut_visibility_signal = None
+        hole_scope = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'hole'
+        if hole_scope:
+            dialog.update_hole_visibility(self.hidden_extrude_body_ids())
+
         def update_cut_visibility():
             ids = self.hidden_extrude_body_ids()
-            if isinstance(dialog, (SweepDialog, LoftDialog)):
+            if hole_scope:
+                dialog.update_hole_visibility(ids)
+            elif isinstance(dialog, (SweepDialog, LoftDialog, CoilDialog)):
                 dialog.update_body_visibility(ids)
             else:
                 dialog.update_cut_visibility(ids)
 
-        if isinstance(dialog, (SweepDialog, LoftDialog)) or type(dialog) is ExtrudeDialog and dialog._hidden_cut_ids is not None:
+        if hole_scope or isinstance(dialog, (SweepDialog, LoftDialog, CoilDialog)) or type(dialog) is ExtrudeDialog and dialog._hidden_cut_ids is not None:
             browser = getattr(self, 'model_browser', None)
             cut_visibility_signal = getattr(browser, 'body_visibility_changed', None)
             if cut_visibility_signal is not None:
@@ -5284,6 +5310,12 @@ class LayoutManager:
                             manager.install_parametric_graph(
                                 dialog.candidate, preserve_camera=True,
                                 component_new_body=dialog.component_occurrence is not None)
+                    elif isinstance(dialog, CoilDialog):
+                        if (manager.parametric_graph is not dialog.graph
+                                or manager.active_component_occurrence != dialog.component_occurrence):
+                            raise ValueError('The modeling context changed while editing the Coil.')
+                        manager.install_parametric_graph(dialog.candidate, preserve_camera=True,
+                                                         component_new_body=dialog.component_occurrence is not None)
                     elif isinstance(dialog, LoftDialog):
                         if (manager.parametric_graph is not dialog.graph
                                 or manager.active_component_occurrence != dialog.component_occurrence):
@@ -8018,6 +8050,7 @@ class LayoutManager:
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
             ("pipe", "Pipe", self.open_pipe),
+            ("coil", "Coil", self.open_coil),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("box", "Box", lambda: self.open_primitive_command("box")),
             ("cylinder", "Cylinder", lambda: self.open_primitive_command("cylinder")),
@@ -8071,7 +8104,7 @@ class LayoutManager:
                 self.report_status('Use a parametric sketch as the source for this operation.')
                 return
             dialog = (DraftDialog(manager, self.model_browser, self.window) if kind == 'draft'
-                      else SolidDetailDialog(manager, kind, self.window))
+                      else SolidDetailDialog(manager, kind, self.window, settings=self.settings if kind == 'thread' else None))
             if kind == 'press_pull' and dialog.picking_geometry:
                 self.plotter.setFocus()
             self.show_scene_operation(dialog, SOLID_DETAIL_TITLES[kind])

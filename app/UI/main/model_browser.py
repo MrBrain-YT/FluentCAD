@@ -1979,6 +1979,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def _apply_body_visibility(self):
         import numpy as np
         self._resolve_component_mask()
+        if (thread_scene := getattr(self.manager, 'thread_scene', None)) is not None:
+            thread_scene.set_hidden(self.hidden_bodies)
         if self._body_actor is None or self._body_mesh is None:
             return
         if not self.hidden_bodies:

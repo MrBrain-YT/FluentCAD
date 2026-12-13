@@ -95,7 +95,12 @@ def commit_parametric_operation(manager, dialog):
                             for i in range(len(list(shape.edges())))],
                   'radius' if kind == 'fillet' else 'distance': value('value')}
     elif kind in ('shell', 'hole'):
-        reference = make_reference(source.id, shape, 'face', dialog.face_index, body_names)
+        from UI.model.hole_operation import HOLE_BODY_SCOPE, HOLE_PLACEMENT
+
+        placement = dialog.hole_placement_parameter() if kind == 'hole' and hasattr(dialog, 'hole_cut') else None
+        scope = dialog.hole_cut.reviewed if kind == 'hole' and hasattr(dialog, 'hole_cut') else ()
+        reference = (None if placement else make_reference(source.id, shape, 'face', dialog.face_index,
+                                                           body_names, body_frame=bool(scope)))
         if kind == 'shell':
             params = {'face': reference, 'thickness': value('value')}
             if 'direction' in c:
@@ -104,8 +109,14 @@ def commit_parametric_operation(manager, dialog):
                                     for i in sorted(dialog.face_indices)],
                           'thickness': thickness, 'outside': outside}
         elif 'hole_kind' in c:
-            params = {'face': reference, **dialog.hole_parameters()}
-            if dimensions := dialog.hole_reference_dimensions():
+            params = dialog.hole_parameters(save_expressions=True)
+            if placement:
+                params[HOLE_PLACEMENT] = placement
+            else:
+                params['face'] = reference
+            if scope:
+                params[HOLE_BODY_SCOPE] = list(scope)
+            if dimensions := dialog.hole_reference_dimensions(save_expressions=True):
                 reference = make_reference(source.id, shape, 'face', dialog.face_index, body_names, body_frame=True)
                 params['face'] = reference
                 params['position_references'] = [
@@ -115,7 +126,7 @@ def commit_parametric_operation(manager, dialog):
             params = {'face': reference, 'diameter': value('diameter'), 'depth': value('depth'),
                       'offset_u': value('offset_u'), 'offset_v': value('offset_v'),
                       'through_all': c['through'].isChecked()}
-        if len(shape.solids()) > 1:
+        if len(shape.solids()) > 1 and not scope and reference is not None:
             params['body_face'] = reference
     elif kind == 'offset':
         params = {'distance': value('value')}

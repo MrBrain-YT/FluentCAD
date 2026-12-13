@@ -133,6 +133,25 @@ def _snapshot_graph_records(manifest):
     return graphs
 
 
+def _uses_v47_hole_options(manifest):
+    from UI.model.hole_operation import HOLE_BODY_SCOPE, HOLE_PLACEMENT
+
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for row in graph['features']:
+            if not isinstance(row, dict) or not isinstance(args := row.get('parameters'), dict):
+                continue
+            if (row.get('kind') == 'hole'
+                    and {'clearance', 'taper_tap', 'taper_length', HOLE_BODY_SCOPE, HOLE_PLACEMENT}.intersection(args)):
+                return True
+            if row.get('kind') == 'coil':
+                return True
+            if row.get('kind') == 'thread' and {'thread_standard', 'thread_reverse_start'}.intersection(args):
+                return True
+    return False
+
+
 def _uses_v31_data(manifest):
     if has_sketch_fit_end_tangent_manifest(manifest):
         return True
@@ -388,6 +407,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 45
     if has_v46_loft_options(manifest):
         manifest['version'] = 46
+    if _uses_v47_hole_options(manifest):
+        manifest['version'] = 47
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -563,10 +584,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 47)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 48)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 46) != has_v46_loft_options(manifest):
+            if (version == 47) != _uses_v47_hole_options(manifest):
+                raise ValueError('Invalid parametric Hole data version in snapshot.')
+            if version < 47 and (version == 46) != has_v46_loft_options(manifest):
                 raise ValueError('Invalid parametric Loft data version in snapshot.')
             if version < 46 and (version == 45) != (has_component_manifest(manifest, (PIPE_KIND,)) or has_v45_sweep_options(manifest)):
                 raise ValueError('Invalid parametric Pipe or Sweep data version in snapshot.')

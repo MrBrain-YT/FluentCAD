@@ -880,17 +880,14 @@ class OperationHandle:
                 shape = manager.current_part
                 if getattr(dialog, 'scope', None) is not None and dialog.scope.currentData() == 'selected':
                     shape = list(shape.solids())[dialog.selected_body]
-                if getattr(dialog, 'kind', None) in ('hole', 'shell') and dialog.face_index >= 0:
+                if getattr(dialog, 'kind', None) == 'hole' and dialog.result_shape is not None:
+                    _, normal, u, _ = dialog.hole_placement_frame()
+                    center = dialog.hole_center_points()[0]
+                    direction = u if self.axis == 'radial' else normal if dialog.controls['flip'].isChecked() else -normal
+                elif getattr(dialog, 'kind', None) == 'shell' and dialog.face_index >= 0:
                     face = list(manager.current_part.faces())[dialog.face_index]
-                    center = (dialog.hole_center_points()[0] if dialog.kind == 'hole'
-                              else np.asarray(tuple(face.center()), dtype=float))
-                    normal = np.asarray(tuple(face.normal_at()), dtype=float)
-                    if self.axis == 'radial':
-                        reference = np.array([0., 0., 1.]) if abs(normal[2]) < .9 else np.array([0., 1., 0.])
-                        direction = np.cross(normal, reference)
-                    else:
-                        direction = (-normal if dialog.kind == 'hole' and not dialog.controls['flip'].isChecked()
-                                     else normal)
+                    center = np.asarray(tuple(face.center()), dtype=float)
+                    direction = np.asarray(tuple(face.normal_at()), dtype=float)
                 else:
                     box = shape.bounding_box()
                     center = np.array([(box.min.X + box.max.X) / 2, (box.min.Y + box.max.Y) / 2,

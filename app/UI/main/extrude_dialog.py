@@ -366,7 +366,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
                 field.set_length_unit(unit)
         for name, field in getattr(self, 'controls', {}).items():
             lengths = {'diameter', 'depth', 'head_diameter', 'head_depth', 'outside', 'offset_u', 'offset_v',
-                       'offset', 'value', 'end_radius', 'reference_1', 'reference_2', 'dx', 'dy', 'dz', 'dX', 'dY', 'dZ',
+                       'offset', 'value', 'end_radius', 'reference_1', 'reference_2', 'taper_length', 'dx', 'dy', 'dz', 'dX', 'dY', 'dZ',
                        'pX', 'pY', 'pZ', 'tX', 'tY', 'tZ', 'width', 'height', 'length', 'radius', 'radius2', 'cx', 'cy', 'cz'}
             if name in lengths and isinstance(field, ExpressionSpinBox):
                 field.set_length_unit(unit)
@@ -2746,7 +2746,7 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.center_sketch = None
         self.center_names = []
         self.hole_mode = 'point'
-        self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.)}
+        self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.), 'plane': (0., 0.)}
         self.hole_reference_edges = [None, None]
         self.picking_reference = None
         if kind == 'offset':
@@ -2757,8 +2757,11 @@ class SolidFeatureDialog(ExtrudeDialog):
                 self.scope.setCurrentIndex(1)
             self.scope.currentIndexChanged.connect(self.request_preview)
             form.addRow('Target', self.scope)
+        hole_variables = (manager.parametric_graph.values_for()
+                          if kind == 'hole' and manager.parametric_graph is not None else {})
         def number(key, title, default, minimum=-1000000., maximum=1000000.):
             field = self.number(default, minimum, maximum)
+            field.variables = hole_variables
             self.controls[key] = field
             field.valueChanged.connect(self.request_preview)
             form.addRow(title, field)
@@ -2822,15 +2825,21 @@ class SolidFeatureDialog(ExtrudeDialog):
         elif kind == 'offset':
             number('value', 'Offset', 1.)
         else:
+            from UI.main.hole_controls import HoleCutControls, plane_choices
+
             placement_modes = [('At Point', 'point')]
             if manager.parametric_graph is not None:
-                placement_modes.append(('From Sketch', 'sketch'))
+                placement_modes.extend((('From Sketch', 'sketch'), ('On Plane', 'plane')))
             choice('placement', 'Placement', placement_modes)
             self.controls['placement'].currentIndexChanged.connect(self.change_hole_placement)
             self.placement_input = SelectionInput('placement face and point', self.toggle_face_pick,
                                                   self.clear_hole_placement)
             self.face_button = self.placement_input.button
             form.addRow('Face / Point', self.placement_input)
+            choice('hole_sketch_base', 'Placement Base', [('Planar face', 'face'), ('Sketch plane', 'sketch')])
+            self.controls['hole_sketch_base'].currentIndexChanged.connect(self.change_hole_placement)
+            planes = [('Select a plane', None), *plane_choices(manager)]
+            choice('hole_start_plane', 'Placement Plane', planes)
             self.center_input = SelectionInput('sketch points', self.toggle_center_pick, self.clear_sketch_centers)
             self.centers_button = self.center_input.button
             form.addRow('Sketch Points', self.center_input)
@@ -2850,15 +2859,40 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.depth_input = SelectionInput('end face', self.toggle_depth_pick, self.clear_hole_depth_target)
             self.depth_button = self.depth_input.button
             form.addRow('End Face', self.depth_input)
+            choice('hole_depth_plane', 'Or End Plane', planes)
+            self.controls['hole_depth_plane'].currentIndexChanged.connect(self.change_hole_limit_plane)
             choice('hole_kind', 'Hole Type', [('Simple', 'simple'), ('Counterbore', 'counterbore'),
                                              ('Countersink', 'countersink')])
             flip = QtWidgets.QCheckBox('Flip direction')
             flip.toggled.connect(self.request_preview)
             self.controls['flip'] = flip
             form.addRow(flip)
+            from UI.model.hole_clearance import CLEARANCE_DIAMETERS, CLEARANCE_FITS
             from UI.model.metric_threads import METRIC_THREADS
-            choice('designation', 'Thread', [('Unthreaded', None), *((preset.label, name)
-                                                                  for name, preset in METRIC_THREADS.items())])
+            from UI.model.taper_pipe_threads import NPT_THREADS
+
+            choice('hole_tap_type', 'Hole Tap Type',
+                   [('Simple', 'simple'), ('Clearance', 'clearance'), ('Tapped', 'tapped'),
+                    ('Taper Tapped (NPT)', 'taper')])
+            self.clearance_standard = QtWidgets.QLabel('ISO 273')
+            form.addRow('Standard', self.clearance_standard)
+            choice('clearance_size', 'Fastener Size', [(size, size) for size in CLEARANCE_DIAMETERS])
+            choice('clearance_fit', 'Fit', [(fit.title(), fit) for fit in CLEARANCE_FITS])
+            choice('designation', 'Thread', [(preset.label, name) for name, preset in METRIC_THREADS.items()])
+            choice('taper_size', 'NPT Size', [(f'{key} – {tap.per_inch}', key) for key, tap in NPT_THREADS.items()])
+            self.taper_description = QtWidgets.QLabel()
+            self.taper_description.setWordWrap(True)
+            self.taper_description.setProperty('role', 'muted')
+            form.addRow('Thread', self.taper_description)
+            custom_taper = QtWidgets.QCheckBox('Set thread length')
+            custom_taper.toggled.connect(self.request_preview)
+            self.controls['custom_taper_length'] = custom_taper
+            form.addRow(custom_taper)
+            number('taper_length', 'Thread Length', NPT_THREADS['1/8'].default_length, 0.)
+            for key, default in (('clearance_size', 'M6'), ('clearance_fit', 'medium'), ('designation', 'M6x1')):
+                field = self.controls[key]
+                with QtCore.QSignalBlocker(field):
+                    field.setCurrentIndex(field.findData(default))
             drill = OperationType(*[(label, tool_icon(f'hole_point_{value}')) for label, value in HOLE_DRILL_POINTS])
             drill.setAccessibleName('Drill Point')
             drill.changed.connect(self.request_preview)
@@ -2866,6 +2900,9 @@ class SolidFeatureDialog(ExtrudeDialog):
             form.addRow('Drill Point', drill)
             number('depth', 'Depth', 5., 0.)
             number('diameter', 'Diameter', 2., 0.)
+            self.clearance_value = QtWidgets.QLabel()
+            self.clearance_value.setAccessibleName('Clearance Diameter')
+            form.addRow('Diameter', self.clearance_value)
             number('tip_angle', 'Tip Angle', DEFAULT_HOLE_TIP_ANGLE, .001, 179.999)
             number('head_diameter', 'Head diameter', 4., 0.)
             number('head_depth', 'Head depth', 1., 0.)
@@ -2882,6 +2919,7 @@ class SolidFeatureDialog(ExtrudeDialog):
                 field.toggled.connect(self.request_preview)
                 self.controls[key] = field
                 form.addRow(field)
+            self.hole_cut = HoleCutControls(self, form)
         layout.addLayout(form)
         if kind == 'fillet_selected':
             self.radius_points = RadiusPoints(self.number(.75, 0., 1000000.), self)
@@ -2958,8 +2996,11 @@ class SolidFeatureDialog(ExtrudeDialog):
             self._show_fillet_sets()
             self.radius_points.refresh(self.radius_points._selected())
 
-        elif self.kind == 'hole' and self.angled_drill_point():
-            self.update_total_hole_depth(unit)
+        elif self.kind == 'hole':
+            self.update_clearance_diameter(unit)
+            self.update_taper_description(unit)
+            if self.angled_drill_point():
+                self.update_total_hole_depth(unit)
 
     def _fillet_endpoints(self):
         if len(self.edge_indices) != 1:
@@ -3067,19 +3108,52 @@ class SolidFeatureDialog(ExtrudeDialog):
 
     def change_hole_placement(self, *_):
         self.picking_reference = None
-        self.hole_offsets[self.hole_mode] = tuple(self.controls[key].value() for key in ('offset_u', 'offset_v'))
+        self.hole_offsets[self.hole_mode] = tuple(self.hole_field_value(key, True) for key in ('offset_u', 'offset_v'))
         self.hole_mode = self.controls['placement'].currentData()
         self._set_hole_offsets(*self.hole_offsets[self.hole_mode])
         self.picking_depth = False
-        self.picking_geometry = self.face_index < 0
-        self.picking_centers = self.hole_mode == 'sketch' and self.face_index >= 0 and not self.center_names
+        self.picking_geometry = not self.hole_uses_plane() and self.face_index < 0
+        self.picking_centers = (self.hole_mode == 'sketch' and (self.face_index >= 0 or self.hole_uses_plane())
+                                and not self.center_names)
         self.update_preview()
+
+    def hole_uses_plane(self):
+        return (self.hole_mode == 'plane'
+                or self.hole_mode == 'sketch' and self.controls['hole_sketch_base'].currentData() == 'sketch')
+
+    def hole_placement_parameter(self):
+        if self.hole_mode == 'plane':
+            selection = self.controls['hole_start_plane'].currentData()
+        elif self.hole_uses_plane() and self.center_sketch:
+            selection = {'kind': 'sketch_plane', 'feature_id': self.center_sketch}
+        else:
+            selection = None
+        if self.hole_uses_plane() and selection is None:
+            raise ValueError('Select a placement plane or visible sketch points for Hole.')
+        return selection
+
+    def hole_placement_geometry(self):
+        from UI.model.hole_operation import hole_placement_plane
+
+        selection = self.hole_placement_parameter()
+        if selection is None:
+            if self.face_index < 0:
+                raise ValueError('Select a placement face.')
+            return self.manager.current_part.faces()[self.face_index]
+        return hole_placement_plane(selection, self.manager.parametric_graph.results)
+
+    def hole_placement_frame(self):
+        return self.operations._hole_placement_frame(self.hole_placement_geometry())
+
+    def update_hole_visibility(self, hidden_ids):
+        if self.hole_cut.set_hidden(hidden_ids):
+            self.request_preview()
 
     def _set_hole_offsets(self, u, v):
         first, second = self.controls['offset_u'], self.controls['offset_v']
         with QtCore.QSignalBlocker(first), QtCore.QSignalBlocker(second):
-            first.setValue(u)
-            second.setValue(v)
+            first.load_parameter(u, first.variables)
+            second.load_parameter(v, second.variables)
 
     def clear_hole_placement(self):
         self.picking_reference = None
@@ -3090,8 +3164,11 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.center_sketch = None
         self.center_names.clear()
         self._set_hole_offsets(0., 0.)
-        self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.)}
+        self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.), 'plane': (0., 0.)}
         self.depth_target = None
+        depth_plane = self.controls['hole_depth_plane']
+        with QtCore.QSignalBlocker(depth_plane):
+            depth_plane.setCurrentIndex(0)
         self.picking_centers = self.picking_depth = False
         self.picking_geometry = True
         self.update_preview()
@@ -3099,8 +3176,8 @@ class SolidFeatureDialog(ExtrudeDialog):
     def clear_sketch_centers(self):
         self.center_sketch = None
         self.center_names.clear()
-        self.picking_centers = self.face_index >= 0
-        self.picking_geometry = self.face_index < 0
+        self.picking_centers = self.face_index >= 0 or self.hole_uses_plane()
+        self.picking_geometry = not self.picking_centers
         self.picking_depth = False
         self.update_preview()
 
@@ -3127,10 +3204,10 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.picking_geometry = self.picking_reference is not None
         self.update_preview()
 
-    def hole_reference_dimensions(self):
+    def hole_reference_dimensions(self, *, save_expressions=False):
         if self.hole_mode != 'point':
             return []
-        return [(edge, self.controls[f'reference_{i + 1}'].value())
+        return [(edge, self.hole_field_value(f'reference_{i + 1}', save_expressions))
                 for i, edge in enumerate(self.hole_reference_edges) if edge is not None]
 
     def _hole_resolved_offsets(self):
@@ -3180,8 +3257,9 @@ class SolidFeatureDialog(ExtrudeDialog):
             return
         self._set_hole_offsets(*position)
         self.hole_reference_edges[index] = edge
-        with QtCore.QSignalBlocker(self.controls[f'reference_{index + 1}']):
-            self.controls[f'reference_{index + 1}'].setValue(distance)
+        field = self.controls[f'reference_{index + 1}']
+        with QtCore.QSignalBlocker(field):
+            field.load_parameter(distance, field.variables)
         self.picking_reference = None
         self.picking_geometry = False
         self.update_preview()
@@ -3198,7 +3276,8 @@ class SolidFeatureDialog(ExtrudeDialog):
         if self.kind == 'shell':
             return 'Click opening faces from one body. Click Done to preview.'
         if self.hole_mode == 'sketch':
-            return 'Click the planar face that supports the visible sketch points.'
+            return ('Click a visible named point in the sketch.' if self.hole_uses_plane()
+                    else 'Click the planar face that supports the visible sketch points.')
         return 'Click the hole center on a planar face.'
 
     def scene_click(self):
@@ -3232,8 +3311,12 @@ class SolidFeatureDialog(ExtrudeDialog):
         if self.picking_depth:
             index, _ = self.manager._get_face_under_mouse()
             shape = self.manager.current_part
-            if index >= 0 and list(shape.faces())[index].geom_type == cad.GeomType.PLANE and index != self.face_index:
+            if (index >= 0 and list(shape.faces())[index].geom_type == cad.GeomType.PLANE
+                    and (self.hole_uses_plane() or index != self.face_index)):
                 self.depth_target = self.manager.operation_geometry_selection('face', index)
+                combo = self.controls['hole_depth_plane']
+                with QtCore.QSignalBlocker(combo):
+                    combo.setCurrentIndex(0)
                 self.picking_depth = self.picking_geometry = False
                 self.update_preview()
             return
@@ -3279,7 +3362,10 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.center_sketch = None
             self.center_names.clear()
             self.depth_target = None
-            self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.)}
+            depth_plane = self.controls['hole_depth_plane']
+            with QtCore.QSignalBlocker(depth_plane):
+                depth_plane.setCurrentIndex(0)
+            self.hole_offsets = {'point': (0., 0.), 'sketch': (0., 0.), 'plane': (0., 0.)}
             if self.hole_mode == 'sketch':
                 self._set_hole_offsets(0., 0.)
         self.face_index = index
@@ -3291,14 +3377,17 @@ class SolidFeatureDialog(ExtrudeDialog):
 
     def pick_sketch_center(self):
         manager = self.manager
-        if self.face_index < 0:
-            self.message.setText('Select a placement face first.')
-            return
-        face = list(manager.current_part.faces())[self.face_index]
-        if face.geom_type != cad.GeomType.PLANE:
-            self.message.setText('Select a planar placement face.')
-            return
-        normal = face.normal_at()
+        auto_plane = self.hole_uses_plane()
+        face = None
+        if not auto_plane:
+            if self.face_index < 0:
+                self.message.setText('Select a placement face first.')
+                return
+            face = list(manager.current_part.faces())[self.face_index]
+            if face.geom_type != cad.GeomType.PLANE:
+                self.message.setText('Select a planar placement face.')
+                return
+            normal = face.normal_at()
         renderer = manager.plotter.renderer
         x, y = manager.plotter.iren.get_event_position()
         candidates = []
@@ -3311,7 +3400,7 @@ class SolidFeatureDialog(ExtrudeDialog):
                 continue
             for name, point in state.points.items():
                 world = sketch.plane.from_local_coords((*point, 0))
-                if abs((world - face.center()).dot(normal)) > 1e-6 or not face.is_inside(world):
+                if face is not None and (abs((world - face.center()).dot(normal)) > 1e-6 or not face.is_inside(world)):
                     continue
                 renderer.SetWorldPoint(*world, 1.)
                 renderer.WorldToDisplay()
@@ -3320,7 +3409,8 @@ class SolidFeatureDialog(ExtrudeDialog):
                 if 0 <= depth <= 1 and distance <= 14**2:
                     candidates.append((distance, sketch_id, name))
         if not candidates:
-            self.message.setText('Click a visible named sketch point on the selected face.')
+            self.message.setText('Click a visible named sketch point.' if auto_plane
+                                 else 'Click a visible named sketch point on the selected face.')
             return
         _, sketch_id, name = min(candidates)
         if sketch_id != self.center_sketch:
@@ -3347,9 +3437,18 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.picking_depth = self.picking_geometry = False
         self.request_preview()
 
+    def change_hole_limit_plane(self, *_):
+        self.depth_target = self.controls['hole_depth_plane'].currentData()
+        self.picking_reference = None
+        self.picking_depth = self.picking_geometry = self.picking_centers = False
+        self.request_preview()
+
     def clear_hole_depth_target(self):
         self.picking_reference = None
         self.depth_target = None
+        combo = self.controls['hole_depth_plane']
+        with QtCore.QSignalBlocker(combo):
+            combo.setCurrentIndex(0)
         self.picking_centers = False
         self.picking_depth = self.picking_geometry = True
         self.update_preview()
@@ -3361,42 +3460,102 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.picking_geometry = self.picking_depth
         self.update_preview()
 
+    def hole_thread_designation(self):
+        c = self.controls
+        return c['designation'].currentData() if c['hole_tap_type'].currentData() == 'tapped' else None
+
+    def hole_clearance(self):
+        c = self.controls
+        if c['hole_tap_type'].currentData() != 'clearance':
+            return None
+        return {'standard': 'iso273', 'size': c['clearance_size'].currentData(),
+                'fit': c['clearance_fit'].currentData()}
+
+    def hole_taper_tap(self):
+        c = self.controls
+        if c['hole_tap_type'].currentData() != 'taper':
+            return None
+        return {'standard': 'npt', 'size': c['taper_size'].currentData()}
+
+    def update_taper_description(self, unit):
+        from UI.model.taper_pipe_threads import taper_pipe_thread
+
+        if selection := self.hole_taper_tap():
+            tap = taper_pipe_thread(selection)
+            norm = LENGTH_UNITS[unit]
+            self.taper_description.setText(f'Cosmetic · Ø{2 * tap.minor_radius() / norm:.5g} {unit} at entry · '
+                                           f'Default length {tap.default_length / norm:.5g} {unit}')
+
+    def update_clearance_diameter(self, unit):
+        from UI.model.hole_clearance import clearance_diameter
+
+        selection = self.hole_clearance()
+        if selection:
+            diameter = clearance_diameter(selection)
+            self.clearance_value.setText(f'{diameter / LENGTH_UNITS[unit]:.5g} {unit}')
+
+    def effective_hole_diameter(self):
+        from UI.model.hole_clearance import clearance_diameter
+
+        selection = self.hole_clearance()
+        return clearance_diameter(selection) if selection else self.controls['diameter'].value()
+
     def angled_drill_point(self):
         c = self.controls
         return (c['drill_point'].group.checkedId() == 1
-                and c['extent'].currentData() == 'distance'
-                and hole_drill_point_available(designation=c['designation'].currentData()))
+                and c['extent'].currentData() == 'distance' and self.hole_taper_tap() is None
+                and hole_drill_point_available(designation=self.hole_thread_designation()))
 
     def update_total_hole_depth(self, unit):
         c = self.controls
-        total = c['depth'].value() + hole_tip_length(c['diameter'].value(), c['tip_angle'].value())
+        total = c['depth'].value() + hole_tip_length(self.effective_hole_diameter(), c['tip_angle'].value())
         self.tip_depth.setText(f'{total / LENGTH_UNITS[unit]:.4f} {unit}')
 
-    def hole_parameters(self):
+    def hole_field_value(self, key, save_expressions):
+        field = self.controls[key]
+        expression = field.stored_expression() if save_expressions else None
+        return expression if expression is not None else field.value()
+
+    def hole_parameters(self, *, save_expressions=False):
         c = self.controls
+
+        def value(key):
+            return self.hole_field_value(key, save_expressions)
         sketch_mode = self.hole_mode == 'sketch'
         if sketch_mode and not self.center_names:
             raise ValueError('Select at least one visible sketch point on the placement face.')
         extent = c['extent'].currentData()
-        params = dict(diameter=c['diameter'].value(), depth=c['depth'].value(),
-                    offset_u=c['offset_u'].value(), offset_v=c['offset_v'].value(),
-                    through_all=extent == 'all', flip=c['flip'].isChecked(),
-                    hole_kind=c['hole_kind'].currentData(), head_diameter=c['head_diameter'].value(),
-                    head_depth=c['head_depth'].value(), head_angle=c['head_angle'].value(),
-                    centers={'sketch_id': self.center_sketch, 'points': list(self.center_names)} if sketch_mode else None)
+        kind = c['hole_kind'].currentData()
+        params = dict(diameter=value('diameter') if c['diameter'].isEnabled() else c['diameter'].value(),
+                      depth=value('depth') if extent == 'distance' else c['depth'].value(),
+                      offset_u=value('offset_u'), offset_v=value('offset_v'),
+                      through_all=extent == 'all', flip=c['flip'].isChecked(), hole_kind=kind,
+                      head_diameter=value('head_diameter') if kind != 'simple' else c['head_diameter'].value(),
+                      head_depth=value('head_depth') if kind == 'counterbore' else c['head_depth'].value(),
+                      head_angle=value('head_angle') if kind == 'countersink' else c['head_angle'].value(),
+                      centers={'sketch_id': self.center_sketch, 'points': list(self.center_names)} if sketch_mode else None)
         if extent == 'to':
             if self.depth_target is None:
-                raise ValueError('Select the hole end face in the scene.')
+                raise ValueError('Select a planar end face or construction plane.')
             params['depth_target'] = self.depth_target
         if self.angled_drill_point():
-            params.update(drill_point='angle', tip_angle=c['tip_angle'].value())
-        if designation := c['designation'].currentData():
+            params.update(drill_point='angle', tip_angle=value('tip_angle'))
+        if clearance := self.hole_clearance():
+            params['clearance'] = clearance
+        if designation := self.hole_thread_designation():
             params.update(designation=designation, tolerance=c['tolerance'].currentData(),
                           modeled=c['modeled'].isChecked(), left=c['left'].isChecked())
+        if taper_tap := self.hole_taper_tap():
+            params['taper_tap'] = taper_tap
+            if c['custom_taper_length'].isChecked():
+                params['taper_length'] = value('taper_length')
         return params
 
     def build_shape(self):
         c, op, shape = self.controls, self.operations, self.manager.current_part
+        if self.kind == 'hole':
+            self.hole_cut.reviewed = self.hole_cut.origins = ()
+            self.hole_cut.summary.clear()
         if self.kind == 'fillet':
             return op.fillet_all(shape, c['value'].value())
         if self.kind == 'chamfer':
@@ -3425,6 +3584,29 @@ class SolidFeatureDialog(ExtrudeDialog):
             return result
         if self.kind == 'chamfer_selected':
             return op.chamfer_edges(shape, self.edge_indices, c['value'].value())
+        def hole_geometry(target, face_indices):
+            args = self.hole_parameters()
+            args['offset_u'], args['offset_v'] = self._hole_resolved_offsets()
+            graph = self.manager.parametric_graph
+            results = graph.results if graph is not None else {}
+            centers = args.pop('centers')
+            args['locations'] = op.hole_locations(results, centers) if centers else None
+            args['kind'] = args.pop('hole_kind')
+            if depth_target := args.pop('depth_target', None):
+                from UI.model.operation_geometry import extrusion_target
+
+                source_id = graph.latest_solid_id if graph else None
+                args['target'] = extrusion_target(depth_target, shape, source_id,
+                                                  graph.body_names.get(source_id) if graph else None, results)
+            scope = self.hole_cut.indices(shape, independent=self.hole_uses_plane())
+            if scope is not None:
+                result = op._build_holes(shape, self.hole_placement_geometry(), **args, scoped_indices=scope)
+                self.hole_cut.capture(result)
+                return result.shape
+            if not face_indices:
+                raise ValueError('Select a placement face.')
+            return op.hole_at_face_center(target, face_indices[0], **args)
+
         def apply_feature(target, face_indices):
             if self.kind == 'shell':
                 if not face_indices:
@@ -3432,33 +3614,44 @@ class SolidFeatureDialog(ExtrudeDialog):
                 return op.shell_faces(target, face_indices, *self.shell_values())
             if self.kind == 'offset':
                 return op.offset_solid(target, c['value'].value())
-            if not face_indices:
-                raise ValueError('Select a placement face.')
-            args = self.hole_parameters()
-            args['offset_u'], args['offset_v'] = self._hole_resolved_offsets()
-            centers = args.pop('centers')
-            args['locations'] = op.hole_locations(self.manager.parametric_graph.results, centers) if centers else None
-            args['kind'] = args.pop('hole_kind')
-            if depth_target := args.pop('depth_target', None):
-                from UI.model.operation_geometry import extrusion_target
-                graph = self.manager.parametric_graph
-                source_id = graph.latest_solid_id if graph else None
-                args['target'] = extrusion_target(depth_target, shape, source_id,
-                                                  graph.body_names.get(source_id) if graph else None)
-            return op.hole_at_face_center(target, face_indices[0], **args)
+            return hole_geometry(target, face_indices)
         indices = sorted(self.face_indices) if self.kind == 'shell' else ([self.face_index] if self.face_index >= 0 else [])
-        target_one = self.kind in ('hole', 'shell') or self.scope is not None and self.scope.currentData() == 'selected'
-        if target_one and self.selected_body is not None:
+        target_one = (self.kind == 'shell'
+                      or self.kind == 'hole' and not self.hole_uses_plane()
+                      and self.hole_cut.mode.currentData() == 'placement'
+                      or self.scope is not None and self.scope.currentData() == 'selected')
+        body_index = self.selected_body
+        if self.kind == 'hole' and target_one and indices:
+            from UI.model.transforms import body_index_for_face
+
+            body_index = body_index_for_face(shape, indices[0])
+            if body_index is None:
+                raise ValueError('Choose a placement face on one unique body.')
+            if body_index < len(self.hole_cut.names) and self.hole_cut.names[body_index] in self.hole_cut.hidden:
+                raise ValueError('Show the Hole placement body or review the visible objects to cut.')
+        if target_one and body_index is not None:
             from UI.model.transforms import apply_to_body
             faces = list(shape.faces())
+            count = 0
+
             def apply_selected(target):
+                nonlocal count
                 local_faces = list(target.faces())
-                return apply_feature(target, [next((i for i, face in enumerate(local_faces)
+                result = apply_feature(target, [next((i for i, face in enumerate(local_faces)
                                                        if face.is_same(faces[index])), -1) for index in indices])
-            return apply_to_body(shape, self.selected_body, apply_selected)
+                count = len(result.solids())
+                return result
+
+            result = apply_to_body(shape, body_index, apply_selected)
+            if self.kind == 'hole' and self.hole_cut.names:
+                before = len(self.hole_cut.names)
+                self.hole_cut.origins = (*range(body_index), *([body_index] * count), *range(body_index + 1, before))
+            return result
         return apply_feature(shape, indices)
 
     def preview_mesh(self, shape):
+        if self.kind == 'hole':
+            return super().preview_mesh(self.hole_cut.visible_output(shape))
         if self.kind != 'fillet_selected':
             return super().preview_mesh(shape)
         cache = getattr(self, '_fillet_mesh_cache', None)
@@ -3475,8 +3668,7 @@ class SolidFeatureDialog(ExtrudeDialog):
                 and not (self.picking_geometry or self.picking_centers or self.picking_depth))
 
     def hole_center_points(self):
-        face = self.manager.current_part.faces()[self.face_index]
-        center, _, u, v = self.operations.hole_face_frame(face)
+        center, _, u, v = self.hole_placement_frame()
         positions = [center]
         if self.hole_mode == 'sketch':
             source = {'sketch_id': self.center_sketch, 'points': self.center_names}
@@ -3502,10 +3694,14 @@ class SolidFeatureDialog(ExtrudeDialog):
     def update_preview(self, *args):
         if self.kind == 'hole':
             extent = self.controls['extent'].currentData()
-            threaded = self.controls['designation'].currentData() is not None
+            threaded = self.hole_thread_designation() is not None
+            clearance = self.hole_clearance() is not None
+            tapered = self.hole_taper_tap() is not None
+            self.update_clearance_diameter(self.manager.document_units)
+            self.update_taper_description(self.manager.document_units)
             self.controls['depth'].setEnabled(extent == 'distance')
             self.form.setRowVisible(self.controls['depth'], extent == 'distance')
-            point_available = extent == 'distance' and not threaded
+            point_available = extent == 'distance' and not threaded and not tapered
             angled = self.angled_drill_point()
             self.form.setRowVisible(self.controls['drill_point'], point_available)
             self.form.setRowVisible(self.controls['tip_angle'], angled)
@@ -3515,16 +3711,23 @@ class SolidFeatureDialog(ExtrudeDialog):
             if angled:
                 self.update_total_hole_depth(self.manager.document_units)
             self.form.setRowVisible(self.depth_input, extent == 'to')
-            self.depth_input.set_selection('End face selected' if self.depth_target else 'Select',
-                                           self.depth_target is not None, picking=self.picking_depth)
+            self.form.setRowVisible(self.controls['hole_depth_plane'], extent == 'to')
+            depth_face = self.depth_target is not None and self.depth_target.get('kind') == 'face'
+            self.depth_input.set_selection('End face selected' if depth_face else 'Select',
+                                           depth_face, picking=self.picking_depth)
             usable_face = self.face_index >= 0
             sketch_mode = self.hole_mode == 'sketch'
+            independent = self.hole_uses_plane()
+            self.hole_cut.sync(self.form, independent=independent)
+            self.form.setRowVisible(self.controls['hole_sketch_base'], sketch_mode)
+            self.form.setRowVisible(self.controls['hole_start_plane'], self.hole_mode == 'plane')
+            self.form.setRowVisible(self.placement_input, not independent)
             self.form.labelForField(self.placement_input).setText('Placement Face' if sketch_mode else 'Face / Point')
             self.placement_input.set_selection(('Face selected' if sketch_mode else 'Center placed')
                                                if usable_face else 'Select', usable_face,
                                                picking=self.picking_geometry and not self.picking_depth
                                                and self.picking_reference is None)
-            show_references = not sketch_mode and self.manager.parametric_graph is not None
+            show_references = not independent and not sketch_mode and self.manager.parametric_graph is not None
             for index, control in enumerate(self.reference_inputs):
                 selected = self.hole_reference_edges[index] is not None
                 self.form.setRowVisible(control, show_references)
@@ -3539,16 +3742,26 @@ class SolidFeatureDialog(ExtrudeDialog):
             for key in ('offset_u', 'offset_v'):
                 self.form.setRowVisible(self.controls[key], free)
                 self.controls[key].setEnabled(free)
-            self.controls['diameter'].setEnabled(not threaded)
-            self.form.setRowVisible(self.controls['diameter'], not threaded)
-            for key in ('tolerance', 'modeled', 'left'):
+            self.controls['diameter'].setEnabled(not threaded and not clearance and not tapered)
+            self.form.setRowVisible(self.controls['diameter'], not threaded and not clearance and not tapered)
+            self.form.setRowVisible(self.controls['taper_size'], tapered)
+            self.form.setRowVisible(self.controls['custom_taper_length'], tapered)
+            self.form.setRowVisible(self.controls['taper_length'],
+                                    tapered and self.controls['custom_taper_length'].isChecked())
+            self.form.setRowVisible(self.taper_description, tapered)
+            self.controls['extent'].setToolTip('NPT is available for Distance holes.' if tapered else '')
+            for key in ('clearance_size', 'clearance_fit'):
+                self.form.setRowVisible(self.controls[key], clearance)
+            self.form.setRowVisible(self.clearance_standard, clearance)
+            self.form.setRowVisible(self.clearance_value, clearance)
+            for key in ('designation', 'tolerance', 'modeled', 'left'):
                 self.form.setRowVisible(self.controls[key], threaded)
             mode = self.controls['hole_kind'].currentData()
             self.form.setRowVisible(self.controls['head_diameter'], mode != 'simple')
             self.form.setRowVisible(self.controls['head_depth'], mode == 'counterbore')
             self.form.setRowVisible(self.controls['head_angle'], mode == 'countersink')
             self.form.setRowVisible(self.center_input, sketch_mode)
-            self.center_input.setEnabled(usable_face and sketch_mode)
+            self.center_input.setEnabled((usable_face or independent) and sketch_mode)
             label = f'{len(self.center_names)} selected' if self.center_names else 'Select'
             self.center_input.set_selection(label, bool(self.center_names), picking=self.picking_centers)
             for key, axis in (('offset_u', 'U'), ('offset_v', 'V')):
@@ -3604,7 +3817,7 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.face_button.setText(f'Done · {label}' if self.picking_geometry else label)
         # Keep the canonical edge picker available even when ordinary
         # clicks are locked in preview; Ctrl/Command can still edit the set.
-        self._update_common_preview(live_geometry=self.kind == 'fillet_selected')
+        self._update_common_preview(live_geometry=self.kind == 'fillet_selected', discard_stale=self.kind == 'hole')
         if self.kind == 'hole':
             self._show_hole_centers()
         if self.picking_centers and (self.result_shape is not None or not self.center_names):

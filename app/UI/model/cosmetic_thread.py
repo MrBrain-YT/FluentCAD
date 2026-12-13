@@ -1,0 +1,103 @@
+"""Generate read-only thread traces on the exact selected cylindrical face."""
+import math
+
+import build123d as cad
+from UI.model.solid_details import thread_span
+
+
+def cosmetic_thread_lines(face, pitch, depth, offset=0., length=None, *, designation=None, tolerance=None,
+                          reverse=False, left=False, standard='iso_metric'):
+    axis, start, _radius, radius, internal, pitch, _depth, length = thread_span(
+        face, pitch, depth, offset, length, designation=designation, tolerance=tolerance, reverse=reverse,
+        standard=standard)
+    plane = cad.Plane(start, z_dir=axis.direction)
+    axis_dir, u, v = plane.z_dir, plane.x_dir, plane.y_dir
+    turns = length / pitch
+    samples = max(8, math.ceil(turns * 24))
+    handedness = -1. if left else 1.
+    # Lift the trace just off the coincident surface towards open air.
+    # Test the unlifted positions against the trimmed BRep face.
+    lift = max(1e-5, radius * 2e-5) * (-1 if internal else 1)
+
+    def point_at(distance):
+        angle = math.tau * (handedness * distance / pitch + .11)
+        outward = u * math.cos(angle) + v * math.sin(angle)
+        point = start + axis_dir * distance + outward * radius
+        return face.is_inside(point, tolerance=1e-6), tuple(point + outward * lift)
+
+    def boundary(low, high, keep_high):
+        for _ in range(13):
+            mid = (low + high) / 2
+            inside, _ = point_at(mid)
+            if inside == keep_high:
+                high = mid
+            else:
+                low = mid
+        return point_at(high if keep_high else low)[1]
+
+    runs, run = [], []
+    last_d, last_inside = 0., False
+    for i in range(samples + 1):
+        distance = length * i / samples
+        inside, point = point_at(distance)
+        if inside:
+            if i > 0 and not last_inside:
+                run.append(boundary(last_d, distance, True))
+            run.append(point)
+        elif last_inside:
+            run.append(boundary(last_d, distance, False))
+            if len(run) > 1:
+                runs.append(tuple(run))
+            run = []
+        last_d, last_inside = distance, inside
+    if len(run) > 1:
+        runs.append(tuple(run))
+    return runs
+
+
+def document_thread_traces(graph, part):
+    """Only annotate active results whose original cylindrical face still exists.
+
+    Do not guess successors from proximity after topology changes. This also
+    prevents a cosmetic annotation from jumping to an identical neighboring
+    body or being inherited by a pattern instance.
+    """
+    from UI.model.expressions import evaluate_expression
+    from UI.model.operation_geometry import resolve_operation_geometry
+    from UI.model.transforms import body_index_for_face
+
+    if graph is None or part is None or graph.latest_solid is not part:
+        return
+    cosmetic = [feature for feature in graph.features if feature.kind == 'thread'
+                and feature.id in graph.results and feature.parameters.get('modeled') is False]
+    if not cosmetic:
+        return
+    live = {}
+    for index, face in enumerate(part.faces()):
+        if face.geom_type == cad.GeomType.CYLINDER:
+            live.setdefault(hash(face.wrapped), []).append((index, face))
+    for feature in cosmetic:
+        args = feature.parameters
+        source = graph.results.get(feature.input_id)
+        if source is None or len(args.get('faces', ())) != 1:
+            continue
+        _, face = resolve_operation_geometry(args['faces'][0], source, feature.input_id,
+                                             graph.body_names.get(feature.input_id))
+        match = [i for i, current in live.get(hash(face.wrapped), ()) if current.is_same(face)]
+        if len(match) != 1:
+            continue
+        owner = body_index_for_face(part, match[0])
+        if owner is None:
+            continue
+        values = graph.values_for(feature.id)
+
+        def number(key, default=None):
+            value = args.get(key, default)
+            return evaluate_expression(value, values) if isinstance(value, str) else value
+
+        lines = cosmetic_thread_lines(face, number('pitch'), number('depth'), number('offset', 0.), number('length'),
+                                      designation=args.get('designation'), tolerance=args.get('tolerance'),
+                                      reverse=bool(args.get('thread_reverse_start')), left=bool(args.get('left')),
+                                      standard=args.get('thread_standard', 'iso_metric'))
+        if lines:
+            yield feature.id, owner, lines

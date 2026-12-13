@@ -1,7 +1,7 @@
 """Configure and preview local solid operations using current scene picks."""
 from dataclasses import replace
 
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 import pyvista as pv
 from vtkmodules.vtkRenderingCore import vtkCamera
 
@@ -12,7 +12,7 @@ from UI.main.timeline_preview import TimelinePreview
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature, FeatureGraph, resolve_parameters
 from UI.model.geometry_references import make_reference
-from UI.model.metric_threads import METRIC_THREADS, matching_thread
+from UI.model.thread_library import THREAD_LIBRARIES, group_thread_sizes, match_library_thread, thread_definition
 from UI.model.operation_geometry import resolve_operation_geometry
 from UI.model.offset_face_chain import TangentFaceGraph
 from UI.model.solid_details import rebuild_detail, thread_cylinder
@@ -23,7 +23,7 @@ TITLES = {'press_pull': 'Offset Face', 'draft': 'Draft', 'thread': 'Thread', 'em
 
 
 class SolidDetailDialog(ExtrudeDialog):
-    def __init__(self, manager, kind, parent=None, *, editing=None, face_indices=None):
+    def __init__(self, manager, kind, parent=None, *, editing=None, face_indices=None, settings=None):
         QtWidgets.QDialog.__init__(self, parent)
         self.manager, self.kind = manager, kind
         self.graph = manager.parametric_graph
@@ -115,19 +115,37 @@ class SolidDetailDialog(ExtrudeDialog):
             number('opposite', 'Opposite angle', 5., (-88.9, 88.9))
             checkbox('flip', 'Flip pull direction')
         if kind == 'thread':
+            self.thread_settings = settings
+            remembered = settings.value('thread/rememberedPreset', {}) if settings is not None else {}
+            if not isinstance(remembered, dict):
+                remembered = {}
+            preset = saved if editing is not None else remembered
+            self.thread_type = QtWidgets.QComboBox()
+            for label, standard in (('Custom pitch and depth', 'custom'), ('ISO Metric', 'iso_metric'),
+                                    ('Unified Inch (UNC / UNF)', 'unified_inch')):
+                self.thread_type.addItem(label, standard)
+            self.form.addRow('Thread Type', self.thread_type)
+            self.thread_size = QtWidgets.QComboBox()
+            self.form.addRow('Nominal Size', self.thread_size)
             self.thread_designation = QtWidgets.QComboBox()
-            self.thread_designation.addItem('Custom pitch and depth', None)
-            for designation, preset in METRIC_THREADS.items():
-                self.thread_designation.addItem(preset.label, designation)
-            if designation := saved.get('designation'):
-                self.thread_designation.setCurrentIndex(self.thread_designation.findData(designation))
+            self.form.addRow('Designation', self.thread_designation)
+            designation = preset.get('designation')
+            standard = preset.get('thread_standard', 'iso_metric') if designation else 'custom'
+            try:
+                if designation:
+                    thread_definition(standard, designation)
+            except ValueError:
+                standard, designation = 'custom', None
+            self.thread_type.setCurrentIndex(self.thread_type.findData(standard))
+            self.refresh_thread_library(select=designation)
+            self.thread_type.currentIndexChanged.connect(self.change_thread_library)
+            self.thread_size.currentIndexChanged.connect(self.change_thread_size)
             self.thread_designation.currentIndexChanged.connect(self.request_preview)
-            self.form.addRow('Thread designation', self.thread_designation)
             self.thread_tolerance = QtWidgets.QComboBox()
             self.thread_tolerance.addItem('Basic profile', None)
             for name in ('6H', '6G', '6g', '6h'):
                 self.thread_tolerance.addItem(name, name)
-            self.thread_tolerance.setCurrentIndex(self.thread_tolerance.findData(saved.get('tolerance')))
+            self.thread_tolerance.setCurrentIndex(max(0, self.thread_tolerance.findData(preset.get('tolerance'))))
             self.thread_tolerance.currentIndexChanged.connect(self.request_preview)
             self.form.addRow('Tolerance class', self.thread_tolerance)
             self.match_thread = QtWidgets.QPushButton('Match selected cylinder')
@@ -141,8 +159,17 @@ class SolidDetailDialog(ExtrudeDialog):
             number('offset', 'Offset', 0., (0., 1e6), True)
             number('length', 'Length', 5., positive, True)
             checkbox('full', 'Full length', saved.get('length') is None)
+            self._legacy_full_thread_offset = (editing is not None and saved.get('length') is None
+                                               and self.controls['offset'].value() > 0.)
+            checkbox('thread_reverse_start', 'Reverse start')
+            self.controls['thread_reverse_start'].setToolTip('Measure the offset from the opposite end.')
             checkbox('left', 'Left hand')
             checkbox('modeled', 'Modeled thread', True)
+            self.remember_thread_size = QtWidgets.QCheckBox('Remember Size')
+            self.remember_thread_size.setChecked(bool(remembered.get('designation')))
+            self.remember_thread_size.setVisible(settings is not None and editing is None)
+            self.form.addRow(self.remember_thread_size)
+            self.accepted.connect(self.save_thread_preferences)
         if kind == 'emboss':
             number('depth', 'Depth (negative to deboss)', 1., signed, True)
             number('u', 'Horizontal offset', 0., signed, True)
@@ -211,26 +238,85 @@ class SolidDetailDialog(ExtrudeDialog):
         _, radius, internal = thread_cylinder(face)
         return 2 * radius, internal
 
+    def refresh_thread_library(self, *, select=None):
+        standard = self.thread_type.currentData()
+        groups = group_thread_sizes(standard) if standard in THREAD_LIBRARIES else {}
+        requested = next((size for size, entries in groups.items()
+                          if any(preset.designation == select for preset in entries)), None)
+        with QtCore.QSignalBlocker(self.thread_size):
+            self.thread_size.clear()
+            for size in groups:
+                self.thread_size.addItem(size, size)
+            if requested is not None:
+                self.thread_size.setCurrentIndex(self.thread_size.findData(requested))
+        self._refresh_thread_designations(groups, select)
+
+    def _refresh_thread_designations(self, groups, select=None):
+        with QtCore.QSignalBlocker(self.thread_designation):
+            self.thread_designation.clear()
+            for preset in groups.get(self.thread_size.currentData(), ()):
+                self.thread_designation.addItem(preset.label, preset.designation)
+            if select is not None:
+                self.thread_designation.setCurrentIndex(max(0, self.thread_designation.findData(select)))
+
+    def change_thread_library(self, *_):
+        self.refresh_thread_library()
+        self.request_preview()
+
+    def change_thread_size(self, *_):
+        standard = self.thread_type.currentData()
+        groups = group_thread_sizes(standard) if standard in THREAD_LIBRARIES else {}
+        self._refresh_thread_designations(groups)
+        self.request_preview()
+
+    def save_thread_preferences(self):
+        if self.thread_settings is None or self.editing is not None:
+            return
+        if self.remember_thread_size.isChecked() and (designation := self.thread_designation.currentData()):
+            standard = self.thread_type.currentData()
+            self.thread_settings.setValue('thread/rememberedPreset', {
+                'thread_standard': standard, 'designation': designation,
+                'tolerance': self.thread_tolerance.currentData() if standard == 'iso_metric' else None,
+            })
+        else:
+            self.thread_settings.remove('thread/rememberedPreset')
+
     def match_thread_designation(self):
         try:
             diameter, internal = self.selected_thread_cylinder()
-            preset = matching_thread(diameter, internal)
+            standard = self.thread_type.currentData()
+            if standard == 'custom':
+                standard = 'iso_metric'
+            tolerance = self.thread_tolerance.currentData() if standard == 'iso_metric' else None
+            preset = match_library_thread(standard, diameter, internal, tolerance=tolerance)
             if preset is None:
-                raise ValueError(f'No metric preset matches a {diameter:.3f} mm cylinder.')
+                raise ValueError(f'No preset in this standard matches a {diameter:.3f} mm cylinder.')
         except ValueError as exc:
             self.message.setText(str(exc))
             return
-        self.thread_designation.setCurrentIndex(self.thread_designation.findData(preset.designation))
+        with QtCore.QSignalBlocker(self.thread_type):
+            self.thread_type.setCurrentIndex(self.thread_type.findData(standard))
+        self.refresh_thread_library(select=preset.designation)
+        self.request_preview()
 
     def update_thread_fields(self):
+        standard = self.thread_type.currentData()
         designation = self.thread_designation.currentData()
-        self.form.setRowVisible(self.thread_tolerance, designation is not None)
+        standardized = standard != 'custom'
+        self.form.setRowVisible(self.thread_size, standardized)
+        self.form.setRowVisible(self.thread_designation, standardized)
+        self.form.setRowVisible(self.thread_tolerance, standard == 'iso_metric')
         for key in ('pitch', 'depth'):
             self.form.setRowVisible(self.controls[key], designation is None)
             self.controls[key].setEnabled(designation is None)
         length_visible = not self.controls['full'].isChecked()
         self.form.setRowVisible(self.controls['length'], length_visible)
         self.controls['length'].setEnabled(length_visible)
+        offset_visible = length_visible or self._legacy_full_thread_offset
+        self.form.setRowVisible(self.controls['offset'], offset_visible)
+        self.controls['offset'].setEnabled(offset_visible)
+        self.form.setRowVisible(self.controls['thread_reverse_start'], offset_visible)
+        self.controls['thread_reverse_start'].setEnabled(offset_visible)
         summary = ''
         try:
             diameter, internal = self.selected_thread_cylinder()
@@ -241,9 +327,12 @@ class SolidDetailDialog(ExtrudeDialog):
             side = 'Internal' if internal else 'External'
             summary = f'{side} · Cylinder ⌀{diameter:.3f} mm'
             if designation is not None:
-                preset = METRIC_THREADS[designation]
-                summary += f' · Pitch {preset.pitch:g} mm'
-                tolerance = self.thread_tolerance.currentData()
+                preset = thread_definition(standard, designation)
+                if standard == 'unified_inch':
+                    summary += f' · {preset.tpi} TPI · Basic profile'
+                else:
+                    summary += f' · Pitch {preset.pitch:g} mm'
+                tolerance = self.thread_tolerance.currentData() if standard == 'iso_metric' else None
                 try:
                     minimum, maximum = preset.blank_range(internal, tolerance)
                     summary += f' · Crest diameter {minimum:.3f}–{maximum:.3f} mm'
@@ -297,6 +386,8 @@ class SolidDetailDialog(ExtrudeDialog):
                                                   line_width=3, pickable=False, reset_camera=False, render=False)
 
     def clear_preview(self, *args):
+        if self.kind == 'thread':
+            self.manager.plotter.remove_actor('cosmetic_thread_trace', render=False)
         if self.kind == 'press_pull':
             self.manager.plotter.remove_actor('offset_face_chain', render=False)
             if (body := self.preview_body()) is not None and hasattr(self, '_body_original_opacity'):
@@ -383,9 +474,17 @@ class SolidDetailDialog(ExtrudeDialog):
         if self.kind == 'thread':
             if params.pop('full'):
                 params.pop('length')
+                if not self._legacy_full_thread_offset:
+                    params['offset'] = 0.
+                    params['thread_reverse_start'] = False
+            if not params['thread_reverse_start']:
+                params.pop('thread_reverse_start')
             if designation := self.thread_designation.currentData():
                 params['designation'] = designation
-                if tolerance := self.thread_tolerance.currentData():
+                standard = self.thread_type.currentData()
+                if standard != 'iso_metric':
+                    params['thread_standard'] = standard
+                elif tolerance := self.thread_tolerance.currentData():
                     params['tolerance'] = tolerance
                 params.pop('pitch')
                 params.pop('depth')
@@ -415,6 +514,31 @@ class SolidDetailDialog(ExtrudeDialog):
         self.candidate = FeatureGraph(features, self.graph.parameters, previous=self.graph)
         return self.candidate.results[feature.id]
 
+    def show_cosmetic_thread(self):
+        from UI.model.cosmetic_thread import cosmetic_thread_lines
+        from UI.model.thread_scene import thread_trace_mesh
+
+        plotter = self.manager.plotter
+        plotter.remove_actor('cosmetic_thread_trace', render=False)
+        if self.result_shape is None or self.controls['modeled'].isChecked() or len(self.indices) != 1:
+            return
+        params = self.parameters()
+        graph = self.graph.before(self.feature.id) if self.editing is not None else self.graph
+        values = graph.values_for() if graph is not None else {}
+
+        def number(key, default=None):
+            value = params.get(key, default)
+            return evaluate_expression(value, values) if isinstance(value, str) else value
+
+        face = self.source.faces()[self.indices[0]]
+        lines = cosmetic_thread_lines(face, number('pitch'), number('depth'), number('offset', 0.), number('length'),
+                                      designation=params.get('designation'), tolerance=params.get('tolerance'),
+                                      reverse=bool(params.get('thread_reverse_start')), left=bool(params.get('left')),
+                                      standard=params.get('thread_standard', 'iso_metric'))
+        if (mesh := thread_trace_mesh(lines)) is not None:
+            plotter.add_mesh(mesh, name='cosmetic_thread_trace', color='#e5c27b', line_width=2., pickable=False,
+                             reset_camera=False, render=False)
+
     def update_preview(self):
         if self.kind == 'press_pull':
             self.update_offset_faces()
@@ -433,7 +557,13 @@ class SolidDetailDialog(ExtrudeDialog):
                                         'Parting edge · Change' if self.parting_edge else 'Choose parting edge (optional)')
         if self.kind in ('rib', 'web'):
             self.form.setRowVisible(self.controls['depth'], not self.controls['to_next'].isChecked())
-        self._update_common_preview(live_geometry=self.kind == 'press_pull' and bool(self.indices))
+        self._update_common_preview(live_geometry=self.kind == 'press_pull' and bool(self.indices),
+                                    discard_stale=self.kind == 'thread')
+        if self.kind == 'thread':
+            try:
+                self.show_cosmetic_thread()
+            except (ValueError, RuntimeError) as exc:
+                self.message.setText(str(exc))
         if self.kind == 'press_pull':
             if self.result_shape is None:
                 self.manager.plotter.remove_actor('extrude_preview', render=False)

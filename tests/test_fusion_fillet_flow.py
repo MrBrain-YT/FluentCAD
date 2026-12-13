@@ -573,6 +573,346 @@ class FusionModifyFlowTest(unittest.TestCase):
         owner.show_scene_operation(dialog, 'Hole')
         return dialog
 
+    def test_coil_open_from_empty_document_mode_switch_edit_and_undo(self):
+        owner, manager = self.owner, self.owner.action_manager
+        manager.install_parametric_graph(FeatureGraph([]), reset_history=True, allow_empty=True)
+        dialog = owner.open_coil()
+        self.assertIsNotNone(dialog)
+        c = dialog.controls
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertIn('coil_preview', manager.plotter.actors)
+        self.assertFalse(manager.plotter.actors['coil_preview'].GetPickable())
+        self.assertIsNone(manager.current_part)
+        self.assertFalse(dialog.form.isRowVisible(c['pitch']))
+        c['height'].setValue(18.)
+        c['coil_mode'].setCurrentIndex(c['coil_mode'].findData('turns_pitch'))
+        self.assertAlmostEqual(c['pitch'].value(), 6.)
+        self.assertFalse(dialog.form.isRowVisible(c['height']))
+        c['section'].setCurrentIndex(c['section'].findData('square'))
+        dialog.accept()
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual(feature.kind, 'coil')
+        self.assertEqual(feature.parameters['coil_mode'], 'turns_pitch')
+        self.assertEqual(feature.parameters['pitch'], 6.)
+        self.assertNotIn('height', feature.parameters)
+        volume = manager.current_part.volume
+        self.assertNotIn('coil_preview', manager.plotter.actors)
+
+        dialog = owner.open_coil(editing=feature)
+        self.assertEqual(dialog.controls['section'].currentData(), 'square')
+        dialog.controls['turns'].setValue(1.5)
+        dialog.accept()
+        self.assertLess(manager.current_part.volume, volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, volume)
+
+    def test_coil_preview_cancel_never_installs_a_candidate(self):
+        owner, manager = self.owner, self.owner.action_manager
+        base = manager.parametric_graph
+        dialog = owner.open_coil()
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        dialog.controls['section_size'].setValue(15.)
+        dialog.refresh()
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertNotIn('coil_preview', manager.plotter.actors)
+        dialog.controls['section_size'].setValue(1.)
+        dialog.refresh()
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        dialog.reject()
+        self.assertIs(manager.parametric_graph, base)
+        self.assertNotIn('coil_preview', manager.plotter.actors)
+
+    def test_thread_inch_family_and_remembered_preset_are_applied_on_accept(self):
+        import build123d as cad
+        from UI.main.solid_detail_dialog import SolidDetailDialog
+
+        owner, manager = self.owner, self.owner.action_manager
+        shaft = Feature.create('Inch stock', 'primitive', {'type': 'cylinder', 'dimensions': [3.175, 10.]})
+        manager.install_parametric_graph(FeatureGraph([shaft]), reset_history=True)
+        index = next(i for i, face in enumerate(manager.current_part.faces()) if face.geom_type == cad.GeomType.CYLINDER)
+        values = {}
+        settings = Mock()
+        settings.value.side_effect = lambda key, default=None: values.get(key, default)
+        settings.setValue.side_effect = lambda key, val: values.update({key: val})
+        settings.remove.side_effect = lambda key: values.pop(key, None)
+        dialog = SolidDetailDialog(manager, 'thread', owner.window, face_indices=(index,), settings=settings)
+        owner.show_scene_operation(dialog, 'Thread')
+        dialog.thread_type.setCurrentIndex(dialog.thread_type.findData('unified_inch'))
+        dialog.thread_size.setCurrentIndex(dialog.thread_size.findData('1/4'))
+        dialog.thread_designation.setCurrentIndex(dialog.thread_designation.findData('1/4-28 UNF'))
+        dialog.controls['modeled'].setChecked(False)
+        dialog.remember_thread_size.setChecked(True)
+        dialog.flush_preview()
+        self.assertIn('28 TPI', dialog.thread_summary.text())
+        self.assertFalse(dialog.form.isRowVisible(dialog.thread_tolerance))
+        self.assertEqual(values, {})
+        dialog.accept()
+        selected = {'thread_standard': 'unified_inch', 'designation': '1/4-28 UNF', 'tolerance': None}
+        self.assertEqual(values.get('thread/rememberedPreset'), selected)
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual(feature.parameters['thread_standard'], 'unified_inch')
+        self.assertEqual(feature.parameters['designation'], '1/4-28 UNF')
+        self.assertIn(f'cosmetic_thread_{feature.id}', manager.plotter.actors)
+        reopened = SolidDetailDialog(manager, 'thread', owner.window, face_indices=(index,), settings=settings)
+        owner.show_scene_operation(reopened, 'Thread')
+        self.assertEqual(reopened.thread_type.currentData(), 'unified_inch')
+        self.assertEqual(reopened.thread_size.currentData(), '1/4')
+        self.assertEqual(reopened.thread_designation.currentData(), '1/4-28 UNF')
+        reopened.remember_thread_size.setChecked(False)
+        reopened.reject()
+        self.assertEqual(values.get('thread/rememberedPreset'), selected)
+
+    def test_hole_new_depth_diameter_and_position_accept_document_expressions(self):
+        manager = self.owner.action_manager
+        block = manager.parametric_graph.features[0]
+        graph = FeatureGraph([block], {'bore': 2., 'drill': 3., 'position': 1.})
+        manager.install_parametric_graph(graph, reset_history=True)
+        dialog = self.open_hole()
+        c = dialog.controls
+        manager._get_face_under_mouse = Mock(return_value=(next(
+            i for i, face in enumerate(manager.current_part.faces()) if face.normal_at().Z > .99), None))
+        manager.cell_picker = Mock()
+        manager.cell_picker.GetPickPosition.return_value = (0., 0., 3.)
+        manager._on_click()
+        for key, expression in (('diameter', 'bore'), ('depth', 'drill + 1'), ('offset_u', 'position')):
+            self.assertTrue(c[key].apply_input(expression))
+        dialog.flush_preview()
+        preview = dialog.result_shape
+        self.assertIsNotNone(preview)
+        dialog.accept()
+        graph = manager.parametric_graph
+        self.assertAlmostEqual(graph.latest_solid.volume, preview.volume)
+        hole = graph.features[-1]
+        self.assertEqual(hole.parameters['diameter'], 'bore')
+        self.assertEqual(hole.parameters['depth'], 'drill + 1')
+        self.assertEqual(hole.parameters['offset_u'], 'position')
+        edited = FeatureGraph.from_data(graph.to_data())
+        edited.set_parameters({'bore': 3., 'drill': 3., 'position': 1.})
+        self.assertLess(edited.latest_solid.volume, preview.volume)
+
+    def test_thread_cosmetic_trace_preview_commit_visibility_and_edit(self):
+        import build123d as cad
+        from UI.main.solid_detail_dialog import SolidDetailDialog
+
+        owner, manager = self.owner, self.owner.action_manager
+        shaft = Feature.create('Shaft', 'primitive', {'type': 'cylinder', 'dimensions': [5., 16.]})
+        manager.install_parametric_graph(FeatureGraph([shaft]), reset_history=True)
+        body = manager.current_part
+        index = next(i for i, face in enumerate(body.faces()) if face.geom_type == cad.GeomType.CYLINDER)
+        dialog = SolidDetailDialog(manager, 'thread', owner.window, face_indices=(index,))
+        owner.show_scene_operation(dialog, 'Thread')
+        c = dialog.controls
+        self.assertFalse(dialog.form.isRowVisible(c['offset']))
+        c['modeled'].setChecked(False)
+        c['full'].setChecked(False)
+        c['offset'].setValue(1.5)
+        c['thread_reverse_start'].setChecked(True)
+        dialog.flush_preview()
+        self.assertTrue(dialog.form.isRowVisible(c['offset']))
+        trace = manager.plotter.actors['cosmetic_thread_trace']
+        self.assertFalse(trace.GetPickable())
+        self.assertGreater(trace.mapper.dataset.n_points, 100)
+        self.assertAlmostEqual(dialog.result_shape.volume, body.volume)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        name = f'cosmetic_thread_{feature.id}'
+        self.assertNotIn('cosmetic_thread_trace', manager.plotter.actors)
+        self.assertIn(name, manager.plotter.actors)
+        actor = manager.plotter.actors[name]
+        self.assertFalse(actor.GetPickable())
+        self.assertTrue(actor.GetVisibility())
+        manager.thread_scene.set_hidden({0})
+        self.assertFalse(actor.GetVisibility())
+        manager.thread_scene.set_hidden(set())
+        self.assertTrue(actor.GetVisibility())
+        self.assertIs(feature.parameters['thread_reverse_start'], True)
+        self.assertEqual(feature.parameters['offset'], 1.5)
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn(name, manager.plotter.actors)
+        self.assertTrue(manager.redo_solid())
+        self.assertIn(name, manager.plotter.actors)
+        owner.edit_thread(feature.id)
+        editor = owner.active_operation_dialog
+        self.assertIn('cosmetic_thread_trace', manager.plotter.actors)
+        editor.controls['full'].setChecked(True)
+        editor.accept()
+        params = manager.parametric_graph.features[-1].parameters
+        self.assertNotIn('thread_reverse_start', params)
+        self.assertNotIn('length', params)
+        self.assertEqual(params['offset'], 0.)
+
+    def test_hole_at_named_plane_respects_hidden_and_manually_selected_bodies(self):
+        import math
+        import build123d as cad
+        from UI.model.legacy_conversion import encode_body
+
+        manager = self.owner.action_manager
+        blocks = [cad.Box(10., 8., 4.).translate((0., 0., z)) for z in (4., -4., -12.)]
+        stock = Feature.create('Stock', 'frozen_body', {'brep': encode_body(cad.Part(blocks))})
+        start = Feature.create('Start', 'datum_plane', {'origin': [0., 0., 8.]})
+        end = Feature.create('End', 'datum_plane', {'origin': [0., 0., -4.]})
+        graph = FeatureGraph([stock, start, end])
+        manager.install_parametric_graph(graph, reset_history=True)
+        names = graph.body_names[stock.id]
+        dialog = self.open_hole()
+        c = dialog.controls
+        dialog.update_hole_visibility((names[1],))
+        c['placement'].setCurrentIndex(c['placement'].findData('plane'))
+        self.assertIsNone(dialog.result_shape)
+        c['hole_start_plane'].setCurrentIndex(c['hole_start_plane'].findData({'kind': 'plane', 'feature_id': start.id}))
+        c['extent'].setCurrentIndex(c['extent'].findData('all'))
+        dialog.flush_preview()
+        self.assertEqual(dialog.hole_cut.reviewed, (names[0], names[2]))
+        self.assertEqual(dialog.hole_cut.summary.text(), 'Body 1, Body 3')
+        self.assertFalse(dialog.hole_cut.named[names[1]].isVisible())
+
+        dialog.hole_cut.mode.setCurrentIndex(dialog.hole_cut.mode.findData('manual'))
+        dialog.flush_preview()
+        self.assertIsNone(dialog.result_shape)
+        dialog.hole_cut.named[names[2]].setChecked(True)
+        dialog.flush_preview()
+        self.assertAlmostEqual(graph.latest_solid.volume - dialog.result_shape.volume, 4 * math.pi)
+
+        c['extent'].setCurrentIndex(c['extent'].findData('to'))
+        c['hole_depth_plane'].setCurrentIndex(c['hole_depth_plane'].findData({'kind': 'plane', 'feature_id': end.id}))
+        dialog.flush_preview()
+        self.assertIsNone(dialog.result_shape)
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        dialog.hole_cut.named[names[0]].setChecked(True)
+        dialog.flush_preview()
+        self.assertEqual(dialog.hole_cut.reviewed, (names[0],))
+        preview = dialog.result_shape
+        dialog.accept()
+        result = manager.parametric_graph
+        hole = result.features[-1]
+        self.assertEqual(hole.parameters['hole_placement'], {'kind': 'plane', 'feature_id': start.id})
+        self.assertEqual(hole.parameters['depth_target'], {'kind': 'plane', 'feature_id': end.id})
+        self.assertEqual(hole.parameters['hole_body_scope'], [names[0]])
+        self.assertNotIn('body_face', hole.parameters)
+        self.assertAlmostEqual(manager.current_part.volume, preview.volume)
+        self.assertTrue(result.latest_solid.solids()[2].is_same(result.results[stock.id].solids()[2]))
+
+    def test_hole_from_sketch_plane_only_picks_named_points_and_follows_datum(self):
+        from dataclasses import replace
+
+        manager = self.owner.action_manager
+        block = manager.parametric_graph.features[0]
+        plane = Feature.create('Drill Plane', 'datum_plane', {'origin': [0., 0., 5.]})
+        sketch = Feature.create('Centers above stock', 'planar_sketch',
+                                {'points': {'A': [-2, 1], 'B': [2, -1]}, 'entities': []}, plane.id)
+        manager.install_parametric_graph(FeatureGraph([block, plane, sketch]), reset_history=True)
+        manager.show_browser_sketch(sketch.id)
+        dialog = self.open_hole()
+        c = dialog.controls
+        c['placement'].setCurrentIndex(c['placement'].findData('sketch'))
+        c['hole_sketch_base'].setCurrentIndex(c['hole_sketch_base'].findData('sketch'))
+        self.assertTrue(dialog.picking_centers)
+        self.assertEqual(dialog.face_index, -1)
+        self.assertIsNone(dialog.result_shape)
+
+        renderer = manager.plotter.renderer
+        renderer.ResetCamera()
+        for x, y, modifier in ((-2, 1, QtCore.Qt.NoModifier), (2, -1, QtCore.Qt.ControlModifier)):
+            renderer.SetWorldPoint(x, y, 5., 1.)
+            renderer.WorldToDisplay()
+            with (patch.object(manager.plotter.iren, 'get_event_position', return_value=renderer.GetDisplayPoint()[:2]),
+                  patch.object(QtWidgets.QApplication, 'keyboardModifiers', return_value=modifier)):
+                manager._on_click()
+        self.assertEqual(dialog.center_names, ['A', 'B'])
+        self.assertFalse(dialog.result_shape.is_inside((-2., 1., 1.)))
+        self.assertFalse(dialog.result_shape.is_inside((2., -1., 1.)))
+        self.assertTrue(dialog.result_shape.is_inside((0., 0., 1.)))
+        dialog.accept()
+        graph = manager.parametric_graph
+        hole = graph.features[-1]
+        self.assertEqual(hole.parameters['hole_placement'], {'kind': 'sketch_plane', 'feature_id': sketch.id})
+        self.assertEqual(hole.parameters['centers'], {'sketch_id': sketch.id, 'points': ['A', 'B']})
+        higher = graph.replacing(replace(plane, parameters={'origin': [0., 0., 7.]}))
+        self.assertTrue(higher.results[hole.id].is_inside((-2., 1., 1.)))
+        self.assertFalse(higher.results[hole.id].is_inside((-2., 1., 2.5)))
+
+    def test_hole_npt_is_labeled_cosmetic_and_retains_editable_history(self):
+        import build123d as cad
+
+        owner, manager = self.owner, self.owner.action_manager
+        block = Feature.create('Test NPT stock', 'primitive', {'type': 'box', 'dimensions': [32, 32, 24]})
+        manager.install_parametric_graph(FeatureGraph([block]), reset_history=True)
+        original = manager.current_part
+        dialog = self.open_hole()
+        c = dialog.controls
+        manager._get_face_under_mouse = Mock(return_value=(next(
+            i for i, face in enumerate(original.faces()) if face.normal_at().Z > .99), None))
+        manager.cell_picker = Mock()
+        manager.cell_picker.GetPickPosition.return_value = (0., 0., 12.)
+        manager._on_click()
+        c['hole_tap_type'].setCurrentIndex(c['hole_tap_type'].findData('taper'))
+        c['depth'].setValue(12.)
+        dialog.flush_preview()
+        self.assertIn('Cosmetic', dialog.taper_description.text())
+        self.assertFalse(dialog.form.isRowVisible(c['modeled']))
+        self.assertFalse(dialog.form.isRowVisible(c['drill_point']))
+        self.assertTrue(any(f.geom_type == cad.GeomType.CONE for f in dialog.result_shape.faces()))
+        c['custom_taper_length'].setChecked(True)
+        c['taper_length'].setValue(5.)
+        dialog.flush_preview()
+        volume = dialog.result_shape.volume
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['taper_tap'], {'standard': 'npt', 'size': '1/8'})
+        self.assertEqual(feature.parameters['taper_length'], 5.)
+        self.assertNotIn('modeled', feature.parameters)
+        self.assertAlmostEqual(manager.current_part.volume, volume)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        self.assertNotIn(('diameter',), editor.fields)
+        size = editor.fields['taper_tap', 'size'][0]
+        size.setCurrentIndex(size.findData('1/4'))
+        editor.accept()
+        self.assertLess(manager.current_part.volume, volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, volume)
+
+    def test_hole_clearance_controls_preview_timeline_and_undo(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        dialog = self.open_hole()
+        c = dialog.controls
+        self.assertTrue(dialog.form.isRowVisible(c['diameter']))
+        self.assertFalse(dialog.form.isRowVisible(c['clearance_size']))
+        manager._get_face_under_mouse = Mock(return_value=(next(
+            i for i, face in enumerate(original.faces()) if face.normal_at().Z > .99), None))
+        manager.cell_picker = Mock()
+        manager.cell_picker.GetPickPosition.return_value = (0., 0., 3.)
+        manager._on_click()
+        raw = dialog.result_shape.volume
+        c['hole_tap_type'].setCurrentIndex(c['hole_tap_type'].findData('clearance'))
+        dialog.flush_preview()
+        self.assertEqual(dialog.clearance_value.text(), '6.6 mm')
+        self.assertFalse(c['diameter'].isEnabled())
+        self.assertFalse(dialog.form.isRowVisible(c['designation']))
+        self.assertLess(dialog.result_shape.volume, raw)
+        c['clearance_fit'].setCurrentIndex(c['clearance_fit'].findData('coarse'))
+        dialog.flush_preview()
+        coarse_volume = dialog.result_shape.volume
+        self.assertEqual(dialog.clearance_value.text(), '7 mm')
+        dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['clearance'], {'standard': 'iso273', 'size': 'M6', 'fit': 'coarse'})
+        self.assertNotIn('designation', feature.parameters)
+        self.assertAlmostEqual(manager.current_part.volume, coarse_volume)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        self.assertNotIn(('diameter',), editor.fields)
+        size = editor.fields['clearance', 'size'][0]
+        size.setCurrentIndex(size.findData('M5'))
+        self.assertEqual(editor.clearance_value.text(), '5.8 mm')
+        editor.accept()
+        self.assertGreater(manager.current_part.volume, coarse_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, coarse_volume)
+
     def test_hole_at_point_face_picker_extent_and_history(self):
         owner, manager = self.owner, self.owner.action_manager
         original = manager.current_part

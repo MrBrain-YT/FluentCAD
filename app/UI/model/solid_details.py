@@ -5,7 +5,7 @@ import build123d as cad
 from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
 from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
 
-from UI.model.metric_threads import metric_thread
+from UI.model.thread_library import thread_definition
 from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry, thin_sketch_chains
 from UI.model.solid_operations import build_extrusion, combine_solid, _extrude_to_object, _solid_result
 from UI.model.surface_operations import _positive, _validate
@@ -100,18 +100,21 @@ def thread_cylinder(face):
     return axis, face.radius, face.normal_at(point).dot(radial) < 0
 
 
-def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, modeled=True, *,
-                designation=None, tolerance=None, end_plane=None):
+def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None, tolerance=None, reverse=False, standard='iso_metric'):
     axis, radius, internal = thread_cylinder(face)
+    if reverse:
+        axis = cad.Axis(axis.position, -axis.direction)
     original_radius = radius
     if designation is not None:
-        preset = metric_thread(designation)
+        preset = thread_definition(standard, designation)
         pitch = preset.pitch
         if tolerance is not None and not internal:
             _, maximum = preset.blank_range(False, tolerance)
             if maximum < 2 * radius <= preset.diameter + 1.e-6:
                 radius = maximum / 2
         depth = preset.cutting_depth(2 * radius, internal, tolerance)
+    elif standard != 'iso_metric':
+        raise ValueError('A thread standard needs a designation.')
     _positive(pitch, 'Pitch')
     _positive(depth, 'Thread depth')
     frame = cad.Plane(axis.position, z_dir=axis.direction)
@@ -122,16 +125,24 @@ def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, m
     _positive(length, 'Thread length')
     if not math.isfinite(offset) or offset < 0 or offset + length > hi - lo + 1e-6 or depth >= radius or length / pitch > 200:
         raise ValueError('Thread dimensions exceed the cylindrical face or 200 turns.')
+    start = axis.position + axis.direction * (lo + offset)
+    return axis, start, radius, original_radius, internal, pitch, depth, length
+
+
+def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, modeled=True, *,
+                designation=None, tolerance=None, end_plane=None, reverse=False, standard='iso_metric'):
+    axis, start, radius, original_radius, internal, pitch, depth, length = thread_span(
+        face, pitch, depth, offset, length, designation=designation, tolerance=tolerance, reverse=reverse,
+        standard=standard)
     if not modeled:
         return shape
     if radius < original_radius:
-        start = axis.position + axis.direction * (lo + offset)
         plane = cad.Plane(start, z_dir=axis.direction)
         outer = cad.Solid.make_cylinder(original_radius + pitch, length, plane)
         inner = cad.Solid.make_cylinder(radius, length, plane)
         shape = combine_solid(_solid_result(outer.cut(inner)), 'cut', shape)
     allowance = min(depth / 5, pitch / 20)
-    origin = axis.position + axis.direction * (lo + offset - pitch / 2)
+    origin = start - axis.direction * (pitch / 2)
     spine = cad.Helix(pitch, length + pitch, radius, center=origin, direction=axis.direction, lefthand=left)
     point = spine.position_at(0)
     radial = (point - origin).normalized() * (1 if internal else -1)
@@ -290,7 +301,8 @@ def rebuild_detail(kind, args, shape, source_id, results, names, number):
             body, face, number(args['pitch']) if designation is None else None,
             number(args['depth']) if designation is None else None, number(args.get('offset', 0)),
             number(args['length']) if args.get('length') is not None else None, bool(args.get('left')),
-            bool(args.get('modeled', True)), designation=designation, tolerance=args.get('tolerance')))
+            bool(args.get('modeled', True)), designation=designation, tolerance=args.get('tolerance'),
+            reverse=bool(args.get('thread_reverse_start')), standard=args.get('thread_standard', 'iso_metric')))
     if kind == 'emboss':
         from UI.model.feature_graph import sketch_profile_index
         from UI.model.transforms import apply_to_body

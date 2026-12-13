@@ -214,6 +214,13 @@ def hole_face_frame(face):
     return center, normal, u, np.cross(normal, u)
 
 
+def _hole_placement_frame(placement):
+    if isinstance(placement, cad.Plane):
+        return tuple(np.asarray(tuple(vector), dtype=float) for vector in
+                     (placement.origin, placement.z_dir, placement.x_dir, placement.y_dir))
+    return hole_face_frame(placement)
+
+
 def hole_face_offsets(face, world):
     center, normal, u, v = hole_face_frame(face)
     delta = np.asarray(world, dtype=float) - center
@@ -242,8 +249,44 @@ def hole_tip_length(diameter, angle):
 def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v=0, through_all=False,
                         *, kind='simple', head_diameter=0., head_depth=0., head_angle=90., locations=None,
                         flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False,
-                        drill_point='flat', tip_angle=DEFAULT_HOLE_TIP_ANGLE):
+                        drill_point='flat', tip_angle=DEFAULT_HOLE_TIP_ANGLE, clearance=None, taper_tap=None,
+                        taper_length=None):
+    if shape is None:
+        raise ValueError('Create a valid solid first.')
+    return _build_holes(shape, _face(shape, face_index), diameter, depth, offset_u, offset_v, through_all,
+                        kind=kind, head_diameter=head_diameter, head_depth=head_depth, head_angle=head_angle,
+                        locations=locations, flip=flip, target=target, designation=designation, tolerance=tolerance,
+                        modeled=modeled, left=left, drill_point=drill_point, tip_angle=tip_angle, clearance=clearance,
+                        taper_tap=taper_tap, taper_length=taper_length)
+
+
+def _build_holes(shape, placement, diameter, depth, offset_u=0, offset_v=0, through_all=False,
+                 *, kind='simple', head_diameter=0., head_depth=0., head_angle=90., locations=None,
+                 flip=False, target=None, designation=None, tolerance=None, modeled=True, left=False,
+                 drill_point='flat', tip_angle=DEFAULT_HOLE_TIP_ANGLE, clearance=None, scoped_indices=None,
+                 taper_tap=None, taper_length=None):
     _body(shape)
+    face = placement if isinstance(placement, cad.Face) else None
+    if scoped_indices is None and face is None:
+        raise ValueError('Select the bodies to cut from this placement plane.')
+    if clearance is not None:
+        from UI.model.hole_clearance import clearance_diameter
+
+        if designation is not None:
+            raise ValueError('Choose a clearance hole or a tapped hole, not both.')
+        diameter = clearance_diameter(clearance)
+    taper_thread = None
+    if taper_tap is not None:
+        from UI.model.taper_pipe_threads import taper_pipe_thread
+
+        if designation is not None or clearance is not None:
+            raise ValueError('Choose a single Hole Tap Type.')
+        if through_all or target is not None or kind not in ('simple', 'countersink') or drill_point != 'flat':
+            raise ValueError('NPT currently requires a flat Distance hole, Simple or Countersink.')
+        taper_thread = taper_pipe_thread(taper_tap)
+        diameter = 2 * taper_thread.minor_radius()
+    elif taper_length is not None:
+        raise ValueError('A taper length requires a tapered tap.')
     if drill_point not in ('flat', 'angle'):
         raise ValueError('Choose Flat or Angle for the drill point.')
     angled = drill_point == 'angle'
@@ -263,14 +306,13 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
         raise ValueError('Choose a planar face or plane as the hole depth limit.')
     if not np.isfinite([offset_u, offset_v]).all():
         raise ValueError('Position offsets must be finite.')
-    face = _face(shape, face_index)
-    center, normal, u, v = hole_face_frame(face)
+    center, normal, u, v = _hole_placement_frame(placement)
     points = [center] if locations is None else [np.asarray(tuple(point), dtype=float) for point in locations]
     if not points or len(points) > 1000:
         raise ValueError('Select between 1 and 1000 hole centers.')
     if kind not in ('simple', 'counterbore', 'countersink'):
         raise ValueError('Choose a hole type.')
-    if kind != 'simple':
+    if kind != 'simple' and taper_thread is None:
         _positive(head_diameter, 'Head diameter')
         if head_diameter <= diameter:
             raise ValueError('Head diameter must be greater than hole diameter.')
@@ -282,7 +324,8 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
         if not through_all and target is None and head_depth >= depth:
             raise ValueError('Head depth must be less than the hole depth.')
     inward = normal if flip else -normal
-    if kind == 'simple' and not angled and locations is None and not flip and target is None and preset is None:
+    if (scoped_indices is None and kind == 'simple' and not angled and locations is None
+            and not flip and target is None and preset is None and taper_thread is None):
         point = center + u * offset_u + v * offset_v
         if not face.is_inside(tuple(point)):
             raise ValueError('Hole center must lie on the selected face.')
@@ -291,7 +334,17 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
         return build_extrusion(profile, normal, -depth, 'cut', shape,
                                extent='all' if through_all else 'distance')
     if through_all:
-        depth = shape.bounding_box().diagonal * 2
+        if scoped_indices is None:
+            depth = shape.bounding_box().diagonal * 2
+        else:
+            # Farthest signed corner covers stock even when the start plane
+            # is well outside the part. Only the chosen direction is drilled.
+            from itertools import product
+
+            bounds = shape.bounding_box()
+            farthest = max(np.dot(np.asarray(corner) - center, inward)
+                           for corner in product(*zip(bounds.min, bounds.max, strict=True)))
+            depth = max(farthest + max(1e-4, bounds.diagonal * 1e-7), 1e-4)
     end_plane = None
     if target is not None:
         end_plane = cad.Plane(target) if isinstance(target, cad.Face) else target
@@ -305,10 +358,18 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
     centers = []
     for location in points:
         point = location + u * offset_u + v * offset_v
-        if not np.isfinite(point).all() or not face.is_inside(tuple(point)):
+        if not np.isfinite(point).all() or abs(float(np.dot(point - center, normal))) > 1e-6:
+            raise ValueError('Every hole center must lie in the placement plane.')
+        if face is not None and not face.is_inside(tuple(point)):
             raise ValueError('Every hole center must lie on the selected face.')
         plane = cad.Plane(origin=tuple(point), z_dir=tuple(inward))
         centers.append(plane.origin)
+        if taper_thread is not None:
+            from UI.model.taper_pipe_threads import taper_thread_tool
+
+            tools.append(taper_thread_tool(taper_thread, plane, depth, taper_length,
+                                           head_diameter=head_diameter, head_angle=head_angle if kind == 'countersink' else None))
+            continue
         if end_plane is None:
             tools.append(cad.Solid.make_cylinder(diameter / 2, depth, plane))
             if angled:
@@ -330,6 +391,26 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
             tools.append(cad.Solid.make_cylinder(head_diameter / 2, head_depth, plane))
         elif kind == 'countersink':
             tools.append(cad.Solid.make_cone(head_diameter / 2, diameter / 2, head_depth, plane))
+    if scoped_indices is not None:
+        from UI.model.extrude_cut_scope import ScopedBoolean, scoped_boolean
+
+        result = scoped_boolean(shape, tools, scoped_indices, 'cut', label='Hole')
+        if preset is not None and modeled:
+            # Process one stock body at a time: the same drill axis can
+            # intentionally occur in separate parts of an assembly.
+            solids = list(result.shape.solids())
+            for index in result.touched:
+                slots = [slot for slot, owner in enumerate(result.source_indices) if owner == index]
+                if len(slots) != 1:
+                    raise ValueError('A modeled tapped hole needs one retained solid per affected body.')
+                slot = slots[0]
+                threaded = _thread_hole_walls(solids[slot], centers, diameter, designation, tolerance,
+                                             left, end_plane, partial=True)
+                solids[slot], = threaded.solids()
+            shape = _validate(cad.Part(solids))
+            result = ScopedBoolean(shape, result.touched, result.source_indices)
+        return result
+
     result = shape.cut(*tools)
     if isinstance(result, list):
         result = cad.Part(result)
@@ -337,20 +418,32 @@ def hole_at_face_center(shape, face_index, diameter, depth, offset_u=0, offset_v
         raise ValueError('The holes do not intersect the target in this direction.')
     result = _validate(result)
     if preset is not None and modeled:
-        from UI.model.solid_details import thread_cylinder, thread_face
-        for center in centers:
-            matches = []
-            for candidate in result.faces():
-                if candidate.geom_type != cad.GeomType.CYLINDER:
-                    continue
-                axis, radius, internal = thread_cylinder(candidate)
-                delta = center - axis.position
-                if internal and abs(2 * radius - diameter) < 1.e-6 and delta.cross(axis.direction).length < 1.e-6:
-                    matches.append(candidate)
-            if len(matches) != 1:
-                raise ValueError('The bore wall cannot be identified for threading. Check the hole spacing and depth.')
-            result = thread_face(result, matches[0], None, None, left=left, designation=designation,
-                                 tolerance=tolerance, end_plane=end_plane)
+        result = _thread_hole_walls(result, centers, diameter, designation, tolerance, left, end_plane)
+    return result
+
+
+def _thread_hole_walls(result, centers, diameter, designation, tolerance, left, end_plane, *, partial=False):
+    from UI.model.solid_details import thread_cylinder, thread_face
+
+    matched = False
+    for center in centers:
+        matches = []
+        for candidate in result.faces():
+            if candidate.geom_type != cad.GeomType.CYLINDER:
+                continue
+            axis, radius, internal = thread_cylinder(candidate)
+            delta = center - axis.position
+            if internal and abs(2 * radius - diameter) < 1.e-6 and delta.cross(axis.direction).length < 1.e-6:
+                matches.append(candidate)
+        if partial and not matches:
+            continue
+        if len(matches) != 1:
+            raise ValueError('The bore wall cannot be identified for threading. Check the hole spacing and depth.')
+        matched = True
+        result = thread_face(result, matches[0], None, None, left=left, designation=designation,
+                             tolerance=tolerance, end_plane=end_plane)
+    if not matched:
+        raise ValueError('The bore wall cannot be identified for threading. Check the hole spacing and depth.')
     return result
 
 

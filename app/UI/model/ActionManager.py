@@ -4631,6 +4631,15 @@ class ActionManager():
             for feature_id in tuple(self.visible_datum_planes):
                 self.set_datum_plane_visible(feature_id, False)
         self.parametric_graph = graph
+        thread_scene = getattr(self, 'thread_scene', None)
+        if thread_scene is None and any(feature.kind == 'thread' and feature.parameters.get('modeled') is False
+                                        for feature in graph.features):
+            from UI.model.thread_scene import ThreadScene
+
+            self.thread_scene = thread_scene = ThreadScene(self.plotter)
+        if thread_scene is not None and reset_history:
+            thread_scene.set_hidden(())
+        show_threads = thread_scene is not None and thread_scene.sync(graph, solid)
         for feature_id in visible_datums:
             self.set_datum_plane_visible(feature_id, True)
         if reset_history or previous is None:
@@ -4646,7 +4655,7 @@ class ActionManager():
         for feature_id in visible_spatial:
             if feature_id in graph.results:
                 self._show_sketch_spatial_geometry(feature_id, graph.results[feature_id])
-        if visible_spatial or visible_datums or removals_changed:
+        if visible_spatial or visible_datums or removals_changed or show_threads:
             self.refresh_camera_clipping()
             self.plotter.render()
         self.timeline_callback()
@@ -4677,6 +4686,8 @@ class ActionManager():
         self._canonical_body_mesh = None
 
     def _restore_result(self, part):
+        if (thread_scene := getattr(self, 'thread_scene', None)) is not None:
+            thread_scene.clear()
         if part is not None:
             self.display_result(part)
         else:
@@ -4937,6 +4948,8 @@ class ActionManager():
     def display_result(self, part, *, fit_camera=True):
         # Prepare the display mesh before committing or removing the existing scene.
         pv_mesh = b123d_to_pro_mesh(part, 0.001, 0.05, capture_parameters=True)
+        if (thread_scene := getattr(self, 'thread_scene', None)) is not None:
+            thread_scene.clear()
         self._clear_cad_pick_caches()
         self._clear_sketch_spatial_actors()
         self.clear_scene_selection(render=False)

@@ -181,8 +181,14 @@ def feature_dependencies(feature):
         if isinstance(refs, list):
             dependencies.update(ref[0] for ref in refs if isinstance(ref, list) and ref and isinstance(ref[0], str))
     dependencies.update(ref['feature_id'] for ref in geometry_references(args))
-    if feature.kind == 'hole' and isinstance(args.get('centers'), dict):
-        dependencies.add(args['centers'].get('sketch_id'))
+    if feature.kind == 'hole':
+        if isinstance(centers := args.get('centers'), dict):
+            dependencies.add(centers.get('sketch_id'))
+        for field in ('hole_placement', 'depth_target'):
+            if isinstance(reference := args.get(field), dict):
+                dependencies.add(reference.get('feature_id'))
+    if feature.kind == 'coil' and isinstance(axis := args.get('coil_axis'), dict):
+        dependencies.add(axis.get('feature_id'))
     if feature.kind == 'loft' and isinstance(tips := args.get('loft_point_tips'), dict):
         dependencies.update(entry.get('feature_id') for entry in tips.values() if isinstance(entry, dict))
     if feature.kind == 'loft' and isinstance(chains := args.get('loft_guide_chains'), list):
@@ -1014,6 +1020,27 @@ class FeatureGraph:
                         reviewed_touched[feature.id] = tuple(names[index] for index in result.touched)
                         extrusion_origins = result.source_indices
                         result = result.shape
+                elif feature.kind == 'coil':
+                    from UI.model.coil import apply_coil, build_coil, coil_parameters
+
+                    if args.get('base_id') != feature.input_id or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('The Coil must use the active body state at this Timeline position.')
+                    axis_ref = args.get('coil_axis')
+                    axis_id = axis_ref.get('feature_id') if isinstance(axis_ref, dict) else None
+                    if axis_id is not None:
+                        if not isinstance(axis_id, str) or axis_id == feature.id or axis_id not in seen:
+                            raise ValueError('The Coil axis is missing or comes later in the timeline.')
+                        if axis_id not in results:
+                            blocked[feature.id] = f'Coil axis {axis_id} is suppressed or blocked.'
+                            continue
+                    tool = build_coil(*coil_parameters(args, results, number))
+                    names = body_names.get(feature.input_id, ())
+                    op = args.get('operation', 'new_body')
+                    result, touched, extrusion_origins = apply_coil(tool, op, source, names, args.get('coil_targets'))
+                    if touched:
+                        reviewed_touched[feature.id] = tuple(names[i] for i in touched)
+                        if set(reviewed_touched[feature.id]) != set(args['coil_targets']):
+                            raise ValueError('The Coil no longer touches all reviewed bodies.')
                 elif feature.kind == 'pipe':
                     from UI.model.sketch_pipe import pipe_input_id, rebuild_pipe
 
@@ -1449,11 +1476,29 @@ class FeatureGraph:
                     result = rebuild_shell(source, args, feature.input_id, body_names.get(feature.input_id), number)
                 elif feature.kind in ('shell', 'hole'):
                     if source is None: raise ValueError('Face operation requires an input feature.')
-                    refs = args['faces'] if 'faces' in args and feature.kind == 'shell' else [args['face']]
-                    if not isinstance(refs, list) or not refs or any(ref.get('kind') != 'face' for ref in refs):
-                        raise ValueError('Select one or more opening faces.')
-                    indices = [resolve_reference(ref, full_source, feature.input_id,
-                                                 body_names=body_names.get(feature.input_id)) for ref in refs]
+                    from UI.model.hole_operation import HOLE_BODY_SCOPE, HOLE_PLACEMENT, hole_placement_plane, hole_target_indices
+
+                    placement = None
+                    if feature.kind == 'hole' and HOLE_PLACEMENT in args:
+                        selection = args[HOLE_PLACEMENT]
+                        if ('face' in args or HOLE_BODY_SCOPE not in args or not isinstance(selection, dict)):
+                            raise ValueError('Choose a single placement plane and the objects to cut.')
+                        plane_id = selection.get('feature_id')
+                        if plane_id is not None:
+                            if plane_id == feature.id or plane_id not in seen:
+                                raise ValueError('The Hole placement plane is missing or comes later in the timeline.')
+                            if plane_id not in results:
+                                blocked[feature.id] = f'Hole placement plane {plane_id} is suppressed or blocked.'
+                                continue
+                        placement = hole_placement_plane(selection, results)
+                        indices = []
+                    else:
+                        refs = args['faces'] if 'faces' in args and feature.kind == 'shell' else [args.get('face')]
+                        if not isinstance(refs, list) or not refs or any(
+                                not isinstance(ref, dict) or ref.get('kind') != 'face' for ref in refs):
+                            raise ValueError('Select one or more opening faces.')
+                        indices = [resolve_reference(ref, full_source, feature.input_id,
+                                                     body_names=body_names.get(feature.input_id)) for ref in refs]
                     if body_index is not None:
                         full_faces = list(full_source.faces())
                         local_faces = list(source.faces())
@@ -1484,7 +1529,7 @@ class FeatureGraph:
                         offsets = number(args.get('offset_u', 0)), number(args.get('offset_v', 0))
                         references = args.get('position_references', [])
                         if references:
-                            if centers or not isinstance(references, list) or len(references) > 2 or any(
+                            if placement is not None or centers or not isinstance(references, list) or len(references) > 2 or any(
                                     not isinstance(record, dict) for record in references):
                                 raise ValueError('Invalid Hole position references.')
                             edges = full_source.edges()
@@ -1495,14 +1540,37 @@ class FeatureGraph:
                             offsets = hole_reference_offsets(source.faces()[indices[0]], offsets, dimensions)
                         drill_point = args.get('drill_point', 'flat')
                         tip_angle = number(args.get('tip_angle', DEFAULT_HOLE_TIP_ANGLE)) if drill_point == 'angle' else DEFAULT_HOLE_TIP_ANGLE
-                        result = hole_at_face_center(source, indices[0], number(args['diameter']), number(args['depth']),
-                            *offsets, bool(args.get('through_all', False)),
-                            kind=args.get('hole_kind', 'simple'), head_diameter=number(args.get('head_diameter', 0)),
-                            head_depth=number(args.get('head_depth', 0)), head_angle=number(args.get('head_angle', 90)),
-                            locations=hole_locations(results, centers), flip=bool(args.get('flip', False)), target=target,
-                            designation=args.get('designation'), tolerance=args.get('tolerance'),
-                            modeled=bool(args.get('modeled', True)), left=bool(args.get('left')),
-                            drill_point=drill_point, tip_angle=tip_angle)
+                        clearance, taper_tap = args.get('clearance'), args.get('taper_tap')
+                        if 'clearance' in args and clearance is None:
+                            raise ValueError('Select a clearance standard, size and fit.')
+                        if 'taper_tap' in args and taper_tap is None:
+                            raise ValueError('Select an NPT taper tap size.')
+                        diameter = 0. if clearance is not None or taper_tap is not None else number(args['diameter'])
+                        taper_length = number(value) if (value := args.get('taper_length')) is not None else None
+                        dimensions = (diameter, number(args['depth']), *offsets, bool(args.get('through_all', False)))
+                        options = dict(kind=args.get('hole_kind', 'simple'), head_diameter=number(args.get('head_diameter', 0)),
+                                       head_depth=number(args.get('head_depth', 0)), head_angle=number(args.get('head_angle', 90)),
+                                       locations=hole_locations(results, centers), flip=bool(args.get('flip', False)), target=target,
+                                       designation=args.get('designation'), tolerance=args.get('tolerance'),
+                                       modeled=bool(args.get('modeled', True)), left=bool(args.get('left')),
+                                       drill_point=drill_point, tip_angle=tip_angle, clearance=clearance,
+                                       taper_tap=taper_tap, taper_length=taper_length)
+                        if HOLE_BODY_SCOPE in args:
+                            from UI.model.surface_operations import _build_holes
+
+                            if body_index is not None:
+                                raise ValueError('Choose reviewed bodies instead of a legacy Hole body reference.')
+                            names = body_names.get(feature.input_id)
+                            scopes = hole_target_indices(args[HOLE_BODY_SCOPE], names, source)
+                            if placement is None:
+                                placement = source.faces()[indices[0]]
+                            built_hole = _build_holes(source, placement, *dimensions, **options, scoped_indices=scopes)
+                            if set(built_hole.touched) != set(scopes):
+                                raise ValueError('The Hole no longer cuts all reviewed bodies. Review the objects to cut.')
+                            result, extrusion_origins = built_hole.shape, built_hole.source_indices
+                            reviewed_touched[feature.id] = tuple(names[i] for i in built_hole.touched)
+                        else:
+                            result = hole_at_face_center(source, indices[0], *dimensions, **options)
                 elif feature.kind == 'plastic_screw_boss':
                     from UI.model.plastic_screw_boss import rebuild_screw_boss
 
@@ -1722,7 +1790,7 @@ class FeatureGraph:
                 uses_body |= any(link.get('body_id') == name for link in args.get('links', ()))
             output_names = self.body_names.get(feature.id, ())
             if output_names.count(name) == 1:
-                parent_id = (args.get('base_id') if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'stitch_closed_solid', 'thicken_cylindrical_surface',
+                parent_id = (args.get('base_id') if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'stitch_closed_solid', 'thicken_cylindrical_surface',
                                                                    'thicken_cylindrical_surface_symmetric', 'thicken_cylindrical_surface_cut')
                              else feature.input_id)
                 parent_names = self.body_names.get(parent_id, ())

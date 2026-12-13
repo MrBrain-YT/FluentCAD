@@ -1,0 +1,95 @@
+"""Small nominal thread libraries with explicit standards and units."""
+from dataclasses import dataclass
+import math
+
+from UI.model.metric_threads import METRIC_THREADS, matching_thread, metric_thread
+
+
+@dataclass(frozen=True)
+class UnifiedThread:
+    size: str
+    major_inch: float
+    tpi: int
+    family: str
+
+    @property
+    def designation(self):
+        return f'{self.size}-{self.tpi} {self.family}'
+
+    @property
+    def label(self):
+        return self.designation
+
+    @property
+    def diameter(self):
+        return self.major_inch * 25.4
+
+    @property
+    def pitch(self):
+        return 25.4 / self.tpi
+
+    @property
+    def triangle_height(self):
+        return math.sqrt(3) * self.pitch / 2
+
+    def blank_range(self, internal, tolerance=None):
+        if tolerance is not None:
+            raise ValueError('Unified inch presets currently use the basic profile only.')
+        pitch_diameter = self.diameter - 3 * self.triangle_height / 4
+        if internal:
+            return self.diameter - 5 * self.triangle_height / 4, pitch_diameter
+        return pitch_diameter, self.diameter
+
+    def cutting_depth(self, diameter, internal, tolerance=None):
+        minimum, maximum = self.blank_range(internal, tolerance)
+        if not minimum - 1e-6 <= diameter <= maximum + 1e-6:
+            raise ValueError(f'{self.designation} needs a diameter between {minimum:.3f} and '
+                             f'{maximum:.3f} mm on this face.')
+        root_diameter = self.diameter if internal else self.diameter - 17 * self.triangle_height / 12
+        return abs(root_diameter - diameter) / 2
+
+
+# ASME B1.1 basic diameter and threads per inch, selected UNC and UNF
+# general-purpose sizes. No class-specific dimensions are inferred from them.
+_UNIFIED_SIZES = (
+    ('#4', .112, 40, 48), ('#6', .138, 32, 40), ('#8', .164, 32, 36),
+    ('#10', .190, 24, 32), ('#12', .216, 24, 28),
+    ('1/4', .250, 20, 28), ('5/16', .3125, 18, 24), ('3/8', .375, 16, 24),
+    ('7/16', .4375, 14, 20), ('1/2', .500, 13, 20), ('9/16', .5625, 12, 18),
+    ('5/8', .625, 11, 18), ('3/4', .750, 10, 16), ('7/8', .875, 9, 14),
+)
+_UNIFIED_ENTRIES = [UnifiedThread(size, diameter, pitch, series)
+                    for size, diameter, coarse, fine in _UNIFIED_SIZES
+                    for pitch, series in ((coarse, 'UNC'), (fine, 'UNF'))]
+UNIFIED_THREADS = {entry.designation: entry for entry in _UNIFIED_ENTRIES}
+
+THREAD_LIBRARIES = {'iso_metric': METRIC_THREADS, 'unified_inch': UNIFIED_THREADS}
+
+
+def thread_definition(standard, designation):
+    if standard == 'iso_metric':
+        return metric_thread(designation)
+    if standard == 'unified_inch' and isinstance(designation, str) and designation in UNIFIED_THREADS:
+        return UNIFIED_THREADS[designation]
+    raise ValueError('Choose a supported thread standard and designation.')
+
+
+def group_thread_sizes(standard):
+    groups = {}
+    for entry in THREAD_LIBRARIES[standard].values():
+        size = f'M{entry.diameter:g}' if standard == 'iso_metric' else entry.size
+        groups.setdefault(size, []).append(entry)
+    return groups
+
+
+def match_library_thread(standard, diameter, internal, *, tolerance=None):
+    if standard == 'iso_metric' and tolerance is None:
+        return matching_thread(diameter, internal)
+    groups = THREAD_LIBRARIES[standard]
+    candidates = []
+    for entry in groups.values():
+        low, high = entry.blank_range(internal, tolerance)
+        if low - 1e-6 <= diameter <= high + 1e-6:
+            ideal = low if internal else high
+            candidates.append((round(abs(diameter - ideal), 9), entry.pitch, entry.designation, entry))
+    return min(candidates)[-1] if candidates else None

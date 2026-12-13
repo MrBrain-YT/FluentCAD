@@ -65,14 +65,23 @@ def scoped_boolean(base, tool, indices, operation, *, label='Extrude'):
             or len(set(indices)) != len(indices)):
         raise ValueError(f'No valid visible bodies are available for this {noun}.')
     candidates = set(indices)
-    tool_bounds = tool.bounding_box()
+    tools = tuple(tool) if isinstance(tool, (tuple, list)) else (tool,)
+    if not tools or operation == 'intersect' and len(tools) != 1:
+        raise ValueError(f'The {noun} needs a valid solid tool.')
+    bounds = tuple(item.bounding_box() for item in tools)
     touched, parts, origins = [], [], []
     for index, original in enumerate(solids):
-        if index not in candidates or not _overlap(original.bounding_box(), tool_bounds):
+        applicable = ()
+        if index in candidates:
+            stock_bounds = original.bounding_box()
+            applicable = tuple(item for item, box in zip(tools, bounds, strict=True) if _overlap(stock_bounds, box))
+        if not applicable:
             parts.append(original)
             origins.append(index)
             continue
-        result = original.cut(tool) if operation == 'cut' else original.intersect(tool)
+        # Passing overlapping cutter solids as separate operands lets OCC
+        # remove their union. A single unfused compound can lose overlaps.
+        result = original.cut(*applicable) if operation == 'cut' else original.intersect(applicable[0])
         portions = () if result is None else tuple(result.solids()) if hasattr(result, 'solids') else tuple(result)
         remaining = sum(solid.volume for solid in portions)
         before = original.volume

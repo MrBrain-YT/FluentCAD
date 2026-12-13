@@ -9,6 +9,9 @@ from UI.main.timeline_preview import TimelinePreview
 from UI.model.document_units import LENGTH_UNITS, length_expression
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
+from UI.model.hole_clearance import CLEARANCE_DIAMETERS, CLEARANCE_FITS, clearance_diameter
+from UI.model.hole_operation import HOLE_BODY_SCOPE
+from UI.model.taper_pipe_threads import NPT_THREADS, taper_pipe_thread
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.surface_operations import DEFAULT_HOLE_TIP_ANGLE, HOLE_DRILL_POINTS, hole_drill_point_available
 
@@ -29,7 +32,7 @@ _VECTOR_LABELS = {
 _DIMENSIONS = {'box': ('Width', 'Depth', 'Height'), 'cylinder': ('Radius', 'Height'), 'sphere': ('Radius',),
                'cone': ('Bottom radius', 'Top radius', 'Height'), 'torus': ('Major radius', 'Tube radius')}
 _LENGTH_KEYS = {'distance', 'offset', 'thickness', 'outside', 'radius', 'end_radius', 'diameter', 'depth',
-                'head_depth', 'head_diameter', 'second_distance', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'extent_x', 'extent_y', 'dimensions',
+                'head_depth', 'head_diameter', 'taper_length', 'second_distance', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'extent_x', 'extent_y', 'dimensions',
                 'position', 'translation', 'pivot', 'center', 'origin', 'diameter_offset'}
 
 
@@ -49,6 +52,7 @@ class FeatureEditor(QtWidgets.QDialog):
         self.result_shape = None
         self.preview = None
         self.fields = {}
+        self.hole_cut_fields = {}
         self.setWindowTitle(f'Edit {feature.name}')
         self.setAccessibleName(f'Timeline editor for {feature.name}')
         layout = QtWidgets.QVBoxLayout(self)
@@ -57,6 +61,9 @@ class FeatureEditor(QtWidgets.QDialog):
         for key, value in feature.parameters.items():
             if key in ('type', 'base_id') or feature.kind == 'hole' and key in ('drill_point', 'tip_angle'):
                 continue
+            if feature.kind == 'hole' and key == 'diameter' and (
+                    feature.parameters.get('clearance') or feature.parameters.get('taper_tap')):
+                continue
             if feature.kind == 'datum_point' and feature.parameters.get('method') in (
                     'point_edge_plane', 'point_center', 'point_three_planes', 'point_two_edges') and key == 'method':
                 continue
@@ -64,7 +71,22 @@ class FeatureEditor(QtWidgets.QDialog):
                 continue
             if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('tangent', 'two_edges', 'perpendicular_plane') and key == 'method':
                 continue
-            if feature.kind == 'hole' and key == 'position_references':
+            if feature.kind == 'hole' and key == 'clearance':
+                form.addRow('Standard', QtWidgets.QLabel('ISO 273'))
+                self.add_field(form, ('clearance', 'size'), 'Fastener Size', value['size'],
+                               choices=tuple(CLEARANCE_DIAMETERS), literal=True)
+                self.add_field(form, ('clearance', 'fit'), 'Fit', value['fit'], choices=CLEARANCE_FITS)
+                self.clearance_value = QtWidgets.QLabel()
+                form.addRow('Diameter', self.clearance_value)
+            elif feature.kind == 'hole' and key == 'taper_tap':
+                form.addRow('Standard', QtWidgets.QLabel('NPT · Cosmetic'))
+                self.add_field(form, ('taper_tap', 'size'), 'NPT Size', value['size'],
+                               choices=tuple(NPT_THREADS), literal=True)
+                self.taper_value = QtWidgets.QLabel()
+                form.addRow('Entry diameter / default length', self.taper_value)
+            elif feature.kind == 'hole' and key == HOLE_BODY_SCOPE:
+                self.add_hole_cut_fields(form, value)
+            elif feature.kind == 'hole' and key == 'position_references':
                 for index, record in enumerate(value):
                     self.add_field(form, ('position_references', index, 'distance'),
                                    f'Reference {index + 1} Distance', record['distance'])
@@ -123,6 +145,21 @@ class FeatureEditor(QtWidgets.QDialog):
         self.update_drill_point_rows()
         self.refresh()
 
+    def add_hole_cut_fields(self, form, selection):
+        names = self.prefix.body_names.get(self.feature.input_id, ())
+        cut_widget = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(cut_widget)
+        grid.setContentsMargins(0, 0, 0, 0)
+        for index, name in enumerate(names):
+            if not name or names.count(name) != 1:
+                continue
+            field = QtWidgets.QCheckBox(f'Body {index + 1}')
+            field.setChecked(name in selection)
+            field.toggled.connect(self.schedule)
+            self.hole_cut_fields[name] = field
+            grid.addWidget(field, index // 2, index % 2)
+        form.addRow('Objects to Cut', cut_widget)
+
     def add_fillet_groups(self, form, groups):
         for index, group in enumerate(groups):
             count = len(group['edges'])
@@ -155,8 +192,8 @@ class FeatureEditor(QtWidgets.QDialog):
                 if key in group:
                     self.add_field(form, (*base, key), f'Set {index + 1} {label}', group[key])
 
-    def add_field(self, form, path, title, value):
-        options = _CHOICES.get(path[-1])
+    def add_field(self, form, path, title, value, *, choices=None, literal=False):
+        options = choices if choices is not None else _CHOICES.get(path[-1])
         if isinstance(value, bool):
             field = QtWidgets.QCheckBox()
             field.setChecked(value)
@@ -164,7 +201,7 @@ class FeatureEditor(QtWidgets.QDialog):
         elif options is not None and value in options:
             field = QtWidgets.QComboBox()
             for option in options:
-                field.addItem(_label(option), option)
+                field.addItem(option if literal else _label(option), option)
             field.setCurrentIndex(field.findData(value))
             field.currentIndexChanged.connect(self.schedule)
         else:
@@ -189,6 +226,8 @@ class FeatureEditor(QtWidgets.QDialog):
         through = self.fields.get(('through_all',))
         threaded = self.fields.get(('designation',))
         params = self.feature.parameters
+        if params.get('taper_tap'):
+            return False, False
         available = hole_drill_point_available(
             through_all=through[0].isChecked() if through is not None else params.get('through_all', False),
             target=params.get('depth_target'),
@@ -201,10 +240,23 @@ class FeatureEditor(QtWidgets.QDialog):
         if ('drill_point',) in self.fields:
             self.form.setRowVisible(self.fields[('drill_point',)][0], visible)
             self.form.setRowVisible(self.fields[('tip_angle',)][0], angled)
+        if ('clearance', 'size') in self.fields:
+            selection = {'standard': 'iso273', **{
+                key: self.fields[('clearance', key)][0].currentData() for key in ('size', 'fit')
+            }}
+            unit = self.manager.document_units
+            self.clearance_value.setText(f'{clearance_diameter(selection) / LENGTH_UNITS[unit]:.5g} {unit}')
+        if ('taper_tap', 'size') in self.fields:
+            tap = taper_pipe_thread({'standard': 'npt', 'size': self.fields[('taper_tap', 'size')][0].currentData()})
+            unit = self.manager.document_units
+            factor = LENGTH_UNITS[unit]
+            self.taper_value.setText(f'{2 * tap.minor_radius() / factor:.5g} / {tap.default_length / factor:.5g} {unit}')
 
     def parameters(self):
         variables = self.prefix.values_for()
         parameters = deepcopy(self.feature.parameters)
+        if self.feature.kind == 'hole' and HOLE_BODY_SCOPE in parameters:
+            parameters[HOLE_BODY_SCOPE] = [name for name, field in self.hole_cut_fields.items() if field.isChecked()]
         _, angled = self.drill_point_state()
         if self.feature.kind == 'hole' and not angled:
             parameters.pop('drill_point', None)
