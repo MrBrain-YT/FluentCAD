@@ -13,7 +13,9 @@ from UI.main.icons import tool_icon
 from UI.main.fillet_sets import FilletSet, FilletSetList, RadiusPoints
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.move_points import point_translation
-from UI.model.align_faces import align_edges, align_faces, make_align_edge_anchor
+from UI.model.align_faces import (align_circles, align_edges, align_faces, align_frames, align_to_fixed, align_vertices,
+                                  fixed_target_options, is_fixed_align_reference, make_align_edge_anchor,
+                                  make_spatial_align_anchor, resolve_fixed_target)
 from UI.model.fillet_radius_law import radius_point_endpoints
 from UI.model.hole_position_refs import hole_reference_distance, hole_reference_offsets
 from UI.model.surface_operations import DEFAULT_HOLE_TIP_ANGLE, HOLE_DRILL_POINTS, hole_drill_point_available, hole_tip_length
@@ -1658,9 +1660,19 @@ class TransformDialog(ExtrudeDialog):
                 self.align_geometry = QtWidgets.QComboBox()
                 self.align_geometry.addItem(self.translate('Planar faces'), 'face')
                 self.align_geometry.addItem(self.translate('Straight edges'), 'edge')
-                self.align_geometry.setToolTip(self.translate('Straight edges are aligned by their midpoints.'))
+                self.align_geometry.addItem(self.translate('Solid vertices'), 'vertex')
+                self.align_geometry.addItem(self.translate('Circular rims'), 'circle')
+                self.align_geometry.addItem(self.translate('Coordinate systems'), 'frame')
+                self.align_geometry.setToolTip(self.translate('Choose the same geometry type on the moving and stationary bodies.'))
                 form.addRow(self.translate('Align geometry'), self.align_geometry)
                 self.align_geometry.currentIndexChanged.connect(self.change_align_geometry)
+                self.align_fixed_source = QtWidgets.QComboBox()
+                form.addRow(self.translate('Source frame'), self.align_fixed_source)
+                self.align_fixed_target = QtWidgets.QComboBox()
+                form.addRow(self.translate('Destination reference'), self.align_fixed_target)
+                self._populate_align_fixed_target()
+                self.align_fixed_source.currentIndexChanged.connect(self.change_align_fixed_source)
+                self.align_fixed_target.currentIndexChanged.connect(self.change_align_fixed_target)
             else:
                 self.move_mode_row = QtWidgets.QWidget(self)
                 self.move_mode_row.setAccessibleName(self.translate('Move Type'))
@@ -1733,6 +1745,11 @@ class TransformDialog(ExtrudeDialog):
                 flip.setToolTip(self.translate('Point both face normals in the same direction.'))
                 flip.toggled.connect(self.request_preview)
                 form.addRow(flip)
+                self.align_roll = 0
+                roll = self.controls['align_roll'] = QtWidgets.QPushButton(self.translate('Angle: {degrees}°').format(degrees=0))
+                roll.setToolTip(self.translate('Click to rotate another 90° about the aligned direction.'))
+                roll.clicked.connect(self.cycle_align_angle)
+                form.addRow(roll)
         elif kind == 'scale':
             mode = self.controls['scale_mode'] = QtWidgets.QComboBox()
             mode.addItem(self.translate('Uniform'), 'uniform')
@@ -2007,15 +2024,68 @@ class TransformDialog(ExtrudeDialog):
             return True
         return super().cancel_geometry_pick()
 
+    def _align_mode(self):
+        return self.align_geometry.currentData() if self.align_command else None
+
     def align_uses_edges(self):
-        return self.align_command and self.align_geometry.currentData() == 'edge'
+        return self._align_mode() in ('edge', 'circle')
+
+    def _align_entity(self):
+        return {'face': 'planar face', 'edge': 'straight edge',
+                'vertex': 'solid vertex', 'circle': 'circular rim', 'frame': 'coordinate system'}[self._align_mode()]
+
+    def _align_instruction(self, role):
+        target = 'selected' if role == 'origin' else 'stationary'
+        return f'Select a {self._align_entity()} on a {target} body.'
+
+    def _populate_align_fixed_target(self):
+        graph = self.manager.parametric_graph
+        mode = self._align_mode()
+        features, results = (graph.features, graph.results) if graph is not None else ((), {})
+        with (QtCore.QSignalBlocker(self.align_fixed_target), QtCore.QSignalBlocker(self.align_fixed_source)):
+            self.align_fixed_target.clear()
+            self.align_fixed_source.clear()
+            self.align_fixed_source.addItem(self.translate('Choose a named coordinate system'), None)
+            label = 'Choose destination frame' if mode == 'frame' else 'Pick geometry on a stationary body'
+            self.align_fixed_target.addItem(self.translate(label), None)
+            for label, selection in fixed_target_options(mode, features, results):
+                self.align_fixed_target.addItem(self.translate(label) if selection['kind'] == 'align_world' else label,
+                                                selection)
+                if mode == 'frame' and selection['kind'] == 'align_datum':
+                    self.align_fixed_source.addItem(label, selection)
+
+    def change_align_fixed_source(self):
+        self.move_anchors['origin'] = self.align_fixed_source.currentData()
+        self.move_anchor_pick = None
+        self.update_preview()
+
+    def change_align_fixed_target(self):
+        self.move_anchors['destination'] = self.align_fixed_target.currentData()
+        if self.move_anchor_pick == 'destination':
+            self.move_anchor_pick = None
+        self.update_preview()
+
+    def cycle_align_angle(self):
+        self.align_roll = (self.align_roll + 1) % 4
+        self.controls['align_roll'].setText(self.translate('Angle: {degrees}°').format(degrees=90 * self.align_roll))
+        self.request_preview()
 
     def change_align_geometry(self):
         self.move_anchor_pick = None
         self.move_anchors.update(origin=None, destination=None)
-        self.controls['flip'].setToolTip(self.translate(
-            'Reverse the direction of the destination edge.' if self.align_uses_edges()
-            else 'Point both face normals in the same direction.'))
+        self._populate_align_fixed_target()
+        flip = self.controls['flip']
+        with QtCore.QSignalBlocker(flip):
+            flip.setChecked(False)
+        self.align_roll = 0
+        self.controls['align_roll'].setText(self.translate('Angle: {degrees}°').format(degrees=0))
+        flip.setToolTip(self.translate({
+            'face': 'Point both face normals in the same direction.',
+            'edge': 'Reverse the direction of the destination edge.',
+            'circle': 'Point both planar rim normals in the same direction.',
+            'vertex': 'Vertices do not have an orientation axis.',
+            'frame': 'Flip the destination frame by 180° about its local X axis.',
+        }[self._align_mode()]))
         self.update_preview()
 
     def sync_move_anchor_rows(self):
@@ -2034,32 +2104,41 @@ class TransformDialog(ExtrudeDialog):
         self.pivot_button.setEnabled(bool(self.move_target_indices()) and not self.picking_geometry)
         self.pivot_button.setText(self.translate('Cancel pivot pick' if self.move_anchor_pick == 'pivot' else
                                                 'Change Pivot…' if self.move_pivot_set else 'Set Pivot…'))
+        fixed_destination = mode == 'align' and is_fixed_align_reference(self.move_anchors['destination'])
+        if mode == 'align':
+            self.form.setRowVisible(self.align_fixed_target, self.align_fixed_target.count() > 1)
+            self.form.setRowVisible(self.align_fixed_source, self._align_mode() == 'frame')
         for key, button in self.move_anchor_buttons.items():
-            self.form.setRowVisible(button, key in roles)
+            self.form.setRowVisible(button, key in roles and self._align_mode() != 'frame'
+                                    and not (key == 'destination' and fixed_destination))
             button.setEnabled(bool(self.move_target_indices()) and not self.picking_geometry)
-            if self.align_uses_edges():
-                title = ('Click straight edge…' if self.move_anchor_pick == key else
-                         'Edge selected · Change' if self.move_anchors[key] is not None else 'Select straight edge')
-            elif mode == 'align':
-                title = ('Click planar face…' if self.move_anchor_pick == key else
-                         'Face selected · Change' if self.move_anchors[key] is not None else 'Select planar face')
+            if mode == 'align':
+                entity = self._align_entity()
+                short = {'face': 'Face', 'edge': 'Edge', 'vertex': 'Vertex', 'circle': 'Rim', 'frame': 'Frame'}[self._align_mode()]
+                title = (f'Click {entity}…' if self.move_anchor_pick == key else
+                         f'{short} selected · Change' if self.move_anchors[key] is not None else f'Select {entity}')
+                self.form.labelForField(button).setText(self.translate(
+                    f'{"Source" if key == "origin" else "Destination"} {short}'))
             else:
                 title = ('Click model vertex…' if self.move_anchor_pick == key else
                          'Vertex selected · Change' if self.move_anchors[key] is not None else 'Select vertex')
             button.setText(self.translate(title))
-            if mode == 'align':
-                label = ('Source Edge' if key == 'origin' else 'Destination Edge') if self.align_uses_edges() else (
-                    'Source Face' if key == 'origin' else 'Destination Face')
-                self.form.labelForField(button).setText(self.translate(label))
-        marks = tuple((key, self.move_anchors[key]) for key in roles if self.move_anchors[key] is not None)
+        if mode == 'align':
+            oriented = self._align_mode() != 'vertex'
+            for key in ('flip', 'align_roll'):
+                self.form.setRowVisible(self.controls[key], oriented)
+                self.controls[key].setEnabled(oriented)
+        marks = tuple((key, self.move_anchors[key]) for key in roles if type(self.move_anchors[key]) is int)
         if marks != self.move_anchor_markers:
             self._clear_move_anchor_actors()
-            vertices = () if self.align_command else list(self.manager.current_part.vertices())
+            vertices = (list(self.manager.current_part.vertices())
+                        if not self.align_command or self._align_mode() == 'vertex' else ())
             for key, index in marks:
                 color = self.manager.selection_color if key == 'origin' else (0.25, 0.76, 0.43)
                 if self.align_uses_edges():
+                    self.manager._cache_body_topology()
                     actor = self.manager._highlight_geometry(self.manager._edge_mesh(index), color, width=4)
-                elif self.align_command:
+                elif self._align_mode() == 'face':
                     mesh = self.manager._face_mesh({index})
                     actor = self.manager._highlight_geometry(mesh, color, opacity=.55)
                 else:
@@ -2074,18 +2153,22 @@ class TransformDialog(ExtrudeDialog):
         face, _ = manager._get_face_under_mouse()
         try:
             if self.align_uses_edges():
-                index = manager._edge_on_face(face) if face >= 0 else None
-                if index is None or manager.current_part.edges()[index].geom_type != cad.GeomType.LINE:
+                kind = cad.GeomType.CIRCLE if self._align_mode() == 'circle' else cad.GeomType.LINE
+                index = manager._edge_on_face(face, geometry=kind) if face >= 0 else None
+                edge = manager.current_part.edges()[index] if index is not None else None
+                if self._align_mode() == 'circle':
+                    if edge is None or edge.geom_type != cad.GeomType.CIRCLE or not edge.is_closed:
+                        raise ValueError('Select a complete circular rim, not an arc or ellipse.')
+                elif edge is None or edge.geom_type != cad.GeomType.LINE:
                     raise ValueError('Select a finite straight edge.')
                 # The visible face is used for hit-testing, but the persistent
                 # edge itself must belong unambiguously to that body.
                 owner = self.move_body_at_face(face)
                 moving = role == 'origin'
                 if owner is None or (owner in self.move_target_indices()) != moving:
-                    raise ValueError('Select a straight edge on a selected body.' if moving else
-                                     'Select a straight edge on a stationary body.')
+                    raise ValueError(self._align_instruction(role))
                 self.move_anchors[role] = index
-            elif self.align_command:
+            elif self._align_mode() == 'face':
                 geometry = manager.current_part.faces()
                 if not 0 <= face < len(geometry) or geometry[face].geom_type != cad.GeomType.PLANE:
                     raise ValueError('Align requires planar faces.')
@@ -2115,7 +2198,8 @@ class TransformDialog(ExtrudeDialog):
         if owner is None or role in ('origin', 'pivot') and not moving:
             raise ValueError('Pick a source vertex on a selected body.')
         if role == 'destination' and moving and not self.controls['copy'].isChecked():
-            raise ValueError('Pick a destination on a stationary body, or choose Create Copy.')
+            raise ValueError('Pick a destination on a stationary body.' if self.align_command else
+                             'Pick a destination on a stationary body, or choose Create Copy.')
         picked_face = manager.current_part.faces()[face]
         candidates = [i for i, vertex in enumerate(manager.current_part.vertices())
                       if np.linalg.norm(np.asarray(tuple(vertex.center())) - point) <= 1e-7
@@ -2198,14 +2282,25 @@ class TransformDialog(ExtrudeDialog):
         if mode in self.MANUAL_MOVE_MODES:
             return {}
         def ref(role):
-            if self.align_uses_edges():
+            if is_fixed_align_reference(self.move_anchors[role]):
+                return self.move_anchors[role]
+            if self._align_mode() in ('vertex', 'circle'):
+                return make_spatial_align_anchor(shape, source_id, body_names, self.move_anchors[role],
+                                                 self.move_target_indices(), role == 'origin', self._align_mode())
+            if self._align_mode() == 'edge':
                 return make_align_edge_anchor(shape, source_id, body_names, self.move_anchors[role],
                                               self.move_target_indices(), role == 'origin')
             return make_reference(source_id, shape, 'face' if self.align_command else 'vertex',
                                   self.move_anchors[role], body_names, body_frame=True)
         if self.align_command:
-            return {'align_origin': ref('origin'), 'align_destination': ref('destination'),
-                    'flip': self.controls['flip'].isChecked()}
+            align_mode = self._align_mode()
+            record = {'align_origin': ref('origin'), 'align_destination': ref('destination'),
+                      'flip': self.controls['flip'].isChecked()}
+            if align_mode in ('vertex', 'circle', 'frame') or is_fixed_align_reference(record['align_destination']):
+                record['align_mode'] = align_mode
+            if self.align_roll:
+                record['align_roll'] = self.align_roll
+            return record
         return {'move_origin': ref('origin'),
                 **({'move_destination': ref('destination')} if mode == 'points' else
                    {'position': [self.controls['t' + axis].value() for axis in 'XYZ']})}
@@ -2563,9 +2658,26 @@ class TransformDialog(ExtrudeDialog):
                         tuple(self.controls['r' + axis].value() for axis in 'XYZ'))
             return offset, rotation, self._move_pivot, copying
         if mode == 'align':
-            align = align_edges if self.align_uses_edges() else align_faces
-            return (*align(self.manager.current_part, self.move_target_indices(), self.move_anchors['origin'],
-                                 self.move_anchors['destination'], flip=self.controls['flip'].isChecked()), False)
+            align_mode = self._align_mode()
+            orientation = {} if align_mode == 'vertex' else {'flip': self.controls['flip'].isChecked(), 'roll': self.align_roll}
+            graph = self.manager.parametric_graph
+            destination = self.move_anchors['destination']
+            if align_mode == 'frame':
+                source_frame = self.move_anchors['origin']
+                if not source_frame or not destination or source_frame == destination:
+                    raise ValueError('Choose two different coordinate systems, with a named source frame.')
+                frames = (resolve_fixed_target(reference, 'frame', graph.results if graph is not None else {})
+                          for reference in (source_frame, destination))
+                return (*align_frames(*frames, **orientation), False)
+            if is_fixed_align_reference(destination):
+                target = resolve_fixed_target(destination, align_mode, graph.results if graph is not None else {})
+                placement = align_to_fixed(self.manager.current_part, self.move_target_indices(),
+                                           self.move_anchors['origin'], target, align_mode, **orientation)
+            else:
+                align = {'face': align_faces, 'edge': align_edges, 'vertex': align_vertices, 'circle': align_circles}[align_mode]
+                placement = align(self.manager.current_part, self.move_target_indices(), self.move_anchors['origin'],
+                                  destination, **orientation)
+            return (*placement, False)
         destination = (self.move_anchors['destination'] if mode == 'points' else
                        tuple(self.controls['t' + axis].value() for axis in 'XYZ'))
         delta = point_translation(self.manager.current_part, self.move_target_indices(),
@@ -2663,14 +2775,10 @@ class TransformDialog(ExtrudeDialog):
                       problem or ('' if copying else 'Enter an offset or angle, or choose Create Copy.'
                                   if self.move_mode.currentData() in self.MANUAL_MOVE_MODES else 'The source and destination coincide.'))
             if self.align_command and indices and not self.picking_geometry:
-                if self.move_anchor_pick == 'origin':
-                    detail = ('Select a straight edge on a selected body.' if self.align_uses_edges()
-                              else 'Select a planar face on a selected body.')
-                elif self.move_anchor_pick == 'destination':
-                    detail = ('Select a straight edge on a stationary body.' if self.align_uses_edges()
-                              else 'Select a planar face on a stationary body.')
+                if self.move_anchor_pick in ('origin', 'destination'):
+                    detail = self._align_instruction(self.move_anchor_pick)
                 elif problem is None:
-                    detail = 'The edges are already aligned.' if self.align_uses_edges() else 'The faces are already aligned.'
+                    detail = 'The selected references are already aligned.'
             self.message.setText(self.translate(detail))
         else:
             try:

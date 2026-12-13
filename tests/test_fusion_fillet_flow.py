@@ -2185,6 +2185,247 @@ class FusionModifyFlowTest(unittest.TestCase):
         centers = sorted(tuple(round(axis, 5) for axis in body.center()) for body in manager.current_part.solids())
         self.assertEqual(centers[-1], tuple(a + b - c for a, b, c in zip((20., 0., 0.), goal, origin)))
 
+    def test_align_exact_vertices_hide_orientation_and_commit_native_references(self):
+        owner, manager = self.owner, self.setup_two_bodies()
+        original = manager.current_part
+        faces = original.faces()
+        tops = sorted((i for i, face in enumerate(faces) if face.normal_at().Z > .9),
+                      key=lambda i: faces[i].center().X)
+        manager.selected_face_ids = {tops[0]}
+        owner.command_actions['align'].trigger()
+        dialog = owner.active_operation_dialog
+        dialog.align_geometry.setCurrentIndex(dialog.align_geometry.findData('vertex'))
+        self.assertFalse(dialog.form.isRowVisible(dialog.controls['flip']))
+        self.assertFalse(dialog.form.isRowVisible(dialog.controls['align_roll']))
+        points = [tuple(faces[i].vertices()[0].center()) for i in tops]
+        dialog.move_anchor_buttons['origin'].click()
+        for index, point in zip(tops, points, strict=True):
+            with (patch.object(manager, '_get_face_under_mouse', return_value=(index, None)),
+                  patch.object(manager, '_vertex_on_face', return_value=point)):
+                dialog.scene_click()
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+        matrix = dialog._move_display.actors['moving'].GetUserMatrix()
+        for actual, expected in zip(matrix.MultiplyPoint((*points[0], 1.))[:3], points[1]):
+            self.assertAlmostEqual(actual, expected)
+        self.assertIs(manager.current_part, original)
+        dialog.accept()
+        result = manager.parametric_graph.features[-1]
+        self.assertEqual(result.parameters['align_mode'], 'vertex')
+        self.assertEqual(result.parameters['align_destination']['kind'], 'vertex')
+        from UI.model.body_visibility import describe_body
+        self.assertEqual(describe_body(manager.current_part.solids()[1]), describe_body(original.solids()[1]))
+        self.assertTrue(manager.undo_solid())
+        self.assertTrue(manager.redo_solid())
+
+    def test_align_circular_rims_pick_the_native_edge_from_rendered_caps(self):
+        owner, manager = self.owner, self.owner.action_manager
+        first = Feature.create('Small cylinder', 'primitive', {
+            'type': 'cylinder', 'dimensions': [3., 6.],
+        })
+        second = Feature.create('Large cylinder', 'primitive', {
+            'type': 'cylinder', 'dimensions': [5., 8.], 'position': [16., 0., 0.],
+        }, first.id)
+        manager.install_parametric_graph(FeatureGraph([first, second]), reset_history=True)
+        source = manager.current_part
+        caps = sorted((i for i, face in enumerate(source.faces()) if face.normal_at().Z > .9),
+                      key=lambda i: source.faces()[i].center().X)
+        manager.selected_face_ids = {caps[0]}
+        owner.command_actions['align'].trigger()
+        dialog = owner.active_operation_dialog
+        dialog.align_geometry.setCurrentIndex(dialog.align_geometry.findData('circle'))
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (8, 0, 100), (8, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 16
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        dialog.move_anchor_buttons['origin'].click()
+
+        for expected, fid in zip(('origin', 'destination'), caps, strict=True):
+            cap = source.faces()[fid]
+            edge = cap.edges()[0]
+            world = edge.position_at(.25)
+            world += (cap.center() - world).normalized() * .15
+            plotter.renderer.SetWorldPoint(*world, 1.)
+            plotter.renderer.WorldToDisplay()
+            x, y, _ = plotter.renderer.GetDisplayPoint()
+            plotter.iren.interactor.SetEventPosition(round(x), round(y))
+            self.assertEqual(manager._get_face_under_mouse()[0], fid)
+            manager._on_click()
+            selected = dialog.move_anchors[expected]
+            self.assertIsNotNone(selected, dialog.message.text())
+            self.assertTrue(source.edges()[selected].is_same(edge))
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+        dialog.reject()
+        self.assertIs(manager.current_part, source)
+        self.assertFalse(manager.graph_undo)
+        self.assertFalse(dialog.move_anchor_actors)
+
+    def test_align_circular_rim_angle_changes_preview_without_losing_center(self):
+        from UI.model.geometry_references import resolve_reference
+
+        owner, manager = self.owner, self.owner.action_manager
+        first = Feature.create('Small cylinder', 'primitive', {'type': 'cylinder', 'dimensions': [3., 6.]})
+        second = Feature.create('Large cylinder', 'primitive', {
+            'type': 'cylinder', 'dimensions': [5., 8.], 'position': [20, 0, 0],
+        }, first.id)
+        manager.install_parametric_graph(FeatureGraph([first, second]), reset_history=True)
+        original = manager.current_part
+        faces = original.faces()
+        caps = sorted((i for i, face in enumerate(faces) if face.normal_at().Z > .9),
+                      key=lambda i: faces[i].center().X)
+        edges = [next(i for i, edge in enumerate(original.edges())
+                      if any(edge.is_same(candidate) for candidate in faces[face].edges())) for face in caps]
+        manager.selected_face_ids = {caps[0]}
+        owner.command_actions['align'].trigger()
+        dialog = owner.active_operation_dialog
+        dialog.align_geometry.setCurrentIndex(dialog.align_geometry.findData('circle'))
+        dialog.move_anchor_buttons['origin'].click()
+        for face, edge in zip(caps, edges, strict=True):
+            with (patch.object(manager, '_get_face_under_mouse', return_value=(face, None)),
+                  patch.object(manager, '_edge_on_face', return_value=edge)):
+                dialog.scene_click()
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+        dialog.controls['flip'].setChecked(True)
+        dialog.controls['align_roll'].click()
+        dialog.finish_move_drag()
+        matrix = dialog._move_display.actors['moving'].GetUserMatrix()
+        for actual, expected in zip(matrix.MultiplyPoint((*faces[caps[0]].center(), 1.))[:3], faces[caps[1]].center()):
+            self.assertAlmostEqual(actual, expected)
+        self.assertAlmostEqual(matrix.GetElement(1, 0), 1.)
+        self.assertIs(manager.current_part, original)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['align_mode'], 'circle')
+        self.assertEqual(feature.parameters['align_roll'], 1)
+        self.assertTrue(feature.parameters['flip'])
+        self.assertEqual(resolve_reference(feature.parameters['align_destination'], original, second.id,
+                                          body_names=manager.parametric_graph.body_names[second.id]), edges[1])
+        from UI.model.body_visibility import describe_body
+        self.assertEqual(describe_body(manager.current_part.solids()[1]), describe_body(original.solids()[1]))
+        committed = manager.current_part
+        current = manager.parametric_graph
+        editor = owner.edit_feature_settings(feature)
+        self.assertEqual(editor.windowTitle(), 'Edit Align')
+        self.assertIs(editor.candidate, current)
+        self.assertEqual(editor.angle, 1)
+        self.assertIn('align_edit_preview', manager.plotter.actors)
+        editor.roll.click()
+        self.assertEqual(editor.angle, 2)
+        self.assertIs(manager.current_part, committed)
+        editor.reject()
+        self.assertIs(manager.parametric_graph, current)
+        self.assertNotIn('align_edit_preview', manager.plotter.actors)
+
+        editor = owner.edit_feature_settings(feature)
+        editor.roll.click()
+        editor.inputs['destination'].button.click()
+        self.assertEqual(editor.role, 'destination')
+        other_cap = next(i for i, face in enumerate(original.faces()) if face.normal_at().Z < -.9
+                         and body_index_for_face(original, i) == 1)
+        other_edge = next(i for i, edge in enumerate(original.edges())
+                          if any(edge.is_same(candidate) for candidate in original.faces()[other_cap].edges()))
+        with (patch.object(manager, '_get_face_under_mouse', return_value=(other_cap, None)),
+              patch.object(manager, '_nearest_edge', return_value=other_edge)):
+            editor.scene_click()
+        self.assertTrue(editor.ok.isEnabled(), editor.message.text())
+        editor.accept()
+        revised = manager.parametric_graph.features[-1]
+        self.assertEqual(revised.id, feature.id)
+        self.assertEqual(revised.parameters['align_roll'], 2)
+        self.assertEqual(resolve_reference(revised.parameters['align_destination'], original, second.id,
+                                          body_names=manager.parametric_graph.body_names[second.id]), other_edge)
+        self.assertNotIn('align_edit_preview', manager.plotter.actors)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.features[-1].parameters['align_roll'], 1)
+
+    def test_align_single_body_to_origin_and_edit_destination_to_named_point(self):
+        owner, manager = self.owner, self.owner.action_manager
+        block = manager.parametric_graph.features[-1]
+        point = Feature.create('Fixed fixture point', 'datum_point',
+                               {'method': 'point', 'references': [{'kind': 'coordinates', 'point': [9., 7., 5.]}]})
+        manager.install_parametric_graph(FeatureGraph([block, point]), reset_history=True)
+        original = manager.current_part
+        face_index = next(i for i, f in enumerate(original.faces()) if f.normal_at().Z > .9)
+        coordinate = tuple(original.faces()[face_index].vertices()[0].center())
+        owner.command_actions['align'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.move_target_indices(), (0,))
+        dialog.align_geometry.setCurrentIndex(dialog.align_geometry.findData('vertex'))
+        origin = {'kind': 'align_world', 'target': 'Origin'}
+        dialog.align_fixed_target.setCurrentIndex(dialog.align_fixed_target.findData(origin))
+        dialog.move_anchor_buttons['origin'].click()
+        with (patch.object(manager, '_get_face_under_mouse', return_value=(face_index, None)),
+              patch.object(manager, '_vertex_on_face', return_value=coordinate)):
+            dialog.scene_click()
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['align_destination'], origin)
+        self.assertTrue(any(v.center().length < 1.e-8 for v in manager.current_part.vertices()))
+        editor = owner.edit_feature_settings(feature)
+        named = {'kind': 'align_datum', 'feature_id': point.id}
+        editor.fixed.setCurrentIndex(editor.fixed.findData(named))
+        self.assertTrue(editor.ok.isEnabled(), editor.message.text())
+        editor.accept()
+        self.assertEqual(manager.parametric_graph.features[-1].id, feature.id)
+        self.assertEqual(manager.parametric_graph.features[-1].parameters['align_destination'], named)
+        self.assertTrue(any(math.dist(tuple(v.center()), (9., 7., 5.)) < 1.e-8 for v in manager.current_part.vertices()))
+        self.assertTrue(manager.undo_solid())
+        self.assertTrue(any(v.center().length < 1.e-8 for v in manager.current_part.vertices()))
+
+    def test_align_named_coordinate_frames_maps_full_pose_and_remains_editable(self):
+        import numpy as np
+        from UI.model.feature_graph import feature_dependencies
+        from UI.model.user_coordinate_system import USER_FRAME
+
+        owner, manager = self.owner, self.owner.action_manager
+        block = manager.parametric_graph.features[-1]
+        point = {'kind': 'coordinates', 'point': [0., 0., 0.]}
+        source = Feature.create('Fixture UCS', 'datum_plane', {
+            'method': USER_FRAME, 'references': [point], 'angles': [0., 25., 35.], 'offsets': [2., 4., 5.]})
+        target = Feature.create('Work table UCS', 'datum_plane', {
+            'method': USER_FRAME, 'references': [point], 'angles': [9., -30., 80.], 'offsets': [15., 3., 12.]})
+        manager.install_parametric_graph(FeatureGraph([block, source, target]), reset_history=True)
+        graph, original = manager.parametric_graph, manager.current_part
+        source_frame, target_frame = graph.results[source.id], graph.results[target.id]
+        owner.command_actions['align'].trigger()
+        dialog = owner.active_operation_dialog
+        dialog.align_geometry.setCurrentIndex(dialog.align_geometry.findData('frame'))
+        self.assertFalse(dialog.form.isRowVisible(dialog.move_anchor_buttons['origin']))
+        initial_ref = {'kind': 'align_datum', 'feature_id': source.id}
+        goal_ref = {'kind': 'align_datum', 'feature_id': target.id}
+        dialog.align_fixed_source.setCurrentIndex(dialog.align_fixed_source.findData(initial_ref))
+        dialog.align_fixed_target.setCurrentIndex(dialog.align_fixed_target.findData(goal_ref))
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+        matrix = dialog._move_display.actors['moving'].GetUserMatrix()
+        np.testing.assert_allclose(matrix.MultiplyPoint((*source_frame.origin, 1.))[:3], tuple(target_frame.origin), atol=1e-8)
+        np.testing.assert_allclose(matrix.MultiplyPoint((*source_frame.x_dir, 0.))[:3], tuple(target_frame.x_dir), atol=1e-8)
+        np.testing.assert_allclose(matrix.MultiplyPoint((*source_frame.y_dir, 0.))[:3], tuple(target_frame.y_dir), atol=1e-8)
+        np.testing.assert_allclose(matrix.MultiplyPoint((*source_frame.z_dir, 0.))[:3], tuple(target_frame.z_dir), atol=1e-8)
+        self.assertIs(manager.current_part, original)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['align_mode'], 'frame')
+        self.assertEqual(feature_dependencies(feature), {block.id, source.id, target.id})
+        previous_depth = len(manager.graph_undo)
+        untouched = owner.edit_feature_settings(feature)
+        untouched.accept()
+        self.assertEqual(len(manager.graph_undo), previous_depth)
+        edit = owner.edit_feature_settings(feature)
+        self.assertEqual(edit.fixed_origin.currentData(), initial_ref)
+        self.assertEqual(edit.fixed.currentData(), goal_ref)
+        world = {'kind': 'align_world', 'target': 'World frame'}
+        edit.fixed.setCurrentIndex(edit.fixed.findData(world))
+        edit.roll.click()
+        self.assertTrue(edit.ok.isEnabled(), edit.message.text())
+        edit.accept()
+        revised = manager.parametric_graph.features[-1]
+        self.assertEqual(revised.id, feature.id)
+        self.assertEqual(revised.parameters['align_destination'], world)
+        self.assertEqual(revised.parameters['align_roll'], 1)
+
     def test_align_planar_faces_ribbon_flip_multi_body_and_rebuild(self):
         from dataclasses import replace
 

@@ -18,7 +18,7 @@ from UI.model.parameter_annotations import ParameterExpressions
 from UI.model.body_material import edit_body_materials, material_for_body, validate_body_materials
 from UI.model.solid_operations import build_primitive, build_extrusion, build_revolution
 from UI.model.move_points import reference_translation
-from UI.model.align_faces import referenced_alignment
+from UI.model.align_faces import align_datum_dependencies, referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.timeline_timing import record_feature_timing
 from UI.model.component_graph import assign_result, validate_component_registry
@@ -192,6 +192,11 @@ def feature_dependencies(feature):
         if isinstance(sets, list):
             dependencies.update(identity for group in sets if isinstance(group, list)
                                 for identity in group if isinstance(identity, str))
+    if feature.kind == 'move':
+        for role in ('align_origin', 'align_destination'):
+            target = args.get(role)
+            if isinstance(target, dict) and target.get('kind') == 'align_datum' and isinstance(target.get('feature_id'), str):
+                dependencies.add(target['feature_id'])
     if feature.kind == 'replace_face':
         from UI.model.face_edit_feature import replacement_dependencies
 
@@ -1320,6 +1325,8 @@ class FeatureGraph:
                         [number(x) for x in args.get('position', (0, 0, 0))],
                         args.get('operation', 'new_body'), source)
                 elif feature.kind == 'move':
+                    if {'align_destination', 'align_mode', 'align_roll'} & args.keys() and 'align_origin' not in args:
+                        raise ValueError('Align orientation and destination require a source reference.')
                     if source is None: raise ValueError('Move requires an input feature.')
                     translation = [number(x) for x in args.get('translation', (0, 0, 0))]
                     rotation = [number(x) for x in args.get('rotation', (0, 0, 0))]
@@ -1336,8 +1343,14 @@ class FeatureGraph:
                             if 'align_origin' in args:
                                 if 'move_origin' in args or copying:
                                     raise ValueError('Align cannot combine point anchors or Create Copy.')
+                                datum_ids = align_datum_dependencies(args)
+                                if any(key == feature.id or key not in seen for key in datum_ids):
+                                    raise ValueError('The Align datum must occur earlier in history.')
+                                if any(key not in results for key in datum_ids):
+                                    blocked[feature.id] = 'The Align datum is suppressed or blocked.'
+                                    continue
                                 translation, rotation, pivot = referenced_alignment(source, feature.input_id,
-                                                                                   names, indices, args)
+                                                                                   names, indices, args, results)
                             else:
                                 translation = reference_translation(source, feature.input_id, names, indices, args, number)
                         result = move_copy_bodies(source, indices, translation, rotation, pivot, copying)

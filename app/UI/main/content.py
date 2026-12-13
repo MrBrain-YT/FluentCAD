@@ -2102,6 +2102,12 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'move' and 'align_origin' in feature.parameters:
+            from UI.main.align_edit_dialog import AlignEditDialog
+            dialog = AlignEditDialog(manager, feature, self.window,
+                                     translate=getattr(getattr(self, 'shell_language', None), 'text', None))
+            self.show_scene_operation(dialog, dialog.windowTitle())
+            return dialog
         if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
             return self.open_face_edit(feature.kind, editing=feature)
         if feature.kind == 'boundary_fill':
@@ -5249,6 +5255,7 @@ class LayoutManager:
 
     def show_scene_operation(self, dialog, title):
         """Keep the scene interactive while preventing conflicting model edits."""
+        from UI.main.align_edit_dialog import AlignEditDialog
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
         from UI.main.coil_dialog import CoilDialog
         from UI.main.face_edit_dialog import FaceEditDialog
@@ -5289,7 +5296,8 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
-                                                        JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog, FaceEditDialog))
+                                                        JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog,
+                                                        FaceEditDialog, AlignEditDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -5394,6 +5402,11 @@ class LayoutManager:
                             manager.install_parametric_graph(
                                 dialog.candidate, preserve_camera=True,
                                 component_new_body=dialog.component_occurrence is not None)
+                    elif isinstance(dialog, AlignEditDialog):
+                        if manager.parametric_graph is not dialog.graph:
+                            raise ValueError('The model changed while editing Align.')
+                        if dialog.candidate is not dialog.graph:
+                            manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
                     elif isinstance(dialog, (BoundaryFillDialog, ReinforcementDialog, FaceEditDialog)):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while reviewing this operation.')
@@ -8171,9 +8184,6 @@ class LayoutManager:
                 return
             if manager.current_part is None and kind != 'move':
                 QtWidgets.QMessageBox.information(self.window, "Modify", "Create or import a solid body first.")
-                return
-            if kind == 'align' and len(manager.current_part.solids()) < 2:
-                self.report_status('Align needs a moving body and a separate stationary body.')
                 return
             translate = getattr(getattr(self, 'shell_language', None), 'text', None)
             dialog = TransformDialog(manager, 'move' if kind == 'align' else kind, self.window,

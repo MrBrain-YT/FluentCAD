@@ -196,6 +196,22 @@ def _uses_v47_hole_options(manifest):
     return False
 
 
+def _uses_v51_align(manifest):
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for row in graph['features']:
+            if not isinstance(row, dict) or row.get('kind') != 'move':
+                continue
+            args = row.get('parameters')
+            if isinstance(args, dict):
+                destination = args.get('align_destination')
+                if ({'align_mode', 'align_roll'} & args.keys() or isinstance(destination, dict)
+                        and destination.get('kind') in ('align_world', 'align_datum')):
+                    return True
+    return False
+
+
 def _uses_v31_data(manifest):
     if has_sketch_fit_end_tangent_manifest(manifest):
         return True
@@ -459,6 +475,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 49
     if has_component_manifest(manifest, ('replace_face', 'delete_face_heal', 'move_planar_faces')):
         manifest['version'] = 50
+    if _uses_v51_align(manifest):
+        manifest['version'] = 51
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -634,10 +652,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 51)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 52)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 50) != has_component_manifest(manifest, ('replace_face', 'delete_face_heal', 'move_planar_faces')):
+            if (version == 51) != _uses_v51_align(manifest):
+                raise ValueError('Invalid spatial Align data version in snapshot.')
+            if version < 51 and (version == 50) != has_component_manifest(manifest, ('replace_face', 'delete_face_heal', 'move_planar_faces')):
                 raise ValueError('Invalid face replacement or healing data version (including Move Faces) in snapshot.')
             if version < 50 and (version == 49) != _uses_v49_modify(manifest):
                 raise ValueError('Invalid Boundary Fill data version, Rib/Web reinforcement or surface Split Body version in snapshot.')
