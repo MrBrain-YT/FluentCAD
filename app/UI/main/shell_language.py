@@ -315,6 +315,30 @@ _RU = {
     'Circle': 'Окружность', 'Rectangle': 'Прямоугольник', 'Arc': 'Дуга',
     'Extrude': 'Выдавливание', 'Revolve': 'Вращение', 'Sweep': 'Вдоль траектории', 'Loft': 'Лофт',
     'Pipe': 'Труба', 'Edit Pipe': 'Редактировать трубу',
+    'Edit Loft': 'Редактировать лофт', 'Select Planar Faces': 'Выбрать плоские грани',
+    'Loft Component': 'Компонент лофта', 'Match Corners': 'Сопоставить углы',
+    'Choose a corner': 'Выберите угол', 'Select a matching corner in each section.':
+        'Выберите соответствующий угол в каждом сечении.',
+    'Extend selected rail by tangency': 'Продлить выбранную направляющую по касательной',
+    ' Affected bodies: {count}.': ' Затрагиваемых тел: {count}.',
+
+    'Add Loft profile': 'Добавить сечение лофта', 'Closed': 'Замкнутый',
+    'Pick a section to insert after the selected row.': 'Выберите сечение для вставки после текущей строки.',
+    'Click a section to insert after the selected profile.': 'Щёлкните по сечению для вставки после выбранного.',
+    'Close circular or elliptical sections around a ring without end caps.':
+        'Замкнуть круглые или эллиптические сечения в кольцо без торцов.',
+    'Tangent Edges': 'Касательные рёбра', 'Direction': 'Направление',
+    'First direction': 'Направление в начале', 'Last direction': 'Направление в конце',
+    'First point': 'Начальная точка', 'Last point': 'Конечная точка', 'No point': 'Без точки',
+    'Pick Point': 'Выбрать точку', 'Cancel Pick': 'Отменить выбор', 'Point Tangent': 'Касательная к точке',
+    'Takeoff Angle from the section plane. 90° leaves the plane normally.':
+        'Угол выхода к плоскости сечения. При 90° выход перпендикулярен плоскости.',
+    'Takeoff Weight': 'Вес направления', 'Tangency Weight': 'Вес касательности',
+    'Tangency Weight for the G1/G2 support.': 'Вес касательности для опоры G1/G2.',
+    'Click one of the marked named points.': 'Щёлкните по одной из отмеченных точек.',
+    'Several points coincide here. Choose the intended name in the list.':
+        'Здесь совпадают несколько точек. Выберите нужную по имени в списке.',
+
     'Edit Sweep': 'Редактировать операцию вдоль траектории',
     'Select Planar Face': 'Выбрать плоскую грань', 'Select Solid Edge': 'Выбрать ребро тела',
     'Extend Path Tangents': 'Продлить путь по касательной',

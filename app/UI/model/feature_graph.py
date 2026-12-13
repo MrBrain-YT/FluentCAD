@@ -183,6 +183,11 @@ def feature_dependencies(feature):
     dependencies.update(ref['feature_id'] for ref in geometry_references(args))
     if feature.kind == 'hole' and isinstance(args.get('centers'), dict):
         dependencies.add(args['centers'].get('sketch_id'))
+    if feature.kind == 'loft' and isinstance(tips := args.get('loft_point_tips'), dict):
+        dependencies.update(entry.get('feature_id') for entry in tips.values() if isinstance(entry, dict))
+    if feature.kind == 'loft' and isinstance(chains := args.get('loft_guide_chains'), list):
+        dependencies.update(segment[0] for chain in chains if isinstance(chain, list)
+                            for segment in chain if isinstance(segment, list) and segment and isinstance(segment[0], str))
     if feature.kind == 'feature_pattern':
         dependencies.update((args.get('seed_id'), args.get('before_id')))
     if feature.kind in ('stitch_planar_surfaces', 'stitch_open_shell', 'stitch_open_shell_with_tolerance') and isinstance(second := args.get('second_surface_id'), str):
@@ -280,12 +285,18 @@ class FeatureGraph:
             values.update(self.measurements.get(feature.id, {}))
         return values
 
+    @property
+    def sweep_touched(self):
+        # Compatibility for callers of the earlier Sweep-only preview metadata.
+        ids = {step.id for step in self._features if step.kind == 'sweep'}
+        return {key: value for key, value in self.reviewed_touched.items() if key in ids}
+
     def before(self, feature_id):
         index = next(i for i, feature in enumerate(self._features) if feature.id == feature_id)
         prefix = copy(self)
         prefix._features = self._features[:index]
         ids = {feature.id for feature in prefix._features}
-        for name in ('results', 'body_names', 'blocked', 'link_issues', 'measurements'):
+        for name in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched'):
             setattr(prefix, name, {key: value for key, value in getattr(self, name).items() if key in ids})
         return prefix
 
@@ -329,7 +340,7 @@ class FeatureGraph:
         candidate = copy(self)
         candidate._features = tuple(replace(feature, parameters=params) if item is feature else item
                                     for item in self._features)
-        for key in ('results', 'body_names', 'blocked', 'link_issues', 'measurements'):
+        for key in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched'):
             setattr(candidate, key, getattr(self, key).copy())
         return candidate
 
@@ -366,7 +377,7 @@ class FeatureGraph:
             raise RebuildError(issue[1], issue[0])
         values = resolve_parameters(parameters)
         results, blocked, seen = {}, {}, set()
-        body_names, link_issues, measurements, sweep_touched = {}, {}, {}, {}
+        body_names, link_issues, measurements, reviewed_touched = {}, {}, {}, {}
         start = 0
         all_ids = {feature.id for feature in features}
         from UI.model.construction_display import DISPLAY_EXTENT, construction_parameters, datum_display_mode, same_construction_geometry
@@ -391,7 +402,7 @@ class FeatureGraph:
                 for source, target in ((previous.results, results), (previous.blocked, blocked),
                                        (previous.body_names, body_names), (previous.link_issues, link_issues),
                                        (previous.measurements, measurements),
-                                       (previous.sweep_touched, sweep_touched)):
+                                       (previous.reviewed_touched, reviewed_touched)):
                     if key in source:
                         target[key] = source[key]
                 values.update(measurements.get(key, {}))
@@ -858,16 +869,20 @@ class FeatureGraph:
                         from UI.model.inline_spatial_geometry import with_inline_spatial_geometry
                         result = with_inline_spatial_geometry(result, args['inline_spatial_curves'])
                 elif feature.kind == 'loft':
-                    from UI.model.loft_end_conditions import resolve_loft_support
+                    from UI.model.loft_end_conditions import loft_direction_options, resolve_loft_support
                     from UI.model.loft_rims import resolve_hole_matches, section_rims
+                    from UI.model.loft_point_tips import loft_tip_dependencies, resolve_loft_tips
+                    from UI.model.loft_guide_chains import build_loft_guide_chains, loft_guide_chain_specs
                     from UI.model.sketch_loft import build_sketch_loft
                     from UI.model.sketch_sweep import sweep_chain, sweep_curves
+                    tip_args = args.get('loft_point_tips', {})
+                    tip_ids = loft_tip_dependencies(tip_args)
                     sections = args.get('sections')
-                    if (not isinstance(sections, list) or not 2 <= len(sections) <= 100
-                            or any(not isinstance(section, dict) or not isinstance(section.get('sketch_id'), str)
-                                   for section in sections)):
-                        raise ValueError('Select two to 100 closed sketch profiles for Loft.')
-                    dependencies = {section['sketch_id'] for section in sections}
+                    if not isinstance(sections, list) or not (1 if tip_args else 2) <= len(sections) <= 100:
+                        raise ValueError('Select closed sketch profiles or planar faces (at least one with a Loft point end).')
+                    from UI.model.loft_section_sources import loft_section_source, resolve_loft_section, loft_native_rims
+
+                    dependencies = {loft_section_source(section) for section in sections} | tip_ids
                     guide_refs = args.get('guides', [])
                     if (not isinstance(guide_refs, list) or len(guide_refs) > 100
                             or any(not isinstance(ref, list) or len(ref) != 2
@@ -876,10 +891,16 @@ class FeatureGraph:
                     guide_keys = list(map(tuple, guide_refs))
                     if len(set(guide_keys)) != len(guide_keys):
                         raise ValueError('A Loft guide was selected more than once.')
+                    guide_chains = args.get('loft_guide_chains', [])
+                    chain_keys = loft_guide_chain_specs(guide_chains)
+                    if set(guide_keys).intersection(chain_keys):
+                        raise ValueError('A Loft guide segment is selected both alone and in a chain.')
                     guide_mode = args.get('guide_mode', 'rails')
+                    if guide_mode == 'centerline' and guide_chains:
+                        raise ValueError('Use tangent guide groups with Rails, not Centerline.')
                     if guide_mode not in ('rails', 'centerline'):
                         raise ValueError('Select a Loft guide mode.')
-                    dependencies.update(sketch_id for sketch_id, _ in guide_keys)
+                    dependencies.update(sketch_id for sketch_id, _ in [*guide_keys, *chain_keys])
                     end_refs = args.get('ends', {})
                     rim_refs = args.get('rim_ends', {})
                     sides = {'start', 'end'}
@@ -910,16 +931,15 @@ class FeatureGraph:
                     profiles = []
                     section_sketches = []
                     selected = set()
-                    for section in sections:
-                        sketch_id = section['sketch_id']
-                        sketch = results[sketch_id]
-                        if not isinstance(sketch, ParametricSketch):
-                            raise ValueError('Loft sections must be planar sketch profiles.')
-                        index = sketch_profile_index(sketch, section)
-                        if (sketch_id, index) in selected:
-                            raise ValueError('A loft profile was selected more than once.')
-                        selected.add((sketch_id, index))
-                        profiles.append(sketch.profiles[index])
+                    for selection in sections:
+                        source_id = loft_section_source(selection)
+                        index, profile, sketch = resolve_loft_section(selection, results[source_id],
+                                                                      body_names.get(source_id))
+                        identity = (source_id, index)
+                        if identity in selected:
+                            raise ValueError('A Loft section was selected more than once.')
+                        selected.add(identity)
+                        profiles.append(profile)
                         section_sketches.append(sketch)
                     available = dict(sweep_curves({sketch_id: results[sketch_id] for sketch_id, _ in guide_keys}))
                     if any(key not in available for key in guide_keys):
@@ -934,11 +954,26 @@ class FeatureGraph:
                                                     support_id, body_names.get(support_id))
                         return condition['mode'], face
 
+                    matched = None
+                    if 'loft_corner_refs' in args:
+                        from UI.model.loft_corner_mapping import resolve_corner
+
+                        refs = args['loft_corner_refs']
+                        if not isinstance(refs, list) or len(refs) != len(sections):
+                            raise ValueError('Match one saved corner per Loft section.')
+                        matched = []
+                        for selection, profile, ref in zip(sections, profiles, refs, strict=True):
+                            identity = loft_section_source(selection)
+                            matched.append(resolve_corner(ref, identity, results[identity], profile,
+                                                          body_names.get(identity)))
+
                     rim_cache = {}
 
                     def rims_at(level):
                         if level not in rim_cache:
-                            rims = section_rims(section_sketches[level], profiles[level])
+                            sketch = section_sketches[level]
+                            rims = (section_rims(sketch, profiles[level]) if sketch is not None
+                                    else loft_native_rims(profiles[level]))
                             rim_cache[level] = {key: (index, face) for index, (key, face) in enumerate(rims)
                                                 if key is not None}
                         return rim_cache[level]
@@ -959,10 +994,26 @@ class FeatureGraph:
                         rim_ends[side] = {rims[key][0]: resolve_condition(rims[key][1], condition)
                                           for key, condition in refs.items()}
                     centerline = sweep_chain(guide_refs, results) if guide_refs and guide_mode == 'centerline' else ()
-                    result = build_sketch_loft(profiles, results.get(args.get('base_id')),
-                        guides=[] if centerline else [available[key] for key in guide_keys], ends=ends,
+                    takeoff, tangency_weights = loft_direction_options(
+                        args.get('loft_takeoff', {}), args.get('loft_tangency_weights', {}), number)
+                    from UI.model.sweep_scope import sweep_scope_indices
+
+                    base_id = args.get('base_id')
+                    base, names = results.get(base_id), body_names.get(base_id, ())
+                    operation = args.get('operation', 'new_body')
+                    indices = (sweep_scope_indices(args['loft_body_scope'], operation, base, names, label='Loft')
+                               if 'loft_body_scope' in args else None)
+                    groups = build_loft_guide_chains(guide_chains, results) if guide_chains else []
+                    result = build_sketch_loft(profiles, base,
+                        guides=[] if centerline else [*(available[key] for key in guide_keys), *groups], ends=ends,
                         rim_ends=rim_ends, hole_matches=hole_matches, centerline=centerline,
-                        operation=args.get('operation', 'new_body'))
+                        operation=operation, closed=args.get('closed', False),
+                        tangent_edges=args.get('loft_tangent_edges'), point_tips=resolve_loft_tips(tip_args, results, number),
+                        takeoff=takeoff, tangency_weights=tangency_weights, scope_indices=indices, matched_corners=matched)
+                    if indices is not None:
+                        reviewed_touched[feature.id] = tuple(names[index] for index in result.touched)
+                        extrusion_origins = result.source_indices
+                        result = result.shape
                 elif feature.kind == 'pipe':
                     from UI.model.sketch_pipe import pipe_input_id, rebuild_pipe
 
@@ -1056,7 +1107,7 @@ class FeatureGraph:
                                                taper=number(args.get('sweep_taper', 0.)),
                                                scaling=args.get('rail_scaling', 'none'), scope_indices=indices)
                     if indices is not None:
-                        sweep_touched[feature.id] = tuple(names[index] for index in result.touched)
+                        reviewed_touched[feature.id] = tuple(names[index] for index in result.touched)
                         extrusion_origins = result.source_indices
                         result = result.shape
                 elif feature.kind in ('extrude', 'revolve'):
@@ -1553,19 +1604,19 @@ class FeatureGraph:
                     status = 'failed' if failed else 'blocked' if feature.id in blocked else 'computed'
                     record_feature_timing(timings, feature, started, status)
             results[feature.id] = result
-        return results, blocked, body_names, link_issues, measurements, sweep_touched
+        return results, blocked, body_names, link_issues, measurements, reviewed_touched
 
     def rebuild(self, *, previous=None):
         features = self.features
         (self.results, self.blocked, self.body_names, self.link_issues,
-         self.measurements, self.sweep_touched) = self._build(features, self.parameters, previous)
+         self.measurements, self.reviewed_touched) = self._build(features, self.parameters, previous)
         self._features = features
         return self.results
 
     def _commit(self, features, parameters):
         features = tuple(deepcopy(features))
         parameters = self._parameters.with_expressions(parameters)
-        results, blocked, body_names, link_issues, measurements, sweep_touched = self._build(features, parameters, self)
+        results, blocked, body_names, link_issues, measurements, reviewed_touched = self._build(features, parameters, self)
         self._features, self._parameters = features, parameters
         self.results, self.blocked, self.body_names = results, blocked, body_names
         self.link_issues = link_issues

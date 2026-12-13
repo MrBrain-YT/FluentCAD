@@ -2320,7 +2320,10 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the active scene operation first.')
-        self.show_scene_operation(LoftDialog(manager, self.window, feature_id=feature_id), 'Edit Loft')
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = LoftDialog(manager, self.window, feature_id=feature_id, translate=translate,
+                            hidden_body_ids=self.hidden_extrude_body_ids() or ())
+        self.show_scene_operation(dialog, dialog.windowTitle())
 
     def edit_split_face(self, feature_id):
         manager = self.action_manager
@@ -5152,7 +5155,7 @@ class LayoutManager:
 
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
                 and not (type(dialog) is ExtrudeDialog and dialog.component_context is not None)
-                and not (isinstance(dialog, PipeDialog) and dialog.component_occurrence is not None)
+                and not (isinstance(dialog, (PipeDialog, LoftDialog)) and dialog.component_occurrence is not None)
                 and not isinstance(dialog, (PrimitiveDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
                                             IsocurveDialog, CombineFaceGroupsDialog))):
             dialog.reject()
@@ -5199,12 +5202,12 @@ class LayoutManager:
         cut_visibility_signal = None
         def update_cut_visibility():
             ids = self.hidden_extrude_body_ids()
-            if isinstance(dialog, SweepDialog):
+            if isinstance(dialog, (SweepDialog, LoftDialog)):
                 dialog.update_body_visibility(ids)
             else:
                 dialog.update_cut_visibility(ids)
 
-        if isinstance(dialog, SweepDialog) or type(dialog) is ExtrudeDialog and dialog._hidden_cut_ids is not None:
+        if isinstance(dialog, (SweepDialog, LoftDialog)) or type(dialog) is ExtrudeDialog and dialog._hidden_cut_ids is not None:
             browser = getattr(self, 'model_browser', None)
             cut_visibility_signal = getattr(browser, 'body_visibility_changed', None)
             if cut_visibility_signal is not None:
@@ -5281,7 +5284,14 @@ class LayoutManager:
                             manager.install_parametric_graph(
                                 dialog.candidate, preserve_camera=True,
                                 component_new_body=dialog.component_occurrence is not None)
-                    elif (isinstance(dialog, (SweepDialog, LoftDialog))
+                    elif isinstance(dialog, LoftDialog):
+                        if (manager.parametric_graph is not dialog.graph
+                                or manager.active_component_occurrence != dialog.component_occurrence):
+                            raise ValueError('The modeling context changed while editing the Loft.')
+                        if dialog.candidate is not dialog.graph:
+                            manager.install_parametric_graph(dialog.candidate, preserve_camera=True,
+                                                             component_new_body=dialog.component_occurrence is not None)
+                    elif (isinstance(dialog, SweepDialog)
                             or isinstance(dialog, (CombineDialog, SplitFaceDialog)) and dialog.feature_id is not None):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError(f'The model changed. Open {title} again to refresh the selection.')
@@ -7987,9 +7997,15 @@ class LayoutManager:
                     self.leave_sketch_workspace()
                 if manager.parametric_graph is None or manager.selecting_sketch_plane:
                     raise ValueError(f'Finish the parametric sketches before starting {title}.')
-                dialog = (SweepDialog(manager, self.window, hidden_body_ids=self.hidden_extrude_body_ids() or (),
-                                      translate=getattr(getattr(self, 'shell_language', None), 'text', None))
-                          if dialog_type is SweepDialog else dialog_type(manager, self.window))
+                translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+                if dialog_type is SweepDialog:
+                    dialog = SweepDialog(manager, self.window, hidden_body_ids=self.hidden_extrude_body_ids() or (),
+                                         translate=translate)
+                elif dialog_type is LoftDialog:
+                    dialog = LoftDialog(manager, self.window, translate=translate,
+                                        hidden_body_ids=self.hidden_extrude_body_ids() or ())
+                else:
+                    dialog = dialog_type(manager, self.window)
                 self.show_scene_operation(dialog, title)
             except (ValueError, RuntimeError) as exc:
                 QtWidgets.QMessageBox.warning(self.window, title, str(exc))

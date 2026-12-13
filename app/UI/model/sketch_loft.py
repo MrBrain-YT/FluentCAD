@@ -1,10 +1,12 @@
 """Construct a solid through an ordered set of sketch profiles."""
+import math
+
 import build123d as cad
 
 from UI.model.solid_operations import combine_solid
 
 
-def _loft_solid(profiles, guides, ends):
+def _loft_solid(profiles, guides, ends, *, clean=True):
     from UI.model.guided_loft import guided_loft
     if ends:
         from UI.model.loft_end_conditions import constrained_loft
@@ -17,7 +19,7 @@ def _loft_solid(profiles, guides, ends):
             return guided_loft(profiles, guides, ends)
     if guides:
         return guided_loft(profiles, guides)
-    return cad.loft(profiles)
+    return cad.loft(profiles, clean=clean)
 
 
 def _centerline_builder(segments, profiles):
@@ -38,12 +40,96 @@ def _centerline_builder(segments, profiles):
     return build
 
 
+def _merge_tangent_domains(shape):
+    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+    from OCP.TopoDS import TopoDS
+
+    original = list(shape.solids())
+    if len(original) != 1:
+        raise ValueError('Tangent Edges requires one valid Loft solid.')
+    solid, = original
+    # Merge exact common domains only; do not concatenate B-spline patches
+    # or smooth a corner that happens to look tangent at display resolution.
+    unifier = ShapeUpgrade_UnifySameDomain(solid.wrapped, True, True, False)
+    unifier.AllowInternalEdges(False)
+    unifier.Build()
+    result = cad.Solid(TopoDS.Solid_s(unifier.Shape()))
+    before, after = solid.bounding_box(), result.bounding_box()
+    linear_tolerance = 1.e-7 * max(1., before.diagonal)
+    if (not result.is_valid or not math.isfinite(result.volume)
+            or abs(result.volume - solid.volume) > 1.e-7 * max(1., solid.volume)
+            or (before.min - after.min).length > linear_tolerance
+            or (before.max - after.max).length > linear_tolerance):
+        raise ValueError('Tangent Edges could not merge the domains without changing the solid.')
+    return result
+
+
+def _loft_result(solid, operation, base, tangent_edges, scope_indices):
+    if (len(solid.solids()) != 1 or not solid.is_valid or not math.isfinite(solid.volume)
+            or solid.volume <= 1.e-9):
+        raise ValueError('Loft did not produce one valid solid. Check the section order.')
+    if tangent_edges == 'merge':
+        solid = _merge_tangent_domains(solid)
+    if scope_indices is not None:
+        from UI.model.extrude_cut_scope import scoped_boolean
+
+        return scoped_boolean(base, solid, scope_indices, operation, label='Loft')
+    return combine_solid(solid, operation, base)
+
+
 def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=None, hole_matches=None,
-                      centerline=(), operation='new_body'):
+                      centerline=(), operation='new_body', closed=False, tangent_edges=None, point_tips=None,
+                      takeoff=None, tangency_weights=None, scope_indices=None, matched_corners=None):
+    if type(closed) is not bool:
+        raise ValueError('Choose a valid Closed Loft setting.')
+    if tangent_edges not in (None, 'merge', 'keep'):
+        raise ValueError('Choose Merge or Keep for Loft Tangent Edges.')
+    if matched_corners is not None:
+        from UI.model.loft_corner_mapping import build_corner_matched_loft
+
+        if closed or guides or ends or rim_ends or hole_matches or centerline or point_tips or takeoff or tangency_weights:
+            raise ValueError('Match Corners uses a free open Loft, without guides or end conditions.')
+        solid = build_corner_matched_loft(profiles, matched_corners)
+        return _loft_result(solid, operation, base, tangent_edges, scope_indices)
+    if closed:
+        from UI.model.closed_ring_loft import closed_ring_loft
+
+        if guides or ends or rim_ends or hole_matches or centerline or point_tips or takeoff or tangency_weights:
+            raise ValueError('Closed ring Loft requires independent circular sections without guides or end conditions.')
+        solid = closed_ring_loft(profiles)
+        return _loft_result(solid, operation, base, tangent_edges, scope_indices)
+    if point_tips:
+        from UI.model.loft_point_tips import build_loft_with_point_tips
+
+        if guides or ends or rim_ends or hole_matches or centerline or takeoff or tangency_weights:
+            raise ValueError('Loft point ends do not use guides, hole matching or face continuity.')
+        solid = build_loft_with_point_tips(profiles, point_tips, clean=tangent_edges is None)
+        if len(solid.solids()) != 1 or not solid.is_valid or not math.isfinite(solid.volume) or solid.volume <= 1.e-9:
+            raise ValueError('The selected Loft point ends do not produce one valid solid.')
+        return _loft_result(solid, operation, base, tangent_edges, scope_indices)
     rim_ends = rim_ends or {}
     hole_matches = hole_matches or {}
     try:
-        build = _centerline_builder(centerline, profiles) if centerline else _loft_solid
+        if takeoff or tangency_weights:
+            from UI.model.loft_end_conditions import constrained_loft
+
+            if guides or centerline or hole_matches or any(profile.inner_wires() for profile in profiles):
+                raise ValueError('Weighted Loft ends need circular sections without guides or holes.')
+            conditions = dict(ends or {})
+            for side, rims in rim_ends.items():
+                if rims.keys() - {0}:
+                    raise ValueError('Weighted Loft ends currently use the outer contour only.')
+                if 0 in rims:
+                    conditions[side] = rims[0]
+            solid = constrained_loft(profiles, conditions, takeoff=takeoff, weights=tangency_weights)
+            if len(solid.solids()) != 1 or not solid.is_valid or solid.volume <= 1.e-9:
+                raise ValueError('Weighted Loft ends did not form one valid solid.')
+            return _loft_result(solid, operation, base, tangent_edges, scope_indices)
+        if centerline:
+            build = _centerline_builder(centerline, profiles)
+        else:
+            def build(sections, rails, conditions):
+                return _loft_solid(sections, rails, conditions, clean=tangent_edges is None)
         if hole_matches or ((guides or ends or rim_ends or centerline) and any(profile.inner_wires() for profile in profiles)):
             from UI.model.loft_holes import loft_with_holes
             solid = loft_with_holes(profiles, guides, ends, rim_ends, hole_matches, build)
@@ -57,6 +143,25 @@ def build_sketch_loft(profiles, base=None, *, guides=(), ends=None, rim_ends=Non
             solid = build(profiles, guides, conditions)
     except (ValueError, RuntimeError) as exc:
         raise ValueError(f'Could not loft the selected sections in this order. {exc}') from exc
-    if len(solid.solids()) != 1 or not solid.is_valid or solid.volume <= 1e-9:
-        raise ValueError('Loft did not produce one valid solid. Check the section order.')
-    return combine_solid(solid, operation, base)
+    return _loft_result(solid, operation, base, tangent_edges, scope_indices)
+
+
+def has_v46_loft_options(manifest):
+    from UI.model.snapshot import _snapshot_graph_records
+
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for row in graph['features']:
+            if isinstance(row, dict) and row.get('kind') == 'loft':
+                args = row.get('parameters')
+                if not isinstance(args, dict):
+                    continue
+                if {'closed', 'loft_tangent_edges', 'loft_point_tips', 'loft_takeoff',
+                    'loft_tangency_weights', 'loft_body_scope', 'loft_guide_chains', 'loft_corner_refs'}.intersection(args):
+                    return True
+                sections = args.get('sections')
+                if isinstance(sections, list) and any(isinstance(section, dict) and 'face_reference' in section
+                                                      for section in sections):
+                    return True
+    return False

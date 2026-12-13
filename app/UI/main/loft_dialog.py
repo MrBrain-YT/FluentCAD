@@ -1,24 +1,46 @@
 """Create or edit a Loft with selections made in the viewport."""
 from dataclasses import replace
+import math
 
+import build123d as cad
+import numpy as np
+import pyvista as pv
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.expression_spinbox import ExpressionSpinBox
+from UI.main.loft_section_markers import LoftSectionMarkers
+from UI.main.solid_preview_analysis_panel import SolidPreviewAnalysisPanel
+
 from UI.model.ModelConverter import b123d_to_pro_mesh
-from UI.model.feature_graph import Feature, FeatureGraph, RebuildError, sketch_profile_index
+from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
 from UI.model.geometry_references import make_reference
 from UI.model.loft_end_conditions import resolve_loft_support
+from UI.model.loft_corner_mapping import corner_options
+from UI.model.loft_guide_chains import loft_guide_chain_specs, reviewed_loft_guide_chain
 from UI.model.loft_patch_continuity import support_meets_section
+from UI.model.loft_point_tips import loft_tip_position
+from UI.model.loft_section_sources import loft_face_selection, loft_native_rims, loft_section_source, resolve_loft_section
 from UI.model.loft_rims import hole_keys_for_curve, section_rims
 from UI.model.parametric_sketch import ParametricSketch
 from UI.model.sketch_sweep import sweep_curves
+from UI.model.pipe_component import install_component_result
+from UI.model.sweep_scope import BOOL_OPERATIONS, available_sweep_targets
 
 
 class LoftDialog(QtWidgets.QDialog):
-    def __init__(self, manager, parent=None, *, feature_id=None):
+    kind = 'loft'
+
+    def __init__(self, manager, parent=None, *, feature_id=None, translate=None, hidden_body_ids=()):
         super().__init__(parent)
-        self.setWindowTitle('Loft')
+        self.translate = translate or (lambda text: text)
+        self.setWindowTitle(self.translate('Loft'))
         self.manager = manager
         self.graph = manager.parametric_graph
+        self.component_occurrence = getattr(manager, 'active_component_occurrence', None)
+        if feature_id and self.component_occurrence is not None:
+            raise ValueError('Activate Root before editing a saved Loft.')
+        self.hidden_body_ids = frozenset(hidden_body_ids or ())
+        self.preview_base_visibility = None
         features = self.graph.features
         self.edited_feature = None
         self.following_features = []
@@ -30,15 +52,30 @@ class LoftDialog(QtWidgets.QDialog):
             self.edited_feature = features[position]
             self.source_features = features[:position]
             self.following_features = features[position + 1:]
-            self.setWindowTitle('Edit Loft')
+            self.setWindowTitle(self.translate('Edit Loft'))
         self.source_results = {feature.id: self.graph.results[feature.id] for feature in self.source_features
                                if feature.id in self.graph.results}
+        self.source_graph = self.graph.before(feature_id) if feature_id is not None else self.graph
+        saved = self.edited_feature.parameters if self.edited_feature is not None else {}
+        self.base_id = saved.get('base_id') if self.edited_feature is not None else self.graph.latest_solid_id
+        self.saved_scope = saved.get('loft_body_scope')
+
+        self.native_selections = {}
+        self.hidden_native_faces = {}
+        self.native_sections = set()
+        self.face_sections_active = False
         self.preselected_supports = self._selected_supports()
         self.preselected_support_matches = {}
         self.support_source = None
         self.source_actor = None
         self.sections = []
+        self.corner_refs = {}
+        self.corner_actor = None
+        self.corner_cache = {}
+        self.markers = None
+        self.adding_profile = False
         self.guides = []
+        self.guide_chains = []
         self.hole_matches = {}
         self.pending_hole = None
         self.hole_actors = {}
@@ -64,8 +101,16 @@ class LoftDialog(QtWidgets.QDialog):
                     for position, feature in enumerate(self.source_features, 1)
                     if isinstance(sketch := self.source_results.get(feature.id), ParametricSketch)
                     for index, face in enumerate(sketch.profiles)]
-        if len(profiles) < 2:
-            raise ValueError('Create at least two closed sketch profiles before starting Loft.')
+        native = self._native_profiles()
+        profiles.extend(native)
+        self.native_sections = {(fid, index) for fid, index, _, _ in native}
+        self.tip_sources = self._available_points()
+        self.tip_pick_side = None
+        self.tip_pick_buttons = {}
+        self.tip_cloud = None
+        self.tip_candidates = []
+        if not profiles or len(profiles) < 2 and not self.tip_sources:
+            raise ValueError('Create two closed profiles or one closed profile and a named point before starting Loft.')
         sections, curves = manager.selected_sketch_operation_inputs()
         available_curves = dict(sweep_curves(self.source_results)) if curves else {}
         hole_curves = self._load_hole_preselection(profiles, curves, available_curves)
@@ -74,6 +119,13 @@ class LoftDialog(QtWidgets.QDialog):
         else:
             available_sections = {(feature_id, index) for feature_id, index, _, _ in profiles}
             self.sections = [section for section in sections if section in available_sections]
+            source = self.graph.latest_solid_id
+            if source and manager.current_part is self.graph.latest_solid:
+                face_ids = set(manager.selected_face_ids)
+                primary = manager.selected_face_id
+                ordered = [primary, *sorted(index for index in face_ids if index != primary)]
+                self.sections.extend((source, i) for i in ordered
+                                     if i in face_ids and (source, i) in self.native_sections)
             self.guides = [ref for ref in curves if ref in available_curves and ref not in hole_curves
                            and not available_curves[ref].is_closed]
 
@@ -85,6 +137,13 @@ class LoftDialog(QtWidgets.QDialog):
         self.order.setAccessibleName('Loft section order')
         layout.addWidget(self.order)
         controls = QtWidgets.QHBoxLayout()
+        self.add_profile_button = QtWidgets.QToolButton(self)
+        self.add_profile_button.setText('+')
+        self.add_profile_button.setAccessibleName(self.translate('Add Loft profile'))
+        self.add_profile_button.setToolTip(self.translate('Pick a section to insert after the selected row.'))
+        self.add_profile_button.setCheckable(True)
+        self.add_profile_button.toggled.connect(self._begin_profile_insert)
+        controls.addWidget(self.add_profile_button)
         self.up = QtWidgets.QPushButton('Move Up', self)
         self.down = QtWidgets.QPushButton('Move Down', self)
         remove = QtWidgets.QPushButton('Remove', self)
@@ -92,34 +151,89 @@ class LoftDialog(QtWidgets.QDialog):
         self.down.clicked.connect(lambda: self.move_section(1))
         remove.clicked.connect(lambda: self.remove_section(self.order.currentRow()))
         self.order.currentRowChanged.connect(lambda row: self._update_controls(row, remove))
+        self.order.currentRowChanged.connect(lambda _row: self._sync_markers())
+        self.order.currentRowChanged.connect(lambda _row: self._sync_corner_picker())
         for button in (self.up, self.down, remove):
             button.setEnabled(False)
             controls.addWidget(button)
         layout.addLayout(controls)
+        self.face_sections = QtWidgets.QCheckBox(self.translate('Select Planar Faces'), self)
+        self.face_sections.setObjectName('loft-planar-face-selection')
+        self.face_sections.setEnabled(bool(self.native_sections))
+        self.face_sections.toggled.connect(self._toggle_face_sections)
+        layout.addWidget(self.face_sections)
+        self.match_corners = QtWidgets.QCheckBox(self.translate('Match Corners'), self)
+        self.match_corners.setObjectName('loft-match-corners')
+        matches = self.edited_feature.parameters.get('loft_corner_refs') if self.edited_feature else None
+        self.match_corners.setChecked(matches is not None)
+        self.corner_choices = QtWidgets.QComboBox(self)
+        self.corner_choices.setObjectName('loft-current-corner')
+        self.corner_choices.setToolTip(self.translate('Select a matching corner in each section.'))
+        self.match_corners.toggled.connect(self._change_corner_mode)
+        self.corner_choices.currentIndexChanged.connect(self._change_corner)
+        layout.addWidget(self.match_corners)
+        layout.addWidget(self.corner_choices)
         settings = QtWidgets.QFormLayout()
         self.guide_mode = QtWidgets.QComboBox()
         self.guide_mode.addItem('Rails', 'rails')
         self.guide_mode.addItem('Centerline', 'centerline')
         self.operation = QtWidgets.QComboBox()
         self.operation.addItem('New body', 'new_body')
-        base_id = (self.edited_feature.parameters.get('base_id') if self.edited_feature is not None
-                   else self.graph.latest_solid_id)
-        if base_id:
+        if self.base_id and self.component_occurrence is None:
             for label, key in [('Join', 'join'), ('Cut', 'cut'), ('Intersect', 'intersect')]:
-                self.operation.addItem(label, key)
+                self.operation.addItem(self.translate(label), key)
+        if self.edited_feature is None and self.component_occurrence is None:
+            self.operation.addItem(self.translate('New Component'), 'new_component')
         if self.edited_feature is not None:
             params = self.edited_feature.parameters
             self.guide_mode.setCurrentIndex(self.guide_mode.findData(params.get('guide_mode', 'rails')))
             self.operation.setCurrentIndex(self.operation.findData(params.get('operation', 'new_body')))
+        self.closed = QtWidgets.QCheckBox(self.translate('Closed'), self)
+        self.closed.setObjectName('loft-closed')
+        self.closed.setToolTip(self.translate('Close circular or elliptical sections around a ring without end caps.'))
+        if self.edited_feature is not None:
+            self.closed.setChecked(self.edited_feature.parameters.get('closed', False))
+        settings.addRow(self.closed)
+        self.tangent_edges = QtWidgets.QComboBox(self)
+        self.tangent_edges.setObjectName('loft-tangent-edges')
+        for label, key in [('Default', None), ('Merge', 'merge'), ('Keep', 'keep')]:
+            self.tangent_edges.addItem(self.translate(label), key)
+        if self.edited_feature is not None:
+            current = self.edited_feature.parameters.get('loft_tangent_edges')
+            self.tangent_edges.setCurrentIndex(max(0, self.tangent_edges.findData(current)))
+        settings.addRow(self.translate('Tangent Edges'), self.tangent_edges)
         settings.addRow('Guide type', self.guide_mode)
-        settings.addRow('Operation', self.operation)
+        settings.addRow(self.translate('Operation'), self.operation)
+        self.scope_mode = QtWidgets.QComboBox(self)
+        self.scope_mode.setObjectName('loft-objects-to-cut')
+        saved_operation = saved.get('operation')
+        if self.edited_feature is not None and self.saved_scope is None and saved_operation in BOOL_OPERATIONS:
+            self.scope_mode.addItem(self.translate('All bodies (legacy)'), 'legacy')
+        self.scope_mode.addItem(self.translate('Auto-select visible bodies'), 'auto')
+        if self.saved_scope:
+            self.scope_mode.addItem(self.translate('Keep previously selected bodies'), 'keep')
+            self.scope_mode.setCurrentIndex(self.scope_mode.findData('keep'))
+        settings.addRow(self.translate('Objects To Cut'), self.scope_mode)
+        self.component_name = QtWidgets.QLineEdit(self)
+        self.component_name.setMaxLength(80)
+        self.component_name.setPlaceholderText(self.translate('Loft Component'))
+        settings.addRow(self.translate('Component name'), self.component_name)
+        self.settings_form = settings
+        self.scope_mode.currentIndexChanged.connect(self._refresh_preview)
+        self.component_name.textChanged.connect(self._refresh_preview)
         layout.addLayout(settings)
         self.guide_mode.currentIndexChanged.connect(self._refresh_preview)
         self.operation.currentIndexChanged.connect(self._refresh_preview)
+        self.closed.toggled.connect(self._refresh_preview)
+        self.tangent_edges.currentIndexChanged.connect(self._refresh_preview)
         self.choose_guides = QtWidgets.QCheckBox('Select Guides', self)
         self.choose_guides.setToolTip('Click open guide curves in the scene. Click again to remove a guide.')
         self.choose_guides.toggled.connect(self._toggle_guides)
         layout.addWidget(self.choose_guides)
+        self.grow_guide = QtWidgets.QPushButton(self.translate('Extend selected rail by tangency'), self)
+        self.grow_guide.setObjectName('loft-extend-tangent-rail')
+        self.grow_guide.clicked.connect(self._grow_guide_chain)
+        layout.addWidget(self.grow_guide)
         self.match_holes = QtWidgets.QCheckBox('Match Holes', self)
         self.match_holes.setEnabled(False)
         self.match_holes.toggled.connect(self._toggle_hole_matching)
@@ -165,6 +279,86 @@ class LoftDialog(QtWidgets.QDialog):
             self.end_modes[side] = mode
             self.support_buttons[side] = pick
         layout.addLayout(ends)
+        self.tip_form = QtWidgets.QFormLayout()
+        self.tip_widgets = {}
+        tip_settings = self.edited_feature.parameters.get('loft_point_tips', {}) if self.edited_feature else {}
+        for side, label in (('start', 'First point'), ('end', 'Last point')):
+            entry = tip_settings.get(side, {})
+            point = QtWidgets.QComboBox(self)
+            point.setObjectName(f'loft-{side}-point')
+            point.addItem(self.translate('No point'), None)
+            for title, record in self.tip_sources:
+                point.addItem(title, record)
+            saved = {key: value for key, value in entry.items() if key not in ('mode', 'weight')}
+            point.setCurrentIndex(max(0, point.findData(saved or None)))
+            mode = QtWidgets.QComboBox(self)
+            mode.setObjectName(f'loft-{side}-point-mode')
+            mode.addItem(self.translate('Sharp'), 'sharp')
+            mode.addItem(self.translate('Point Tangent'), 'point_tangent')
+            mode.setCurrentIndex(max(0, mode.findData(entry.get('mode', 'sharp'))))
+            weight = ExpressionSpinBox(self)
+            weight.setObjectName(f'loft-{side}-tip-weight')
+            weight.setDecimals(4)
+            weight.setRange(.1, 5.)
+            weight.setSingleStep(.1)
+            weight.setToolTip(self.translate('Tangency Weight'))
+            weight.load_parameter(entry.get('weight', 1.), self.graph.values_for())
+            controls = QtWidgets.QHBoxLayout()
+            pick_point = QtWidgets.QPushButton(self.translate('Pick Point'), self)
+            pick_point.setAccessibleName(f'Pick {side} Loft point')
+            pick_point.setEnabled(bool(self.tip_sources))
+            pick_point.clicked.connect(lambda _checked=False, target=side: self._toggle_point_pick(target))
+            self.tip_pick_buttons[side] = pick_point
+            controls.addWidget(point)
+            controls.addWidget(pick_point)
+            controls.addWidget(mode)
+            controls.addWidget(weight)
+            self.tip_form.addRow(self.translate(label), controls)
+            self.tip_widgets[side] = point, mode, weight
+            point.currentIndexChanged.connect(self._refresh_preview)
+            mode.currentIndexChanged.connect(self._refresh_preview)
+            weight.valueChanged.connect(self._refresh_preview)
+            weight.editingFinished.connect(self._refresh_preview)
+        layout.addLayout(self.tip_form)
+        self.direction_form = QtWidgets.QFormLayout()
+        self.direction_widgets = {}
+        params = self.edited_feature.parameters if self.edited_feature else {}
+        values = self.graph.before(self.edited_feature.id).values_for() if self.edited_feature else self.graph.values_for()
+        for side, label in (('start', 'First direction'), ('end', 'Last direction')):
+            settings = params.get('loft_takeoff', {}).get(side, {})
+            enabled = QtWidgets.QCheckBox(self.translate('Direction'), self)
+            enabled.setObjectName(f'loft-{side}-direction')
+            enabled.setChecked(bool(settings))
+            angle = ExpressionSpinBox(self)
+            angle.setObjectName(f'loft-{side}-takeoff-angle')
+            angle.setRange(5., 175.)
+            angle.setSuffix('°')
+            angle.setToolTip(self.translate('Takeoff Angle from the section plane. 90° leaves the plane normally.'))
+            angle.load_parameter(settings.get('angle', 90.), values)
+            weight = ExpressionSpinBox(self)
+            weight.setObjectName(f'loft-{side}-takeoff-weight')
+            weight.setRange(.1, 5.)
+            weight.setDecimals(4)
+            weight.setToolTip(self.translate('Takeoff Weight'))
+            weight.load_parameter(settings.get('weight', 1.), values)
+            tangent_weight = ExpressionSpinBox(self)
+            tangent_weight.setObjectName(f'loft-{side}-tangency-weight')
+            tangent_weight.setRange(.1, 5.)
+            tangent_weight.setDecimals(4)
+            tangent_weight.setToolTip(self.translate('Tangency Weight for the G1/G2 support.'))
+            tangent_weight.load_parameter(params.get('loft_tangency_weights', {}).get(side, 1.), values)
+            controls = QtWidgets.QHBoxLayout()
+            for item in (enabled, angle, weight, tangent_weight):
+                controls.addWidget(item)
+            self.direction_form.addRow(self.translate(label), controls)
+            self.direction_widgets[side] = enabled, angle, weight, tangent_weight
+            enabled.toggled.connect(self._refresh_preview)
+            for spin in (angle, weight, tangent_weight):
+                spin.valueChanged.connect(self._refresh_preview)
+                spin.editingFinished.connect(self._refresh_preview)
+        layout.addLayout(self.direction_form)
+        self.preview_analysis = SolidPreviewAnalysisPanel(self.manager, self, translate=self.translate)
+        layout.addWidget(self.preview_analysis)
         buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel, self)
         self.ok = buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
@@ -175,11 +369,247 @@ class LoftDialog(QtWidgets.QDialog):
 
         self.labels = {}
         self.profile_actors = {}
+        self.markers = LoftSectionMarkers(self.manager.plotter, self._choose_marker)
         try:
             self._open_scene(profiles)
         except Exception:
             self._cleanup(None)
             raise
+
+    def _native_profiles(self):
+        params = self.edited_feature.parameters if self.edited_feature else {}
+        before = self.graph.before(self.edited_feature.id) if self.edited_feature else self.graph
+        latest = before.latest_solid_id
+        saved = {}
+        for section in params.get('sections', []):
+            if 'face_reference' not in section:
+                continue
+            identity = loft_section_source(section)
+            index, _, _ = resolve_loft_section(section, self.source_results[identity],
+                                                self.graph.body_names.get(identity))
+            saved[identity, index] = section
+        self.native_selections.update(saved)
+        records = []
+        for feature in self.source_features:
+            shape = self.source_results.get(feature.id)
+            if shape is None or not hasattr(shape, 'solids') or not shape.solids():
+                continue
+            if feature.id != latest and not any(fid == feature.id for fid, _ in saved):
+                continue
+            faces = shape.faces()
+            for index, face in enumerate(faces):
+                key = feature.id, index
+                if key not in saved and (latest != feature.id or index >= 256):
+                    continue
+                if face.geom_type == cad.GeomType.PLANE:
+                    records.append((feature.id, index, face, f'{feature.name} · Face {index + 1}'))
+        return records
+
+    def _available_face_sections(self, source_id):
+        shape = self.source_results[source_id]
+        names = self.source_graph.body_names.get(source_id, ())
+        if len(names) != len(shape.solids()):
+            return set()
+        hidden = [body for body, name in zip(shape.solids(), names, strict=True) if name in self.hidden_body_ids]
+        if not hidden:
+            return set()
+        blocked = {hash(face.wrapped) for body in hidden for face in body.faces()}
+        return {index for index, face in enumerate(shape.faces()) if hash(face.wrapped) in blocked}
+
+    def _refresh_face_visibility(self):
+        for identity in {identity for identity, _ in self.native_sections}:
+            self.hidden_native_faces[identity] = self._available_face_sections(identity)
+        for key, actor in self.profile_actors.items():
+            native = key in self.native_sections
+            hidden = native and key[1] in self.hidden_native_faces.get(key[0], ())
+            visible = key in self.sections or (not hidden and native == self.face_sections_active)
+            actor.SetVisibility(visible)
+    def _section_face(self, section):
+        source, index = section
+        result = self.source_results[source]
+        return result.faces()[index] if section in self.native_sections else result.profiles[index]
+
+    def _section_parameters(self, section):
+        source, index = section
+        result = self.source_results[source]
+        if section in self.native_sections:
+            if section not in self.native_selections:
+                self.native_selections[section] = loft_face_selection(
+                    result, source, self.graph.body_names.get(source), index)
+            return self.native_selections[section]
+        return {'sketch_id': source, **self.manager.profile_selection_parameters(result, index)}
+
+    def _toggle_face_sections(self, active):
+        self.face_sections_active = bool(active)
+        if active:
+            self._clear_point_pick()
+            self.choose_guides.setChecked(False)
+            self.match_holes.setChecked(False)
+            self.support_side = None
+            self._clear_rim_highlight()
+        self._refresh_face_visibility()
+        self._refresh_preview()
+
+    def _current_section(self):
+        row = self.order.currentRow()
+        return self.sections[row] if 0 <= row < len(self.sections) else None
+
+    def _remove_corner_actor(self):
+        if self.corner_actor is not None:
+            self.manager.plotter.remove_actor(self.corner_actor, render=False)
+            self.corner_actor = None
+
+    def _sync_corner_picker(self):
+        self._remove_corner_actor()
+        self.corner_choices.setVisible(self.match_corners.isChecked())
+        section = self._current_section()
+        selected = self.corner_refs.get(section)
+        with QtCore.QSignalBlocker(self.corner_choices):
+            self.corner_choices.clear()
+            self.corner_choices.addItem(self.translate('Choose a corner'), None)
+            if not self.match_corners.isChecked() or section is None:
+                self.corner_choices.setEnabled(False)
+                return
+            identity = section[0]
+            face = self._section_face(section)
+            source, names = self.source_results[identity], self.graph.body_names.get(identity)
+            if section not in self.corner_cache:
+                try:
+                    self.corner_cache[section] = corner_options(identity, source, face, names)
+                except (ValueError, RuntimeError):
+                    self.corner_cache[section] = []
+            for label, ref, pos in self.corner_cache[section]:
+                self.corner_choices.addItem(label, ref)
+                if ref == selected:
+                    self.corner_choices.setCurrentIndex(self.corner_choices.count() - 1)
+                    self.corner_actor = self.manager.plotter.add_mesh(
+                        pv.PolyData(np.asarray([tuple(pos)], dtype=np.float64)), color='#ffc05c',
+                        point_size=17, render_points_as_spheres=True, pickable=False, reset_camera=False, render=False)
+            self.corner_choices.setEnabled(self.corner_choices.count() > 1)
+        self.manager.plotter.render()
+
+    def _change_corner_mode(self, _checked):
+        self._sync_corner_picker()
+        self._refresh_preview()
+
+    def _change_corner(self, _index):
+        section = self._current_section()
+        if section is None or not self.match_corners.isChecked():
+            return
+        if (reference := self.corner_choices.currentData()) is None:
+            self.corner_refs.pop(section, None)
+        else:
+            self.corner_refs[section] = reference
+        self._sync_corner_picker()
+        self._refresh_preview()
+
+    def _available_points(self):
+        points = []
+        for feature in self.source_features:
+            result = self.source_results.get(feature.id)
+            if feature.kind == 'datum_point' and isinstance(result, cad.Vector):
+                points.append((feature.name, {'kind': 'datum_point', 'feature_id': feature.id}))
+            elif isinstance(result, ParametricSketch) and result.constraint_status is not None:
+                for name in sorted(result.constraint_status.points):
+                    points.append((f'{feature.name} · {name}', {
+                        'kind': 'sketch_point', 'feature_id': feature.id, 'name': name,
+                    }))
+                    if len(points) == 512:
+                        return points
+        return points[:512]
+
+    def _clear_point_pick(self):
+        self.tip_pick_side = None
+        if self.tip_cloud is not None:
+            self.manager.plotter.remove_actor(self.tip_cloud, render=False)
+            self.tip_cloud = None
+        self.tip_candidates = []
+        for button in self.tip_pick_buttons.values():
+            button.setText(self.translate('Pick Point'))
+
+    def _toggle_point_pick(self, side):
+        was_active = self.tip_pick_side == side
+        self._clear_point_pick()
+        if not was_active:
+            self.add_profile_button.setChecked(False)
+            self.choose_guides.setChecked(False)
+            self.match_holes.setChecked(False)
+            self.support_side = None
+            self._clear_rim_highlight()
+            for label, ref in self.tip_sources:
+                try:
+                    point = loft_tip_position(ref, self.source_results)
+                except ValueError:
+                    continue
+                self.tip_candidates.append((label, ref, tuple(point)))
+            if self.tip_candidates:
+                self.tip_pick_side = side
+                self.tip_pick_buttons[side].setText(self.translate('Cancel Pick'))
+                coordinates = np.asarray([point for _, _, point in self.tip_candidates], dtype=np.float64)
+                self.tip_cloud = self.manager.plotter.add_mesh(
+                    pv.PolyData(coordinates), color='#ffc05c', point_size=11., render_points_as_spheres=True,
+                    pickable=False, reset_camera=False, render=False)
+        self._refresh_preview()
+
+    def _pick_point_tip(self):
+        renderer = self.manager.plotter.renderer
+        iren = self.manager.plotter.iren.interactor
+        x, y = iren.GetEventPosition()
+        scale = getattr(self.manager.plotter, 'devicePixelRatioF', lambda: 1.)()
+        candidates = []
+        for label, ref, point in self.tip_candidates:
+            renderer.SetWorldPoint(*point, 1.)
+            renderer.WorldToDisplay()
+            u, v, depth = renderer.GetDisplayPoint()
+            distance = math.hypot(u - x, v - y)
+            if distance <= 10 * scale and 0 <= depth <= 1:
+                candidates.append((distance, depth, label, ref))
+        if not candidates:
+            self.message.setText(self.translate('Click one of the marked named points.'))
+            return
+        candidates.sort(key=lambda hit: (hit[0], hit[1], hit[2]))
+        distance, depth, _, ref = candidates[0]
+        if len(candidates) > 1 and abs(candidates[1][0] - distance) < .75 and abs(candidates[1][1] - depth) < 1.e-6:
+            self.message.setText(self.translate('Several points coincide here. Choose the intended name in the list.'))
+            return
+        combo = self.tip_widgets[self.tip_pick_side][0]
+        index = combo.findData(ref)
+        self._clear_point_pick()
+        if index >= 0:
+            with QtCore.QSignalBlocker(combo):
+                combo.setCurrentIndex(index)
+        self._refresh_preview()
+
+    def _tip_parameters(self):
+        selections = {}
+        for side, (point, mode, weight) in self.tip_widgets.items():
+            reference = point.currentData()
+            mode.setVisible(bool(reference))
+            weight.setVisible(bool(reference) and mode.currentData() == 'point_tangent')
+            if reference is None:
+                continue
+            entry = {**reference, 'mode': mode.currentData()}
+            if entry['mode'] == 'point_tangent':
+                entry['weight'] = weight.stored_expression() or weight.value()
+            selections[side] = entry
+        return selections
+
+    def _direction_parameters(self):
+        takeoff, weights = {}, {}
+        for side, (enabled, angle, weight, tangent_weight) in self.direction_widgets.items():
+            angle.setVisible(enabled.isChecked())
+            weight.setVisible(enabled.isChecked())
+            active_end = self.end_sections.get(side)
+            supported = any(rim[0] == side and rim[1] == active_end for rim in self.rim_modes)
+            tangent_weight.setVisible(supported)
+            if enabled.isChecked():
+                takeoff[side] = {'angle': angle.stored_expression() or angle.value(),
+                                 'weight': weight.stored_expression() or weight.value()}
+            if supported:
+                value = tangent_weight.stored_expression() or tangent_weight.value()
+                if value != 1.:
+                    weights[side] = value
+        return takeoff, weights
 
     def _open_scene(self, profiles):
         plotter = self.manager.plotter
@@ -205,22 +635,62 @@ class LoftDialog(QtWidgets.QDialog):
                                      opacity=.48, reset_camera=False, render=False)
             self.actors[actor] = selection
             self.profile_actors[selection] = actor
+            if selection in self.native_sections and not selected:
+                actor.SetVisibility(False)
             self.labels[selection] = label
+        self._refresh_face_visibility()
         for section in self.sections:
             self.order.addItem(self.labels[section])
         if self.sections:
             self.order.setCurrentRow(0)
-        if self.guides:
+        self._sync_corner_picker()
+        if self.guides or self.guide_chains:
             self._show_guides(False)
         plotter.reset_camera_clipping_range()
         self._refresh_preview()
 
+    def _choose_marker(self, key):
+        if key in self.sections:
+            row = self.sections.index(key)
+            self.order.setCurrentRow(row)
+            self._sync_markers()
+
+    def _sync_markers(self):
+        if self.markers is None:
+            return
+        entries = [(section, tuple(self._section_face(section).center()), self.labels[section])
+                   for section in self.sections if section in self.labels]
+        row = self.order.currentRow()
+        current = self.sections[row] if 0 <= row < len(self.sections) else None
+        if (self.choose_guides.isChecked() or self.match_holes.isChecked() or self.support_side is not None
+                or self.tip_pick_side is not None):
+            entries = []
+        self.markers.set_sections(entries, current)
+
+    def _begin_profile_insert(self, checked):
+        self.adding_profile = bool(checked)
+        if checked:
+            self._clear_point_pick()
+            if self.choose_guides.isChecked():
+                self.choose_guides.setChecked(False)
+            if self.match_holes.isChecked():
+                self.match_holes.setChecked(False)
+            self.support_side = None
+            self._clear_rim_highlight()
+            self.message.setText(self.translate('Click a section to insert after the selected profile.'))
+        self._sync_markers()
+
     def _load_feature(self):
         params = self.edited_feature.parameters
         for selection in params['sections']:
-            sketch_id = selection['sketch_id']
-            self.sections.append((sketch_id, sketch_profile_index(self.source_results[sketch_id], selection)))
+            identity = loft_section_source(selection)
+            index, _, _ = resolve_loft_section(selection, self.source_results[identity],
+                                                self.graph.body_names.get(identity))
+            self.sections.append((identity, index))
         self.guides = [tuple(reference) for reference in params.get('guides', [])]
+        if 'loft_corner_refs' in params:
+            self.corner_refs = dict(zip(self.sections, params['loft_corner_refs'], strict=True))
+        self.guide_chains = params.get('loft_guide_chains', [])
         pairs = list(zip(self.sections, self.sections[1:]))
         for level, left, right in params.get('hole_matches', []):
             self.hole_matches.setdefault(pairs[level], []).append((left, right))
@@ -232,8 +702,7 @@ class LoftDialog(QtWidgets.QDialog):
             if legacy is not None:
                 reference = legacy['face']
                 source_id = reference['feature_id']
-                sketch = self.source_results[section[0]]
-                face = resolve_loft_support(sketch.profiles[section[1]], reference, self.source_results[source_id],
+                face = resolve_loft_support(self._section_face(section), reference, self.source_results[source_id],
                                             source_id, self.graph.body_names.get(source_id))
                 keys = [key for key, rim in self._section_rims(section) if support_meets_section(rim, face)]
                 if not keys or None in keys:
@@ -275,12 +744,55 @@ class LoftDialog(QtWidgets.QDialog):
         self.down.setEnabled(0 <= row < len(self.sections) - 1)
         remove.setEnabled(row >= 0)
 
+    def _restore_base_visibility(self):
+        if self.preview_base_visibility is not None:
+            actor, visible = self.preview_base_visibility
+            actor.SetVisibility(visible)
+            self.preview_base_visibility = None
+
+    def _scope_selection(self, operation):
+        mode = self.scope_mode.currentData()
+        if operation not in BOOL_OPERATIONS or mode == 'legacy':
+            return None
+        if mode == 'keep' and self.saved_scope is not None:
+            ids = self.saved_scope['bodies']
+        else:
+            ids = available_sweep_targets(self.source_results.get(self.base_id),
+                                         self.source_graph.body_names.get(self.base_id), self.hidden_body_ids)
+        if not ids:
+            raise ValueError('No eligible visible bodies are available for this Loft.')
+        return {'mode': mode, 'bodies': list(ids)}
+
+    def update_body_visibility(self, hidden_body_ids):
+        hidden = frozenset(hidden_body_ids or ())
+        if hidden != self.hidden_body_ids:
+            self.hidden_body_ids = hidden
+            self._refresh_face_visibility()
+            self._refresh_preview()
+
+    def _scope_preview(self, graph, shape, feature_id):
+        names = graph.body_names.get(feature_id, ())
+        visible = [body for body, name in zip(shape.solids(), names, strict=True)
+                   if name not in self.hidden_body_ids]
+        actor = self.source_actor if self.edited_feature else self.manager.plotter.actors.get('main_part')
+        if actor is not None:
+            self.preview_base_visibility = (actor, actor.GetVisibility())
+            actor.SetVisibility(False)
+        return cad.Part(visible) if visible else None
+
     def _remove_preview(self):
+        self._restore_base_visibility()
+        self.preview_analysis.clear()
         if self.preview is not None:
             self.manager.plotter.remove_actor(self.preview, render=False)
             self.preview = None
 
     def _cleanup(self, _result):
+        self._clear_point_pick()
+        self._remove_corner_actor()
+        if self.markers is not None:
+            self.markers.dispose()
+            self.markers = None
         self._remove_preview()
         self._clear_rim_highlight()
         self._clear_hole_actors()
@@ -298,7 +810,10 @@ class LoftDialog(QtWidgets.QDialog):
         self.manager.plotter.render()
 
     def cancel_geometry_pick(self):
-        if self.support_side is not None:
+        if self.tip_pick_side is not None:
+            self._clear_point_pick()
+            self._refresh_preview()
+        elif self.support_side is not None:
             self.choose_support(self.support_side)
         elif self.match_holes.isChecked():
             self.match_holes.setChecked(False)
@@ -309,6 +824,9 @@ class LoftDialog(QtWidgets.QDialog):
         return True
 
     def scene_click(self):
+        if self.tip_pick_side is not None:
+            self._pick_point_tip()
+            return
         if self.support_side is not None:
             try:
                 if self.edited_feature is not None and self.source_actor is None:
@@ -332,7 +850,14 @@ class LoftDialog(QtWidgets.QDialog):
             self._pick_hole()
             return
         guides_mode = self.choose_guides.isChecked()
-        actors = self.guide_actors if guides_mode else self.actors
+        if not guides_mode and not self.adding_profile and self.preview_analysis.pick_face():
+            return
+        actors = (self.guide_actors if guides_mode else {
+            actor: key for actor, key in self.actors.items()
+            if (key in self.native_sections) == self.face_sections_active and actor.GetVisibility()
+            and (key not in self.native_sections or key in self.sections
+                 or key[1] not in self.hidden_native_faces.get(key[0], ()))
+        })
         picker = self.manager._pick_actor(actors, tolerance=.006)
         if picker is None:
             return
@@ -341,12 +866,28 @@ class LoftDialog(QtWidgets.QDialog):
         if selection is None:
             return
         if guides_mode:
-            if selection in self.guides:
+            group = next((chain for chain in self.guide_chains
+                          if any(tuple(item[:2]) == selection for item in chain)), None)
+            if group is not None:
+                self.guide_chains = [chain for chain in self.guide_chains if chain is not group]
+            elif selection in self.guides:
                 self.guides.remove(selection)
-                actor.GetProperty().SetColor(.15, .51, .60)
             else:
                 self.guides.append(selection)
-                actor.GetProperty().SetColor(1., .69, .23)
+            self._show_guides(True)
+            self._refresh_preview()
+            return
+        if self.adding_profile:
+            if selection in self.sections:
+                self._choose_marker(selection)
+                return
+            row = self.order.currentRow()
+            position = row + 1 if row >= 0 else len(self.sections)
+            self.sections.insert(position, selection)
+            self.profile_actors[selection].GetProperty().SetColor(1., .69, .23)
+            self.order.insertItem(position, self.labels[selection])
+            self.order.setCurrentRow(position)
+            self.add_profile_button.setChecked(False)
             self._refresh_preview()
             return
         if selection in self.sections:
@@ -360,11 +901,26 @@ class LoftDialog(QtWidgets.QDialog):
 
     def _toggle_guides(self, active):
         if active:
+            self._clear_point_pick()
             self.match_holes.setChecked(False)
             self.support_side = None
             self._clear_rim_highlight()
         self._show_guides(active)
         self.manager.plotter.reset_camera_clipping_range()
+        self._refresh_preview()
+
+    def _grow_guide_chain(self):
+        if not self.guides or self.guide_mode.currentData() != 'rails':
+            return
+        try:
+            chain = reviewed_loft_guide_chain(self.guides[-1], self.source_results)
+            grouped = loft_guide_chain_specs([*self.guide_chains, chain])
+        except (ValueError, RuntimeError) as exc:
+            self.message.setText(self.translate(str(exc)))
+            return
+        self.guide_chains = [*self.guide_chains, chain]
+        self.guides = [ref for ref in self.guides if ref not in grouped]
+        self._show_guides(True)
         self._refresh_preview()
 
     def _show_guides(self, active):
@@ -373,15 +929,20 @@ class LoftDialog(QtWidgets.QDialog):
                 if not edge.is_closed:
                     actor = self.manager.draw_sketch_edge(edge, '#258399', 3)
                     self.guide_actors[actor] = reference
+        grouped = {tuple(part[:2]) for chain in self.guide_chains for part in chain}
         for actor, reference in self.guide_actors.items():
-            actor.GetProperty().SetColor(*((1., .69, .23) if reference in self.guides else (.15, .51, .60)))
-            actor.SetVisibility(active or reference in self.guides)
+            chosen = reference in self.guides or reference in grouped
+            color = (.74, .41, .96) if reference in grouped else ((1., .69, .23) if chosen else (.15, .51, .60))
+            actor.GetProperty().SetColor(*color)
+            actor.SetVisibility(active or chosen)
 
     def _section_rims(self, section):
         if section not in self.section_rim_cache:
             feature_id, index = section
-            sketch = self.source_results[feature_id]
-            self.section_rim_cache[section] = section_rims(sketch, sketch.profiles[index])
+            source = self.source_results[feature_id]
+            face = self._section_face(section)
+            self.section_rim_cache[section] = (loft_native_rims(face) if section in self.native_sections
+                                               else section_rims(source, face))
         return self.section_rim_cache[section]
 
     def _load_hole_preselection(self, profiles, selected, curves):
@@ -525,6 +1086,7 @@ class LoftDialog(QtWidgets.QDialog):
 
     def _toggle_hole_matching(self, active):
         if active:
+            self._clear_point_pick()
             self.choose_guides.setChecked(False)
             self.support_side = None
             self._clear_rim_highlight()
@@ -665,6 +1227,7 @@ class LoftDialog(QtWidgets.QDialog):
         self._refresh_preview()
 
     def choose_support(self, side):
+        self._clear_point_pick()
         self.match_holes.setChecked(False)
         self.choose_guides.setChecked(False)
         key = self._rim_setting_key(side)
@@ -691,6 +1254,7 @@ class LoftDialog(QtWidgets.QDialog):
             return
         selection = self.sections.pop(row)
         self.profile_actors[selection].GetProperty().SetColor(.20, .60, .86)
+        self.profile_actors[selection].SetVisibility((selection in self.native_sections) == self.face_sections_active)
         self.order.takeItem(row)
         self.order.setCurrentRow(min(row, len(self.sections) - 1))
         self._refresh_preview()
@@ -707,22 +1271,43 @@ class LoftDialog(QtWidgets.QDialog):
 
     def _rebuild_preview(self, params):
         if self.edited_feature is None:
-            if self.graph.latest_solid_id:
-                params['base_id'] = self.graph.latest_solid_id
+            if self.base_id:
+                params['base_id'] = self.base_id
             feature = Feature.create('Loft', 'loft', params)
         else:
             saved = {key: value for key, value in self.edited_feature.parameters.items()
-                     if key not in ('sections', 'guides', 'guide_mode', 'operation', 'hole_matches', 'ends', 'rim_ends')}
+                     if key not in ('sections', 'guides', 'guide_mode', 'operation', 'hole_matches', 'ends',
+                                    'rim_ends', 'closed', 'loft_tangent_edges', 'loft_point_tips',
+                                    'loft_takeoff', 'loft_tangency_weights', 'loft_body_scope', 'loft_guide_chains',
+                                    'loft_corner_refs')}
             feature = replace(self.edited_feature, parameters={**saved, **params})
         prefix = [*self.source_features, feature]
-        try:
-            candidate = FeatureGraph([*prefix, *self.following_features], self.graph.parameters)
-        except RebuildError as exc:
-            if not any(item.id == exc.feature_id for item in self.following_features):
-                raise
-            preview = FeatureGraph(prefix, self.graph.parameters)
-            return preview.results[feature.id], None, str(exc)
-        return candidate.results[feature.id], candidate, None
+        preview = FeatureGraph(prefix, self.graph.parameters, previous=self.source_graph)
+        if (scope := params.get('loft_body_scope')) is not None and scope['mode'] == 'auto':
+            ids = list(preview.reviewed_touched.get(feature.id, ()))
+            if set(ids) != set(scope['bodies']):
+                params['loft_body_scope'] = {'mode': 'auto', 'bodies': ids}
+                feature = replace(feature, parameters={**feature.parameters, 'loft_body_scope': params['loft_body_scope']})
+                preview = FeatureGraph([*self.source_features, feature], self.graph.parameters,
+                                       previous=self.source_graph)
+        if feature.id in preview.blocked:
+            raise ValueError(preview.blocked[feature.id])
+        shape = preview.results[feature.id]
+        creates = self.operation.currentData() == 'new_component'
+        if self.edited_feature is None and (creates or self.component_occurrence is not None):
+            candidate = install_component_result(self.graph, feature, occurrence=self.component_occurrence,
+                                                 create_name=self.component_name.text() if creates else None)
+        elif not self.following_features:
+            candidate = self.graph if feature == self.edited_feature else preview
+        else:
+            try:
+                candidate = FeatureGraph([*self.source_features, feature, *self.following_features],
+                                         self.graph.parameters, previous=preview)
+            except RebuildError as exc:
+                if not any(item.id == exc.feature_id for item in self.following_features):
+                    raise
+                return shape, preview, feature.id, None, str(exc)
+        return shape, preview, feature.id, candidate, None
 
     def _refresh_preview(self):
         dropped = self._sync_section_pairs()
@@ -730,22 +1315,48 @@ class LoftDialog(QtWidgets.QDialog):
         self._remove_preview()
         self.candidate = self.result_shape = None
         self.ok.setEnabled(False)
+        selected_operation = self.operation.currentData()
+        active_rails = self.choose_guides.isChecked() and self.guide_mode.currentData() == 'rails'
+        self.grow_guide.setVisible(active_rails)
+        self.grow_guide.setEnabled(bool(self.guides))
+        self.settings_form.setRowVisible(self.scope_mode, selected_operation in BOOL_OPERATIONS)
+        self.settings_form.setRowVisible(self.component_name, selected_operation == 'new_component')
         pick_hint = ('Click a connected centerline chain.' if self.guide_mode.currentData() == 'centerline'
                      else 'Click open curves that meet each section boundary.')
         hint = (pick_hint if self.choose_guides.isChecked()
                 else 'Click at least two closed profiles in the scene.')
-        if len(self.sections) < 2:
-            self.message.setText(hint)
+        point_tips = self._tip_parameters()
+        takeoff, weights = self._direction_parameters()
+        needed = 1 if point_tips else 2
+        if len(self.sections) < needed:
+            self.message.setText('Click a closed profile to attach to the chosen point.' if point_tips else hint)
         else:
             try:
-                sections = [{'sketch_id': feature_id,
-                             **self.manager.profile_selection_parameters(self.source_results[feature_id], index)}
-                            for feature_id, index in self.sections]
-                params = {'sections': sections, 'operation': self.operation.currentData(), 'guide_mode': self.guide_mode.currentData()}
+                sections = [self._section_parameters(section) for section in self.sections]
+                params = {'sections': sections, 'operation': 'new_body' if selected_operation == 'new_component'
+                          else selected_operation, 'guide_mode': self.guide_mode.currentData()}
+                if (scope := self._scope_selection(params['operation'])) is not None:
+                    params['loft_body_scope'] = scope
+                if self.closed.isChecked():
+                    params['closed'] = True
+                if point_tips:
+                    params['loft_point_tips'] = point_tips
+                if takeoff:
+                    params['loft_takeoff'] = takeoff
+                if weights:
+                    params['loft_tangency_weights'] = weights
+                if (edges := self.tangent_edges.currentData()) is not None:
+                    params['loft_tangent_edges'] = edges
                 if self.guides:
                     params['guides'] = [list(ref) for ref in self.guides]
                 elif params['guide_mode'] == 'centerline':
                     raise ValueError('Select a connected centerline chain.')
+                if self.guide_chains:
+                    params['loft_guide_chains'] = self.guide_chains
+                if self.match_corners.isChecked():
+                    if any(section not in self.corner_refs for section in self.sections):
+                        raise ValueError('Select a matching corner in each section.')
+                    params['loft_corner_refs'] = [self.corner_refs[section] for section in self.sections]
                 matches = [[level, left, right] for level, pair in enumerate(self.section_pairs)
                            for left, right in self.hole_matches.get(pair, [])]
                 if matches:
@@ -762,21 +1373,31 @@ class LoftDialog(QtWidgets.QDialog):
                         raise ValueError(f'Pick a support face for {label} on the {name} section.')
                     params.setdefault('rim_ends', {}).setdefault(side, {})[rim] = {
                         'mode': mode, 'face': self.support_faces[key]}
-                shape, candidate, rebuild_error = self._rebuild_preview(params)
+                shape, prefix, feature_id, candidate, rebuild_error = self._rebuild_preview(params)
                 preview = shape.solids()[-1] if params['operation'] == 'new_body' else shape
-                self.preview = self.manager.plotter.add_mesh(
-                    b123d_to_pro_mesh(preview), color='#1ca989', opacity=.42,
-                    pickable=False, reset_camera=False, render=False)
+                if scope is not None:
+                    preview = self._scope_preview(prefix, shape, feature_id)
+                if preview is not None:
+                    mesh = b123d_to_pro_mesh(preview)
+                    self.preview = self.manager.plotter.add_mesh(
+                        mesh, color='#1ca989', opacity=.42,
+                        pickable=False, reset_camera=False, render=False)
+                    self.preview_analysis.bind(self.preview, mesh, preview)
                 if rebuild_error is not None:
                     self.message.setText(f'A later feature could not rebuild. {rebuild_error}')
                 else:
                     self.candidate, self.result_shape = candidate, shape
-                    self.ok.setEnabled(self.support_side is None and self.pending_hole is None)
+                    self.ok.setEnabled(self.support_side is None and self.pending_hole is None and self.tip_pick_side is None)
                 if rebuild_error is None and self.choose_guides.isChecked():
-                    self.message.setText(f'{len(self.guides)} guides selected. {hint}')
+                    self.message.setText(f'{len(self.guides) + len(self.guide_chains)} guides selected. {hint}')
                 elif rebuild_error is None:
-                    self.message.setText('Loft follows the section order shown above.')
+                    self.message.setText('Closed Loft connects the last section back to the first.'
+                                         if self.closed.isChecked() else 'Loft follows the section order shown above.')
+                if scope is not None and rebuild_error is None:
+                    self.message.setText(self.message.text() + self.translate(' Affected bodies: {count}.')
+                                         .format(count=len(params['loft_body_scope']['bodies'])))
             except (ValueError, RuntimeError) as exc:
+                self._restore_base_visibility()
                 self.message.setText(str(exc))
         if self.match_holes.isChecked() and (pair := self._active_pair()) is not None:
             side = 0 if self.pending_hole is None else 1 - self.pending_hole[0]
@@ -788,4 +1409,10 @@ class LoftDialog(QtWidgets.QDialog):
         if dropped:
             self.message.setText(f'Removed {dropped} hole match(es) between sections that are no longer adjacent.\n'
                                  f'{self.message.text()}')
+        self._sync_markers()
+        if self.tip_pick_side is not None:
+            self.message.setText(self.translate('Click one of the marked named points.'))
+        elif self.adding_profile:
+            self.message.setText(self.translate('Click a section to insert after the selected profile.'))
+        self.preview_analysis.refresh(render=False)
         self.manager.plotter.render()

@@ -44,7 +44,7 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
     if extrusion_origins is not None:
-        if (feature.kind not in ('extrude', 'pipe', 'sweep') or len(input_names) != len(inputs) or len(extrusion_origins) != len(output)
+        if (feature.kind not in ('extrude', 'pipe', 'sweep', 'loft') or len(input_names) != len(inputs) or len(extrusion_origins) != len(output)
                 or any(type(index) is not int or not 0 <= index < len(inputs) for index in extrusion_origins)):
             raise ValueError(f'{feature.kind.title()} body provenance could not be verified.')
         counts = Counter(extrusion_origins)

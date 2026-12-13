@@ -136,7 +136,36 @@ def _guide_meridian(profiles, rings, guides, origin, axis, conditions):
     return meridian
 
 
-def constrained_loft(profiles, ends, guides=()):
+def loft_direction_options(takeoff, weights, number):
+    sides = {'start', 'end'}
+    if (not isinstance(takeoff, dict) or set(takeoff) - sides
+            or not isinstance(weights, dict) or set(weights) - sides):
+        raise ValueError('Invalid Loft takeoff angles or influence weights.')
+    directions = {}
+    for side, entry in takeoff.items():
+        if not isinstance(entry, dict) or set(entry) != {'angle', 'weight'}:
+            raise ValueError('Direction needs an angle and a takeoff weight.')
+        angle, weight = number(entry['angle']), number(entry['weight'])
+        if not 5. <= angle <= 175.:
+            raise ValueError('Takeoff Angle must be between 5° and 175° from the section plane.')
+        if not .1 <= weight <= 5.:
+            raise ValueError('Takeoff Weight must be between 0.1 and 5.')
+        directions[side] = angle, weight
+    tangency = {side: number(weight) for side, weight in weights.items()}
+    if any(not .1 <= weight <= 5. for weight in tangency.values()):
+        raise ValueError('Tangency Weight must be between 0.1 and 5.')
+    return directions, tangency
+
+
+def constrained_loft(profiles, ends, guides=(), *, takeoff=None, weights=None):
+    takeoff, weights = takeoff or {}, weights or {}
+    if set(takeoff).intersection(ends):
+        raise ValueError('Choose Direction or face continuity at an end, not both.')
+    if set(weights) - set(ends):
+        raise ValueError('Tangency Weight requires G1 or G2 face continuity at that end.')
+    if guides and (takeoff or weights):
+        raise ValueError('Weighted Loft ends currently require no guide rails.')
+
     rings = []
     for face in profiles:
         boundary = list(face.outer_wire().edges())
@@ -158,7 +187,16 @@ def constrained_loft(profiles, ends, guides=()):
     if any(b - a <= TOLERANCE for a, b in zip(heights, heights[1:])):
         raise ValueError('List the circular sections in order along the loft axis.')
     boundary, curvature, conditions = ['natural', 'natural'], {}, {}
+    handle_weights = {}
     for side, index in (('start', 0), ('end', -1)):
+        if side in takeoff:
+            angle, weight = takeoff[side]
+            slope = (1. if index == 0 else -1.) / math.tan(math.radians(angle))
+            boundary[0 if index == 0 else 1] = (1, slope)
+            handle_weights[index] = weight
+            continue
+        if side in weights:
+            handle_weights[index] = weights[side]
         if side not in ends:
             continue
         mode, face = ends[side]
@@ -186,12 +224,30 @@ def constrained_loft(profiles, ends, guides=()):
     for i, (a, b) in enumerate(zip(heights, heights[1:])):
         length = b - a
         r0, r5 = radii[i:i + 2]
-        r1 = r0 + length * slopes[i] / 5
-        r4 = r5 - length * slopes[i + 1] / 5
-        r2 = length**2 * seconds[i] / 20 + 2 * r1 - r0
-        r3 = length**2 * seconds[i + 1] / 20 + 2 * r4 - r5
-        meridian = cad.Edge.make_bezier(*(point(a + j * length / 5, radius)
-                                         for j, radius in enumerate((r0, r1, r2, r3, r4, r5))))
+        first_weight = handle_weights.get(0, 1.) if i == 0 else 1.
+        last_weight = handle_weights.get(-1, 1.) if i == len(heights) - 2 else 1.
+        # Move the first and last native control positions to change influence.
+        # Scale the corresponding radial derivatives in physical height so the
+        # requested G1/G2 at the actual rim is preserved for every weight.
+        lh = length * .4 * first_weight / (1. + first_weight)
+        rh = length * .4 * last_weight / (1. + last_weight)
+        z = (0., lh, .4 * length, .6 * length, length - rh, length)
+        r1 = r0 + lh * slopes[i]
+        r4 = r5 - rh * slopes[i + 1]
+        r2 = 2 * r1 - r0 + slopes[i] * (z[2] - 2 * z[1]) + 1.25 * lh**2 * seconds[i]
+        r3 = 2 * r4 - r5 + slopes[i + 1] * (z[3] - 2 * z[4] + z[5]) + 1.25 * rh**2 * seconds[i + 1]
+        if not handle_weights:
+            # Keep the original unweighted control layout for older models.
+            z = tuple(j * length / 5 for j in range(6))
+            r1 = r0 + length * slopes[i] / 5
+            r4 = r5 - length * slopes[i + 1] / 5
+            r2 = length**2 * seconds[i] / 20 + 2 * r1 - r0
+            r3 = length**2 * seconds[i + 1] / 20 + 2 * r4 - r5
+        radii_controls = (r0, r1, r2, r3, r4, r5)
+        if handle_weights and min(radii_controls) <= TOLERANCE:
+            raise ValueError('Reduce the angle or the weight: a Loft transition reaches its axis.')
+        meridian = cad.Edge.make_bezier(*(point(a + height, radius)
+                                         for height, radius in zip(z, radii_controls, strict=True)))
         if any((meridian.position_at(j / 32) - origin).dot(radial) <= TOLERANCE for j in range(33)):
             raise ValueError('The end conditions collapse the loft near its axis.')
         edges.append(meridian)

@@ -585,7 +585,7 @@ class SweepDialog(QtWidgets.QDialog):
                     feature = Feature.create('Sweep', 'sweep', selection, source_id)
                 candidate = self._candidate_from(feature)
                 if scope is not None and scope['mode'] == 'auto':
-                    touched = list(candidate.sweep_touched.get(feature.id, ()))
+                    touched = list(candidate.reviewed_touched.get(feature.id, ()))
                     if set(touched) != set(scope['bodies']):
                         selection[SCOPE] = {'mode': 'auto', 'bodies': touched}
                         feature = replace(feature, parameters=selection)
