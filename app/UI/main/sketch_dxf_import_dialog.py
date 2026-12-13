@@ -2,21 +2,28 @@
 from ezdxf import units as dxf_units
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.sketch_import_preview import VectorPlacementFields
+from UI.model.sketch_import_placement import SELECTED_FACE, WORLD_SKETCH_PLANES
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.sketch_dxf import dxf_layer_names
 
 
 class SketchDXFImportDialog(QtWidgets.QDialog):
-    def __init__(self, drawing, default_units, planes, parent=None, *, translate=None):
+    def __init__(self, drawing, default_units, planes, parent=None, *, translate=None, face=None):
         super().__init__(parent)
         text = translate or (lambda value: value)
         self.setWindowTitle(text('Import Sketch DXF'))
-        self.resize(400, 355)
+        self.resize(400, 530)
         form = QtWidgets.QFormLayout(self)
         self.plane = QtWidgets.QComboBox()
+        self.face = face
         self.plane.addItem(text('XY at origin'), None)
+        for name in ('XZ', 'YZ'):
+            self.plane.addItem(text(f'{name} at origin'), name)
         for index, feature in enumerate(planes, 1):
             self.plane.addItem(f'{index}. {feature.name}', feature.id)
+        if face is not None:
+            self.plane.addItem(text('Selected planar face'), SELECTED_FACE)
         form.addRow(text('Placement plane'), self.plane)
         self.units = QtWidgets.QComboBox()
         if drawing.units:
@@ -39,6 +46,10 @@ class SketchDXFImportDialog(QtWidgets.QDialog):
             item = QtWidgets.QListWidgetItem(layer, self.layers)
             item.setCheckState(QtCore.Qt.CheckState.Checked)
         form.addRow(text('DXF layers to import'), self.layers)
+        self.separate = QtWidgets.QCheckBox(text('One Sketch per Layer'))
+        self.separate.setToolTip(text('Keep the selected layers in independent sketches on the same support.'))
+        form.addRow(self.separate)
+        self.placement = VectorPlacementFields(form, default_units, translate)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
@@ -55,3 +66,11 @@ class SketchDXFImportDialog(QtWidgets.QDialog):
 
     def options(self):
         return self.plane.currentData(), self.units.currentData(), self.selected_layers()
+
+    def selection(self):
+        value = self.plane.currentData()
+        if value == SELECTED_FACE:
+            return False, self.face
+        if value is None or value in WORLD_SKETCH_PLANES:
+            return False, value or 'XY'
+        return True, value

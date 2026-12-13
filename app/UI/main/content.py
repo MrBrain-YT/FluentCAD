@@ -4482,9 +4482,11 @@ class LayoutManager:
         insert_svg_command(self)
 
     def import_dxf(self):
+        from UI.main.sketch_import_preview import VectorImportPreview, vector_import_busy
+        from UI.model.sketch_import_placement import selected_face_support, support_for_commit
         manager = self.action_manager
-        if manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
-            self.report_status('Finish the active sketch before importing DXF.')
+        if vector_import_busy(manager) or getattr(self, 'timeline_preview', None) is not None:
+            self.report_status('Finish the active operation before importing DXF.')
             return
         graph = manager.parametric_graph
         if graph is None and manager.current_part is not None:
@@ -4500,24 +4502,46 @@ class LayoutManager:
             features = list(graph.features) if graph is not None else []
             planes = [feature for feature in features if feature.kind == 'datum_plane' and feature.id in graph.results]
             translate = getattr(getattr(self, 'shell_language', None), 'text', None)
-            dialog = SketchDXFImportDialog(drawing, manager.document_units, planes, self.window, translate=translate)
-            if self.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
-                return
-            if manager.parametric_graph is not graph:
-                raise ValueError('The model changed while selecting DXF import options.')
-            plane_id, source_unit, layers = dialog.options()
-            params = import_sketch_dxf(drawing, LENGTH_UNITS[manager.document_units], source_unit=source_unit,
-                                       layers=layers)
-            additions = []
-            if plane_id is None:
-                plane = Feature.create('DXF Plane', 'datum_plane', {'origin': [0, 0, 0], 'normal': [0, 0, 1]})
-                plane_id = plane.id
-                additions.append(plane)
-            sketch = Feature.create(Path(path).stem, 'planar_sketch', params, plane_id)
-            additions.append(sketch)
+            face = selected_face_support(manager, 'DXF Face Plane')
+            dialog = SketchDXFImportDialog(drawing, manager.document_units, planes, self.window,
+                                           translate=translate, face=face)
+
+            def source_key():
+                return dialog.units.currentData(), dialog.selected_layers(), dialog.separate.isChecked()
+
+            def read_source(key):
+                unit, layers, separate = key
+                source = import_sketch_dxf(drawing, LENGTH_UNITS[manager.document_units],
+                                           source_unit=unit, layers=layers, separate_layers=separate)
+                return source if separate else ((None, source),)
+
+            preview = None
+            try:
+                preview = VectorImportPreview(self, dialog, graph, dialog.selection, source_key, read_source,
+                                              translate=translate)
+                dialog.units.currentIndexChanged.connect(preview.queue)
+                dialog.layers.itemChanged.connect(preview.queue)
+                dialog.separate.toggled.connect(preview.queue)
+                preview.begin()
+                if self.panel_inputs.exec_dialog(dialog) != QtWidgets.QDialog.Accepted:
+                    return
+                groups = preview.approved()
+                selection = dialog.selection()
+            finally:
+                if preview is not None:
+                    preview.close()
+                dialog.deleteLater()
+            plane_id, additions = support_for_commit(selection, 'DXF Plane')
+            stem = Path(path).stem
+            sketches = [Feature.create((stem if layer is None else f'{stem[:70]} - {layer}')[:128],
+                                       'planar_sketch', params, plane_id) for layer, params in groups]
+            additions.extend(sketches)
             candidate = graph.inserting(len(features), additions) if graph is not None else FeatureGraph(additions)
             manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
-            manager.show_parametric_profiles(sketch.id, append=True)
+            if graph is None:
+                manager.graph_undo.append(FeatureGraph().to_data())
+            for sketch in sketches:
+                manager.show_parametric_profiles(sketch.id, append=True)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
 
@@ -6039,6 +6063,25 @@ class LayoutManager:
     def focus_timeline_feature(self, feature_id):
         return self.reveal_timeline_feature(feature_id)
 
+    def explode_selected_sketch_text(self, index):
+        from UI.model.sketch_explode_text import explode_sketch_text
+
+        manager = self.action_manager
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        if (graph is None or sketch_id is None or not manager.sketch_editing or manager.interaction_locked
+                or manager.active_tool is not None or manager.sketch_modifier is not None):
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        try:
+            candidate, outlines = explode_sketch_text(graph, sketch_id, index)
+            return self.preview_sketch_spline_refit(
+                graph, sketch_id, candidate, ('entity', outlines[0]), 'Explode Text',
+                'Convert this text to exact editable outline curves? The text and font settings will no longer be editable.',
+                'Text converted to editable outline curves.')
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+            return False
+
     def edit_dimension_at(self, position):
         manager = self.action_manager
         if (not manager.sketch_editing or manager.history_edit_id is None or manager.sketch_modifier is not None
@@ -7210,6 +7253,7 @@ class LayoutManager:
                 menu.addAction('Edit geometry parameters', lambda: self.edit_sketch_selection('geometry'))
             if entity.get('type') == 'text':
                 menu.addAction('Edit Text', lambda: self.edit_sketch_text(index=selection[1]))
+                menu.addAction('Explode Text…', lambda: self.explode_selected_sketch_text(selection[1]))
             if (entity.get('type') in ('line', 'arc', 'circle', 'ellipse', 'spline', 'fit_spline', 'nurbs', 'periodic_nurbs')
                     and not has_edited_fit_geometry(entity)):
                 menu.addAction('Curvature between curves', lambda: self.edit_sketch_selection('curve_curvature'))
@@ -8074,6 +8118,7 @@ class LayoutManager:
             ("import_dxf", "Import Sketch DXF", self.import_dxf),
             ("insert_canvas", "Insert Canvas…", lambda: self.canvas_images.insert()),
             ("canvas_settings", "Canvas Settings…", lambda: self.canvas_images.settings()),
+            ("calibrate_canvas", "Calibrate Canvas…", lambda: self.canvas_images.calibrate_in_viewport()),
             ("fit_canvas", "Fit Canvas", lambda: self.canvas_images.fit()),
             ("insert_svg", "Insert SVG as Sketch…", self.insert_svg),
         ])
@@ -8637,7 +8682,13 @@ class LayoutManager:
             if on_path and len(selected) != 1:
                 raise ValueError('Select one curve segment in the scene for Text on Path.')
             dialog = SketchTextDialog(manager, self.window, index=index, path=selected[0] if selected else None, frame=frame)
-            self.panel_inputs.exec_dialog(dialog)
+            dialog.enable_scene_interaction()
+            try:
+                self.panel_inputs.exec_dialog(dialog)
+            finally:
+                if dialog.frame_canvas is not None:
+                    dialog.frame_canvas.close()
+
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
 

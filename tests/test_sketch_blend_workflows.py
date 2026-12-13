@@ -156,14 +156,23 @@ class SketchBlendWorkflowTest(unittest.TestCase):
         prior = clipboard.mimeData()
         formats = {} if prior is None else {name: bytes(prior.data(name)) for name in prior.formats()}
         def restore_clipboard():
-            data = QtCore.QMimeData()
-            for name, value in formats.items():
-                data.setData(name, value)
-            clipboard.setMimeData(data)
+            if formats:
+                data = QtCore.QMimeData()
+                for name, value in formats.items():
+                    data.setData(name, value)
+                clipboard.setMimeData(data)
+            else:
+                # The offscreen Qt clipboard must not retain a newly
+                # allocated, empty QMimeData object at application shutdown.
+                clipboard.clear()
         self.addCleanup(restore_clipboard)
         owner = LayoutManager.__new__(LayoutManager)
         owner.action_manager, owner.window = manager, QtWidgets.QWidget()
-        self.addCleanup(owner.window.close)
+        def close_window():
+            owner.window.close()
+            owner.window.deleteLater()
+            QtCore.QCoreApplication.sendPostedEvents(owner.window, QtCore.QEvent.DeferredDelete)
+        self.addCleanup(close_window)
         owner.start_sketch_move_command = lambda: None
         owner.report_status = manager.status_callback
         manager.set_history_selection([('entity', 2)])

@@ -165,6 +165,7 @@ class ActionManager():
         self.interaction_locked = False
         self.operation_scene_click = None
         self.operation_scene_hover = None
+        self.operation_scene_release = None
         self.section_obscures_pick = None
         self.selected_edge_indices = set()
         self.edge_selection_actors = []
@@ -3031,6 +3032,9 @@ class ActionManager():
         return points[0] + direction * (np.dot(origin-points[0], normal) / denominator)
 
     def _finish_history_drag(self, *args):
+        if self.interaction_locked and self.operation_scene_release is not None:
+            self.operation_scene_release()
+            return
         if getattr(self.sketch_modifier, 'command', None) in ('fit_tangent', 'fit_curvature', 'conic_rho', 'offset_edit', 'sketch_pattern', 'sketch_move'):
             self.sketch_modifier.release()
             return

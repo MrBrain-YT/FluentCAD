@@ -20,7 +20,7 @@ def profile_keys(profiles, entities, tools, normal, linked_edges=(), corner_edge
             # The named anchor is stable across placement, path and size
             # edits. The text/font signature prevents an equal edge ordinal
             # in replacement text from silently selecting another glyph.
-            spec = json.dumps([entity['text'], entity.get('font', 'Arial')], ensure_ascii=True)
+            spec = json.dumps([getattr(tool, 'text_content', entity['text']), entity.get('font', 'Arial')], ensure_ascii=True)
             signature = sha256(spec.encode('ascii')).hexdigest()
             for ordinal, edge in indexed_sketch_edges(tool, normal):
                 identity = json.dumps(['text', center, signature, ordinal], separators=(',', ':'))

@@ -157,7 +157,8 @@ def dxf_layer_names(drawing):
     return tuple(names[key] for key in sorted(names))
 
 
-def import_sketch_dxf(path, unitless_mm=1., *, source_unit=None, layers=None):
+def import_sketch_dxf(path, unitless_mm=1., *, source_unit=None, layers=None, separate_layers=False):
+    """Decode once into one exact sketch, or ordered (layer, sketch) pairs."""
     drawing = path if isinstance(path, ezdxf.document.Drawing) else ezdxf.readfile(path)
     if source_unit is None:
         scale = units.conversion_factor(drawing.units, units.MM) if drawing.units else unitless_mm
@@ -166,22 +167,37 @@ def import_sketch_dxf(path, unitless_mm=1., *, source_unit=None, layers=None):
     if not math.isfinite(scale) or scale <= 0:
         raise ValueError('Choose a valid source unit for this DXF file.')
     visible = {layer.casefold() for layer in layers} if layers is not None else None
-    points, entities, known = {}, [], {}
+    buckets = {}
+    visited = 0
 
-    def point(vec):
+    def bucket(layer):
+        key = layer.casefold() if separate_layers else None
+        if key not in buckets:
+            if len(buckets) >= 64:
+                raise ValueError('Select at most 64 layers for separate sketches.')
+            buckets[key] = (layer if separate_layers else None, {}, [], {})
+        return buckets[key]
+
+    def named_point(vec, points, known):
         x, y, z = (float(value) * scale for value in vec)
         if not all(math.isfinite(value) for value in (x, y, z)) or abs(z) > 1e-6:
             raise ValueError('DXF sketch geometry must be finite and lie on the XY plane.')
         key = round(x, 8), round(y, 8)
         if key not in known:
+            if len(points) >= 1000:
+                raise ValueError('A DXF sketch cannot have more than 1000 named points.')
             name = f'DXF.P{len(points) + 1}'
             known[key] = name
             points[name] = [x, y]
         return known[key]
 
     def read(entity, inherited=None, depth=0):
+        nonlocal visited
+        visited += 1
         if depth > 48:
             raise ValueError('DXF block nesting is too deep.')
+        if visited > 20_000:
+            raise ValueError('The expanded DXF contains too many entities for sketch import.')
         data, kind = entity.dxf, entity.dxftype()
         layer = inherited if data.layer == '0' and inherited is not None else data.layer
         if kind == 'INSERT':
@@ -196,6 +212,11 @@ def import_sketch_dxf(path, unitless_mm=1., *, source_unit=None, layers=None):
             for segment in entity.virtual_entities():
                 read(segment, layer, depth)
             return
+        _, points, entities, known = bucket(layer)
+
+        def point(vec):
+            return named_point(vec, points, known)
+
         if kind == 'POINT':
             point(data.location)
             return
@@ -234,11 +255,19 @@ def import_sketch_dxf(path, unitless_mm=1., *, source_unit=None, layers=None):
         if record['type'] == 'circle' and abs(abs(entity.ocs().uz.z) - 1) > 1e-9:
             raise ValueError('DXF circle must lie on the XY plane.')
         record['construction'] = layer.casefold() == CONSTRUCTION_LAYER.casefold()
+        if len(entities) >= 1000:
+            raise ValueError('A DXF sketch cannot have more than 1000 curves.')
         entities.append(record)
 
     for entity in drawing.modelspace():
         read(entity)
-    if not points:
+    if not buckets:
         raise ValueError('The selected DXF layers have no sketch geometry.' if visible is not None
                          else 'The DXF file has no sketch geometry.')
-    return {'points': points, 'entities': entities, 'constraints': []}
+    records = tuple((name, {'points': points, 'entities': entities, 'constraints': []})
+                    for name, points, entities, _ in buckets.values())
+    if not separate_layers:
+        return records[0][1]
+    if sum(len(entry['points']) + len(entry['entities']) for _, entry in records) > 4000:
+        raise ValueError('The selected DXF layers exceed the combined sketch geometry limit.')
+    return tuple(sorted(records, key=lambda record: record[0].casefold()))

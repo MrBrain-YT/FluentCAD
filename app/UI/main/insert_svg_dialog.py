@@ -4,51 +4,36 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.sketch_import_preview import VectorImportPreview, VectorPlacementFields, vector_import_busy
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.sketch_import_placement import (
+    SELECTED_FACE, WORLD_SKETCH_PLANES, selected_face_support, support_for_commit,
+)
 from UI.model.sketch_svg import import_sketch_svg
 
-
-_WORLD_PLANES = {
-    'XY': {'normal': [0, 0, 1], 'x_dir': [1, 0, 0]},
-    'XZ': {'normal': [0, -1, 0], 'x_dir': [1, 0, 0]},
-    'YZ': {'normal': [1, 0, 0], 'x_dir': [0, 1, 0]},
-}
-
-
 class InsertSvgDialog(QtWidgets.QDialog):
-    def __init__(self, path, planes, parent=None):
+    def __init__(self, path, planes, parent=None, *, units='mm', translate=None, face=None):
         super().__init__(parent)
-        self.setWindowTitle('Insert SVG')
+        text = translate or (lambda value: value)
+        self.setWindowTitle(text('Insert SVG'))
         layout = QtWidgets.QVBoxLayout(self)
         file_label = QtWidgets.QLabel(Path(path).name)
         file_label.setTextFormat(QtCore.Qt.PlainText)
         layout.addWidget(file_label)
         form = QtWidgets.QFormLayout()
         self.plane = QtWidgets.QComboBox()
-        for name in _WORLD_PLANES:
-            self.plane.addItem(f'{name} at origin', (False, name))
+        self.face = face
+        for name in WORLD_SKETCH_PLANES:
+            self.plane.addItem(text(f'{name} at origin'), (False, name))
         for index, plane in enumerate(planes, 1):
             self.plane.addItem(f'{index}. {plane.name}', (True, plane.id))
-        form.addRow('Placement plane', self.plane)
-        self.scale = QtWidgets.QDoubleSpinBox()
-        self.scale.setDecimals(6)
-        self.scale.setRange(.000001, 10000)
-        self.scale.setSingleStep(.1)
-        self.scale.setValue(1.0)
-        form.addRow('Scale factor', self.scale)
-        self.x, self.y = (QtWidgets.QDoubleSpinBox() for _ in range(2))
-        for label, field in (('Offset X', self.x), ('Offset Y', self.y)):
-            field.setDecimals(5)
-            field.setRange(-1e6, 1e6)
-            field.setSuffix(' mm')
-            form.addRow(label, field)
-        self.rotation = QtWidgets.QDoubleSpinBox()
-        self.rotation.setDecimals(3)
-        self.rotation.setRange(-360.0, 360.0)
-        self.rotation.setSuffix('°')
-        form.addRow('Rotation', self.rotation)
+        if face is not None:
+            self.plane.addItem(text('Selected planar face'), (False, SELECTED_FACE))
+        form.addRow(text('Placement plane'), self.plane)
+        self.placement = VectorPlacementFields(form, units, translate)
+        self.scale, self.x, self.y, self.rotation = self.placement.fields
         layout.addLayout(form)
-        hint = QtWidgets.QLabel('Editable paths, not fills or stroke widths. SVG origin stays at the upper-left.')
+        hint = QtWidgets.QLabel(text('Editable paths, not fills or stroke widths. SVG origin stays at the upper-left.'))
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -56,15 +41,15 @@ class InsertSvgDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
 
-    def options(self):
-        return dict(scale=self.scale.value(), x=self.x.value(), y=self.y.value(), rotation=self.rotation.value())
+    def selection(self):
+        existing, identifier = self.plane.currentData()
+        return existing, self.face if identifier == SELECTED_FACE else identifier
+
 
 
 def insert_svg_command(owner):
     manager = owner.action_manager
-    if (manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane
-            or manager.interaction_locked or manager.profile_selection_callback is not None
-            or getattr(owner, 'timeline_preview', None) is not None):
+    if vector_import_busy(manager) or getattr(owner, 'timeline_preview', None) is not None:
         owner.report_status('Finish the active operation before inserting an SVG sketch.')
         return
     graph = manager.parametric_graph
@@ -76,24 +61,36 @@ def insert_svg_command(owner):
         return
     features = list(graph.features) if graph is not None else []
     planes = [feature for feature in features if feature.kind == 'datum_plane' and feature.id in graph.results]
-    dialog = InsertSvgDialog(path, planes, owner.window)
+    translate = getattr(getattr(owner, 'shell_language', None), 'text', None)
+    face = selected_face_support(manager, 'SVG Face Plane')
+    dialog = InsertSvgDialog(path, planes, owner.window, units=manager.document_units, translate=translate, face=face)
+    panel = getattr(owner, 'panel_inputs', None)
+    preview = None
     try:
-        if dialog.exec() != QtWidgets.QDialog.Accepted:
-            return
-        options = dialog.options()
-        existing, plane = dialog.plane.currentData()
-    finally:
-        dialog.deleteLater()
-    try:
-        params = import_sketch_svg(path, **options)
-        if existing:
-            plane_id = plane
-        else:
-            feature = Feature.create('SVG Plane', 'datum_plane', {'origin': [0, 0, 0], **_WORLD_PLANES[plane]})
-            features.append(feature)
-            plane_id = feature.id
+        try:
+            if panel is not None:
+                preview = VectorImportPreview(owner, dialog, graph, dialog.selection,
+                                              lambda: path, lambda source: ((None, import_sketch_svg(source)),),
+                                              translate=translate)
+                preview.begin()
+            result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
+            if result != QtWidgets.QDialog.Accepted:
+                return
+            if manager.parametric_graph is not graph:
+                raise ValueError('The model changed while placing the SVG sketch.')
+            if preview is not None:
+                (_, params), = preview.approved()
+            else:
+                params = dialog.placement.placement().apply(import_sketch_svg(path))
+            selection = dialog.selection()
+        finally:
+            if preview is not None:
+                preview.close()
+            dialog.deleteLater()
+        plane_id, additions = support_for_commit(selection, 'SVG Plane')
         sketch = Feature.create(Path(path).stem[:128].strip() or 'SVG Sketch', 'planar_sketch', params, plane_id)
-        candidate = FeatureGraph([*features, sketch], graph.parameters if graph else {}, previous=graph)
+        additions.append(sketch)
+        candidate = graph.inserting(len(features), additions) if graph is not None else FeatureGraph(additions)
         manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
         if graph is None:
             manager.graph_undo.append(FeatureGraph().to_data())

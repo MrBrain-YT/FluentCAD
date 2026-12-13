@@ -559,6 +559,12 @@ def _link(g, key):
 
 
 def _utility(g, key):
+    if key == 'calibrate_canvas':
+        g.rect(3, 5, 25, 21, color=INK)
+        g.line((8, 20), (23, 10), color=TEAL, width=2)
+        g.dot(8, 20, ACCENT)
+        g.dot(23, 10, ACCENT)
+        return
     if key == 'finish':
         g.line((5, 16), (12, 23), (27, 7), color=TEAL, width=3)
     elif key in ('undo', 'redo'):

@@ -13,6 +13,16 @@ from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.scene_constraint_rules import ConstraintTarget, constraint_from_targets
 
 
+def dispose_viewport_test_widget(widget):
+    """Dispose a Qt test widget while its associated VTK scene is still live."""
+    from PySide6 import QtCore
+    from shiboken6 import isValid
+
+    if isValid(widget):
+        widget.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(widget, QtCore.QEvent.DeferredDelete)
+
+
 class SketchSceneConstraintsTest(unittest.TestCase):
     def viewport(self, sketch, graph):
         plotter = pv.Plotter(off_screen=True, window_size=(560, 440))

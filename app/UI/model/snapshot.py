@@ -25,6 +25,7 @@ from UI.model.surface_body import (CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, P
                                    has_surface_manifest)
 from UI.model.project_to_surface import has_sketch_surface_projection_manifest
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
+from UI.model.sketch_text_layout import has_advanced_sketch_text_manifest
 from UI.model.sketch_pattern import (has_v41_sketch_pattern_manifest,
                                      has_rectangular_pattern_distribution_manifest,
                                      has_sketch_pattern_suppression_manifest)
@@ -43,7 +44,7 @@ from UI.model.sketch_fit_interior import has_interior_fit_tangent_manifest
 from UI.model.sketch_fit_curvature import has_fit_curvature_manifest
 from UI.model.sketch_fit_periodic import has_periodic_fit_spline_manifest
 from UI.model.path_pattern import PATH_DIRECTION_PATTERN_KIND
-from UI.model.canvas_image import CanvasImage
+from UI.model.canvas_image import CanvasImage, has_canvas_placement_manifest
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
                                       SLIDER_JOINT_KIND, has_component_manifest)
 from UI.model.component_placement import PLACEMENT_KIND
@@ -371,6 +372,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 40
     if has_v41_sketch_pattern_manifest(manifest):
         manifest['version'] = 41
+    if has_advanced_sketch_text_manifest(manifest) or has_canvas_placement_manifest(manifest):
+        manifest['version'] = 42
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -546,10 +549,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 42)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 43)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 41) != has_v41_sketch_pattern_manifest(manifest):
+            if (version == 42) != (has_advanced_sketch_text_manifest(manifest) or has_canvas_placement_manifest(manifest)):
+                raise ValueError('Invalid advanced sketch text or canvas face data version in snapshot.')
+            if version < 42 and (version == 41) != has_v41_sketch_pattern_manifest(manifest):
                 raise ValueError('Invalid circular sketch pattern spacing or suppression, or second rectangular direction/default sketch axes data version in snapshot.')
             if version < 41 and (version == 40) != (has_v40_sketch_offset_manifest(manifest)
                                                      or has_v40_sketch_corner_manifest(manifest)):

@@ -599,6 +599,9 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 raise ValueError('Enter sketch text of at most 256 characters and a positive height.')
             if not isinstance(font, str) or not font or len(font) > 128:
                 raise ValueError('Choose a system font.')
+            if 'text_layout' in entity:
+                from UI.model.sketch_text_parameters import resolve_sketch_text
+                content = resolve_sketch_text(content, entity['text_layout'], number)
             path = None
             position = number(entity.get('path_position', 0))
             if not 0 <= position <= 1:
@@ -612,23 +615,28 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                     raise ValueError('The sketch text path segment is missing.')
                 path = plane.to_local_coords(edge)
             frame = None
+            advanced = 'text_layout' in entity
             if 'frame_alignment' in entity and 'frame' not in entity:
                 raise ValueError('Text alignment requires a Text Frame.')
             if 'frame' in entity:
                 from UI.model.sketch_text_frame import place_text_in_frame, text_frame_alignment, text_frame_size
-                if path is not None or '\n' in content or '\r' in content:
+                if path is not None or not advanced and ('\n' in content or '\r' in content):
                     raise ValueError('A Text Frame supports one line without a text path.')
                 frame = text_frame_size(entity['frame'], number)
                 alignment = text_frame_alignment(entity.get('frame_alignment', {}))
             center = point(entity['center'])
-            text = cad.Text(content, size, font=font, rotation=number(entity.get('rotation', 0)),
-                            path=path, position_on_path=position)
+            if advanced:
+                from UI.model.sketch_text_layout import build_advanced_sketch_text
+                text = build_advanced_sketch_text(entity, number, path, content=content)
+            else:
+                text = cad.Text(content, size, font=font, rotation=number(entity.get('rotation', 0)),
+                                path=path, position_on_path=position)
             if frame is not None:
                 text = place_text_in_frame(text, frame, alignment)
             shape = plane.from_local_coords(text)
             if path is None:
                 shape = shape.translate(cad.Vector(center) - plane.origin)
-            tool = SimpleNamespace(type='text', points=[], shape=shape)
+            tool = SimpleNamespace(type='text', points=[], shape=shape, text_content=content)
         elif kind == 'slot':
             values = entity.get('points')
             if not isinstance(values, list) or len(values) != 3:
