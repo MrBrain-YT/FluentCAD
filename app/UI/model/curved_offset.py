@@ -10,7 +10,7 @@ from UI.model.curve_spans import curve_fraction_at_point, curve_interval, make_c
 from UI.model.sketch_modify import NATIVE_CURVES, TOLERANCE, offset_edge
 
 
-def _left_offset(edge, distance):
+def _left_offset(edge, distance, max_degree):
     if edge.geom_type not in NATIVE_CURVES:
         if edge.geom_type == cad.GeomType.CIRCLE:
             radial = edge.position_at(.5) - edge.arc_center
@@ -28,7 +28,8 @@ def _left_offset(edge, distance):
             raise ValueError('Offset would create a cusp or reverse a curve.')
     parallel = Geom_OffsetCurve(curve, -signed, gp_Dir(0, 0, 1))
     # Convert the exact normal offset within modelling tolerance for B-rep intersections.
-    approx = GeomConvert_ApproxCurve(Geom_TrimmedCurve(parallel, first, last), 1e-8, GeomAbs_C1, 100, 12)
+    approx = GeomConvert_ApproxCurve(Geom_TrimmedCurve(parallel, first, last), 1e-8, GeomAbs_C1,
+                                     160 if max_degree <= 5 else 100, max_degree)
     if not approx.IsDone() or not approx.HasResult() or approx.MaxError() > TOLERANCE / 10:
         raise ValueError('Could not construct a regular offset for this curve.')
     offset = make_curve_edge(approx.Curve())
@@ -56,7 +57,7 @@ def _round_corner(a, b, center, radius):
     return cad.Edge.make_three_point_arc(a, center + bisector.normalized() * radius, b)
 
 
-def curved_offset_chain(edges, distance, closed, join='bevel'):
+def curved_offset_chain(edges, distance, closed, join='bevel', *, max_degree=12):
     if closed:
         samples = [tuple(edge.position_at(t))[:2] for edge in edges for t in np.linspace(0, 1, 33, endpoint=False)]
         area2 = sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(samples, samples[1:] + samples[:1]))
@@ -65,7 +66,7 @@ def curved_offset_chain(edges, distance, closed, join='bevel'):
         side = -distance if area2 > 0 else distance
     else:
         side = distance
-    parallels = [_left_offset(edge, side) for edge in edges]
+    parallels = [_left_offset(edge, side, max_degree) for edge in edges]
     starts, ends = [0.] * len(edges), [1.] * len(edges)
     for i in range(len(edges) if closed and len(edges) > 1 else len(edges) - 1):
         j = (i + 1) % len(edges)

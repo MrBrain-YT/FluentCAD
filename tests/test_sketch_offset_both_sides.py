@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
 
 import pyvista as pv
@@ -99,9 +98,9 @@ class TwoSidedOffsetTest(unittest.TestCase):
         owner = LayoutManager.__new__(LayoutManager)
         owner.action_manager = manager
         owner.window = QtWidgets.QWidget()
-        owner.panel_inputs = SimpleNamespace(getText=lambda *_args, **_kwargs: ('gap * 4', True))
+        from test_sketch_offset_edit import host_offset_editor
+        panels = host_offset_editor(self, owner, manager)
         owner.report_status = manager.status_callback
-        owner.update_tool_state = lambda: None
         self.addCleanup(owner.window.close)
 
         manager.set_history_selection([('entity', 0)])
@@ -132,6 +131,12 @@ class TwoSidedOffsetTest(unittest.TestCase):
         menu = QtWidgets.QMenu()
         owner.add_sketch_context_items(menu)
         menu.actions()[0].trigger()
+        edit = panels[-1]
+        edit.distance.setText('gap * 4')
+        edit.refresh()
+        self.assertEqual(len(edit.session.preview), 2)
+        self.assertEqual(manager.history_edit_graph.to_data(), applied.to_data())
+        edit.apply_button.click()
         edited = manager.history_edit_graph
         self.assertEqual(edited.features[-1].parameters['offsets'][0]['distance'], 'gap * 4')
         self.assertEqual(sorted(round(edge.position_at(.5).Y, 7) for _, edge in edited.results[sketch].offset_edges),

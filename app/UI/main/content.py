@@ -6042,16 +6042,20 @@ class LayoutManager:
     def edit_dimension_at(self, position):
         manager = self.action_manager
         if (not manager.sketch_editing or manager.history_edit_id is None or manager.sketch_modifier is not None
-                or manager.active_tool is not None or not (manager.history_dimension_labels or manager.history_constraint_labels)):
+                or manager.active_tool is not None or not (manager.history_dimension_labels
+                    or manager.history_constraint_labels or manager.history_offset_badges.labels)):
             return False
         from UI.model.sketch_dimension_session import dimension_label_at
         x, y = self.scene_selection._display_point(position)
         cursor = round(x), round(y)
         index = dimension_label_at(manager, cursor=cursor)
-        constraint = manager.history_constraint_at(cursor, include_dimensions=False) if index is None else None
-        if index is None:
-            return self.inspect_sketch_constraint(constraint) if constraint is not None else False
-        return self.edit_scene_dimension(index=index)
+        if index is not None:
+            return self.edit_scene_dimension(index=index)
+        constraint = manager.history_constraint_at(cursor, include_dimensions=False)
+        if constraint is not None:
+            return self.inspect_sketch_constraint(constraint)
+        offset = manager.history_offset_at(cursor)
+        return self.edit_sketch_offset_distance(offset) if offset is not None else False
 
     def start_inline_dimension_input(self, dimension, preview, finish, anchor, *, name=False):
         return self.sketch_dimension_editor.begin(
@@ -6667,41 +6671,25 @@ class LayoutManager:
         if (gesture := getattr(self, 'marking_gesture', None)) is not None:
             gesture.open_menu(position)
 
-    def edit_paired_sketch_offset(self, offset_id):
-        from UI.model.document_units import LENGTH_UNITS, length_expression
-        from UI.model.sketch_offset import change_matched_offset_distance
+    def edit_sketch_offset_distance(self, offset_id):
+        from UI.main.sketch_tool_settings import EditOffsetDistancePanel
+        from UI.model.sketch_offset_edit_session import SketchOffsetEditSession
+
         manager = self.action_manager
-        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
-        params = next(item.parameters for item in graph.features if item.id == sketch_id)
-        entry = next((item for item in params.get('offsets', []) if item['id'] == offset_id and (item.get('both_sides') or item.get('match_topology'))), None)
-        if entry is None:
-            return False
-        unit = manager.document_units
-        value = entry['distance']
-        initial = value if isinstance(value, str) else f'{value / LENGTH_UNITS[unit]:.12g}'
-        title = 'Two-sided offset' if entry.get('both_sides') else 'Topology-matched offset'
-        text, accepted = self.panel_inputs.getText(self.window, title, f'Distance ({unit}):', text=initial)
-        if not accepted:
-            return False
-        if manager.history_edit_graph is not graph or manager.history_edit_id != sketch_id:
-            self.report_status('The sketch changed. Select the offset again.')
+        if not manager.sketch_editing or manager.active_tool is not None or manager.sketch_modifier is not None:
             return False
         try:
-            text = text.strip().replace(',', '.')
-            if not text:
-                raise ValueError('Enter an offset distance or parameter.')
-            if text == initial:
-                return True
-            candidate = change_matched_offset_distance(graph, sketch_id, offset_id, length_expression(text, unit))
+            session = SketchOffsetEditSession(manager, offset_id)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
             return False
-        if candidate.to_data() != graph.to_data():
-            manager.record_sketch_constraint_change(candidate)
-            manager.history_edit_graph = candidate
-            manager.history_selection = None
-            manager.render_history_sketch()
-            self.report_status('Offset distance updated.')
+        panel = EditOffsetDistancePanel(session, self.stop_sketch_modifier)
+        manager.sketch_modifier = session
+        manager.set_history_selection([('offset', offset_id)], render=False)
+        self.show_sketch_modifier_panel(panel)
+        panel.refresh()
+        panel.distance.setFocus()
+        panel.distance.selectAll()
         return True
 
     def edit_fit_tangent(self, index, end, *, precise=False, interior=False):
@@ -7029,13 +7017,24 @@ class LayoutManager:
             pattern_id = selection[1]
             menu.addAction('Edit Rectangular Pattern…', lambda: self.sketch_tools.edit_rectangular(pattern_id))
             return
+        if selection is not None and selection[0] == 'corner':
+            from UI.model.sketch_corners import corner_entry
+            key = selection[1]
+            try:
+                _, _, entry = corner_entry(manager.history_edit_graph, manager.history_edit_id, key)
+            except ValueError:
+                return
+            label = 'Edit sketch fillet…' if entry['kind'] == 'fillet' else 'Edit sketch chamfer…'
+            menu.addAction(label, lambda: self.sketch_tools.edit_corner(key))
+            menu.addAction('Remove corner', lambda: manager.remove_sketch_corner(key))
+            return
         if selection is not None and selection[0] == 'offset':
             offset_id = selection[1]
             params = next(item.parameters for item in manager.history_edit_graph.features if item.id == manager.history_edit_id)
             entry = next((item for item in params.get('offsets', ()) if item['id'] == offset_id), {})
-            if entry.get('both_sides') or entry.get('match_topology'):
+            if entry:
                 label = 'Edit two-sided offset distance…' if entry.get('both_sides') else 'Edit offset distance…'
-                menu.addAction(label, lambda: self.edit_paired_sketch_offset(offset_id))
+                menu.addAction(label, lambda: self.edit_sketch_offset_distance(offset_id))
             menu.addAction('Break offset link', lambda: manager.unlink_sketch_offset(offset_id))
             return
         if any(kind == 'constraint' for kind, _ in manager.history_selection_items):

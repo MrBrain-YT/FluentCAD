@@ -8,9 +8,11 @@ import ezdxf
 from ezdxf import units, zoom
 from OCP.BRep import BRep_Tool
 from OCP.Geom import Geom_TrimmedCurve
-from OCP.GeomConvert import GeomConvert
+from OCP.GeomAbs import GeomAbs_C1
+from OCP.GeomConvert import GeomConvert, GeomConvert_ApproxCurve
 from OCP.TopAbs import TopAbs_REVERSED
 
+from UI.model.curve_spans import make_curve_edge, native_curve
 from UI.model.document_units import LENGTH_UNITS, validate_units
 from UI.model.profiles import indexed_sketch_edges
 
@@ -54,6 +56,24 @@ def _exact_dxf_spline(edge):
     return poles, weights if curve.IsRational() else (), knots, degree, curve.IsClosed()
 
 
+def _offset_dxf_spline(edge):
+    """DXF has no general analytic parallel-curve entity; approximate only the export."""
+    source, first, last = native_curve(edge)
+    try:
+        # Keep the exported curve within modelling tolerance. The sketch and
+        # its exact B-rep are not modified by the exchange representation.
+        spline = GeomConvert_ApproxCurve(Geom_TrimmedCurve(source, first, last, True, False),
+                                         1e-8, GeomAbs_C1, 160, 5)
+        if not spline.IsDone() or not spline.HasResult() or spline.MaxError() > 1e-7:
+            raise ValueError('The exact offset has no sufficiently accurate DXF spline representation.')
+        output = make_curve_edge(spline.Curve())
+        if output.is_closed != edge.is_closed:
+            raise ValueError('DXF conversion could not retain offset closure.')
+        return _exact_dxf_spline(output if edge.is_forward else output.reversed())
+    except RuntimeError as exc:
+        raise ValueError('The exact offset cannot be represented in DXF.') from exc
+
+
 def export_sketch_dxf(sketch, path):
     exporter = cad.ExportDXF()
     exporter.add_layer(CONSTRUCTION_LAYER)
@@ -62,6 +82,8 @@ def export_sketch_dxf(sketch, path):
     def add_edge(edge, layer=''):
         if edge.geom_type in (cad.GeomType.BSPLINE, cad.GeomType.BEZIER):
             splines.append((layer or '0', _exact_dxf_spline(edge)))
+        elif edge.geom_type == cad.GeomType.OFFSET:
+            splines.append((layer or '0', _offset_dxf_spline(edge)))
         else:
             exporter.add_shape(edge, layer=layer)
 

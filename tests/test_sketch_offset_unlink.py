@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 import build123d as cad
+import numpy as np
 import pyvista as pv
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
@@ -125,7 +126,7 @@ class SketchOffsetUnlinkTest(unittest.TestCase):
         self.assertEqual(manager.select_context_sketch_geometry(), ('offset', 'test-off'))
         menu = QtWidgets.QMenu()
         owner.add_sketch_context_items(menu)
-        action, = menu.actions()
+        action = next(item for item in menu.actions() if item.text() == 'Break offset link')
         self.assertEqual(action.text(), 'Break offset link')
         action.trigger()
         self.assertEqual(len(manager._constraint_changes), 1)
@@ -145,12 +146,30 @@ class SketchOffsetUnlinkTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertEqual(manager.history_edit_graph.to_data(), graph.to_data())
 
-    def test_noncircular_offset_is_refused_without_mutation(self):
+    def test_preserves_current_native_spline_without_claiming_an_analytic_ellipse(self):
         graph, sketch, _ = self.fixture('ellipse')
-        initial = graph.to_data()
-        with self.assertRaisesRegex(ValueError, 'straight or circular'):
-            detach_sketch_offset(graph, sketch.id, 'test-off')
-        self.assertEqual(initial, graph.to_data())
+        before = graph.results[sketch.id]
+        (identity, original), = before.offset_edges
+        self.assertEqual(original.geom_type, cad.GeomType.BSPLINE)
+        detached = detach_sketch_offset(graph, sketch.id, 'test-off')
+        current = detached.results[sketch.id]
+        self.assertEqual(current.offset_edges, ())
+        (preserved, frozen), = current.detached_edges
+        self.assertEqual(identity, preserved)
+        self.assertEqual(frozen.geom_type, cad.GeomType.BSPLINE)
+        self.assertEqual(original.geom_adaptor().BSpline().NbPoles(), frozen.geom_adaptor().BSpline().NbPoles())
+        self.assertTrue(all((original.position_at(t) - frozen.position_at(t)).length < 1e-7
+                            for t in np.linspace(0., 1., 51)))
+        params = detached.features[-1].parameters
+        params['entities'][0]['radius_x'] = 1.75
+        detached.edit(sketch.id, parameters=params)
+        self.assertTrue(all((original.position_at(t) - detached.results[sketch.id].detached_edges[0][1].position_at(t)).length < 1e-7
+                            for t in np.linspace(0., 1., 51)))
+        with TemporaryDirectory() as folder:
+            filename = Path(folder) / 'spline-offset.fcad'
+            save_snapshot(filename, None, [], [], feature_graph=detached)
+            restored = load_snapshot(filename, include_feature_graph=True)[-1]
+            self.assertEqual(restored.to_data(), detached.to_data())
 
 
 if __name__ == '__main__':

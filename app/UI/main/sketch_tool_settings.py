@@ -5,6 +5,7 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.model.sketch_offset import OFFSET_JOINS
+from UI.model.sketch_corners import CHAMFER_MODES
 
 
 TOOL_TITLES = {
@@ -105,6 +106,83 @@ class EditRectangularPatternPanel(SketchModifierPanel):
         return True
 
 
+class EditOffsetDistancePanel(SketchModifierPanel):
+    def __init__(self, session, done):
+        super().__init__('Edit offset distance…', 'Apply Offset', done)
+        self._done = done
+        self.session = session
+        self.done_button.setText('Cancel')
+        self.distance = QtWidgets.QLineEdit(session.initial)
+        label = 'Distance ({unit}):' if session.both_sides else 'Signed distance ({unit}):'
+        self.label_field(label.format(unit=session.unit), self.distance)
+        self.join = QtWidgets.QComboBox()
+        for key, title in OFFSET_JOINS.items():
+            self.join.addItem(title, key)
+        self.join.setCurrentIndex(self.join.findData(session.initial_join))
+        self.label_field('Corner join', self.join)
+        self.form.setRowVisible(self.join, session.allow_join)
+        self.apply_button.setEnabled(False)
+        self.timer = QtCore.QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(140)
+        self.timer.timeout.connect(self.refresh)
+        self.distance.textChanged.connect(self._queue_preview)
+        self.join.currentIndexChanged.connect(self._queue_preview)
+        self.distance.returnPressed.connect(self.confirm)
+        session.set_drag_text = self._set_drag_text
+
+    def _queue_preview(self):
+        self.apply_button.setEnabled(False)
+        if self.session is not None:
+            self.session.clear_geometry()
+            self.session.grip.hide()
+        self.timer.start()
+
+    def _set_drag_text(self, text):
+        self.distance.setText(text)
+        self.timer.stop()
+        self.refresh()
+
+    def refresh(self):
+        if self.session is not None:
+            self.apply_button.setEnabled(self.session.refresh_preview(self.distance.text(), self.join.currentData()))
+
+    def confirm(self):
+        if self.session is None:
+            return False
+        self.timer.stop()
+        if self.session.confirm(self.distance.text(), self.join.currentData()):
+            self._done()
+        else:
+            self.apply_button.setEnabled(False)
+        return True
+
+
+class EditSketchCornerPanel(SketchModifierPanel):
+    def __init__(self, kind, done):
+        super().__init__('Edit sketch fillet…' if kind == 'fillet' else 'Edit sketch chamfer…', 'Apply Corner', done)
+        self._done = done
+        self.done_button.setText('Cancel')
+        self.apply_button.setEnabled(False)
+
+    def refresh(self):
+        if self.session is not None:
+            self.apply_button.setEnabled(self.session.refresh_preview())
+
+    def confirm(self):
+        if self.session is None:
+            return False
+        for field in self.numbers:
+            if self.form.isRowVisible(field):
+                if not field.hasAcceptableInput():
+                    self.set_message('Enter valid chamfer dimensions before applying.')
+                    return True
+                field.interpretText()
+        if self.session.confirm():
+            self._done()
+        return True
+
+
 class SketchToolSettings:
     def __init__(self, owner):
         self.owner = owner
@@ -126,7 +204,7 @@ class SketchToolSettings:
         panel, start = self.panels[command]
         for field in panel.numbers:
             if (isinstance(field, ExpressionSpinBox) and field.accessibleName() in
-                    ('Distance', 'Radius', 'Setback', 'ΔX', 'ΔY', 'Distance X', 'Distance Y')):
+                    ('Distance', 'Radius', 'Setback', 'Second setback', 'ΔX', 'ΔY', 'Distance X', 'Distance Y')):
                 field.set_length_unit(owner.action_manager.document_units)
         try:
             start()
@@ -235,6 +313,127 @@ class SketchToolSettings:
         owner.show_sketch_modifier_panel(panel)
         return True
 
+    def _corner_controls(self, panel, kind, *, support_pick=False):
+        mode = None
+        if kind == 'chamfer':
+            mode = QtWidgets.QComboBox()
+            for key, title in CHAMFER_MODES.items():
+                mode.addItem(title, key)
+            panel.label_field('Chamfer type', mode)
+        size = panel.number('Radius' if kind == 'fillet' else 'Setback', 1, .0001, decimals=4)
+        size.editingFinished.connect(panel.refresh)
+        fields = [size]
+        if mode is not None:
+            second = panel.number('Second setback', 2, .0001, decimals=4)
+            angle = panel.number('Angle from first side', 45, .001, 179.999, suffix='°', decimals=4)
+            for field in (second, angle):
+                field.editingFinished.connect(panel.refresh)
+            fields.extend((second, angle))
+            swap = panel._button('Swap chamfer sides', lambda: self._swap_corner(panel))
+            panel.form.addRow(swap)
+
+            def show_mode():
+                key = mode.currentData()
+                panel.form.setRowVisible(second, key == 'two_distances')
+                panel.form.setRowVisible(angle, key == 'distance_angle')
+                panel.form.setRowVisible(swap, key != 'equal')
+                panel.refresh()
+
+            mode.currentIndexChanged.connect(show_mode)
+            show_mode()
+
+        def authored(field):
+            return field.stored_expression() or field.value()
+
+        def read():
+            name = mode.currentData() if mode is not None else 'equal'
+            option = angle if name == 'distance_angle' else second if name == 'two_distances' else None
+            return name, authored(size), authored(option) if option is not None else None
+
+        def load(manager, graph, entry=None):
+            variables = graph.values_for(manager.history_edit_id) if graph is not None else {}
+            for field in fields:
+                if field.accessibleName() != 'Angle from first side':
+                    field.set_length_unit(manager.document_units)
+                if field.variables != variables:
+                    try:
+                        field.load_parameter(authored(field), variables)
+                    except ValueError:
+                        field.load_parameter(field.value(), variables)
+            if entry is not None:
+                size.load_parameter(entry['size'], variables)
+                name = entry.get('mode', 'equal')
+                if mode is not None:
+                    mode.setCurrentIndex(mode.findData(name))
+                    if name != 'equal':
+                        (angle if name == 'distance_angle' else second).load_parameter(entry['secondary'], variables)
+
+        intersection = parallel = None
+        if support_pick:
+            intersection = QtWidgets.QCheckBox('Use line intersection')
+            intersection.setToolTip('Pick the part of each straight support you want to retain.')
+            panel.form.addRow(intersection)
+            if kind == 'fillet':
+                parallel = QtWidgets.QCheckBox('Between parallel lines')
+                parallel.setToolTip('The radius is half the gap between the lines.')
+                panel.form.addRow(parallel)
+
+            def support_changed(field, peer):
+                if field.isChecked() and peer is not None:
+                    with QtCore.QSignalBlocker(peer):
+                        peer.setChecked(False)
+                size.setEnabled(parallel is None or not parallel.isChecked())
+                panel.call('reset_intersection')
+
+            intersection.toggled.connect(lambda: support_changed(intersection, parallel))
+            if parallel is not None:
+                parallel.toggled.connect(lambda: support_changed(parallel, intersection))
+
+        return read, load, intersection, parallel
+
+    @staticmethod
+    def _swap_corner(panel):
+        panel.call('swap_sides')
+        panel.refresh()
+
+    def edit_corner(self, key):
+        from UI.model.sketch_corner_edit_session import SketchCornerEditSession
+        from UI.model.sketch_corners import corner_entry
+
+        owner, manager = self.owner, self.owner.action_manager
+        if not manager.sketch_editing or manager.active_tool is not None or manager.sketch_modifier is not None:
+            return False
+        graph = manager.history_edit_graph
+        try:
+            _, _, entry = corner_entry(graph, manager.history_edit_id, key)
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(str(exc))
+            return False
+        panel = EditSketchCornerPanel(entry['kind'], owner.stop_sketch_modifier)
+        try:
+            if 'parallel_station' in entry:
+                station = panel.number('Contact station (0–1)', .5, .000001, .999999, decimals=6)
+                station.load_parameter(entry['parallel_station'], graph.values_for(manager.history_edit_id))
+                current = next(edge for label, edge in graph.results[manager.history_edit_id].corner_edges if label == key)
+                radius = current.radius
+                panel.form.addRow('Derived radius', QtWidgets.QLabel(f'{radius:.8g} mm'))
+                panel.form.addRow(panel._button('Flip retained side', lambda: self._swap_corner(panel)))
+                session = SketchCornerEditSession(manager, key, lambda: ('equal', None, None),
+                                                  station=lambda: station.stored_expression() or station.value())
+            else:
+                read, load, _, _ = self._corner_controls(panel, entry['kind'])
+                load(manager, graph, entry)
+                session = SketchCornerEditSession(manager, key, read)
+        except (ValueError, RuntimeError) as exc:
+            panel.deleteLater()
+            owner.report_status(str(exc))
+            return False
+        manager.sketch_modifier = session
+        manager.set_history_selection([('corner', key)], render=False)
+        owner.show_sketch_modifier_panel(panel)
+        panel.refresh()
+        return True
+
     def _build(self, command):
         manager = self.owner.action_manager
         apply_text = {
@@ -286,8 +485,13 @@ class SketchToolSettings:
             else:
                 start = partial(manager.start_sketch_modifier, 'offset', distance.value)
         elif command in ('fillet', 'chamfer'):
-            size = panel.number('Radius' if command == 'fillet' else 'Setback', 1, .0001, decimals=4)
-            start = partial(manager.start_sketch_corner, command, size.value)
+            read, load, intersection, parallel = self._corner_controls(panel, command, support_pick=True)
+
+            def start():
+                load(manager, manager.history_edit_graph or manager.parametric_graph)
+                manager.start_sketch_corner(command, lambda: read()[1], mode=lambda: read()[0],
+                                            secondary=lambda: read()[2], intersection=intersection.isChecked,
+                                            parallel=parallel.isChecked if parallel is not None else None)
         elif command == 'mirror':
             panel.action_button('Select Axis', 'choose_axis')
             start = manager.start_sketch_mirror

@@ -56,6 +56,10 @@ def freeze_sketch_geometry(geometry, plane):
     if geometry.endpoint_anchors:
         from UI.model.sketch_projected_endpoints import freeze_endpoint_anchors
         snapshot['endpoint_anchors'] = freeze_endpoint_anchors(geometry, plane)
+    if any(edge.geom_type == cad.GeomType.OFFSET for _, edge in geometry.edges):
+        from UI.model.sketch_offset_ellipse import is_exact_ellipse_offset
+        if any(is_exact_ellipse_offset(edge) for _, edge in geometry.edges):
+            snapshot['exact_ellipse'] = True
     return snapshot
 
 
@@ -100,6 +104,10 @@ def restore_sketch_geometry(snapshot, plane, link_id):
     vertices = tuple(cad.Vector(point) if spatial else plane.from_local_coords((*point, 0)) for point in points)
     from UI.model.sketch_projected_endpoints import restore_endpoint_anchors
     anchors = restore_endpoint_anchors(snapshot.get('endpoint_anchors'), plane, restored, spatial)
+    if 'exact_ellipse' in snapshot:
+        from UI.model.sketch_offset_ellipse import is_exact_ellipse_offset
+        if snapshot['exact_ellipse'] is not True or not any(is_exact_ellipse_offset(edge) for _, edge in restored):
+            raise ValueError('Invalid saved exact elliptical offset.')
     return LinkedSketchGeometry(tuple(restored), vertices, spatial, endpoint_anchors=anchors, live=False)
 
 

@@ -122,7 +122,9 @@ class ActionManager():
         self._sketch_light = False
         self.history_free_curves = set()
         from UI.model.sketch_constraint_badges import ConstraintBadges
+        from UI.model.sketch_offset_badges import OffsetBadges
         self.history_constraint_badges = ConstraintBadges(self.plotter)
+        self.history_offset_badges = OffsetBadges(self.plotter)
         self._constraint_changes, self._constraint_redos = [], []
         self.sketch_display = dict(points=True, dimensions=True, constraints=True, construction=True, projected=True, profiles=True)
         self.sketch_modifier = None
@@ -668,9 +670,10 @@ class ActionManager():
         return self._get_face_under_mouse(actor)[0]
 
     def update_plotter(self, plotter):
-        if self.history_constraint_badges.plotter is not plotter:
-            self.history_constraint_badges.close()
-            self.history_constraint_badges.plotter = plotter
+        for badges in (self.history_constraint_badges, self.history_offset_badges):
+            if badges.plotter is not plotter:
+                badges.close()
+                badges.plotter = plotter
         self.plotter: Union[QtInteractor, pv.Plotter] = plotter
         # Qt handles camera gestures. VTK still supplies selection and drawing events.
         self.plotter.iren.style = vtk.vtkInteractorStyleUser()
@@ -801,6 +804,7 @@ class ActionManager():
     def sketch_point_drag_at(self, cursor):
         return ('point' in self.scene_filters and self.sketch_editing and self.sketch_modifier is None and self._prepare_sketch_selection()
                 and self.history_constraint_at(cursor, include_dimensions=False) is None
+                and self.history_offset_at(cursor) is None
                 and self._history_handle_at_cursor(cursor=cursor) is not None)
 
     def _scene_actors(self):
@@ -884,6 +888,8 @@ class ActionManager():
             if linked is None:
                 if (offset := self._associative_offset_at_actor(target[1])) is not None:
                     target = ('offset', offset)
+                elif (corner := self._associative_corner_at_actor(target[1])) is not None:
+                    target = ('corner', corner)
                 elif (pattern := self._rectangular_pattern_at_actor(target[1])) is not None:
                     target = ('pattern', pattern)
                 else:
@@ -914,6 +920,15 @@ class ActionManager():
             sketch = self.history_edit_graph.results[self.history_edit_id]
             if any(key == name for key, _ in sketch.offset_edges):
                 return identifier
+        return None
+
+    def _associative_corner_at_actor(self, actor):
+        segment = self.history_segment_actors.get(actor)
+        if segment is not None and segment[0] == -1 and isinstance(segment[1], str) and segment[1].startswith('corner:'):
+            key = segment[1]
+            sketch = self.history_edit_graph.results[self.history_edit_id]
+            if any(name == key for name, _ in sketch.corner_edges):
+                return key
         return None
 
     def preview_scene_face(self, index):
@@ -1011,9 +1026,11 @@ class ActionManager():
 
     def clear_scene_hover(self, render=True):
         target = self.hover_target
-        badge_hover = target is not None and target[0] == 'constraint'
-        if badge_hover:
+        badge_hover = target is not None and target[0] in ('constraint', 'offset')
+        if badge_hover and target[0] == 'constraint':
             self._style_history_annotation(target[1], selected=target in self.history_selection_items)
+        elif badge_hover:
+            self.history_offset_badges.style_offset(target[1], selected=target in self.history_selection_items)
         self.hover_target = None
         if self.hover_actor is not None:
             renderer = getattr(self, '_through_hover_renderer', None)
@@ -1878,6 +1895,7 @@ class ActionManager():
         self.history_solved_curves = set()
         self.history_free_curves = set()
         self.history_constraint_badges.close()
+        self.history_offset_badges.close()
 
     def _prepare_named_sketch(self):
         if not self.sketch_editing:
@@ -1960,10 +1978,11 @@ class ActionManager():
                                                    match_topology=match_topology)
         self.sketch_modifier.preselect(self._selected_sketch_segment_actors())
 
-    def start_sketch_corner(self, command, size):
+    def start_sketch_corner(self, command, size, *, mode=None, secondary=None, intersection=None, parallel=None):
         from UI.model.sketch_corner_session import SketchCornerSession
         self._prepare_named_sketch()
-        self.sketch_modifier = SketchCornerSession(self, command, size)
+        self.sketch_modifier = SketchCornerSession(self, command, size, mode=mode, secondary=secondary,
+                                                   intersection=intersection, parallel=parallel)
         self.sketch_modifier.preselect(self._selected_sketch_segment_actors())
 
     def start_sketch_mirror(self):
@@ -2258,14 +2277,19 @@ class ActionManager():
         related = self._selected_history_annotation_sources()
         for index in (*self.history_constraint_labels, *self.history_dimension_lines):
             self._style_history_annotation(index, selected=('constraint', index) in selected)
+        self.history_offset_badges.update_selection(selected)
         sketch = self.history_edit_graph.results[self.history_edit_id]
         tools = sketch.tools
         from UI.model.sketch_offset import offset_curve_id
         offset_names = {name for name, _ in sketch.offset_edges}
+        corner_names = {name for name, _ in sketch.corner_edges}
         for actor, (index, segment, _, _) in self.history_segment_actors.items():
             if index < 0:
                 if segment in offset_names:
                     color = SELECTION_COLOR if ('offset', offset_curve_id(segment)) in selected else '#087f84'
+                    actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
+                elif segment in corner_names:
+                    color = SELECTION_COLOR if ('corner', segment) in selected else '#087f84'
                     actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
                 continue
             active = (index, segment) in active_segments or actor in related
@@ -2422,8 +2446,11 @@ class ActionManager():
         self.plotter.render()
 
     def _selected_history_annotation_sources(self):
-        return {actor for kind, index in self.history_selection_items if kind == 'constraint'
-                for actor in self.history_constraint_sources.get(index, ())}
+        related = {actor for kind, index in self.history_selection_items if kind == 'constraint'
+                   for actor in self.history_constraint_sources.get(index, ())}
+        related.update(actor for kind, identifier in self.history_selection_items if kind == 'offset'
+                       for actor in self.history_offset_badges.sources.get(identifier, ()))
+        return related
 
     def _style_history_annotation(self, index, *, selected=False, hover=False):
         if index in self.history_constraint_labels:
@@ -2443,7 +2470,8 @@ class ActionManager():
     def begin_placed_dimension_drag(self, cursor):
         if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
                 or self.active_tool is not None or self.interaction_locked or self.history_dimension_projection is None
-                or self.history_constraint_at(cursor, include_dimensions=False) is not None):
+                or self.history_constraint_at(cursor, include_dimensions=False) is not None
+                or self.history_offset_at(cursor) is not None):
             return None
         index = self._history_dimension_at(cursor)
         if index is None or index not in self.history_dimension_projection.dimensions:
@@ -2463,10 +2491,18 @@ class ActionManager():
                 return index
         return self._history_dimension_at(cursor) if include_dimensions else None
 
+    def history_offset_at(self, cursor=None):
+        if 'constraint' not in self.scene_filters or not self.history_offset_badges.labels:
+            return None
+        point = self.plotter.iren.get_event_position() if cursor is None else cursor
+        return self.history_offset_badges.offset_at(point)
+
     def _pick_history_selection(self, named_only=False, include_references=False, by_segment=False, *,
                                 filtered=False, constraints=False):
         if constraints and (index := self.history_constraint_at(include_dimensions=False)) is not None:
             return 'constraint', index
+        if constraints and (identifier := self.history_offset_at()) is not None:
+            return 'offset', identifier
         points_ok = not filtered or 'point' in self.scene_filters
         name = self._history_handle_at_cursor(named_only=named_only) if points_ok else None
         if name is not None:
@@ -2507,6 +2543,14 @@ class ActionManager():
         if not force and kind == 'reference' and value in self.history_link_actors:
             if ('link', self.history_link_actors[value][0]) in selection:
                 return None
+        if kind == 'offset':
+            self.history_offset_badges.style_offset(value, selected=(kind, value) in selection, hover=True)
+            meshes = [actor.GetMapper().GetInput() for actor in self.history_offset_badges.actors(value)
+                      if actor.GetVisibility()]
+            if meshes:
+                return self._highlight_geometry(meshes[0] if len(meshes) == 1 else pv.merge(meshes, merge_points=False),
+                                                HOVER_COLOR, width=4, size=13)
+            return None
         if kind == 'constraint':
             self._style_history_annotation(value, selected=(kind, value) in selection, hover=True)
             sources = self.history_constraint_sources.get(value, ())
@@ -2675,7 +2719,8 @@ class ActionManager():
         offset_names = {name for name, _ in sketch.offset_edges}
         issues = graph.link_issues.get(self.history_edit_id, {})
         for name, edge in sketch.corner_edges:
-            actor = self.draw_sketch_edge(edge, '#087f84', 3)
+            color = SELECTION_COLOR if ('corner', name) in selected_targets else '#087f84'
+            actor = self.draw_sketch_edge(edge, color, 3)
             self.history_edit_actors.append(actor)
             self.history_segment_actors[actor] = (-1, name, edge, False)
         for edges, points, color, linked in ((sketch.linked_edges, sketch.linked_points, '#8c4ac0', True),
@@ -2805,6 +2850,11 @@ class ActionManager():
             badge_slots[slot_key] = slot + 1
             self.history_constraint_labels[index] = world, label
             self.history_constraint_badges.add(index, world, label, slot, ('constraint', index) in selected_targets)
+        if self.sketch_display['constraints']:
+            self.history_offset_badges.rebuild(feature.parameters.get('offsets', ()), entities,
+                                               self.history_segment_actors, offset_names,
+                                               {name for name, _ in sketch.corner_edges}, sketch.plane,
+                                               badge_slots, selected_targets)
         if self.sketch_display['profiles']:
             for profile in sketch.profiles:
                 actor = self.plotter.add_mesh(b123d_to_pro_mesh(profile),
@@ -2833,6 +2883,8 @@ class ActionManager():
                 target = 'link', self.history_link_actors[target[1]][0]
             elif (offset := self._associative_offset_at_actor(target[1])) is not None:
                 target = 'offset', offset
+            elif (corner := self._associative_corner_at_actor(target[1])) is not None:
+                target = 'corner', corner
         self.history_drag_name = target[1] if not extend and target and target[0] in ('point', 'radius') else None
         self.history_drag_start = self.plotter.iren.get_event_position() if self.history_drag_name is not None else None
         self.history_sliding_projector = None
@@ -2843,7 +2895,7 @@ class ActionManager():
                 self.history_edit_graph, self.history_edit_id, self.history_drag_name)
             if self.history_sliding_projector is not None:
                 self.history_sliding_graph = self.history_edit_graph
-        hits = [target] if target and target[0] in ('segment', 'entity', 'point', 'link', 'constraint', 'offset') else []
+        hits = [target] if target and target[0] in ('segment', 'entity', 'point', 'link', 'constraint', 'offset', 'corner') else []
         self._apply_history_selection_hits(hits, extend, toggle=extend and toggle)
 
     def _history_handle_at_cursor(self, named_only=False, excluded=(), cursor=None):
@@ -2914,7 +2966,7 @@ class ActionManager():
         return points[0] + direction * (np.dot(origin-points[0], normal) / denominator)
 
     def _finish_history_drag(self, *args):
-        if getattr(self.sketch_modifier, 'command', None) in ('fit_tangent', 'fit_curvature', 'conic_rho'):
+        if getattr(self.sketch_modifier, 'command', None) in ('fit_tangent', 'fit_curvature', 'conic_rho', 'offset_edit'):
             self.sketch_modifier.release()
             return
         name, self.history_drag_name = self.history_drag_name, None
@@ -4467,6 +4519,24 @@ class ActionManager():
         self.history_edit_graph = candidate
         self.render_history_sketch()
         self.status_callback('Reference dimension.' if driven else 'Driving dimension.')
+        return True
+
+    def remove_sketch_corner(self, key):
+        if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
+                or self.active_tool is not None or self.interaction_locked):
+            return False
+        from UI.model.sketch_corners import update_corner_graph
+        try:
+            candidate = update_corner_graph(self.history_edit_graph, self.history_edit_id, key, remove=True)
+        except (ValueError, RuntimeError) as exc:
+            self.status_callback(str(exc))
+            return False
+        self.record_sketch_constraint_change(candidate)
+        self.history_edit_graph = candidate
+        self.history_selection = None
+        self.render_history_sketch()
+        self.sketch_activity_callback()
+        self.status_callback('Sketch corner removed. Original curves restored.')
         return True
 
     def unlink_sketch_offset(self, offset_id):

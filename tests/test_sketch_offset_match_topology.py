@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
 
 import build123d as cad
@@ -117,7 +116,8 @@ class MatchOffsetTopologyTest(unittest.TestCase):
         owner = LayoutManager.__new__(LayoutManager)
         owner.action_manager = manager
         owner.window = QtWidgets.QWidget()
-        owner.panel_inputs = SimpleNamespace(getText=lambda *_args, **_kwargs: ('-7', True))
+        from test_sketch_offset_edit import host_offset_editor
+        panels = host_offset_editor(self, owner, manager)
         owner.report_status = manager.status_callback
         self.addCleanup(owner.window.close)
         manager.set_history_selection([('entity', 0)])
@@ -152,6 +152,12 @@ class MatchOffsetTopologyTest(unittest.TestCase):
         owner.add_sketch_context_items(menu)
         self.assertEqual(menu.actions()[0].text(), 'Edit offset distance…')
         menu.actions()[0].trigger()
+        edit = panels[-1]
+        edit.distance.setText('-7')
+        edit.refresh()
+        self.assertFalse(edit.apply_button.isEnabled())
+        self.assertEqual(edit.session.preview, [])
+        edit.done_button.click()
         self.assertEqual(manager.history_edit_graph.to_data(), applied.to_data())
         changed = change_matched_offset_distance(applied, sketch, entry['id'], 'gap + 1')
         self.assertEqual(len(changed.results[sketch].offset_edges), 4)

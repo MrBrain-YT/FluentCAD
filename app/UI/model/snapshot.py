@@ -18,6 +18,8 @@ from UI.model.feature_graph import FeatureGraph
 from UI.model.sketch_blend import has_sketch_line_blend_manifest
 from UI.model.sketch_curve_blend import has_sketch_curve_blend_manifest
 from UI.model.sketch_point_curve import has_v39_sketch_constraint
+from UI.model.sketch_offset_ellipse import has_v40_sketch_offset_manifest
+from UI.model.sketch_corners import has_v40_sketch_corner_manifest
 from UI.model.document_units import validate_units
 from UI.model.surface_body import (CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, RESTORE_OUTER_TRIM_KIND, EXTEND_OPPOSITE_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    has_surface_manifest)
@@ -364,6 +366,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 38
     if has_sketch_curve_blend_manifest(manifest) or has_v39_sketch_constraint(manifest):
         manifest['version'] = 39
+    if has_v40_sketch_offset_manifest(manifest) or has_v40_sketch_corner_manifest(manifest):
+        manifest['version'] = 40
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -539,10 +543,13 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 40)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 41)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 39) != (has_sketch_curve_blend_manifest(manifest) or has_v39_sketch_constraint(manifest)):
+            if (version == 40) != (has_v40_sketch_offset_manifest(manifest)
+                                   or has_v40_sketch_corner_manifest(manifest)):
+                raise ValueError('Invalid exact elliptical offset data version, new profile or spline offset data, or advanced sketch chamfer and fillet data version in snapshot.')
+            if version < 40 and (version == 39) != (has_sketch_curve_blend_manifest(manifest) or has_v39_sketch_constraint(manifest)):
                 raise ValueError('Invalid G1/G2 sketch Blend or sliding spline attachment/continuity data version in snapshot.')
             if version < 39 and (version == 38) != (has_periodic_fit_spline_manifest(manifest)
                                    or has_interior_fit_tangent_manifest(manifest) or has_fit_curvature_manifest(manifest)):
