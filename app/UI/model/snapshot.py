@@ -457,6 +457,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 48
     if _uses_v49_modify(manifest):
         manifest['version'] = 49
+    if has_component_manifest(manifest, ('replace_face', 'delete_face_heal', 'move_planar_faces')):
+        manifest['version'] = 50
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -632,10 +634,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 50)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 51)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 49) != _uses_v49_modify(manifest):
+            if (version == 50) != has_component_manifest(manifest, ('replace_face', 'delete_face_heal', 'move_planar_faces')):
+                raise ValueError('Invalid face replacement or healing data version (including Move Faces) in snapshot.')
+            if version < 50 and (version == 49) != _uses_v49_modify(manifest):
                 raise ValueError('Invalid Boundary Fill data version, Rib/Web reinforcement or surface Split Body version in snapshot.')
             if version < 49 and (version == 48) != _uses_v48_edge_treatments(manifest):
                 raise ValueError('Invalid solid edge treatment data version in snapshot.')

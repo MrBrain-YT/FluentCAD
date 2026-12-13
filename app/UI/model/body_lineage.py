@@ -43,6 +43,16 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
+    if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
+        from UI.model.face_edit_feature import all_face_targets
+        from UI.model.transforms import body_index_for_face
+
+        targets = all_face_targets(feature.kind, feature.parameters, parent, parent_id, input_names)
+        touched = {body_index_for_face(parent, index) for index in targets}
+        if (len(output) != len(inputs) or len(input_names) != len(inputs)
+                or any(not old.is_same(new) for i, (old, new) in enumerate(zip(inputs, output)) if i not in touched)):
+            raise ValueError('Face edit did not preserve the reviewed body identities.')
+        return tuple(input_names)
     if feature.kind == 'boundary_fill' or feature.kind in ('rib', 'web') and 'reinforcement' in feature.parameters:
         if (extrusion_origins is None or len(input_names) != len(inputs) or len(extrusion_origins) != len(output)
                 or any(index is not None and (type(index) is not int or not 0 <= index < len(inputs))

@@ -193,6 +193,15 @@ def _solid(g, key):
         g.polygon((14, 4), (22, 8), (22, 25), (14, 22), fill=MID)
         g.line((7, 10), (7, 24), color=TEAL, width=2.3)
         g.arrow((18, 17), (29, 17), color=ACCENT)
+    elif key in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
+        g.cube(15, 11, 12, 12)
+        top = ((8, 10), (18, 5), (26, 9), (16, 15))
+        g.polygon(*top, fill=LIGHT if key == 'replace_face' else MID)
+        if key in ('replace_face', 'move_planar_faces'):
+            g.arrow((26, 13), (26, 4), color=VIOLET)
+        else:
+            g.line((12, 8), (21, 12), color=INK)
+            g.line((14, 12), (21, 7), color=INK)
     elif key in ('split_face', 'hole', 'shell', 'offset_solid', 'offset_face', 'delete_body'):
         g.cube(16, 5, 10, 12)
         if key == 'split_face':

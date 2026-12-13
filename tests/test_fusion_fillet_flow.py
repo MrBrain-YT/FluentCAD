@@ -1320,6 +1320,178 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertEqual(len(manager.current_part.faces()), len(initial.faces()))
 
+    def test_replace_face_named_plane_preview_cancel_apply_and_timeline_edit(self):
+        owner, manager = self.owner, self.owner.action_manager
+        block = manager.parametric_graph.features[-1]
+        plane = Feature.create('Raised face', 'datum_plane', {'origin': [0, 0, 5.]})
+        second = Feature.create('Lowered face', 'datum_plane', {'origin': [0, 0, 2.]})
+        graph = FeatureGraph([block, plane, second])
+        manager.install_parametric_graph(graph, reset_history=True)
+        initial = manager.current_part
+        top = next(i for i, face in enumerate(initial.faces()) if face.normal_at().Z > .9)
+        manager.selected_face_ids = {top}
+        owner.command_actions['replace_face'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.kind, 'replace_face')
+        dialog.replacement.setCurrentIndex(dialog.replacement.findData({'kind': 'plane', 'feature_id': plane.id}))
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(dialog.result_shape.volume, 640.)
+        self.assertIs(manager.current_part, initial)
+        self.assertFalse(manager.graph_undo)
+        dialog.reject()
+        self.assertIs(manager.current_part, initial)
+        self.assertFalse(manager.graph_undo)
+
+        owner.command_actions['replace_face'].trigger()
+        dialog = owner.active_operation_dialog
+        dialog.replacement.setCurrentIndex(dialog.replacement.findData({'kind': 'plane', 'feature_id': plane.id}))
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['replacement']['feature_id'], plane.id)
+        self.assertAlmostEqual(manager.current_part.volume, 640.)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        self.assertEqual(editor.replacement.currentData()['feature_id'], plane.id)
+        editor.replacement.setCurrentIndex(editor.replacement.findData({'kind': 'plane', 'feature_id': second.id}))
+        editor.accept()
+        self.assertEqual(manager.parametric_graph.features[-1].id, feature.id)
+        self.assertAlmostEqual(manager.current_part.volume, 400.)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, 640.)
+
+    def test_replace_face_two_sets_commit_atomically_and_can_be_reselected(self):
+        owner, manager = self.owner, self.owner.action_manager
+        block = manager.parametric_graph.features[-1]
+        up = Feature.create('Top replacement', 'datum_plane', {'origin': [0, 0, 5.]})
+        side = Feature.create('Side replacement', 'datum_plane', {'origin': [7., 0, 0], 'normal': [1, 0, 0]})
+        manager.install_parametric_graph(FeatureGraph([block, up, side]), reset_history=True)
+        original = manager.current_part
+        top_id = next(i for i, face in enumerate(original.faces()) if face.normal_at().Z > .9)
+        side_id = next(i for i, face in enumerate(original.faces()) if face.normal_at().X > .9)
+        manager.selected_face_ids = {top_id}
+        owner.command_actions['replace_face'].trigger()
+        dialog = owner.active_operation_dialog
+
+        def choose_plane(editor, plane):
+            editor.replacement.setCurrentIndex(editor.replacement.findData({'kind': 'plane', 'feature_id': plane.id}))
+
+        choose_plane(dialog, up)
+        dialog.set_list.add_button.click()
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertIs(manager.current_part, original)
+        with patch.object(manager, '_get_face_under_mouse', return_value=(side_id, None)):
+            dialog.scene_click()
+        choose_plane(dialog, side)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(dialog.result_shape.volume, 768.)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual([row['replacement']['feature_id'] for row in feature.parameters['replacement_sets']],
+                         [up.id, side.id])
+        self.assertAlmostEqual(manager.current_part.volume, 768.)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        self.assertEqual(editor.replacement.currentData()['feature_id'], up.id)
+        editor.set_list.table.setCurrentItem(editor.set_list.table.topLevelItem(1))
+        self.assertEqual(editor.replacement.currentData()['feature_id'], side.id)
+        editor.reject()
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, 480.)
+
+    def test_replace_face_picks_coaxial_cylinder_on_another_solid_with_extend(self):
+        owner, manager = self.owner, self.owner.action_manager
+        stock = Feature.create('Stock', 'primitive', {'type': 'cylinder', 'dimensions': [3., 6.]})
+        tool = Feature.create('Replacement', 'primitive', {
+            'type': 'cylinder', 'dimensions': [5., 4.], 'position': [0, 0, 20.],
+        }, stock.id)
+        manager.install_parametric_graph(FeatureGraph([stock, tool]), reset_history=True)
+        original = manager.current_part
+        walls = {body_index_for_face(original, i): i for i, face in enumerate(original.faces())
+                 if face.geom_type.name == 'CYLINDER'}
+        self.assertEqual(len(walls), 2)
+        manager.selected_face_ids = {walls[0]}
+        owner.command_actions['replace_face'].trigger()
+        dialog = owner.active_operation_dialog
+        dialog.replacement.setCurrentIndex(dialog.replacement.findData('pick_face'))
+        with patch.object(manager, '_get_face_under_mouse', return_value=(walls[1], None)):
+            dialog.scene_click()
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertIn('does not cover', dialog.message.text())
+        dialog.extend.setChecked(True)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(dialog.result_shape.solids()[0].volume, math.pi * 25 * 6)
+        self.assertTrue(dialog.result_shape.solids()[1].is_same(original.solids()[1]))
+        dialog.accept()
+        edit = manager.parametric_graph.features[-1]
+        owner.edit_feature_settings(edit)
+        editor = owner.active_operation_dialog
+        self.assertEqual(editor.replacement.currentData(), 'pick_face')
+        self.assertTrue(editor.extend.isChecked())
+        editor.reject()
+
+    def test_delete_face_heal_preview_restores_stock_and_one_undo_restores_hole(self):
+        from UI.model.geometry_references import make_reference
+
+        owner, manager = self.owner, self.owner.action_manager
+        current = manager.parametric_graph
+        block = current.features[-1]
+        stock = current.latest_solid
+        top = next(i for i, face in enumerate(stock.faces()) if face.normal_at().Z > .9)
+        hole = Feature.create('Hole 1', 'hole', {
+            'face': make_reference(block.id, stock, 'face', top, current.body_names[block.id]), 'diameter': 3., 'depth': 3.,
+        }, block.id)
+        manager.install_parametric_graph(FeatureGraph([block, hole], previous=current), reset_history=True)
+        original = manager.current_part
+        manager.selected_face_ids = {i for i, face in enumerate(original.faces()) if face.geom_type.name == 'CYLINDER'
+                                     or face.area < 10 and face.geom_type.name == 'PLANE' and face.normal_at().Z > .9}
+        self.assertEqual(len(manager.selected_face_ids), 2)
+        owner.command_actions['delete_face_heal'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(dialog.result_shape.volume, stock.volume)
+        self.assertIn('face_edit_preview', manager.plotter.actors)
+        self.assertIs(manager.current_part, original)
+        self.assertFalse(manager.graph_undo)
+        dialog.accept()
+        installed = manager.parametric_graph.features[-1]
+        self.assertEqual(installed.kind, 'delete_face_heal')
+        self.assertAlmostEqual(manager.current_part.volume, stock.volume)
+        owner.edit_feature_settings(installed)
+        editor = owner.active_operation_dialog
+        editor.targets.clear_button.click()
+        self.assertFalse(editor.ok.isEnabled())
+        editor.reject()
+        self.assertAlmostEqual(manager.current_part.volume, stock.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_move_faces_numeric_world_position_and_pivot_use_original_timeline_feature(self):
+        owner, manager = self.owner, self.owner.action_manager
+        initial = manager.current_part
+        top = next(i for i, face in enumerate(initial.faces()) if face.normal_at().Z > .9)
+        manager.selected_face_ids = {top}
+        owner.command_actions['move_planar_faces'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.kind, 'move_planar_faces')
+        self.assertAlmostEqual(dialog.motion['pivot'][2].value(), 3.)
+        dialog.motion['translation'][2].setValue(2.)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(dialog.result_shape.volume, 640.)
+        self.assertAlmostEqual(initial.volume, 480.)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['translation'], [0., 0., 2.])
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        editor.motion['translation'][2].setValue(0.)
+        editor.motion['rotation'][0].setValue(10.)
+        self.assertAlmostEqual(editor.result_shape.volume, 480.)
+        self.assertGreater(editor.result_shape.bounding_box().max.Z, 3.)
+        editor.accept()
+        self.assertEqual(manager.parametric_graph.features[-1].id, feature.id)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, 640.)
+
     def test_coil_open_from_empty_document_mode_switch_edit_and_undo(self):
         owner, manager = self.owner, self.owner.action_manager
         manager.install_parametric_graph(FeatureGraph([]), reset_history=True, allow_empty=True)

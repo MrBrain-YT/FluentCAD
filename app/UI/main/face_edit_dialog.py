@@ -1,0 +1,394 @@
+"""Transactional Replace Face and Delete Face (Heal) on reviewed solid faces."""
+from dataclasses import replace
+
+import build123d as cad
+from PySide6 import QtCore, QtWidgets
+
+from UI.main.expression_spinbox import ExpressionSpinBox
+from UI.main.fillet_sets import EdgeSetList
+from UI.main.operation_fields import SelectionInput, compact_form
+from UI.main.timeline_preview import TimelinePreview
+from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.face_edit_feature import FACE_EDIT_KINDS, ORIGIN_REPLACEMENTS, replacement_sets, resolve_face_targets
+from UI.model.feature_graph import Feature
+from UI.model.geometry_references import make_reference
+from UI.model.offset_face_chain import TangentFaceGraph
+from UI.model.surface_body import SurfaceBody
+
+
+class FaceEditDialog(QtWidgets.QDialog):
+    def __init__(self, manager, kind, parent=None, *, editing=None, hidden_body_ids=(), translate=None):
+        super().__init__(parent)
+        self.manager, self.kind, self.editing = manager, kind, editing
+        self.graph = manager.parametric_graph
+        if kind not in FACE_EDIT_KINDS or self.graph is None:
+            raise ValueError('Open a parametric solid before editing faces.')
+        self.prefix = self.graph.before(editing.id) if editing else self.graph
+        self.source_id = self.prefix.latest_solid_id
+        self.source = self.prefix.latest_solid
+        if self.source is None:
+            raise ValueError('Create a solid body before editing faces.')
+        self.names = self.prefix.body_names.get(self.source_id, ())
+        self.hidden = set(hidden_body_ids)
+        self.topology = TangentFaceGraph(self.source)
+        self.replacing = kind == 'replace_face'
+        self.moving = kind == 'move_planar_faces'
+        self.translate = translate if callable(translate) else lambda text: text
+        tr = self.translate
+        title = 'Move Faces' if self.moving else 'Replace Face' if self.replacing else 'Delete Face'
+        self.feature = editing or Feature.create(title, kind, {}, self.source_id)
+        self.setWindowTitle(tr(f'Edit {title}' if editing else title))
+        self.setMinimumWidth(300)
+
+        saved = self.feature.parameters
+        self.active_set = 0
+        self.face_sets = []
+        if editing and self.replacing:
+            self.face_sets = [{'seeds': set(resolve_face_targets(row['target_faces'], self.source,
+                                                                 self.source_id, self.names)),
+                               'replacement': row['replacement'], 'extend': row['extend_replacement'],
+                               'tangent': False}
+                              for row in replacement_sets(saved)]
+            self.seeds = self.face_sets[0]['seeds']
+        elif editing:
+            self.seeds = set(resolve_face_targets(saved.get('target_faces'), self.source, self.source_id, self.names))
+        else:
+            self.seeds = set(manager.selected_face_ids or ({manager.selected_face_id} if manager.selected_face_id >= 0 else ()))
+            self.seeds = {i for i in self.seeds if 0 <= i < len(self.topology.faces)}
+        if self.replacing and not self.face_sets:
+            self.face_sets = [{'seeds': self.seeds, 'replacement': None, 'extend': False, 'tangent': True}]
+        active = self.face_sets[0] if self.replacing else {}
+        self.role = 'targets' if not self.seeds else None
+        self.replacement_face = None
+        self.history_widget = None
+        self.input_actor = manager.plotter.actors.get('main_part')
+        if editing:
+            self.history_widget = TimelinePreview(manager)
+            self.history_widget.show_solid(self.source_id, pickable=True)
+            self.input_actor = self.history_widget.actor
+        self.input_opacity = self.input_actor.GetProperty().GetOpacity() if self.input_actor else 1.
+        self.input_visibility = self.input_actor.GetVisibility() if self.input_actor else True
+        self.candidate = self.result_shape = self.preview_actor = None
+        self.highlight_actors = []
+        self._closed = False
+
+        self.form = form = compact_form()
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addLayout(form)
+
+        hint = QtWidgets.QLabel(tr('Replace planar supports on convex solids or full cylindrical walls with a coaxial wall.'
+                                  if self.replacing else 'Move planar supports on a convex solid.' if self.moving
+                                  else 'Selected faces are removed only if the solid can be healed.'))
+        hint.setWordWrap(True)
+        hint.setProperty('role', 'muted')
+        form.addRow(hint)
+        self.set_list = EdgeSetList('Replace Face', 'Replacement', self, entity='face')
+        self.set_list.selection_changed.connect(self.select_set)
+        self.set_list.added.connect(self.add_set)
+        self.set_list.removed.connect(self.remove_set)
+        form.addRow(self.set_list)
+        form.setRowVisible(self.set_list, self.replacing)
+        self.targets = SelectionInput(tr('solid faces'), self.toggle_targets, self.clear_targets)
+        form.addRow(tr('Faces to Move' if self.moving else 'Target Faces' if self.replacing else 'Faces to Remove'), self.targets)
+        self.tangent = QtWidgets.QCheckBox(tr('Tangent Chain'))
+        self.tangent.setChecked(active.get('tangent', False))
+        self.tangent.setToolTip(tr('Include touched faces that meet smoothly in the same solid.'))
+        form.addRow('', self.tangent)
+
+        self.replacement = QtWidgets.QComboBox()
+        self.replacement.addItem(tr('Choose a replacement'), None)
+        if self.replacing:
+            self.replacement.addItem(tr('Pick a Solid Face'), 'pick_face')
+            for label in ORIGIN_REPLACEMENTS:
+                self.replacement.addItem(label, {'kind': 'plane', 'origin': label})
+            for step in self.prefix.features:
+                item = self.prefix.results.get(step.id)
+                if isinstance(item, cad.Plane):
+                    self.replacement.addItem(step.name, {'kind': 'plane', 'feature_id': step.id})
+                elif isinstance(item, SurfaceBody) and item.face.geom_type in (cad.GeomType.PLANE, cad.GeomType.CYLINDER):
+                    self.replacement.addItem(step.name, {'kind': 'surface', 'feature_id': step.id})
+            if isinstance(reference := active.get('replacement'), dict):
+                if reference.get('kind') == 'face':
+                    self.replacement_face = reference
+                    self.replacement.setCurrentIndex(self.replacement.findData('pick_face'))
+                else:
+                    self.replacement.setCurrentIndex(max(0, self.replacement.findData(reference)))
+        self.pick_face = SelectionInput(tr('replacement face'), self.toggle_replacement, self.clear_replacement)
+        self.extend = QtWidgets.QCheckBox(tr('Extend Replacement'))
+        self.extend.setChecked(active.get('extend', False))
+        self.extend.setToolTip(tr('Use the entire planar or cylindrical support instead of the trimmed surface.'))
+        form.addRow(tr('Replacement'), self.replacement)
+        form.addRow(tr('Solid Face'), self.pick_face)
+        form.addRow('', self.extend)
+
+        self.motion = {}
+        for key, label in (('translation', 'Translate XYZ'), ('rotation', 'Rotate XYZ'), ('pivot', 'Pivot XYZ')):
+            if not self.moving:
+                break
+            row = QtWidgets.QWidget()
+            fields = QtWidgets.QHBoxLayout(row)
+            fields.setContentsMargins(0, 0, 0, 0)
+            fields.setSpacing(3)
+            values = saved.get(key, self._center_pivot() if key == 'pivot' else (0., 0., 0.))
+            variables = self.prefix.values_for()
+            controls = []
+            for axis, value in zip('XYZ', values, strict=True):
+                field = ExpressionSpinBox()
+                field.setAccessibleName(f'{tr(label)} {axis}')
+                field.setKeyboardTracking(False)
+                field.setDecimals(5)
+                limit = 360. if key == 'rotation' else 1e7
+                field.setRange(-limit, limit)
+                field.load_parameter(value, variables)
+                if key == 'rotation':
+                    field.setSuffix('°')
+                else:
+                    field.set_length_unit(manager.document_units)
+                field.valueChanged.connect(self.refresh)
+                field.editingFinished.connect(self.refresh)
+                fields.addWidget(field)
+                controls.append(field)
+            self.motion[key] = controls
+            form.addRow(tr(label), row)
+        self.center_pivot = QtWidgets.QPushButton(tr('Center Pivot on Selection'))
+        self.center_pivot.clicked.connect(self.reset_pivot)
+        form.addRow('', self.center_pivot)
+        form.setRowVisible(self.center_pivot, self.moving)
+
+        self.result_preview = QtWidgets.QCheckBox(tr('Preview Result'))
+        self.result_preview.setChecked(True)
+        form.addRow('', self.result_preview)
+        self.message = QtWidgets.QLabel()
+        self.message.setWordWrap(True)
+        self.message.setProperty('role', 'error')
+        layout.addWidget(self.message)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.ok = self.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.ok.setEnabled(False)
+        layout.addWidget(self.buttons)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        self.finished.connect(self.cleanup)
+
+        self.tangent.toggled.connect(self.refresh)
+        self.extend.toggled.connect(self.refresh)
+        self.replacement.currentIndexChanged.connect(self.replacement_changed)
+        self.result_preview.toggled.connect(self.refresh)
+        self.refresh()
+
+    def _save_active_set(self):
+        if self.replacing:
+            active = self.face_sets[self.active_set]
+            active.update(replacement=self.replacement_record(), extend=self.extend.isChecked(),
+                          tangent=self.tangent.isChecked())
+
+    def _group_indices(self, group):
+        return self.topology.chain(group['seeds']) if group['tangent'] else tuple(sorted(group['seeds']))
+
+    def select_set(self, index, *, save=True):
+        if save:
+            self._save_active_set()
+        self.active_set = index
+        active = self.face_sets[index]
+        self.seeds = active['seeds']
+        reference = active['replacement']
+        self.replacement_face = reference if reference and reference.get('kind') == 'face' else None
+        with (QtCore.QSignalBlocker(self.replacement), QtCore.QSignalBlocker(self.extend),
+              QtCore.QSignalBlocker(self.tangent)):
+            self.replacement.setCurrentIndex(max(0, self.replacement.findData(
+                'pick_face' if self.replacement_face is not None else reference)))
+            self.extend.setChecked(active['extend'])
+            self.tangent.setChecked(active['tangent'])
+        self.role = 'targets' if not self.seeds else None
+        self.refresh()
+
+    def add_set(self):
+        self._save_active_set()
+        existing = next((i for i, group in enumerate(self.face_sets)
+                         if not group['seeds'] or group['replacement'] is None), len(self.face_sets))
+        if existing == len(self.face_sets):
+            if existing >= 16:
+                self.message.setText(self.translate('Use no more than sixteen replacement sets.'))
+                return
+            self.face_sets.append({'seeds': set(), 'replacement': None, 'extend': False, 'tangent': True})
+        self.select_set(existing, save=False)
+
+    def remove_set(self):
+        if len(self.face_sets) > 1:
+            del self.face_sets[self.active_set]
+            self.select_set(min(self.active_set, len(self.face_sets) - 1), save=False)
+
+    def toggle_targets(self):
+        self.role = None if self.role == 'targets' and self.seeds else 'targets'
+        self.refresh()
+
+    def clear_targets(self):
+        self.seeds.clear()
+        self.role = 'targets'
+        self.refresh()
+
+    def toggle_replacement(self):
+        self.role = None if self.role == 'replacement' and self.replacement_face else 'replacement'
+        self.refresh()
+
+    def clear_replacement(self):
+        self.replacement_face = None
+        self.role = 'replacement'
+        self.refresh()
+
+    def replacement_changed(self):
+        if self.replacement.currentData() == 'pick_face' and self.replacement_face is None:
+            self.role = 'replacement'
+        elif self.role == 'replacement':
+            self.role = None
+        self.refresh()
+
+    def indices(self):
+        return self.topology.chain(self.seeds) if self.tangent.isChecked() else tuple(sorted(self.seeds))
+
+    def _center_pivot(self):
+        points = [self.topology.faces[i].center() for i in self.indices()]
+        return tuple(sum(points, cad.Vector()) / len(points)) if points else tuple(self.source.center())
+
+    def reset_pivot(self):
+        if not self.moving:
+            return
+        for field, value in zip(self.motion['pivot'], self._center_pivot(), strict=True):
+            with QtCore.QSignalBlocker(field):
+                field.load_parameter(value, field.variables)
+        self.refresh()
+
+    def replacement_record(self):
+        choices = self.replacement.currentData()
+        return self.replacement_face if choices == 'pick_face' else choices
+
+    def _target_references(self, indices):
+        if not indices:
+            raise ValueError('Select one or more solid faces in each set.')
+        return [make_reference(self.source_id, self.source, 'face', index,
+                               self.names, body_frame=True) for index in indices]
+
+    def parameters(self):
+        if self.replacing:
+            self._save_active_set()
+            pairs = []
+            for group in self.face_sets:
+                targets = self._target_references(self._group_indices(group))
+                if group['replacement'] is None:
+                    raise ValueError('Choose a planar or cylindrical replacement face, surface or plane for each set.')
+                pairs.append({'target_faces': targets, 'replacement': group['replacement'],
+                              'extend_replacement': group['extend']})
+            return pairs[0] if len(pairs) == 1 else {'replacement_sets': pairs}
+        params = {'target_faces': self._target_references(self.indices())}
+        if self.moving:
+            for key, fields in self.motion.items():
+                params[key] = [expression if (expression := field.stored_expression()) is not None else field.value()
+                               for field in fields]
+        return params
+
+    def scene_click(self):
+        role = self.role
+        if role is None and self.manager.control_modifier_active():
+            role = 'targets'
+        if role is None:
+            return
+        index, _ = self.manager._get_face_under_mouse(self.input_actor)
+        if not 0 <= index < len(self.topology.faces):
+            return
+        face = self.topology.faces[index]
+        if self.moving and face.geom_type != cad.GeomType.PLANE:
+            self.message.setText(self.translate('Choose a planar face.'))
+            return
+        if self.replacing and face.geom_type not in (cad.GeomType.PLANE, cad.GeomType.CYLINDER):
+            self.message.setText(self.translate('Choose a planar or cylindrical face.'))
+            return
+        if role == 'replacement':
+            try:
+                reference = make_reference(self.source_id, self.source, 'face', index, self.names, body_frame=True)
+            except ValueError as exc:
+                self.message.setText(str(exc))
+                return
+            self.replacement_face = {'kind': 'face', 'reference': reference}
+            self.role = None
+        elif index in self.indices():
+            self.seeds.difference_update(self.topology.chain((index,)) if self.tangent.isChecked() else (index,))
+        else:
+            self.seeds.add(index)
+        self.refresh()
+
+    def _clear_preview(self):
+        plotter = self.manager.plotter
+        if self.preview_actor is not None:
+            plotter.remove_actor(self.preview_actor, render=False)
+            self.preview_actor = None
+        for actor in self.highlight_actors:
+            self.manager.highlight_renderer.RemoveActor(actor)
+        self.highlight_actors.clear()
+        if self.input_actor is not None:
+            self.input_actor.SetVisibility(self.input_visibility)
+            self.input_actor.GetProperty().SetOpacity(self.input_opacity)
+
+    def refresh(self):
+        if self._closed:
+            return
+        tr = self.translate
+        self._clear_preview()
+        self.candidate = self.result_shape = None
+        self.ok.setEnabled(False)
+        self.form.setRowVisible(self.replacement, self.replacing)
+        face_mode = self.replacing and self.replacement.currentData() == 'pick_face'
+        self.form.setRowVisible(self.pick_face, face_mode)
+        self.form.setRowVisible(self.extend, self.replacing and not (
+            isinstance(record := self.replacement_record(), dict) and record.get('kind') == 'plane'))
+        try:
+            self._save_active_set()
+            if self.replacing:
+                self.set_list.show_rows([(len(self._group_indices(group)), tr('Replace'),
+                                          tr('Chosen') if group['replacement'] else tr('Choose'))
+                                         for group in self.face_sets], self.active_set)
+            indices = self.indices()
+            self.targets.set_selection(f'{len(indices)} {tr("selected")}' if indices else tr('Select'),
+                                       bool(indices), picking=self.role == 'targets')
+            self.pick_face.set_selection(tr('1 selected') if self.replacement_face else tr('Select'),
+                                         self.replacement_face is not None, picking=self.role == 'replacement')
+            if indices and self.input_actor is not None:
+                mesh = self.manager._face_mesh(indices, self.input_actor)
+                self.highlight_actors.append(self.manager._highlight_geometry(mesh, '#61b5ef', opacity=.4))
+            feature = replace(self.feature, parameters=self.parameters(), input_id=self.source_id)
+            candidate = (self.graph.replacing(feature) if self.editing is not None else
+                         self.graph.inserting(len(self.graph.features), [feature]))
+            if feature.id not in candidate.results:
+                raise ValueError(candidate.blocked.get(feature.id, 'Face edit did not produce a valid solid.'))
+            result = candidate.results[feature.id]
+            if self.result_preview.isChecked():
+                visible = [body for body, name in zip(result.solids(), candidate.body_names[feature.id], strict=True)
+                           if name not in self.hidden]
+                if not visible:
+                    raise ValueError('No edited body is visible.')
+                if self.input_actor is not None:
+                    self.input_actor.GetProperty().SetOpacity(min(.28, self.input_opacity))
+                self.preview_actor = self.manager.plotter.add_mesh(
+                    b123d_to_pro_mesh(cad.Part(visible), .025, .16), name='face_edit_preview',
+                    color='#54b6ca', opacity=.66, pickable=False, reset_camera=False, render=False)
+            self.candidate, self.result_shape = candidate, result
+            self.message.clear()
+            self.ok.setEnabled(True)
+        except (ValueError, RuntimeError) as exc:
+            self.message.setText(str(exc))
+        self.manager.refresh_camera_clipping()
+        self.manager.plotter.render()
+
+    def accept(self):
+        if self.candidate is not None and self.manager.parametric_graph is self.graph:
+            super().accept()
+        elif self.manager.parametric_graph is not self.graph:
+            self.message.setText(self.translate('The model changed. Reopen this tool.'))
+
+    def cleanup(self, *_):
+        self._closed = True
+        self._clear_preview()
+        if self.history_widget is not None:
+            self.history_widget.close()
+            self.history_widget = None
+        self.manager.refresh_camera_clipping()
+        self.manager.plotter.render()

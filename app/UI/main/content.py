@@ -1235,6 +1235,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
+            return None if from_preview else lambda: self.open_face_edit(feature.kind, editing=feature)
         if feature.kind == 'boundary_fill':
             return None if from_preview else lambda: self.open_boundary_fill(editing=feature)
         if feature.kind in ('rib', 'web') and 'reinforcement' in feature.parameters:
@@ -2100,6 +2102,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
+            return self.open_face_edit(feature.kind, editing=feature)
         if feature.kind == 'boundary_fill':
             return self.open_boundary_fill(editing=feature)
         if feature.kind in ('rib', 'web') and 'reinforcement' in feature.parameters:
@@ -5191,6 +5195,23 @@ class LayoutManager:
             self.report_status(str(exc))
             return None
 
+    def open_face_edit(self, kind, *, editing=None):
+        from UI.main.face_edit_dialog import FaceEditDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status('Activate Root and finish the current operation before editing faces.')
+            return None
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        try:
+            dialog = FaceEditDialog(manager, kind, self.window, editing=editing,
+                                    hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
+            self.show_scene_operation(dialog, dialog.windowTitle())
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return None
+
     def _open_solid_split(self, dialog_class, title):
         manager = self.action_manager
         if not self._direct_model_allowed():
@@ -5230,6 +5251,7 @@ class LayoutManager:
         """Keep the scene interactive while preventing conflicting model edits."""
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
         from UI.main.coil_dialog import CoilDialog
+        from UI.main.face_edit_dialog import FaceEditDialog
         from UI.main.joint_origin_commands import JointOriginDirectionDialog
         from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
         from UI.main.plastic_screw_boss_dialog import ScrewBossDialog
@@ -5267,7 +5289,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
-                                                        JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog))
+                                                        JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog, FaceEditDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -5372,7 +5394,7 @@ class LayoutManager:
                             manager.install_parametric_graph(
                                 dialog.candidate, preserve_camera=True,
                                 component_new_body=dialog.component_occurrence is not None)
-                    elif isinstance(dialog, (BoundaryFillDialog, ReinforcementDialog)):
+                    elif isinstance(dialog, (BoundaryFillDialog, ReinforcementDialog, FaceEditDialog)):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while reviewing this operation.')
                         manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
@@ -8247,6 +8269,9 @@ class LayoutManager:
             ("offset_face", "Offset Face", lambda: solid_detail('press_pull')),
             ("split_face", "Split Face", self.open_split_face_command),
             ("split_body", "Split Body", self.open_split_body_command),
+            ("replace_face", "Replace Face", lambda: self.open_face_edit('replace_face')),
+            ("delete_face_heal", "Delete Face (Heal)", lambda: self.open_face_edit('delete_face_heal')),
+            ("move_planar_faces", "Move Faces", lambda: self.open_face_edit('move_planar_faces')),
             ("scale", "Scale bodies", lambda: transform_model("scale")),
             ("appearance", "Appearance", lambda: self.open_appearance()),
             ("physical_material", "Physical Material", lambda: self.open_physical_material()),

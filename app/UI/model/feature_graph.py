@@ -192,6 +192,10 @@ def feature_dependencies(feature):
         if isinstance(sets, list):
             dependencies.update(identity for group in sets if isinstance(group, list)
                                 for identity in group if isinstance(identity, str))
+    if feature.kind == 'replace_face':
+        from UI.model.face_edit_feature import replacement_dependencies
+
+        dependencies.update(replacement_dependencies(args))
     if feature.kind == 'split_face':
         dependencies.update(tool['feature_id'] for tool in args.get('tools', ())
                             if isinstance(tool, dict) and isinstance(tool.get('feature_id'), str))
@@ -1651,6 +1655,21 @@ class FeatureGraph:
                     from UI.model.combine_bodies import rebuild_combine
 
                     result = rebuild_combine(source, args, body_names.get(feature.input_id, ()))
+                elif feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
+                    from UI.model.face_edit_feature import rebuild_face_edit, replacement_dependencies
+
+                    if feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('The face edit must use the active body state at this Timeline position.')
+                    tool_ids = replacement_dependencies(args)
+                    if any(tool_id == feature.id or tool_id not in seen for tool_id in tool_ids):
+                        raise ValueError('The replacement surface is missing or occurs later in the timeline.')
+                    unavailable = next((tool_id for tool_id in tool_ids if tool_id not in results), None)
+                    if unavailable is not None:
+                        blocked[feature.id] = f'Replacement surface {unavailable} is suppressed or blocked.'
+                        continue
+                    names = body_names.get(feature.input_id, ())
+                    result, touched = rebuild_face_edit(feature.kind, args, source, feature.input_id, names, results, number)
+                    reviewed_touched[feature.id] = tuple(names[i] for i in touched)
                 elif feature.kind == 'boundary_fill':
                     from UI.model.boundary_fill_feature import boundary_tool_dependencies, rebuild_boundary_fill
 
