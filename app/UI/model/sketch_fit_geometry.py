@@ -1,0 +1,40 @@
+"""Shared local curve evaluation and transforms for edited fit-point splines."""
+import numpy as np
+
+from UI.model.constraints import fit_spline
+
+
+def has_edited_fit_geometry(entity):
+    """The basic constraint/slot evaluator cannot reconstruct these variants."""
+    return entity.get('type') == 'fit_spline' and any(
+        field in entity for field in ('fit_parameters', 'fit_end_tangents', 'fit_closed',
+                                     'fit_interior_tangents', 'fit_curvatures', 'fit_period'))
+
+
+def local_fit_curve(points, entity):
+    """Evaluate the same local spline used by the native planar topology."""
+    from UI.model.sketch_fit_curvature import fitted_curvature_slots
+    from UI.model.sketch_fit_interior import fitted_tangent_slots
+    from UI.model.spline_tangent_basis import curve_with_interior_derivatives
+
+    base = fit_spline(points, entity.get('fit_parameters'), entity.get('fit_end_tangents'),
+                      closed=entity.get('fit_closed', False), period=entity.get('fit_period'))
+    tangents = fitted_tangent_slots(entity['fit_interior_tangents'], len(points), 2) if 'fit_interior_tangents' in entity else ()
+    curvatures = fitted_curvature_slots(entity['fit_curvatures'], len(points)) if 'fit_curvatures' in entity else ()
+    return curve_with_interior_derivatives(base, tangents, curvatures)
+
+
+def transform_fit_geometry(entity, names, *, angle=0., factor=1.):
+    """Transform authored derivatives when all fit points undergo a similarity."""
+    if not has_edited_fit_geometry(entity) or not all(name in names for name in entity.get('points', ())):
+        return
+    if angle or factor != 1.:
+        theta = np.radians(angle)
+        cosine, sine = np.cos(theta), np.sin(theta)
+        rotation = np.asarray([[cosine, -sine], [sine, cosine]])
+        for key in ('fit_end_tangents', 'fit_interior_tangents'):
+            if key in entity:
+                entity[key] = [None if value is None else (factor * (rotation @ value)).tolist()
+                               for value in entity[key]]
+    if factor != 1. and 'fit_curvatures' in entity:
+        entity['fit_curvatures'] = [None if value is None else value / factor for value in entity['fit_curvatures']]

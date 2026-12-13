@@ -34,6 +34,9 @@ from UI.model.document_view import validate_document_view
 from UI.model.surface_analysis import has_custom_zebra_manifest
 from UI.model.sketch_fit_insert import has_sketch_fit_insert_manifest
 from UI.model.sketch_fit_tangent import has_sketch_fit_end_tangent_manifest
+from UI.model.sketch_fit_interior import has_interior_fit_tangent_manifest
+from UI.model.sketch_fit_curvature import has_fit_curvature_manifest
+from UI.model.sketch_fit_periodic import has_periodic_fit_spline_manifest
 from UI.model.path_pattern import PATH_DIRECTION_PATTERN_KIND
 from UI.model.canvas_image import CanvasImage
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
@@ -354,6 +357,9 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 36
     if _uses_arc_tangent_dimension(manifest):
         manifest['version'] = 37
+    if (has_periodic_fit_spline_manifest(manifest) or has_interior_fit_tangent_manifest(manifest)
+            or has_fit_curvature_manifest(manifest)):
+        manifest['version'] = 38
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -529,10 +535,13 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 38)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 39)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 37) != _uses_arc_tangent_dimension(manifest):
+            if (version == 38) != (has_periodic_fit_spline_manifest(manifest)
+                                   or has_interior_fit_tangent_manifest(manifest) or has_fit_curvature_manifest(manifest)):
+                raise ValueError('Invalid periodic fit spline, interior tangent or curvature data version in snapshot.')
+            if version < 38 and (version == 37) != _uses_arc_tangent_dimension(manifest):
                 raise ValueError('Invalid arc tangent dimension data version in snapshot.')
             if version in (1, 2) and (version == 2) != ('meshes' in manifest):
                 raise ValueError('Invalid mesh data version in snapshot.')

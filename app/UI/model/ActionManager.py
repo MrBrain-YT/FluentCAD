@@ -1903,16 +1903,29 @@ class ActionManager():
         self.sketch_modifier = SketchDimensionSession(self, mode, edit_value, inline=inline)
         self.sketch_modifier.preselect(self._selected_sketch_points(), self._selected_sketch_segment_actors())
 
+    def start_control_knot_insert(self, index):
+        from UI.model.sketch_control_refine_session import SketchControlRefineSession
+
+        self._prepare_named_sketch()
+        self.sketch_modifier = SketchControlRefineSession(self, index)
+        self.sketch_activity_callback()
+
     def start_sketch_break(self):
         from UI.model.sketch_break_session import SketchBreakSession
         self._prepare_named_sketch()
         self.sketch_modifier = SketchBreakSession(self)
         self.sketch_modifier.preselect(self._selected_sketch_segment_actors())
 
-    def start_sketch_fit_tangent(self, index, end):
+    def start_sketch_fit_tangent(self, index, end, *, interior=False):
         from UI.model.sketch_fit_tangent_session import SketchFitTangentSession
         self._prepare_named_sketch()
-        self.sketch_modifier = SketchFitTangentSession(self, index, end)
+        self.sketch_modifier = SketchFitTangentSession(self, index, end, interior=interior)
+
+    def start_sketch_fit_curvature(self, index, station):
+        from UI.model.sketch_fit_curvature_session import SketchFitCurvatureSession
+        self._prepare_named_sketch()
+        self.sketch_modifier = SketchFitCurvatureSession(self, index, station)
+        self.sketch_activity_callback()
 
     def start_sketch_fit_insert(self, index):
         from UI.model.sketch_fit_insert_session import SketchFitInsertSession
@@ -2871,7 +2884,7 @@ class ActionManager():
         return points[0] + direction * (np.dot(origin-points[0], normal) / denominator)
 
     def _finish_history_drag(self, *args):
-        if getattr(self.sketch_modifier, 'command', None) == 'fit_tangent':
+        if getattr(self.sketch_modifier, 'command', None) in ('fit_tangent', 'fit_curvature'):
             self.sketch_modifier.release()
             return
         name, self.history_drag_name = self.history_drag_name, None
@@ -4690,6 +4703,10 @@ class ActionManager():
             from UI.model.tools.Conic import Conic
 
             tool = Conic(self.plotter, sketch, self)
+        elif kind in ('fit_spline', 'control_point_spline'):
+            from UI.model.tools.PlanarSpline import PlanarSpline
+
+            tool = PlanarSpline(self.plotter, sketch, self, kind)
         else:
             tool = Spline(self.plotter, sketch, self, kind)
         sketch['sketch_func'].append(tool)

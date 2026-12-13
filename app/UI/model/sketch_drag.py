@@ -2,6 +2,7 @@
 from copy import deepcopy
 from dataclasses import replace
 import numpy as np
+from UI.model.sketch_fit_geometry import transform_fit_geometry
 from UI.model.feature_graph import FeatureGraph
 from UI.model.parametric_sketch import bake_released_ellipse_axes, circle_radius_name
 
@@ -75,6 +76,8 @@ def move_sketch_points(graph, feature_id, point_names, translation, angle=0, *, 
     params = deepcopy(feature.parameters)
     for index in entities:
         rotate_sketch_ellipse(params['entities'][index], angle)
+    for entity in params['entities']:
+        transform_fit_geometry(entity, names, angle=angle)
     targets = {name: transform(state.points[name]) for name in names}
     radii = {index: state.radii[circle_radius_name(index)] for index in entities
              if params['entities'][index]['type'] == 'circle'}

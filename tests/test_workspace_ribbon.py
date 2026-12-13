@@ -226,6 +226,176 @@ class WorkspaceRibbonTest(unittest.TestCase):
         palette.refresh()
         self.assertTrue(palette.isHidden())
 
+    def _planar_spline_workspace(self):
+        import pyvista as pv
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        owner, viewport, cube, _, palette = self.sketch_panels()
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+        self.addCleanup(plotter.close)
+        manager = owner.action_manager
+        manager.plotter = plotter
+        manager.sketch_activity_callback = owner.update_tool_state
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {'points': {}, 'entities': []}, plane.id)
+        manager.sketch_editing = False
+        manager.start_history_sketch(sketch.id, draft_graph=FeatureGraph([plane, sketch]))
+        manager.snap_to_grid = manager.snap_to_points = False
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        plotter.camera.parallel_scale = 15.
+        plotter.render()
+        viewport.resize(435, 270)
+        cube.move(303, 0)
+        self.app.processEvents()
+        return owner, manager, palette, sketch.id
+
+    def test_control_point_spline_degree_preview_capture_and_cancel(self):
+        import numpy as np
+        from UI.main.shell_language import ShellLanguage
+        from UI.main.sketch_guide import finishable_drawing
+        from UI.model.nurbs import nurbs_contact
+
+        owner, manager, palette, sketch_id = self._planar_spline_workspace()
+        sketch = owner.tool_tabs_widgets['sketch']
+        create = next(group for group in sketch.findChildren(RibbonGroup) if 'fit_spline' in group.commands)
+        fit, control = (create.commands[key] for key in ('fit_spline', 'control_point_spline'))
+        locale = ShellLanguage(owner)
+        self.addCleanup(self.app.removeEventFilter, locale)
+        for language, title in (('Russian', 'Сплайн'), ('English', 'Spline')):
+            locale.configure(language, True)
+            for menu in (create.menu, sketch.ribbon_overflow.panel_menus[create]):
+                self.assertEqual(next(a.menu() for a in menu.actions() if a.text() == title).actions(), [fit, control])
+        control.trigger()
+        tool = manager.active_tool
+        self.assertTrue(palette.spline_options.isVisible())
+        self.assertEqual(palette.spline_degree.currentData(), 5)
+        points = ((0., 0., 0.), (3., 6., 0.), (6., 2., 0.), (9., 7., 0.),
+                  (11., 3., 0.), (14., 4., 0.))
+        for point in points[:4]:
+            tool.place_sketch_point(point)
+        self.assertTrue(tool.frame.visible)
+        self.assertFalse(finishable_drawing(tool))
+        owner.finish_sketch_interaction()
+        self.assertIs(manager.active_tool, tool)
+        self.assertFalse(manager.merged_history_graph().results[sketch_id].entities)
+        palette.spline_degree.setCurrentIndex(0)
+        self.assertEqual(tool.degree, 3)
+        self.assertTrue(finishable_drawing(tool))
+        self.assertTrue(tool._preview.visible)
+        self.assertTrue(np.allclose(tool.frame.mesh.points, points[:4]))
+        owner.finish_sketch_interaction()
+        self.assertIsNone(manager.active_tool)
+        self.assertTrue(palette.spline_options.isHidden())
+        self.assertFalse(tool.frame.visible)
+        first = manager.history_edit_graph.results[sketch_id].entities[0]
+        self.assertEqual(first['degree'], 3)
+        saved = manager.history_edit_graph.to_data()
+
+        control.trigger()
+        tool = manager.active_tool
+        self.assertEqual(tool.degree, 5)
+        for point in points:
+            tool.place_sketch_point(np.asarray(point) + (0., -9., 0.))
+        self.assertTrue(finishable_drawing(tool))
+        self.assertEqual(manager.recoverable_sketch()['graph'], saved)
+        owner.disable_active_tool(cancel_drawing=True)
+        self.assertEqual(manager.merged_history_graph().to_data(), saved)
+        self.assertFalse(tool.frame.visible)
+        self.assertFalse(tool.render_obj['points'][0] in manager.plotter.actors.values())
+
+        control.trigger()
+        tool = manager.active_tool
+        controls = [np.asarray(p) + (0., -9., 0.) for p in points]
+        for point in controls:
+            tool.place_sketch_point(point)
+        owner.finish_sketch_interaction()
+        state = manager.history_edit_graph.results[sketch_id]
+        native = state.tools[1]
+        self.assertEqual([entity['degree'] for entity in state.entities], [3, 5])
+        np.testing.assert_allclose(native.points, controls)
+        point, _, _ = nurbs_contact(native.points, 5, native.knots, native.weights, .5)
+        self.assertGreater(min(np.linalg.norm(point - pole) for pole in controls), .1)
+        self.assertEqual(len(manager.history_segment_actors), 2)
+
+    def test_palette_changes_existing_control_spline_degree_and_restores_cancel(self):
+        from unittest.mock import patch
+
+        owner, manager, palette, sketch_id = self._planar_spline_workspace()
+        owner.command_actions['control_point_spline'].trigger()
+        palette.spline_degree.setCurrentIndex(palette.spline_degree.findData(3))
+        for point in ((0., 0., 0.), (2., .1, 0.), (4., .1, 0.), (6., 0., 0.)):
+            manager.active_tool.place_sketch_point(point)
+        owner.finish_sketch_interaction()
+        actor, = manager.history_segment_actors
+        edge = manager.history_segment_actors[actor][2]
+        renderer = manager.plotter.renderer
+        renderer.SetWorldPoint(*edge.position_at(.5), 1.)
+        renderer.WorldToDisplay()
+        x, y, _ = renderer.GetDisplayPoint()
+        manager.plotter.iren.interactor.SetEventPosition(round(x), round(y))
+        manager._on_click()
+        self.assertEqual(manager.history_selected_segments, [(0, 0)])
+        self.assertTrue(palette.spline_options.isVisible())
+        self.assertEqual(palette.spline_degree_label.text(), 'Change Spline Degree')
+        self.assertEqual(palette.spline_degree.currentData(), 3)
+        before = manager.history_edit_graph.to_data()
+        for response, expected in ((QtWidgets.QMessageBox.No, 3), (QtWidgets.QMessageBox.Yes, 5)):
+            with patch.object(QtWidgets.QMessageBox, 'question', return_value=response):
+                palette.spline_degree.setCurrentIndex(palette.spline_degree.findData(5))
+            self.assertEqual(palette.spline_degree.currentData(), expected)
+        self.assertEqual(manager.history_edit_graph.results[sketch_id].entities[0]['degree'], 5)
+        owner.panel_inputs = Mock()
+        owner.panel_inputs.getText.return_value = ('.001', True)
+        with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.Yes):
+            palette.spline_degree.setCurrentIndex(palette.spline_degree.findData(3))
+        self.assertEqual(palette.spline_degree.currentData(), 3)
+        self.assertEqual(manager.history_edit_graph.results[sketch_id].entities[0]['degree'], 3)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.results[sketch_id].entities[0]['degree'], 5)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+
+    def test_fit_point_spline_closes_by_first_point_without_duplicate_or_draft_leak(self):
+        import numpy as np
+        from UI.model.constraints import fit_spline
+
+        owner, manager, palette, sketch_id = self._planar_spline_workspace()
+        action = owner.command_actions['fit_spline']
+        points = ((0., 0., 0.), (5., 0., 0.), (5., 5., 0.), (0., 5., 0.))
+        action.trigger()
+        tool = manager.active_tool
+        self.assertTrue(palette.spline_options.isHidden())
+        for point in points:
+            self.assertTrue(tool.place_sketch_point(point))
+        self.assertEqual(len(manager.history_segment_actors), 0)
+        self.assertFalse(manager.merged_history_graph().results[sketch_id].entities)
+        near_first = (.05, .02, 0.)
+        tool.draw_preview(position=near_first)
+        self.assertTrue(tool.closure.visible)
+        np.testing.assert_allclose(tool._preview.mesh.points[0], tool._preview.mesh.points[-1])
+        self.assertTrue(tool.place_sketch_point(near_first))
+        self.assertIsNone(manager.active_tool)
+        self.assertFalse(tool.closure.visible)
+        state = manager.history_edit_graph.results[sketch_id]
+        entity, = state.entities
+        self.assertTrue(entity['fit_closed'])
+        self.assertEqual(len(entity['points']), 4)
+        self.assertEqual(len(state.profiles), 1)
+        self.assertEqual(len(manager.history_segment_actors), 4)
+        curve = fit_spline(state.tools[0].points, closed=True)
+        np.testing.assert_allclose(curve(0, 2), curve(4, 2), atol=1e-10)
+
+        action.trigger()
+        open_points = ((9., 0., 0.), (11., 4., 0.), (15., 2., 0.))
+        for point in open_points:
+            manager.active_tool.place_sketch_point(point)
+        owner.finish_sketch_interaction()
+        state = manager.history_edit_graph.results[sketch_id]
+        self.assertEqual(len(state.entities), 2)
+        self.assertNotIn('fit_closed', state.entities[1])
+        self.assertEqual(len(manager.history_segment_actors), 6)
+
     def test_sketch_create_groups_projection_and_dimension_and_migrates_existing_pins(self):
         from UI.main.shell_language import ShellLanguage
 

@@ -118,6 +118,8 @@ def capture_sketch(sketch, origin, x_axis, y_axis, *, point_aliases=None):
         delta = np.asarray(point, dtype=float) - origin
         return [float(np.dot(delta, x_axis)), float(np.dot(delta, y_axis))]
     for index, tool in enumerate(sketch.get('sketch_func', []), 1):
+        if not getattr(tool, 'geometry_ready', True):
+            continue
         kind = tool.type
         coords = list(getattr(tool, 'points', []))
         construction = bool(getattr(tool, 'is_construction', False))
@@ -151,6 +153,8 @@ def capture_sketch(sketch, origin, x_axis, y_axis, *, point_aliases=None):
             names = [f'SP{index}.P{i}' for i in range(1,len(coords)+1)]
             points.update({name:local(p) for name,p in zip(names,coords)})
             entity = {'type':kind, 'points':names}
+            if kind == 'fit_spline' and getattr(tool, 'fit_closed', False):
+                entity['fit_closed'] = True
             if kind in ('nurbs','periodic_nurbs'):
                 entity.update(degree=tool.degree, weights=list(tool.weights))
                 entity['knots' if kind == 'nurbs' else 'spans'] = list(tool.knots if kind == 'nurbs' else tool.spans)

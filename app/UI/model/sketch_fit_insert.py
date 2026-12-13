@@ -17,7 +17,7 @@ def fit_curve_dependency(ref, index, names):
     return any(fit_curve_dependency(child, index, names) for child in ref)
 
 
-def insertion_source(graph, sketch_id, index, *, inserting=True):
+def insertion_source(graph, sketch_id, index, *, inserting=True, allow_interior=False, allow_closed=False):
     feature = next((item for item in graph.features if item.id == sketch_id), None)
     if feature is None or feature.kind != 'planar_sketch' or sketch_id not in graph.results:
         raise ValueError('Edit a native planar fit-point spline first.')
@@ -26,44 +26,54 @@ def insertion_source(graph, sketch_id, index, *, inserting=True):
         raise ValueError('Select a fit-point spline.')
     entity = params['entities'][index]
     names = entity.get('points', [])
-    if (entity['type'] != 'fit_spline' or not 3 <= len(names) <= (99 if inserting else 100)
+    closed = entity.get('fit_closed', False)
+    if (entity['type'] != 'fit_spline' or (closed and not allow_closed) or not 3 <= len(names) <= (99 if inserting else 100)
             or not all(isinstance(name, str) and name in params.get('points', {}) for name in names)
             or len(set(names)) != len(names)):
         raise ValueError('Select an open named fit-point spline with room for this edit.')
+    if entity.get('fit_interior_tangents') is not None and not allow_interior:
+        raise ValueError('Deactivate interior tangent handles before editing the fit points or endpoints.')
+    if 'fit_curvatures' in entity and not allow_interior:
+        raise ValueError('Remove interior curvature targets before editing the fit points or endpoints.')
     sketch = graph.results[sketch_id]
+    has_other_boundaries = any(not other.get('construction') for i, other in enumerate(params['entities']) if i != index)
+    linked_boundaries = sketch.linked_edges or sketch.detached_edges
     if (entity.get('curve_spans') or getattr(sketch.tools[index], 'corner_limits', {})
-            or sketch.profiles or any(item.id != sketch_id and sketch_id in feature_dependencies(item)
+            or (closed and (has_other_boundaries or linked_boundaries or len(sketch.profiles) > 1))
+            or (not closed and sketch.profiles) or any(item.id != sketch_id and sketch_id in feature_dependencies(item)
                                       for item in graph.features)
             or any(params.get(key) for key in ('offsets', 'patterns', 'mirrors', 'corners'))
             or any(other.get('curve') == index or index in other.get('curves', ())
                    for other in params['entities'])
             or any(fit_curve_dependency(entry.get('entities'), index, names)
                    for entry in params.get('constraints', ()))):
-        raise ValueError('This edit requires an independent spline in an open sketch.')
+        raise ValueError('This edit requires an independent spline without intersecting geometry.')
     points = sketch.constraint_status.points
     return params, entity, fit_spline([points[name] for name in names], entity.get(FIT_PARAMETERS),
-                                     entity.get('fit_end_tangents'))
+                                     entity.get('fit_end_tangents'), closed=closed, period=entity.get('fit_period'))
 
 
-def exact_fit_insertion(curve, span, fraction, end_tangents=None):
+def exact_fit_insertion(curve, span, fraction, end_tangents=None, *, closed=False):
     if (type(span) is not int or not 0 <= span < len(curve.x) - 1
             or not .0001 < fraction < .9999):
         raise ValueError('Click inside a spline span, away from its existing fit points.')
     parameter = (1. - fraction) * curve.x[span] + fraction * curve.x[span + 1]
     xn = np.insert(curve.x, span + 1, parameter)
-    pn = curve(xn)
-    refined = fit_spline(pn, xn, end_tangents)
+    stations = xn[:-1] if closed else xn
+    pn = curve(stations)
+    refined = fit_spline(pn, stations, end_tangents, closed=closed, period=float(xn[-1]) if closed else None)
     # Four evaluations per subspan uniquely determine the difference of two
     # cubics. This also protects against numerical drift at tiny intervals.
     checks = np.concatenate([np.linspace(a, b, 4) for a, b in zip(xn, xn[1:])])
     if not np.allclose(curve(checks), refined(checks), rtol=0., atol=1e-8):
         raise ValueError('This span cannot accept a fit point without changing the curve. Try an interior span.')
-    return xn.tolist(), pn[span + 1].tolist()
+    return stations.tolist(), pn[span + 1].tolist()
 
 
 def insert_fit_point(graph, sketch_id, index, span, fraction):
-    params, entity, curve = insertion_source(graph, sketch_id, index)
-    xn, position = exact_fit_insertion(curve, span, fraction, entity.get('fit_end_tangents'))
+    params, entity, curve = insertion_source(graph, sketch_id, index, allow_closed=True)
+    closed = entity.get('fit_closed', False)
+    xn, position = exact_fit_insertion(curve, span, fraction, entity.get('fit_end_tangents'), closed=closed)
     points = params['points']
     counter = 1
     while (name := f'fit_insert_{counter}') in points:
@@ -71,13 +81,16 @@ def insert_fit_point(graph, sketch_id, index, span, fraction):
     points[name] = position
     entity['points'].insert(span + 1, name)
     entity[FIT_PARAMETERS] = xn
+    if closed:
+        entity['fit_period'] = float(curve.x[-1])
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
     candidate.edit(sketch_id, parameters=params)
     before, after = (value.results[sketch_id].constraint_status.points for value in (graph, candidate))
     if any(np.linalg.norm(after[key] - pos) > 1e-7 for key, pos in before.items()):
         raise ValueError('Inserting this fit point would move existing sketch geometry.')
-    if set(candidate.blocked) != set(graph.blocked) or set(candidate.link_issues) != set(graph.link_issues):
-        raise ValueError('Inserting this fit point would break a sketch dependency.')
+    if (set(candidate.blocked) != set(graph.blocked) or set(candidate.link_issues) != set(graph.link_issues)
+            or len(candidate.results[sketch_id].profiles) != len(graph.results[sketch_id].profiles)):
+        raise ValueError('Inserting this fit point would change sketch topology.')
     return candidate, name
 
 
@@ -112,3 +125,50 @@ def _has_sketch_fit_manifest(manifest, field):
 def has_sketch_fit_insert_manifest(manifest):
     """Guard explicit fit-point parameters anywhere in a saved document."""
     return _has_sketch_fit_manifest(manifest, FIT_PARAMETERS)
+
+
+def removable_fit_point_candidates(graph, sketch_id, name):
+    """Offer the command only at an unambiguous interior authored fit point."""
+    feature = next((item for item in graph.features if item.id == sketch_id), None)
+    if feature is None or feature.kind != 'planar_sketch':
+        return ()
+    entities = feature.parameters.get('entities', ())
+    return tuple(index for index, entity in enumerate(entities) if entity.get('type') == 'fit_spline'
+                 and len(entity.get('points', ())) >= 4
+                 and name in (entity['points'] if entity.get('fit_closed') else entity['points'][1:-1]))
+
+
+def _mentions_point(data, name):
+    if isinstance(data, dict):
+        return any(_mentions_point(value, name) for value in data.values())
+    if isinstance(data, (tuple, list)):
+        return any(_mentions_point(value, name) for value in data)
+    return isinstance(data, str) and data == name
+
+
+def remove_fit_point(graph, sketch_id, index, name):
+    """Refit an independent open curve; retain the surviving fit-point identities and parameters."""
+    if removable_fit_point_candidates(graph, sketch_id, name) != (index,):
+        raise ValueError('Choose an unambiguous interior fit point; at least three must remain.')
+    params, entity, curve = insertion_source(graph, sketch_id, index, inserting=False, allow_closed=True)
+    names = entity['points']
+    position = names.index(name)
+    if (any(_mentions_point(item, name) for i, item in enumerate(params['entities']) if i != index)
+            or any(_mentions_point(item, name) for key, item in params.items() if key not in ('points', 'entities'))):
+        raise ValueError('Another sketch object or constraint still references this fit point.')
+    names.pop(position)
+    del params['points'][name]
+    closed = entity.get('fit_closed', False)
+    stations = np.delete(curve.x[:-1] if closed else curve.x, position)
+    entity[FIT_PARAMETERS] = (stations - stations[0]).tolist()
+    if closed:
+        entity['fit_period'] = float(curve.x[-1])
+    candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
+    candidate.edit(sketch_id, parameters=params)
+    before, after = (value.results[sketch_id].constraint_status.points for value in (graph, candidate))
+    if (any(key not in after or np.linalg.norm(after[key] - point) > 1e-7
+            for key, point in before.items() if key != name)
+            or set(candidate.blocked) != set(graph.blocked) or set(candidate.link_issues) != set(graph.link_issues)
+            or len(candidate.results[sketch_id].profiles) != len(graph.results[sketch_id].profiles)):
+        raise ValueError('Removing this fit point would change sketch topology or related geometry.')
+    return candidate

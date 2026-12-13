@@ -5,6 +5,7 @@ import vtk
 from UI.main.icons import tool_icon
 from UI.main.operation_panel import viewport_panel_geometry
 from UI.main.inline_spatial_sketch import InlineSpatialSketch
+from UI.main.sketch_comb_controls import SketchCombControls
 
 
 _ARC_CHOICES = (
@@ -95,6 +96,28 @@ class SketchPalette(QtWidgets.QFrame):
         row.addStretch(1)
         form.addWidget(self.arc_options)
         self.arc_options.hide()
+        self.spline_options = QtWidgets.QWidget()
+        self.spline_options.setObjectName('sketchSplineOptions')
+        spline_layout = QtWidgets.QVBoxLayout(self.spline_options)
+        spline_layout.setContentsMargins(0, 0, 0, 0)
+        spline_title = QtWidgets.QLabel('Feature Options')
+        spline_title.setProperty('role', 'sectionTitle')
+        spline_layout.addWidget(spline_title)
+        degree_row = QtWidgets.QHBoxLayout()
+        spline_layout.addLayout(degree_row)
+        label = self.spline_degree_label = QtWidgets.QLabel('Spline Degree')
+        self.spline_degree = QtWidgets.QComboBox()
+        self.spline_degree.setAccessibleName('Spline Degree')
+        label.setBuddy(self.spline_degree)
+        for degree in (3, 5):
+            self.spline_degree.addItem(str(degree), degree)
+        self.spline_degree.currentIndexChanged.connect(self.change_spline_degree)
+        degree_row.addWidget(label)
+        degree_row.addWidget(self.spline_degree, 1)
+        form.addWidget(self.spline_options)
+        self.spline_options.hide()
+        self.curvature_comb = SketchCombControls(owner)
+        form.addWidget(self.curvature_comb)
 
         section('Options')
         self.spatial_editor = InlineSpatialSketch(owner)
@@ -289,8 +312,66 @@ class SketchPalette(QtWidgets.QFrame):
             button.setEnabled(action is not None and action.isEnabled())
         self.arc_buttons[current].setChecked(True)
 
+    def control_spline_tool(self):
+        manager = self.manager
+        tool = manager.active_tool
+        if (manager.sketch_editing and not manager.interaction_locked and tool is not None
+                and tool.is_drawing and getattr(tool, 'kind', None) == 'control_point_spline'):
+            return tool
+        return None
+
+    def selected_control_spline(self):
+        _, sketch = self.curvature_comb.source()
+        index = self.curvature_comb.selection(sketch)
+        if index is None:
+            return None
+        entity = sketch.entities[index]
+        if (entity.get('type') == 'nurbs' and not entity.get('conic') and not entity.get('curve_spans')
+                and not getattr(sketch.tools[index], 'corner_limits', {})):
+            # An untrimmed planar NURBS has one native edge. A regular canvas
+            # click reports that edge as a segment, not a whole-entity action.
+            return index, entity['degree']
+        return None
+
+    def change_spline_degree(self, index):
+        if index < 0:
+            return
+        degree = self.spline_degree.itemData(index)
+        if (tool := self.control_spline_tool()) is not None:
+            tool.set_degree(degree)
+        elif (selected := self.selected_control_spline()) is not None and degree != selected[1]:
+            if degree < selected[1]:
+                self.owner.reduce_sketch_control_spline(selected[0])
+            else:
+                self.owner.refine_sketch_control_spline(selected[0], degree=degree)
+        self.owner.update_tool_state()
+        self.owner.plotter.setFocus()
+
+    def refresh_spline_options(self):
+        tool = self.control_spline_tool()
+        selected = self.selected_control_spline() if tool is None else None
+        self.spline_options.setVisible(tool is not None or selected is not None)
+        if tool is None and selected is None:
+            return
+        degree = tool.degree if tool is not None else selected[1]
+        title = 'Spline Degree' if tool is not None else 'Change Spline Degree'
+        translate = getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
+        self.spline_degree_label.setProperty('shellOriginal', title)
+        self.spline_degree_label.setProperty('shellDisplay', translate(title))
+        self.spline_degree_label.setText(translate(title))
+        self.spline_degree.setAccessibleName(translate(title))
+        options = sorted({3, 5, degree})
+        with QtCore.QSignalBlocker(self.spline_degree):
+            if options != [self.spline_degree.itemData(i) for i in range(self.spline_degree.count())]:
+                self.spline_degree.clear()
+                for value in options:
+                    self.spline_degree.addItem(str(value), value)
+            self.spline_degree.setCurrentIndex(self.spline_degree.findData(degree))
+
     def refresh(self):
         self.refresh_arc_options()
+        self.refresh_spline_options()
+        self.curvature_comb.refresh()
         if not self.manager.sketch_editing:
             self.spatial_editor.reset()
             if self.slice_actor is not None:

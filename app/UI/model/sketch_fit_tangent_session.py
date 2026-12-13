@@ -1,9 +1,12 @@
-"""Native press-drag-release tangent handle for one selected spline endpoint."""
+"""Native press-drag-release tangent handle for a selected fit point."""
 import numpy as np
 import pyvista as pv
 
 from UI.model.constraints import fit_spline
 from UI.model.sketch_fit_tangent import tangent_graph, tangent_source
+from UI.model.sketch_fit_interior import interior_source, interior_tangent_graph
+from UI.model.sketch_fit_curvature import FIT_CURVATURES, fitted_curvature_slots
+from UI.model.spline_tangent_basis import curve_with_interior_derivatives
 
 
 HANDLE_SCALE = 1. / 3.
@@ -12,18 +15,27 @@ HANDLE_SCALE = 1. / 3.
 class SketchFitTangentSession:
     command = 'fit_tangent'
 
-    def __init__(self, manager, index, end):
+    def __init__(self, manager, index, end, *, interior=False):
         self.manager, self.index, self.end = manager, index, end
+        self.interior = interior
         self.graph = manager.history_edit_graph
-        _, entity, curve = tangent_source(self.graph, manager.history_edit_id, index, end)
-        self.fit_curve = curve
-        self.fit_points = curve(curve.x)
-        self.samples = np.concatenate([np.linspace(start, end, 24, endpoint=False)
-                                       for start, end in zip(curve.x, curve.x[1:])] + [curve.x[-1:]])
-        self.sign = 1. if end == 0 else -1.
-        t = curve.x[0 if end == 0 else -1]
-        self.base = curve(t)
-        self.initial = curve(t, 1)
+        if interior:
+            _, entity, base, targets = interior_source(self.graph, manager.history_edit_id, index, end)
+            self.targets = dict(targets)
+            self.curvatures = fitted_curvature_slots(entity[FIT_CURVATURES], len(base.x)) if FIT_CURVATURES in entity else ()
+            current = curve_with_interior_derivatives(base, targets, self.curvatures)
+            t = base.x[end]
+        else:
+            _, entity, base = tangent_source(self.graph, manager.history_edit_id, index, end)
+            current = base
+            t = base.x[0 if end == 0 else -1]
+        self.fit_curve = base
+        self.fit_points = base(base.x)
+        self.samples = np.concatenate([np.linspace(start, stop, 24, endpoint=False)
+                                       for start, stop in zip(base.x, base.x[1:])] + [base.x[-1:]])
+        self.sign = 1. if interior or end == 0 else -1.
+        self.base = current(t)
+        self.initial = current(t, 1)
         self.boundary = entity.get('fit_end_tangents', [None, None])
         self.tip = None
         self.line = None
@@ -66,9 +78,13 @@ class SketchFitTangentSession:
             return
         endpoint, tip = self._world(self.base), self._at(derivative)
         if changed:
-            boundary = self.boundary.copy()
-            boundary[self.end] = derivative
-            curve = fit_spline(self.fit_points, self.fit_curve.x, boundary)
+            if self.interior:
+                targets = self.targets | {self.end: derivative}
+                curve = curve_with_interior_derivatives(self.fit_curve, targets.items(), self.curvatures)
+            else:
+                boundary = self.boundary.copy()
+                boundary[self.end] = derivative
+                curve = fit_spline(self.fit_points, self.fit_curve.x, boundary)
             local = curve(self.samples)
             world = (manager.active_center + local[:, :1] * manager.u_axis + local[:, 1:] * manager.v_axis)
             if self.curve_actor is None:
@@ -134,14 +150,14 @@ class SketchFitTangentSession:
             self._draw(self.initial, changed=False)
             return False
         try:
-            candidate = tangent_graph(self.graph, manager.history_edit_id, self.index, self.end,
-                                      self._pointer_derivative())
+            edit = interior_tangent_graph if self.interior else tangent_graph
+            candidate = edit(self.graph, manager.history_edit_id, self.index, self.end, self._pointer_derivative())
         except (ValueError, RuntimeError) as exc:
             self._draw(self.initial, changed=False)
             manager.status_callback(str(exc))
             return False
         manager.stop_sketch_modifier()
-        commit_tangent(manager, self.graph, candidate)
+        commit_tangent(manager, self.graph, candidate, interior=self.interior)
         return True
 
     def close(self):
@@ -155,11 +171,11 @@ class SketchFitTangentSession:
         plotter.render()
 
 
-def commit_tangent(manager, graph, candidate):
+def commit_tangent(manager, graph, candidate, *, interior=False):
     if candidate is graph:
         return
     manager.record_sketch_constraint_change(candidate)
     manager.history_edit_graph = candidate
     manager.render_history_sketch()
     manager.sketch_activity_callback()
-    manager.status_callback('Spline endpoint tangent updated.')
+    manager.status_callback('Interior spline tangent updated.' if interior else 'Spline endpoint tangent updated.')

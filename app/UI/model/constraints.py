@@ -417,8 +417,8 @@ def spline_endpoint(points, end):
     return point, tangent, (second - tangent * np.dot(second, tangent)) / speed**2
 
 
-def fit_spline(points, parameters=None, end_tangents=None):
-    """Interpolating cubic spline with optional explicit parameters and not-a-knot ends."""
+def fit_spline(points, parameters=None, end_tangents=None, *, closed=False, period=None):
+    """Interpolate authored points with explicit open or periodic boundary conditions."""
     points = np.asarray(points, dtype=float)
     if points.ndim != 2 or len(points) < 3 or not np.isfinite(points).all():
         raise ValueError('Fit spline requires at least three finite points.')
@@ -428,6 +428,18 @@ def fit_spline(points, parameters=None, end_tangents=None):
     if (t.shape != (len(points),) or not np.isfinite(t).all() or t[0] != 0
             or t[-1] > 99 or np.any(np.diff(t) <= 1e-9)):
         raise ValueError('Fit spline parameters must increase strictly from zero.')
+    if period is not None and (not closed or parameters is None or type(period) not in (int, float)
+                               or not np.isfinite(period) or not t[-1] + 1e-9 < period <= 198.):
+        raise ValueError('The period must follow the last station of a closed fit spline.')
+    if closed:
+        if end_tangents is not None:
+            raise ValueError('A closed fit spline cannot retain endpoint tangent handles.')
+        if np.linalg.norm(points[-1] - points[0]) < 1e-9:
+            raise ValueError('Closing a fit spline requires distinct first and last points.')
+        closing_step = (t[-1] - t[0]) / (len(t) - 1)
+        finish = t[-1] + closing_step if period is None else period
+        return CubicSpline(np.append(t, finish), np.vstack((points, points[0])),
+                           axis=0, bc_type='periodic')
     boundary = 'not-a-knot'
     if end_tangents is not None:
         if not isinstance(end_tangents, (list, tuple)) or len(end_tangents) != 2:
@@ -445,8 +457,8 @@ def fit_spline(points, parameters=None, end_tangents=None):
     return CubicSpline(t, points, axis=0, bc_type=boundary)
 
 
-def fit_spline_endpoint(points, end, parameters=None, end_tangents=None):
-    curve = fit_spline(points, parameters, end_tangents)
+def fit_spline_endpoint(points, end, parameters=None, end_tangents=None, *, closed=False, period=None):
+    curve = fit_spline(points, parameters, end_tangents, closed=closed, period=period)
     t = curve.x[0 if end == 0 else -1]
     point, first, second = curve(t), curve(t, 1), curve(t, 2)
     speed = np.linalg.norm(first)

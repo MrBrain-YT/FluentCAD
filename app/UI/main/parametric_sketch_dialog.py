@@ -4,7 +4,7 @@ import numpy as np
 import build123d as cad
 from PySide6 import QtWidgets, QtCore, QtGui
 from UI.model.parametric_sketch import circle_radius_name
-from UI.model.constraints import arc_center_radius, ellipse_contact, fit_spline
+from UI.model.constraints import arc_center_radius, ellipse_contact
 from UI.model.feature_graph import resolve_parameters
 from UI.model.expressions import evaluate_expression
 from UI.model.sketch_drag import move_sketch_point, set_circle_radius, add_sketch_constraint, remove_sketch_constraint, edit_nurbs_parameters
@@ -346,9 +346,9 @@ class ParametricSketchDialog(QtWidgets.QDialog):
                 item.setPath(QtGui.QPainterPath())
         for item, names, index in self.splines:
             points = [self.handles[name].pos() for name in names]
-            self.update_spline_polygon(index, points)
-            path = QtGui.QPainterPath(points[0])
             entity = self.feature().parameters['entities'][index]
+            self.update_spline_polygon(index, points, closed=entity.get('fit_closed', False))
+            path = QtGui.QPainterPath(points[0])
             if entity['type'] == 'nurbs':
                 from UI.model.nurbs import nurbs_contact
                 variables = resolve_parameters(self.graph.parameters)
@@ -365,11 +365,15 @@ class ParametricSketchDialog(QtWidgets.QDialog):
                     path = QtGui.QPainterPath()
             elif entity['type'] == 'fit_spline':
                 try:
-                    curve = fit_spline([(p.x(), p.y()) for p in points], entity.get('fit_parameters'),
-                                       entity.get('fit_end_tangents'))
-                    for t in np.linspace(curve.x[0], curve.x[-1], max(65, 24 * len(points)))[1:]:
-                        position = curve(float(t))
+                    from UI.model.sketch_fit_geometry import local_fit_curve
+
+                    curve = local_fit_curve([(p.x(), p.y()) for p in points], entity)
+                    samples = np.r_[np.concatenate([np.linspace(a, b, 24, endpoint=False)
+                                                    for a, b in zip(curve.x, curve.x[1:])]), curve.x[-1]]
+                    for position in curve(samples[1:]):
                         path.lineTo(*position)
+                    if entity.get('fit_closed'):
+                        path.closeSubpath()
                 except ValueError:
                     path = QtGui.QPainterPath()
             else:

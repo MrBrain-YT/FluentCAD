@@ -57,9 +57,10 @@ def drawing_hint(tool, key, fallback=''):
             hint += ' Move near the tangent arc to snap to it.'
     elif tool.type in SPLINE_TOOLS:
         if finishable_drawing(tool):
-            hint = 'Place another spline point or finish the curve.'
+            hint = ('Click the first point to close, or press Enter to finish open.'
+                    if key == 'fit_spline' else 'Place another spline point or finish the curve.')
         else:
-            required = 4 if tool.type == 'spline' else 3
+            required = getattr(tool, 'minimum_points', 4 if tool.type == 'spline' else 3)
             hint = f'Place spline points ({count} of {required} minimum).'
     else:
         hint = fallback

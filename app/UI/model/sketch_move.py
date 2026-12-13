@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from UI.model.sketch_fit_geometry import transform_fit_geometry
 from UI.model.feature_graph import FeatureGraph
 from UI.model.parametric_sketch import ELLIPSE_AXES, circle_radius_name, ellipse_radius_name, has_named_ellipse_axes
 from UI.model.profiles import indexed_sketch_edges
@@ -74,6 +75,7 @@ def transform_sketch_selection(graph, feature_id, selection, translation, angle,
                 if not isinstance(entity[field], str):
                     entity[field] = float(state.radii[ellipse_radius_name(index, axis)])
         rotate_sketch_ellipse(entity, angle)
+        transform_fit_geometry(entity, targets, angle=angle)
         if params.get('corners'):
             for segment, _ in indexed_sketch_edges(sketch.tools[index], tuple(sketch.plane.z_dir)):
                 curve_map[sketch_curve_name(entities[index], segment)] = sketch_curve_name(entity, segment)

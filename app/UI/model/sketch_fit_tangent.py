@@ -14,7 +14,7 @@ def tangent_endpoints(graph, sketch_id, point):
     if feature is None:
         return []
     return [(index, end) for index, entity in enumerate(feature.parameters.get('entities', ()))
-            if entity.get('type') == 'fit_spline' and entity['points']
+            if entity.get('type') == 'fit_spline' and entity['points'] and not entity.get('fit_closed')
             for end, name in enumerate((entity['points'][0], entity['points'][-1])) if name == point]
 
 
@@ -39,6 +39,21 @@ def tangent_graph(graph, sketch_id, index, end, derivative=None):
         return graph
     boundary[end] = candidate_derivative.tolist()
     entity[END_TANGENTS] = boundary
+    return _validate_tangent_edit(graph, sketch_id, params)
+
+
+def remove_tangent_handle(graph, sketch_id, index, end):
+    params, entity, _ = tangent_source(graph, sketch_id, index, end)
+    boundary = entity.get(END_TANGENTS)
+    if boundary is None or boundary[end] is None:
+        return graph
+    boundary[end] = None
+    if not any(value is not None for value in boundary):
+        del entity[END_TANGENTS]
+    return _validate_tangent_edit(graph, sketch_id, params)
+
+
+def _validate_tangent_edit(graph, sketch_id, params):
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
     candidate.edit(sketch_id, parameters=params)
     before, after = (value.results[sketch_id].constraint_status.points for value in (graph, candidate))

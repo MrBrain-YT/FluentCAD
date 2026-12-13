@@ -534,6 +534,59 @@ _RU = {
     'Sketch grid': 'Сетка эскиза', 'Snap to grid': 'Привязка к сетке', 'Show profiles': 'Показать профили',
     'Show points': 'Показать точки', 'Show dimensions': 'Показать размеры', 'Show constraints': 'Показать ограничения',
     'Options': 'Параметры', 'Feature Options': 'Параметры инструмента',
+    'Curvature Comb': 'Гребёнка кривизны', 'Toggle Curvature Display': 'Показать или скрыть кривизну',
+    'Scale (mm²)': 'Масштаб (мм²)',
+    'Remove Spline Fit Point…': 'Удалить точку сплайна…',
+    'Remove this point and keep the previewed spline?': 'Удалить точку и оставить показанную форму сплайна?',
+    'Fit point removed.': 'Точка сплайна удалена.',
+    'Deactivate Tangent Handle': 'Отключить ручку касательной',
+    'Remove this tangent handle and keep the previewed spline?': 'Убрать ручку касательной и оставить показанную форму сплайна?',
+    'Tangent handle deactivated.': 'Ручка касательной отключена.',
+    'Activate Curvature Handle': 'Активировать ручку кривизны',
+    'Edit Curvature Handle': 'Изменить ручку кривизны',
+    'Curvature Handle: drag either orange grip. Esc cancels.':
+        'Ручка кривизны: перетащите любой оранжевый маркер. Esc отменяет.',
+    'Set Fit-Point Curvature…': 'Задать кривизну в точке сплайна…',
+    'Remove Curvature Target…': 'Удалить заданную кривизну…',
+    'Signed curvature (1/{unit}):': 'Кривизна со знаком (1/{unit}):',
+    'Enter a numeric curvature value.': 'Введите числовое значение кривизны.',
+    'Keep the previewed curvature? Fit points and tangent directions stay fixed.':
+        'Оставить показанную кривизну? Опорные точки и направления касательных не изменятся.',
+    'Keep the spline without this curvature target?': 'Оставить сплайн без заданной кривизны в этой точке?',
+    'Spline curvature target removed.': 'Заданная кривизна удалена.',
+    'Spline curvature updated.': 'Кривизна сплайна обновлена.',
+    'Interior spline tangent updated.': 'Касательная во внутренней точке сплайна изменена.',
+    'Close Fit Spline…': 'Замкнуть сплайн…', 'Open Fit Spline…': 'Разомкнуть сплайн…',
+    'Keep the previewed spline?': 'Оставить показанную форму сплайна?',
+    'Fit spline closed.': 'Сплайн замкнут.', 'Fit spline opened.': 'Сплайн разомкнут.',
+    'Insert Spline Control Point': 'Вставить управляющую точку сплайна',
+    'Increase Spline Degree…': 'Повысить степень сплайна…',
+    'Reduce Spline Degree…': 'Понизить степень сплайна…',
+    'Maximum allowed deviation ({unit}):': 'Допустимое отклонение ({unit}):',
+    'Enter a numeric deviation limit.': 'Введите числовой допуск отклонения.',
+    'The cubic approximation keeps both endpoints and their tangents.\n'
+    'Conservative deviation bound: {value} {unit}. Keep the previewed curve?':
+        'Кубическое приближение сохраняет концы и касательные.\n'
+        'Верхняя оценка отклонения: {value} {unit}. Оставить показанную кривую?',
+    'Reducing the degree exceeds the selected deviation limit.': 'Понижение степени превышает заданный допуск.',
+    'Spline degree reduced to 3.': 'Степень сплайна понижена до 3.',
+    'Keep the refined control frame and unchanged curve?': 'Сохранить новый управляющий каркас без изменения кривой?',
+    'Spline degree increased without changing the curve.': 'Степень сплайна повышена без изменения кривой.',
+    'Click a point on the spline to refine its control frame. Esc cancels.':
+        'Выберите точку на сплайне, чтобы уточнить управляющий каркас. Esc отменяет.',
+    'Control point inserted without changing the spline shape.':
+        'Управляющая точка добавлена без изменения формы сплайна.',
+
+
+
+
+    'Spline': 'Сплайн', 'Fit Point Spline': 'Сплайн по точкам',
+    'Control Point Spline': 'Сплайн по управляющим точкам', 'Spline Degree': 'Степень сплайна',
+    'Change Spline Degree': 'Изменить степень сплайна',
+    'Sketch: Fit Point Spline': 'Эскиз: Сплайн по точкам',
+    'Sketch: Control Point Spline': 'Эскиз: Сплайн по управляющим точкам',
+    'Click the first point to close, or press Enter to finish open.':
+        'Для замыкания щёлкните первую точку, для открытой кривой нажмите Enter.',
     'Arc Type': 'Тип дуги', 'Linetype': 'Тип линии', 'Look At': 'Взгляд на плоскость',
     'Sketch Grid': 'Сетка эскиза', 'Snap': 'Привязка', 'Slice': 'Сечение',
     'Show Profile': 'Показать профили', 'Show Points': 'Показать точки',

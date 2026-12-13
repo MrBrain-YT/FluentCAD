@@ -11,6 +11,8 @@ from UI.model.tools.Slot import slot_edges, polyline_slot_edges
 def native_sketch_edges(tools, normal, tolerance=1e-6):
     edges = []
     for tool in tools:
+        if not getattr(tool, 'geometry_ready', True):
+            continue
         points = [tuple(float(v) for v in p) for p in tool.points]
         if tool.type == 'line':
             for start, end in zip(points, points[1:]):
@@ -41,12 +43,21 @@ def native_sketch_edges(tools, normal, tolerance=1e-6):
             from UI.model.constraints import fit_spline
             if len(points) < 3: continue
             curve = fit_spline(points, getattr(tool, 'fit_parameters', None),
-                               getattr(tool, 'fit_end_tangents', None))
-            for start, end in zip(curve.x, curve.x[1:]):
-                a, b = curve(start), curve(end)
-                step = (end - start) / 3
-                edges.append(cad.Edge.make_bezier(tuple(a), tuple(a + curve(start, 1) * step),
-                                                  tuple(b - curve(end, 1) * step), tuple(b)))
+                               getattr(tool, 'fit_end_tangents', None),
+                               closed=getattr(tool, 'fit_closed', False), period=getattr(tool, 'fit_period', None))
+            interior = getattr(tool, 'fit_interior_tangents', None)
+            curvature = getattr(tool, 'fit_curvatures', None)
+            if interior or curvature:
+                from UI.model.spline_tangent_basis import cubic_fit_edges, curve_with_interior_derivatives
+                adjusted = curve_with_interior_derivatives(curve, interior or (), curvature or (),
+                                                           normal=np.asarray(normal, dtype=float))
+                edges.extend(cubic_fit_edges(adjusted, curve.x))
+            else:
+                for start, end in zip(curve.x, curve.x[1:]):
+                    a, b = curve(start), curve(end)
+                    step = (end - start) / 3
+                    edges.append(cad.Edge.make_bezier(tuple(a), tuple(a + curve(start, 1) * step),
+                                                      tuple(b - curve(end, 1) * step), tuple(b)))
         elif tool.type == 'curve' and len(points) >= 3:
             try:
                 edges.append(cad.Edge.make_three_point_arc(points[0], points[2], points[1]))

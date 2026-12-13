@@ -268,7 +268,7 @@ def _draw_sketch(g, key):
             g.dot(16, 17, ACCENT)
         else:
             g.dot(16, 6, ACCENT)
-    elif key in ('spline', 'fit_spline', 'nurbs', 'periodic_nurbs', 'conic'):
+    elif key in ('spline', 'fit_spline', 'control_point_spline', 'nurbs', 'periodic_nurbs', 'conic'):
         if key == 'periodic_nurbs':
             g.curve((6, 19), (2, 1), (26, 3), (26, 12))
             g.curve((26, 12), (29, 26), (10, 30), (6, 19))
@@ -280,7 +280,7 @@ def _draw_sketch(g, key):
             g.dot(16, 2, ACCENT)
         else:
             g.curve((4, 24), (8, 2), (22, 28), (28, 8))
-            if key in ('spline', 'nurbs'):
+            if key in ('spline', 'control_point_spline', 'nurbs'):
                 g.line((4, 24), (8, 2), color=VIOLET, width=1.1, dashed=True)
                 g.line((22, 28), (28, 8), color=VIOLET, width=1.1, dashed=True)
                 g.dot(8, 2)
@@ -802,7 +802,7 @@ SOLID = set('box cylinder sphere cone torus extrude revolve sweep loft combine s
             'shell_sharp shell_rounded hole hole_point_flat hole_point_angle press_pull offset_face delete_body frozen_body view_menu projection'.split())
 SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_rectangle circle circle_center_diameter '
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
-             'ellipse_arc spline fit_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
+             'ellipse_arc spline fit_spline control_point_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
 MODIFY = set('trim extend break blend offset offset_copy move move_linear move_rotation move_between_points move_absolute_position align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern'.split())
 LINK = set('project project_face project_silhouette project_curve project_vertex project_surface include include_curve '

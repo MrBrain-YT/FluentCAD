@@ -1,6 +1,7 @@
 """Uniform scaling of native sketch geometry about a picked sketch point."""
 import numpy as np
 
+from UI.model.sketch_fit_geometry import transform_fit_geometry
 from UI.model.parametric_sketch import ELLIPSE_AXES, circle_radius_name, ellipse_radius_name
 from UI.model.profiles import indexed_sketch_edges
 from UI.model.sketch_drag import solve_sketch_transform
@@ -52,6 +53,8 @@ def scale_sketch_selection(graph, feature_id, selection, center, factor):
             _scale_value(value, factor, float(origin)) if isinstance(value, str) else coordinate
             for value, origin, coordinate in zip(params['points'][name], center, target)
         ]
+    for entity in params['entities']:
+        transform_fit_geometry(entity, names, factor=factor)
     radii, curves = {}, set()
     for index in indices:
         entity = params['entities'][index]

@@ -39,13 +39,11 @@ def nurbs_contact(points, degree, knots, weights, t):
     return point, tangent, (second - tangent * np.dot(second, tangent)) / speed**2
 
 
-def _edge_from_data(points, degree, knots, weights):
-    import build123d as cad
+def nurbs_curve_from_data(points, degree, knots, weights):
     from OCP.Geom import Geom_BSplineCurve
     from OCP.gp import gp_Pnt
     from OCP.TColgp import TColgp_Array1OfPnt
     from OCP.TColStd import TColStd_Array1OfReal, TColStd_Array1OfInteger
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
     unique, counts = np.unique(knots, return_counts=True)
     poles, w = TColgp_Array1OfPnt(1, len(points)), TColStd_Array1OfReal(1, len(points))
     k, m = TColStd_Array1OfReal(1, len(unique)), TColStd_Array1OfInteger(1, len(unique))
@@ -54,7 +52,14 @@ def _edge_from_data(points, degree, knots, weights):
         w.SetValue(i, float(weight))
     for i, (knot, count) in enumerate(zip(unique, counts), 1):
         k.SetValue(i, float(knot)); m.SetValue(i, int(count))
-    curve = Geom_BSplineCurve(poles, w, k, m, degree, False)
+    return Geom_BSplineCurve(poles, w, k, m, degree, False)
+
+
+def _edge_from_data(points, degree, knots, weights):
+    import build123d as cad
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+
+    curve = nurbs_curve_from_data(points, degree, knots, weights)
     return cad.Edge(BRepBuilderAPI_MakeEdge(curve).Edge())
 
 

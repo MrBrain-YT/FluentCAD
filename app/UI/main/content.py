@@ -6704,21 +6704,28 @@ class LayoutManager:
             self.report_status('Offset distance updated.')
         return True
 
-    def edit_fit_tangent(self, index, end, *, precise=False):
+    def edit_fit_tangent(self, index, end, *, precise=False, interior=False):
         from UI.model.sketch_fit_tangent import tangent_graph, tangent_source
         from UI.model.sketch_fit_tangent_session import HANDLE_SCALE, commit_tangent
+        from UI.model.sketch_fit_interior import interior_tangent_graph, interior_source
+        from UI.model.spline_tangent_basis import curve_with_interior_derivatives
         from UI.model.document_units import LENGTH_UNITS
 
         manager = self.action_manager
         try:
             if not precise:
-                manager.start_sketch_fit_tangent(index, end)
+                manager.start_sketch_fit_tangent(index, end, interior=interior)
                 return True
             manager._prepare_named_sketch()
             graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
-            _, _, curve = tangent_source(graph, sketch_id, index, end)
-            sign = 1. if end == 0 else -1.
-            dx, dy = sign * curve(curve.x[0 if end == 0 else -1], 1)
+            if interior:
+                _, _, base, targets = interior_source(graph, sketch_id, index, end)
+                curve = curve_with_interior_derivatives(base, targets)
+                station, sign = base.x[end], 1.
+            else:
+                _, _, curve = tangent_source(graph, sketch_id, index, end)
+                station, sign = curve.x[0 if end == 0 else -1], 1. if end == 0 else -1.
+            dx, dy = sign * curve(station, 1)
             angle = float(np.degrees(np.arctan2(dy, dx)))
             unit = manager.document_units
             scale = LENGTH_UNITS[unit]
@@ -6752,11 +6759,197 @@ class LayoutManager:
                 raise ValueError('The sketch changed. Select the fit point again.')
             radians = np.radians(angle)
             derivative = sign * scale * length / HANDLE_SCALE * np.array([np.cos(radians), np.sin(radians)])
-            commit_tangent(manager, graph, tangent_graph(graph, sketch_id, index, end, derivative))
+            edit = interior_tangent_graph if interior else tangent_graph
+            commit_tangent(manager, graph, edit(graph, sketch_id, index, end, derivative), interior=interior)
             return True
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
             return False
+
+    def remove_spline_fit_point(self, index, name):
+        from UI.model.sketch_fit_insert import remove_fit_point
+
+        manager = self.action_manager
+        if not manager.sketch_editing or manager.active_tool is not None or manager.sketch_modifier is not None:
+            return False
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        if graph is None:
+            return False
+        try:
+            candidate = remove_fit_point(graph, sketch_id, index, name)
+            return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('entity', index),
+                'Remove Spline Fit Point…', 'Remove this point and keep the previewed spline?', 'Fit point removed.')
+        except (ValueError, RuntimeError) as error:
+            manager.status_callback(str(error))
+            return False
+
+    def deactivate_spline_tangent(self, index, end, point, *, interior=False):
+        from UI.model.sketch_fit_tangent import remove_tangent_handle
+        from UI.model.sketch_fit_interior import interior_tangent_graph
+
+        manager = self.action_manager
+        if not manager.sketch_editing or manager.active_tool is not None or manager.sketch_modifier is not None:
+            return False
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        if graph is None:
+            return False
+        try:
+            candidate = (interior_tangent_graph(graph, sketch_id, index, end, remove=True) if interior
+                         else remove_tangent_handle(graph, sketch_id, index, end))
+            return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('point', point),
+                'Deactivate Tangent Handle', 'Remove this tangent handle and keep the previewed spline?',
+                'Tangent handle deactivated.')
+        except (ValueError, RuntimeError) as error:
+            manager.status_callback(str(error))
+            return False
+
+    def edit_fit_curvature(self, index, station, point, *, remove=False, drag=False):
+        from UI.model.document_units import LENGTH_UNITS
+        from UI.model.sketch_fit_curvature import current_fit_curvature, fit_curvature_graph
+
+        manager = self.action_manager
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        if (not manager.sketch_editing or manager.active_tool is not None
+                or manager.sketch_modifier is not None or graph is None):
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        try:
+            if drag:
+                manager.start_sketch_fit_curvature(index, station)
+                return True
+            if remove:
+                candidate = fit_curvature_graph(graph, sketch_id, index, station, remove=True)
+                return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('point', point),
+                    'Remove Curvature Target…', 'Keep the spline without this curvature target?',
+                    'Spline curvature target removed.')
+            current = current_fit_curvature(graph, sketch_id, index, station)
+            unit = manager.document_units
+            scale = LENGTH_UNITS[unit]
+            title = 'Set Fit-Point Curvature…'
+            text, accepted = self.panel_inputs.getText(
+                self.window, translate(title), translate('Signed curvature (1/{unit}):').format(unit=unit),
+                text=f'{current * scale:.12g}')
+            if not accepted or manager.history_edit_graph is not graph or manager.history_edit_id != sketch_id:
+                return False
+            try:
+                curvature = float(text.strip().replace(',', '.')) / scale
+            except ValueError:
+                raise ValueError('Enter a numeric curvature value.') from None
+            candidate = fit_curvature_graph(graph, sketch_id, index, station, curvature)
+            return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('point', point),
+                title, 'Keep the previewed curvature? Fit points and tangent directions stay fixed.',
+                'Spline curvature updated.')
+        except (ValueError, RuntimeError) as error:
+            manager.status_callback(translate(str(error)))
+            return False
+
+    def toggle_spline_closed(self, index):
+        from UI.model.sketch_fit_periodic import toggle_fit_spline_closed
+
+        manager = self.action_manager
+        if not manager.sketch_editing or manager.active_tool is not None or manager.sketch_modifier is not None:
+            return False
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        if graph is None:
+            return False
+        try:
+            candidate = toggle_fit_spline_closed(graph, sketch_id, index)
+            closed = candidate.results[sketch_id].entities[index].get('fit_closed', False)
+            return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('entity', index),
+                'Close Fit Spline…' if closed else 'Open Fit Spline…', 'Keep the previewed spline?',
+                'Fit spline closed.' if closed else 'Fit spline opened.')
+        except (ValueError, RuntimeError) as error:
+            manager.status_callback(str(error))
+            return False
+
+    def refine_sketch_control_spline(self, index, *, degree=None):
+        from UI.model.sketch_control_refine import refine_control_graph
+
+        manager = self.action_manager
+        if not manager.sketch_editing or manager.active_tool is not None or manager.sketch_modifier is not None:
+            return False
+        try:
+            if degree is None:
+                manager.start_control_knot_insert(index)
+                return True
+            graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+            if graph is None:
+                return False
+            candidate = refine_control_graph(graph, sketch_id, index, degree=degree)
+            return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('entity', index),
+                'Increase Spline Degree…', 'Keep the refined control frame and unchanged curve?',
+                'Spline degree increased without changing the curve.')
+        except (ValueError, RuntimeError) as error:
+            manager.status_callback(str(error))
+            return False
+
+    def reduce_sketch_control_spline(self, index):
+        from UI.model.document_units import LENGTH_UNITS
+        from UI.model.sketch_control_reduce import reduce_control_graph
+        from UI.model.sketch_control_refine import control_refinement_source
+
+        manager = self.action_manager
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        if (not manager.sketch_editing or manager.active_tool is not None
+                or manager.sketch_modifier is not None or graph is None):
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        title = 'Reduce Spline Degree…'
+        unit = manager.document_units
+        scale = LENGTH_UNITS[unit]
+        try:
+            control_refinement_source(graph, sketch_id, index)
+            text, accepted = self.panel_inputs.getText(
+                self.window, translate(title), translate('Maximum allowed deviation ({unit}):').format(unit=unit),
+                text=f'{.05 / scale:.8g}')
+            if not accepted or manager.history_edit_graph is not graph or manager.history_edit_id != sketch_id:
+                return False
+            try:
+                tolerance = float(text.strip().replace(',', '.')) * scale
+            except ValueError:
+                raise ValueError('Enter a numeric deviation limit.') from None
+            candidate, bound = reduce_control_graph(graph, sketch_id, index, tolerance)
+            prompt = translate(
+                'The cubic approximation keeps both endpoints and their tangents.\n'
+                'Conservative deviation bound: {value} {unit}. Keep the previewed curve?'
+            ).format(value=f'{bound / scale:.6g}', unit=unit)
+            return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('entity', index),
+                title, prompt, 'Spline degree reduced to 3.')
+        except (ValueError, RuntimeError) as error:
+            manager.status_callback(translate(str(error)))
+            return False
+
+    def preview_sketch_spline_refit(self, graph, sketch_id, candidate, selection, title, prompt, status):
+        manager = self.action_manager
+        if candidate is graph:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        palette = getattr(self, 'sketch_palette', None)
+        comb = getattr(palette, 'curvature_comb', None)
+        overlay = comb.overlay.actor if comb is not None else None
+        visible = bool(overlay is not None and overlay.GetVisibility())
+        if visible:
+            overlay.VisibilityOff()
+        try:
+            manager.render_history_sketch(candidate)
+            accepted = QtWidgets.QMessageBox.question(
+                self.window, translate(title), translate(prompt),
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No) == QtWidgets.QMessageBox.Yes
+        finally:
+            if visible:
+                overlay.VisibilityOn()
+            if manager.history_edit_graph is graph and manager.history_edit_id == sketch_id:
+                manager.render_history_sketch()
+        if not accepted or manager.history_edit_graph is not graph or manager.history_edit_id != sketch_id:
+            return False
+        manager.record_sketch_constraint_change(candidate)
+        manager.history_edit_graph = candidate
+        manager.set_history_selection([selection], render=False)
+        manager.render_history_sketch()
+        manager.sketch_activity_callback()
+        manager.status_callback(translate(status))
+        return True
 
     def add_sketch_context_items(self, menu):
         manager = self.action_manager
@@ -6808,15 +7001,48 @@ class LayoutManager:
             return
         if selection[0] == 'point':
             feature = next(item for item in manager.history_edit_graph.features if item.id == manager.history_edit_id)
+            from UI.model.sketch_fit_insert import removable_fit_point_candidates
             from UI.model.sketch_fit_tangent import tangent_endpoints
+            from UI.model.sketch_fit_interior import INTERIOR_TANGENTS, interior_point_candidates
+            from UI.model.sketch_fit_curvature import FIT_CURVATURES
+            fit_points = removable_fit_point_candidates(manager.history_edit_graph, manager.history_edit_id, selection[1])
+            if len(fit_points) == 1:
+                menu.addAction('Remove Spline Fit Point…',
+                               lambda index=fit_points[0], name=selection[1]: self.remove_spline_fit_point(index, name))
             endpoints = tangent_endpoints(manager.history_edit_graph, manager.history_edit_id, selection[1])
             if len(endpoints) == 1:
                 index, end = endpoints[0]
-                label = ('Edit Tangent Handle' if (feature.parameters['entities'][index].get('fit_end_tangents')
-                                                   or [None, None])[end] is not None else 'Activate Tangent Handle')
+                active = (feature.parameters['entities'][index].get('fit_end_tangents') or [None, None])[end] is not None
+                label = 'Edit Tangent Handle' if active else 'Activate Tangent Handle'
                 menu.addAction(label, lambda: self.edit_fit_tangent(index, end))
+                if active:
+                    menu.addAction('Deactivate Tangent Handle',
+                                   lambda: self.deactivate_spline_tangent(index, end, selection[1]))
                 menu.addAction('Set Tangent Direction and Length…',
                                lambda: self.edit_fit_tangent(index, end, precise=True))
+            inner = interior_point_candidates(manager.history_edit_graph, manager.history_edit_id, selection[1])
+            if not endpoints and len(inner) == 1:
+                index, station = inner[0]
+                authored = feature.parameters['entities'][index]
+                if not authored.get('fit_end_tangents'):
+                    slots = authored.get(INTERIOR_TANGENTS)
+                    active = slots is not None and slots[station - 1] is not None
+                    menu.addAction('Edit Tangent Handle' if active else 'Activate Tangent Handle',
+                                   lambda: self.edit_fit_tangent(index, station, interior=True))
+                    menu.addAction('Set Tangent Direction and Length…',
+                                   lambda: self.edit_fit_tangent(index, station, precise=True, interior=True))
+                    if active:
+                        menu.addAction('Deactivate Tangent Handle',
+                                       lambda: self.deactivate_spline_tangent(index, station, selection[1], interior=True))
+                    menu.addAction('Set Fit-Point Curvature…',
+                                   lambda: self.edit_fit_curvature(index, station, selection[1]))
+                    curvatures = authored.get(FIT_CURVATURES)
+                    has_curvature = curvatures is not None and curvatures[station - 1] is not None
+                    menu.addAction('Edit Curvature Handle' if has_curvature else 'Activate Curvature Handle',
+                                   lambda: self.edit_fit_curvature(index, station, selection[1], drag=True))
+                    if has_curvature:
+                        menu.addAction('Remove Curvature Target…',
+                                       lambda: self.edit_fit_curvature(index, station, selection[1], remove=True))
             fixed = any(c.get('kind') == 'fixed' and c.get('entities') == [selection[1]]
                         for c in feature.parameters.get('constraints', []))
             menu.addAction('Unfix point' if fixed else 'Fix point', lambda: self.edit_sketch_selection('unfix' if fixed else 'fix'))
@@ -6825,6 +7051,7 @@ class LayoutManager:
                 menu.addAction('Delete Coincident', lambda: manager.delete_history_constraints(coincidences))
             menu.addAction('Set point coordinates', lambda: self.edit_sketch_selection('coordinates'))
         elif selection[0] == 'entity':
+            from UI.model.sketch_fit_geometry import has_edited_fit_geometry
             menu.addAction('Toggle construction geometry', lambda: self.edit_sketch_selection('construction'))
             feature = next(item for item in manager.history_edit_graph.features if item.id == manager.history_edit_id)
             entity = feature.parameters['entities'][selection[1]]
@@ -6840,6 +7067,19 @@ class LayoutManager:
                     menu.addAction('Edit Conic Rho', lambda: self.edit_sketch_selection('conic_rho'))
                 else:
                     menu.addAction('NURBS weights and knots', lambda: self.edit_sketch_selection('nurbs'))
+                    if entity.get('type') == 'nurbs':
+                        index = selection[1]
+                        menu.addAction('Insert Spline Control Point', lambda: self.refine_sketch_control_spline(index))
+                        if entity.get('degree') in (2, 3, 4):
+                            menu.addAction('Increase Spline Degree…',
+                                           lambda: self.refine_sketch_control_spline(index, degree=5))
+                        if entity.get('degree') in (4, 5):
+                            menu.addAction('Reduce Spline Degree…', lambda: self.reduce_sketch_control_spline(index))
+            palette = getattr(self, 'sketch_palette', None)
+            if palette is not None:
+                comb = palette.curvature_comb
+                if comb.selection(comb.source()[1]) == selection[1]:
+                    menu.addAction('Toggle Curvature Display', comb.toggle_for_selection)
             if entity.get('type') == 'fit_spline':
                 index = selection[1]
                 def insert_fit_point():
@@ -6848,7 +7088,9 @@ class LayoutManager:
                     except (ValueError, RuntimeError) as exc:
                         self.report_status(str(exc))
                 menu.addAction('Insert Spline Fit Point', insert_fit_point)
-            if entity.get('type') in ('spline', 'fit_spline', 'nurbs') and not (entity.get('fit_parameters') or entity.get('fit_end_tangents')):
+                menu.addAction('Open Fit Spline…' if entity.get('fit_closed') else 'Close Fit Spline…',
+                               lambda: self.toggle_spline_closed(index))
+            if entity.get('type') in ('spline', 'fit_spline', 'nurbs') and not has_edited_fit_geometry(entity):
                 menu.addAction('Tangent to curve', lambda: self.edit_sketch_selection('spline_tangent'))
                 menu.addAction('Curvature to curve', lambda: self.edit_sketch_selection('spline_curvature'))
             if entity.get('type') in ('ellipse', 'slot', 'polyline_slot', 'arc_slot', 'spline_slot', 'composite_path_slot'):
@@ -6856,7 +7098,7 @@ class LayoutManager:
             if entity.get('type') == 'text':
                 menu.addAction('Edit Text', lambda: self.edit_sketch_text(index=selection[1]))
             if (entity.get('type') in ('line', 'arc', 'circle', 'ellipse', 'spline', 'fit_spline', 'nurbs', 'periodic_nurbs')
-                    and not (entity.get('fit_parameters') or entity.get('fit_end_tangents'))):
+                    and not has_edited_fit_geometry(entity)):
                 menu.addAction('Curvature between curves', lambda: self.edit_sketch_selection('curve_curvature'))
             menu.addAction('Add constraint…', lambda: self.edit_sketch_selection('constraint'))
             menu.addAction('Delete element', lambda: self.edit_sketch_selection('delete'))
@@ -8087,7 +8329,8 @@ class LayoutManager:
             ("circumscribed_polygon", "Circumscribed polygon", lambda: start_shape("circumscribed_polygon")),
             ("edge_polygon", "Edge polygon", lambda: start_shape("edge_polygon")),
             ("spline", "Bezier spline", lambda: start_spline('spline')),
-            ("fit_spline", "Fit-point spline", lambda: start_spline('fit_spline')),
+            ("fit_spline", "Fit Point Spline", lambda: start_spline('fit_spline')),
+            ("control_point_spline", "Control Point Spline", lambda: start_spline('control_point_spline')),
             ("nurbs", "NURBS", lambda: start_spline('nurbs')),
             ("periodic_nurbs", "Periodic NURBS", lambda: start_spline('periodic_nurbs')),
             ("conic", "Conic Curve", lambda: start_spline('conic')),
@@ -8152,6 +8395,7 @@ class LayoutManager:
             top_layout, 'create', 'Create', create_commands + dimension_commands + project_commands,
             {'line', 'rectangle', 'circle', 'ellipse', 'spline', 'dimension'},
             families=(('Arc', ('curve', 'center_arc', 'tangent_arc')),
+                      ('Spline', ('fit_spline', 'control_point_spline')),
                       ('Dimension', dimension_keys[1:]), ('Project / Include', project_keys)),
             moved_pins=(('toolbar/sketch/dimension', dimension_keys, ('dimension',)),
                         ('toolbar/sketch/project', project_keys, ())),
