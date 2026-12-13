@@ -3,7 +3,8 @@ from dataclasses import dataclass
 
 import build123d as cad
 
-from UI.model.feature_graph import FeatureGraph, feature_dependencies, sketch_profile_index
+from UI.model.feature_graph import FeatureGraph, sketch_profile_index
+from UI.model.sketch_association_edit import dependent_profile_selections, unsafe_profile_selection
 from UI.model.sketch_links import restore_sketch_geometry
 from UI.model.sketch_face_relink import rectangular_face_relink_available
 from UI.model.sketch_projection_curves import projectable_sketch_curves
@@ -19,17 +20,34 @@ class LostProjection:
     can_break: bool = False
 
 
+_FREEZABLE_PLANAR_CURVES = {
+    cad.GeomType.LINE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE, cad.GeomType.BEZIER, cad.GeomType.BSPLINE,
+}
+_MAX_GEOMETRY_PER_RECORD = 64
+_MAX_GROUP_GEOMETRY = 256
+
+
 def _can_freeze(fallback, linked_edges):
     if not isinstance(fallback, dict) or fallback.get('space', 'sketch') != 'sketch':
         return False
     edges, points = fallback.get('edges', []), fallback.get('points', [])
-    if not isinstance(edges, list) or not isinstance(points, list) or len(edges) + len(points) != 1:
+    if (not isinstance(edges, list) or not isinstance(points, list)
+            or not 1 <= len(edges) + len(points) <= _MAX_GEOMETRY_PER_RECORD):
         return False
-    if points:
-        return len(points[0]) == 2
-    name = edges[0][0]
-    matches = [edge for key, edge in linked_edges if key == name]
-    return len(matches) == 1 and matches[0].geom_type in (cad.GeomType.LINE, cad.GeomType.CIRCLE)
+    if any(not isinstance(point, list) or len(point) != 2 for point in points):
+        return False
+    for name, _ in edges:
+        matches = linked_edges.get(name, ())
+        if len(matches) != 1 or matches[0].geom_type not in _FREEZABLE_PLANAR_CURVES:
+            return False
+    return True
+
+
+def _named_curves(edges):
+    result = {}
+    for name, edge in edges:
+        result.setdefault(name, []).append(edge)
+    return result
 
 
 def lost_projections(graph, sketch_id):
@@ -41,6 +59,7 @@ def lost_projections(graph, sketch_id):
         return ()
     issues = graph.link_issues.get(sketch_id, {})
     rows = []
+    linked_edges = _named_curves(graph.results[sketch_id].linked_edges)
     for link in sketch.parameters.get('links', []):
         identifier = link['id']
         if link['operation'] != 'project' or identifier not in issues:
@@ -55,53 +74,46 @@ def lost_projections(graph, sketch_id):
                   or link['kind'] == 'face' and rectangular_face_relink_available(link, graph.results[sketch_id].plane))
         rows.append(LostProjection(identifier, link['kind'], source.name if source else 'Missing source',
                                    issues[identifier], relink,
-                                   _can_freeze(fallback, graph.results[sketch_id].linked_edges)))
+                                   _can_freeze(fallback, linked_edges)))
     return tuple(rows)
 
 
-def _current_lost_projection(graph, sketch_id, identifier):
-    row = next((item for item in lost_projections(graph, sketch_id) if item.identifier == identifier), None)
-    if row is None:
-        raise ValueError('That projection is no longer an unresolved reference in this sketch.')
+def _current_lost_projections(graph, sketch_id, identifiers):
+    identifiers = tuple(identifiers)
+    if not identifiers or any(not isinstance(value, str) or not value for value in identifiers):
+        raise ValueError('Select at least one unresolved projection.')
+    wanted = set(identifiers)
+    if len(wanted) != len(identifiers):
+        raise ValueError('Select each lost projection only once.')
+    rows = {item.identifier: item for item in lost_projections(graph, sketch_id)}
+    if wanted - rows.keys():
+        raise ValueError('One of these projections is no longer an unresolved reference in this sketch.')
     params = next(step.parameters for step in graph.features if step.id == sketch_id)
-    index = next(i for i, link in enumerate(params['links']) if link['id'] == identifier)
+    matches = [(rows[link['id']], i) for i, link in enumerate(params['links']) if link['id'] in wanted]
+    return matches, params
+
+
+def _current_lost_projection(graph, sketch_id, identifier):
+    matches, params = _current_lost_projections(graph, sketch_id, (identifier,))
+    (row, index), = matches
     return row, params, index
 
 
 def _dependent_profile_selectors(graph, sketch_id):
-    for step in graph.features:
-        if sketch_id not in feature_dependencies(step):
-            continue
-        args = step.parameters
-        if step.kind == 'loft':
-            yield from (item for item in args.get('sections', ()) if item.get('sketch_id') == sketch_id)
-        elif step.input_id == sketch_id and step.kind in ('extrude', 'revolve', 'sweep') and not (
-                'curves' in args or 'profile_faces' in args):
-            yield from args.get('profiles', [args])
+    return (selection for _, selection in dependent_profile_selections(graph, sketch_id))
 
 
 def _preserve_dependent_profiles(graph, candidate, sketch_id):
-    before = graph.results[sketch_id]
-    after = candidate.results[sketch_id]
-    old, new = before.profile_keys, after.profile_keys
-    missing = set(old) - set(new) - {None}
-
-    def unsafe(selector):
-        key = selector.get('profile_key')
-        if isinstance(key, str):
-            return key in missing
-        index = selector.get('profile_index', 0)
-        return (type(index) is not int or not 0 <= index < min(len(old), len(new))
-                or old[index] is None or old[index] != new[index])
-
-    if any(unsafe(selector) for selector in _dependent_profile_selectors(graph, sketch_id)):
+    before, after = graph.results[sketch_id], candidate.results[sketch_id]
+    if any(unsafe_profile_selection(before, after, selected)
+           for selected in _dependent_profile_selectors(graph, sketch_id)):
         raise ValueError('A downstream feature still needs a profile from this projection.')
 
 
-def _checked_candidate(graph, sketch_id, identifier, params):
+def _checked_candidate(graph, sketch_id, identifiers, params):
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
     candidate.edit(sketch_id, parameters=params)
-    if identifier in candidate.link_issues.get(sketch_id, {}):
+    if set(identifiers).intersection(candidate.link_issues.get(sketch_id, {})):
         raise ValueError('The replacement projection is still unresolved.')
     if (candidate.blocked.keys() - graph.blocked.keys()
             or any(issues.keys() - graph.link_issues.get(key, {}).keys()
@@ -111,10 +123,15 @@ def _checked_candidate(graph, sketch_id, identifier, params):
     return candidate
 
 
+def remove_lost_projections(graph, sketch_id, identifiers):
+    matches, params = _current_lost_projections(graph, sketch_id, identifiers)
+    matched = {row.identifier for row, _ in matches}
+    params['links'] = [link for link in params['links'] if link['id'] not in matched]
+    return _checked_candidate(graph, sketch_id, matched, params)
+
+
 def remove_lost_projection(graph, sketch_id, identifier):
-    _, params, index = _current_lost_projection(graph, sketch_id, identifier)
-    params['links'].pop(index)
-    return _checked_candidate(graph, sketch_id, identifier, params)
+    return remove_lost_projections(graph, sketch_id, (identifier,))
 
 
 def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
@@ -138,7 +155,7 @@ def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
         if not is_managed_rectangular_face(replacement):
             raise ValueError('Pick a rectangular face replacement with stable body-local boundary identities.')
     params['links'][index] = {**replacement, 'fallback': original['fallback']}
-    candidate = _checked_candidate(graph, sketch_id, identifier, params)
+    candidate = _checked_candidate(graph, sketch_id, (identifier,), params)
     if original['kind'] == 'face':
         before, after = graph.results[sketch_id], candidate.results[sketch_id]
         for selector in _dependent_profile_selectors(graph, sketch_id):
@@ -175,33 +192,79 @@ def _prove_frozen_profile_geometry(graph, candidate, sketch_id):
             raise ValueError('Breaking this link would change the geometry of a downstream profile.')
 
 
-def break_lost_projection(graph, sketch_id, identifier):
-    """Keep exactly the last cached planar edge/point under its original record and curve IDs."""
-    row, params, index = _current_lost_projection(graph, sketch_id, identifier)
-    if not row.can_break:
-        raise ValueError('Break Link here requires one saved planar line, circular curve or point.')
-    link = params['links'].pop(index)
-    saved = link['fallback']
-    before = graph.results[sketch_id]
-    geometry = restore_sketch_geometry(saved, before.plane, identifier)
-    params.setdefault('detached_links', []).append({'id': identifier, 'geometry': saved})
-    candidate = _checked_candidate(graph, sketch_id, identifier, params)
-    after = candidate.results[sketch_id]
-    # A detached record uses the same codec as the linked fallback. Verify
-    # that a downstream source can resolve the original token uniquely both
-    # before and after, instead of accidentally binding a coincident edge.
-    if geometry.edges:
-        name, frozen = geometry.edges[0]
+def _prove_frozen_curves(before, after, plane, edges):
+    from UI.model.sketch_curve_identity import same_native_planar_curve
+
+    old, new = (_named_curves(projectable_sketch_curves(result)) for result in (before, after))
+    detached = _named_curves(after.detached_edges)
+    for name, frozen in edges:
         identity = f'derived:{name}'
-        old = [edge for key, edge in projectable_sketch_curves(before) if key == identity]
-        new = [edge for key, edge in projectable_sketch_curves(after) if key == identity]
-        if (len(old) != 1 or len(new) != 1 or len([key for key, _ in after.detached_edges if key == name]) != 1
-                or any(edge.geom_type != frozen.geom_type or abs(edge.length - frozen.length) > 1.e-8
-                       or any((edge.position_at(t) - frozen.position_at(t)).length > 1.e-8 for t in (0., .5, 1.))
-                       for edge in (*old, *new))):
+        previous, current = old.get(identity, ()), new.get(identity, ())
+        if (len(previous) != 1 or len(current) != 1 or len(detached.get(name, ())) != 1
+                or any(not same_native_planar_curve(edge, frozen, plane) for edge in (*previous, *current))):
             raise ValueError('Breaking this link cannot preserve the exact projected curve identity.')
-    else:
-        if not any((point - geometry.points[0]).length <= 1.e-8 for point in after.detached_points):
-            raise ValueError('Could not preserve the last saved projection point.')
+
+
+def break_lost_projections(graph, sketch_id, identifiers):
+    """Freeze a group of cached planar links together with one dependency check."""
+    matches, params = _current_lost_projections(graph, sketch_id, identifiers)
+    if any(not row.can_break for row, _ in matches):
+        raise ValueError('Break Link requires saved planar curves or points for every selected projection.')
+    records = [params['links'][i] for _, i in matches]
+    size = sum(len(link['fallback']['edges']) + len(link['fallback']['points']) for link in records)
+    if size > _MAX_GROUP_GEOMETRY:
+        raise ValueError(f'Break at most {_MAX_GROUP_GEOMETRY} saved curves and points at once.')
+    return _freeze_projection_records(graph, sketch_id, params, records)
+
+
+def detach_sketch_links(graph, sketch_id, identifiers):
+    """Use the same exact transaction for links selected in the viewport."""
+    identifiers = tuple(identifiers)
+    if not identifiers or any(not isinstance(value, str) or not value for value in identifiers):
+        raise ValueError('Select at least one linked sketch curve or point.')
+    selected = set(identifiers)
+    if len(selected) != len(identifiers):
+        raise ValueError('Select each linked projection only once.')
+    sketch = next((feature for feature in graph.features if feature.id == sketch_id), None)
+    if sketch is None or sketch.kind != 'planar_sketch' or sketch_id not in graph.results:
+        raise ValueError('Edit a sketch with linked geometry first.')
+    params = sketch.parameters
+    records = [link for link in params.get('links', ()) if link['id'] in selected]
+    if len(records) != len(selected) or any('fallback' not in link for link in records):
+        raise ValueError('A selected link has no saved geometry to keep.')
+    # Ordinary Break Link also works on Include and Intersect records; their
+    # BREP coordinates must not be flattened as if they were lost projections.
+    return _freeze_projection_records(graph, sketch_id, params, records)
+
+
+def _freeze_projection_records(graph, sketch_id, params, records):
+    before = graph.results[sketch_id]
+    matched = {link['id'] for link in records}
+    edges, points = [], []
+    params['links'] = [link for link in params['links'] if link['id'] not in matched]
+    detached = params.setdefault('detached_links', [])
+    for link in records:
+        identifier, saved = link['id'], link['fallback']
+        geometry = restore_sketch_geometry(saved, before.plane, identifier)
+        edges.extend(geometry.edges)
+        points.extend(geometry.points)
+        detached.append({'id': identifier, 'geometry': saved})
+
+    candidate = _checked_candidate(graph, sketch_id, matched, params)
+    after = candidate.results[sketch_id]
+    _prove_frozen_curves(before, after, before.plane, edges)
+    if before.off_plane_edge_names != after.off_plane_edge_names:
+        raise ValueError('Breaking this link would change which curves belong to the sketch plane.')
+    # The independent BREP decoder preserves point order from each record.
+    # Prove the exact number and position, including coincident points, rather
+    # than accepting an unrelated existing point with the same coordinates.
+    expected = (*before.detached_points, *points)
+    if len(expected) != len(after.detached_points) or any(
+            (point - restored).length > 1.e-8 for point, restored in zip(expected, after.detached_points)):
+        raise ValueError('Could not preserve the last saved projection points.')
     _prove_frozen_profile_geometry(graph, candidate, sketch_id)
     return candidate
+
+
+def break_lost_projection(graph, sketch_id, identifier):
+    return break_lost_projections(graph, sketch_id, (identifier,))

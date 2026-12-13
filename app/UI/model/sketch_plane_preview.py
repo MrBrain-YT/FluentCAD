@@ -1,0 +1,107 @@
+"""Small non-pickable viewport overlays for a checked sketch plane transfer."""
+import numpy as np
+import pyvista as pv
+
+from UI.model.sketch_projection_curves import projectable_sketch_curves
+
+
+def _sample_limit(records, limit):
+    if len(records) <= limit:
+        return records
+    return (records[index * len(records) // limit] for index in range(limit))
+
+
+def sketch_plane_preview_geometry(sketch):
+    """Sample display wires, while the actual transaction keeps exact CAD geometry."""
+    curves = projectable_sketch_curves(sketch)
+    budget = max(4, min(96, 80_000 // max(1, len(curves))))
+    vertices, connectivity = [], []
+    for _, curve in _sample_limit(curves, 16_000):
+        count = 2 if curve.geom_type.name == 'LINE' else min(budget, max(24, int(min(curve.length, 100.) * 6)))
+        start = len(vertices)
+        if count == 2:
+            vertices.extend(tuple(curve.position_at(station)) for station in (0., 1.))
+        else:
+            vertices.extend(tuple(curve.position_at(float(station))) for station in np.linspace(0., 1., count))
+        connectivity.extend((count, *range(start, start + count)))
+    mesh = None
+    if vertices:
+        mesh = pv.PolyData(np.asarray(vertices))
+        mesh.lines = np.asarray(connectivity, dtype=np.int64)
+    points = [tuple(point) for point in (*sketch.linked_points, *sketch.detached_points,
+                                       *(point for _, point in (*sketch.mirror_points, *sketch.pattern_points)))]
+    state = sketch.constraint_status
+    if state is not None:
+        points.extend(tuple(sketch.plane.from_local_coords((*point, 0.))) for point in state.points.values())
+    return mesh, np.asarray(list(_sample_limit(points, 16_000)), dtype=float).reshape(-1, 3)
+
+
+class SketchPlanePreview:
+    def __init__(self, plotter, graph, sketch_id):
+        self.plotter, self.graph, self.sketch_id = plotter, graph, sketch_id
+        self.original = None
+        self.actors = []
+        self.pending = None
+        self.plan = None
+
+    def _add(self, mesh, *, color, lines=False):
+        if mesh is None or not mesh.n_points:
+            return
+        actor = self.plotter.add_mesh(mesh, color=color, line_width=3., point_size=8., pickable=False,
+                                      reset_camera=False, render=False,
+                                      style='wireframe' if lines else 'points', lighting=False)
+        actor.UseBoundsOff()
+        self.actors.append(actor)
+
+    def _draw(self, result, color):
+        mesh, points = result
+        self._add(mesh, color=color, lines=True)
+        if len(points):
+            self._add(pv.PolyData(points), color=color)
+
+    def _draw_axes(self, sketch, geometry):
+        origin = np.asarray(tuple(sketch.plane.origin))
+        mesh, points = geometry
+        if mesh is not None:
+            b = np.asarray(mesh.bounds).reshape(3, 2)
+            span = np.max(b[:, 1] - b[:, 0])
+        else:
+            span = np.max(np.ptp(points, axis=0)) if len(points) else 1.
+        length = max(.5, min(20., span * .23))
+        for axis, color in ((sketch.plane.x_dir, '#e27559'), (sketch.plane.y_dir, '#6cc08a')):
+            direction = np.asarray(tuple(axis))
+            self._add(pv.Line(origin, origin + direction * length), color=color, lines=True)
+
+    def _clear(self):
+        for actor in self.actors:
+            self.plotter.remove_actor(actor, render=False)
+        had_actors = bool(self.actors)
+        self.actors.clear()
+        return had_actors
+
+    def show(self, plan):
+        if plan is self.plan or self.plotter is None:
+            return
+        had_actors = self._clear()
+        self.plan = plan
+        self.pending = None
+        if plan is not None:
+            try:
+                if self.original is None:
+                    self.original = sketch_plane_preview_geometry(self.graph.results[self.sketch_id])
+                sketch = plan.graph.results[self.sketch_id]
+                self.pending = sketch_plane_preview_geometry(sketch)
+                self._draw(self.original, '#d6a64f')
+                self._draw(self.pending, '#48cdbb')
+                self._draw_axes(sketch, self.pending)
+            except (ValueError, RuntimeError):
+                # Failure to draw a review overlay cannot change an approved
+                # CAD candidate or leave half of its preview visible.
+                had_actors = self._clear() or had_actors
+                self.pending = None
+        if had_actors or self.actors:
+            self.plotter.render()
+
+    def close(self):
+        self.show(None)
+        self.original = None

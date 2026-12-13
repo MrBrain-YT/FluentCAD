@@ -8,11 +8,13 @@ class LostProjectionDialog(QtWidgets.QDialog):
         self.setWindowTitle('Manage Lost Projections')
         self.setMinimumWidth(455)
         self.action = self.identifier = None
+        self.identifiers = ()
         self._rows = {item.identifier: item for item in rows}
         self._select_preview = select_preview
         layout = QtWidgets.QVBoxLayout(self)
         table = self.table = QtWidgets.QTreeWidget()
         table.setRootIsDecorated(False)
+        table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         table.setHeaderLabels(['Lost projection', 'Previous source'])
         table.setAccessibleName('Unresolved sketch projections')
         for i, row in enumerate(rows, 1):
@@ -38,28 +40,40 @@ class LostProjectionDialog(QtWidgets.QDialog):
         self.remove.clicked.connect(lambda: self._choose('remove'))
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        table.currentItemChanged.connect(self._selection_changed)
-        table.setCurrentItem(table.topLevelItem(0))
+        table.itemSelectionChanged.connect(self._selection_changed)
+        table.setCurrentItem(table.topLevelItem(0), 0, QtCore.QItemSelectionModel.ClearAndSelect)
 
-    def _selection_changed(self, current, previous=None):
-        identifier = current.data(0, QtCore.Qt.UserRole) if current is not None else None
-        row = self._rows.get(identifier)
-        self.remove.setEnabled(row is not None)
-        self.relink.setEnabled(row is not None and row.can_relink)
-        self.break_link.setEnabled(row is not None and row.can_break)
-        message = row.issue if row else ''
-        if row and not row.can_relink:
-            message += '\nRelink here supports single edges, vertices, sketch curves, and compatible rectangular faces.'
-        if row and not row.can_break:
-            message += '\nBreak Link here requires one saved planar line, circular curve or point.'
+    def selected_ids(self):
+        # Keep a deterministic order, independent of Ctrl-click order.
+        return tuple(self.table.topLevelItem(i).data(0, QtCore.Qt.UserRole)
+                     for i in range(self.table.topLevelItemCount()) if self.table.topLevelItem(i).isSelected())
+
+    def _selection_changed(self):
+        ids = self.selected_ids()
+        rows = [self._rows[identifier] for identifier in ids]
+        self.remove.setEnabled(bool(rows))
+        self.relink.setEnabled(len(rows) == 1 and rows[0].can_relink)
+        self.break_link.setEnabled(bool(rows) and all(row.can_break for row in rows))
+        if len(rows) == 1:
+            row = rows[0]
+            message = row.issue
+            if not row.can_relink:
+                message += '\nRelink here supports single edges, vertices, sketch curves, and compatible rectangular faces.'
+            if not row.can_break:
+                message += '\nThis projection does not have supported saved planar curves or points.'
+        elif rows:
+            message = f'{len(rows)} projections selected. Select one to relink it.'
+            if not self.break_link.isEnabled():
+                message += '\nEvery selection must have supported saved geometry before breaking the group.'
+        else:
+            message = 'Select one or more lost projections.'
         self.reason.setText(message)
-        self._select_preview(identifier)
+        self._select_preview(ids)
 
     def _choose(self, action):
-        item = self.table.currentItem()
-        identifier = item.data(0, QtCore.Qt.UserRole) if item else None
-        row = self._rows.get(identifier)
-        if (row is not None and (action != 'relink' or row.can_relink)
-                and (action != 'break' or row.can_break)):
-            self.action, self.identifier = action, identifier
+        button = {'relink': self.relink, 'break': self.break_link, 'remove': self.remove}[action]
+        ids = self.selected_ids()
+        if ids and button.isEnabled():
+            self.action, self.identifiers = action, ids
+            self.identifier = ids[0] if len(ids) == 1 else None
             self.accept()

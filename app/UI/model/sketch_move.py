@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from UI.model.sketch_association_edit import require_sketch_association_edit
 from UI.model.sketch_fit_geometry import transform_fit_geometry
 from UI.model.feature_graph import FeatureGraph
 from UI.model.parametric_sketch import ELLIPSE_AXES, circle_radius_name, ellipse_radius_name, has_named_ellipse_axes
@@ -30,20 +31,22 @@ def sketch_selection(params, selection):
     return indices, names
 
 
-def transform_sketch_selection(graph, feature_id, selection, translation, angle, copy):
+def transform_sketch_selection(graph, feature_id, selection, translation, angle, copy, *, pivot=None):
     features = graph.features
     feature = next(item for item in features if item.id == feature_id)
     params = feature.parameters
     entities = params['entities']
     indices, names = sketch_selection(params, selection)
     if not copy:
-        return move_sketch_points(graph, feature_id, names, translation, angle, entities=indices)
+        candidate = move_sketch_points(graph, feature_id, names, translation, angle, entities=indices, pivot=pivot)
+        require_sketch_association_edit(graph, candidate, feature_id, 'Move')
+        return candidate
 
     sketch = graph.results[feature_id]
     state = sketch.constraint_status
     if not names or state is None or any(name not in state.points for name in names):
         raise ValueError('Select entities or points with named sketch coordinates.')
-    transform = sketch_transform(translation, angle)
+    transform = sketch_transform(translation, angle, pivot=pivot)
     if all(abs(value) < 1e-9 for value in (*translation, angle % 360)):
         raise ValueError('Enter a displacement or rotation for the copy.')
     prefix = uuid4().hex
@@ -116,7 +119,8 @@ def transform_sketch_selection(graph, feature_id, selection, translation, angle,
         if 'placement' in cloned:
             cloned['placement'] = transform(cloned['placement'])
         constraints.append(cloned)
-    candidate = FeatureGraph(features, graph.parameters)
+    candidate = FeatureGraph(features, graph.parameters, previous=graph)
+    require_sketch_association_edit(graph, candidate, feature_id, 'Copy')
     final = candidate.results[feature_id].constraint_status
     if (any(np.linalg.norm(final.points[name] - point) > 1e-6 for name, point in state.points.items())
             or any(abs(final.radii[name] - radius) > 1e-6 for name, radius in state.radii.items())):

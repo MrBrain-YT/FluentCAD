@@ -48,12 +48,17 @@ def move_sketch_point(graph, feature_id, point_name, position):
     return result
 
 
-def sketch_transform(translation, angle):
+def sketch_transform(translation, angle, *, pivot=None):
     delta = np.asarray(translation, dtype=float)
     if delta.shape != (2,) or not np.isfinite(delta).all() or not np.isfinite(angle):
         raise ValueError('Translation and rotation must be finite.')
     theta = np.radians(angle)
     rotation = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
+    if pivot is not None:
+        pivot = np.asarray(pivot, dtype=float)
+        if pivot.shape != (2,) or not np.isfinite(pivot).all():
+            raise ValueError('The rotation pivot must be a finite point in the sketch plane.')
+        delta = delta + pivot - rotation @ pivot
     return lambda point: (rotation @ point + delta).tolist()
 
 
@@ -63,7 +68,7 @@ def rotate_sketch_ellipse(entity, angle):
         entity['rotation'] = f'({existing}) + ({angle})' if isinstance(existing, str) else existing + angle
 
 
-def move_sketch_points(graph, feature_id, point_names, translation, angle=0, *, entities=()):
+def move_sketch_points(graph, feature_id, point_names, translation, angle=0, *, entities=(), pivot=None):
     """Transform named points together while solving the existing constraints."""
     feature = next((item for item in graph.features if item.id == feature_id), None)
     if feature is None or feature.kind != 'planar_sketch' or feature_id not in graph.results:
@@ -72,7 +77,7 @@ def move_sketch_points(graph, feature_id, point_names, translation, angle=0, *, 
     state = graph.results[feature_id].constraint_status
     if state is None or not names or any(name not in state.points for name in names):
         raise ValueError('Choose named sketch points to move.')
-    transform = sketch_transform(translation, angle)
+    transform = sketch_transform(translation, angle, pivot=pivot)
     params = deepcopy(feature.parameters)
     for index in entities:
         rotate_sketch_ellipse(params['entities'][index], angle)
@@ -99,7 +104,7 @@ def solve_sketch_transform(graph, feature_id, params, targets, radii, *, reseede
     features = graph.features
     def rebuild(parameters):
         return FeatureGraph((replace(item, parameters=parameters) if item.id == feature_id else item
-                             for item in features), graph.parameters)
+                             for item in features), graph.parameters, previous=graph)
     probe = rebuild(temporary)
     before = state
     if reseeded:

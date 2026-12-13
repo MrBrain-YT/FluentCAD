@@ -10,6 +10,20 @@ from UI.model.sketch_projection_curves import named_sketch_curves
 
 RECTANGULAR_OPTIONS = ('symmetric_x', 'symmetric_y', 'distance_type_x', 'distance_type_y')
 RECTANGULAR_DEFAULTS = (False, False, 'spacing', 'spacing')
+UNCHANGED_AXIS = object()
+SKETCH_X_DIRECTION = '@sketch:x'
+
+
+def sketch_x_direction(plane):
+    return cad.Edge.make_line(plane.origin, plane.origin + plane.x_dir)
+
+
+
+def rectangular_direction(edge):
+    if edge.geom_type != cad.GeomType.LINE:
+        raise ValueError('Select a straight sketch segment for each pattern direction.')
+    return (edge.position_at(1) - edge.position_at(0)).normalized()
+
 
 
 def _rectangular_axis(count, distance, symmetric, mode):
@@ -60,7 +74,8 @@ def suppressed_pattern_edge(name, prefixes):
     if name.startswith('derived:'):
         name = name[len('derived:'):]
     parts = name.split(':')
-    return len(parts) == 6 and parts[0] == 'pattern' and ':'.join(parts[:4]) in prefixes
+    return (len(parts) in (5, 6) and parts[0] == 'pattern' and parts[-2] in ('edge', 'point')
+            and ':'.join(parts[:-2]) in prefixes)
 
 
 def has_suppressed_pattern_boundary(key, prefixes):
@@ -78,48 +93,89 @@ def has_suppressed_pattern_boundary(key, prefixes):
     return False
 
 
-def build_sketch_pattern(plane, identifier, kind, edges, points, reference, values, *, suppressed=()):
+def circular_copy_ids(count, symmetric=False):
+    if type(count) is not int or not 2 <= count <= 100:
+        raise ValueError('Use between two and one hundred circular pattern instances.')
+    if type(symmetric) is not bool:
+        raise ValueError('Invalid circular pattern spacing.')
+    if symmetric:
+        if count % 2 == 0:
+            raise ValueError('Symmetric circular spacing requires an odd count, including the original.')
+        half = count // 2
+        return tuple(str(index) for index in range(-half, half + 1) if index)
+    return tuple(str(index) for index in range(1, count))
+
+
+def sketch_pattern_transforms(plane, kind, reference, values, *, second_reference=None):
+    """Return copy addresses and planar transforms used by preview and rebuild."""
     if kind == 'rectangular':
         x_indices, y_indices, step_x, step_y = rectangular_pattern_layout(values)
-        addresses = {f'{i}:{j}' for i in x_indices for j in y_indices if i or j}
-        excluded = _validate_suppressed_instances(suppressed, addresses)
-        if reference.geom_type != cad.GeomType.LINE:
-            raise ValueError('Select a straight sketch segment for the pattern direction.')
-        u = (reference.position_at(1) - reference.position_at(0)).normalized()
-        v = plane.z_dir.cross(u).normalized()
+        u = rectangular_direction(reference)
+        v = plane.z_dir.cross(u).normalized() if second_reference is None else rectangular_direction(second_reference)
+        if second_reference is not None and u.cross(v).length < 1e-6:
+            raise ValueError('The two pattern directions cannot be parallel.')
         # Preserve the legacy positive copy IDs and give new copies signed
         # indices relative to the permanently authored source at (0, 0).
         instances = [(f'{i}:{j}', u * (i * step_x) + v * (j * step_y))
-                     for i in x_indices for j in y_indices if (i or j) and f'{i}:{j}' not in excluded]
+                     for i in x_indices for j in y_indices if i or j]
         move_edge = lambda edge, delta: edge.translate(delta)
         move_point = lambda point, delta: cad.Vector(point) + delta
     elif kind == 'circular':
-        if suppressed:
-            raise ValueError('Instance suppression is supported for rectangular sketch patterns only.')
-        count, angle = values
-        if count < 2 or not 0 < abs(angle) <= 360:
+        if len(values) not in (2, 3):
+            raise ValueError('Invalid circular pattern settings.')
+        count, angle = values[:2]
+        symmetric = values[2] if len(values) == 3 else False
+        addresses = circular_copy_ids(count, symmetric)
+        if symmetric and not 0 < angle < 360:
+            raise ValueError('Use a total symmetric angle greater than 0 and less than 360 degrees.')
+        if not 0 < abs(angle) <= 360:
             raise ValueError('Use at least two instances and a nonzero sweep of at most 360 degrees.')
         axis = cad.Axis(reference, plane.z_dir)
-        step = angle / (count if math.isclose(abs(angle), 360, abs_tol=1e-9) else count - 1)
-        instances = [(str(i), i * step) for i in range(1, count)]
+        full = not symmetric and math.isclose(abs(angle), 360, abs_tol=1e-9)
+        step = angle / (count if full else count - 1)
+        instances = [(address, int(address) * step) for address in addresses]
         move_edge = lambda edge, degrees: edge.rotate(axis, degrees)
         move_point = lambda point, degrees: cad.Vertex(*tuple(point)).rotate(axis, degrees).center()
     else:
         raise ValueError('Invalid sketch pattern type.')
+    return instances, move_edge, move_point
+
+
+def sketch_pattern_instance_anchors(plane, kind, reference, values, point, *, second_reference=None):
+    instances, _, move_point = sketch_pattern_transforms(
+        plane, kind, reference, values, second_reference=second_reference)
+    return tuple((address, tuple(move_point(point, transform))) for address, transform in instances)
+
+
+def build_sketch_pattern(plane, identifier, kind, edges, points, reference, values, *,
+                         suppressed=(), second_reference=None):
+    instances, move_edge, move_point = sketch_pattern_transforms(
+        plane, kind, reference, values, second_reference=second_reference)
+    excluded = _validate_suppressed_instances(suppressed, {address for address, _ in instances})
+    if kind == 'rectangular':
+        instances = [(address, transform) for address, transform in instances if address not in excluded]
     if len(instances) * (len(edges) + len(points)) > 5000:
         raise ValueError('Reduce the number of selected objects or instances.')
     output, output_points, construction = [], [], set()
-    seen_edges = [[edge] for edge, _ in edges]
+    seen_edges = [[(edge, edge.bounding_box())] for edge, _ in edges] if kind == 'circular' else ()
     seen_points = [[cad.Vector(point)] for point in points]
     for instance, transform in instances:
         prefix = f'pattern:{identifier}:{instance}'
+        visible = instance not in excluded
         for i, (edge, is_construction) in enumerate(edges):
             name = f'{prefix}:edge:{i}'
             copy = move_edge(edge, transform)
             if kind == 'circular':
-                if any(same_sketch_curve(original, copy) for original in seen_edges[i]):
+                bounds = copy.bounding_box()
+                if any(same_sketch_curve(original, copy, original_bounds=original_bounds, reflected_bounds=bounds)
+                       for original, original_bounds in seen_edges[i]):
                     continue
-                seen_edges[i].append(copy)
+                # Reserve canonical duplicates even for an excluded copy.
+                # A later rotationally identical instance must not take its
+                # name/geometry and reappear when this earlier copy is hidden.
+                seen_edges[i].append((copy, bounds))
+            if not visible:
+                continue
             output.append((name, copy))
             if is_construction:
                 construction.add(name)
@@ -128,7 +184,8 @@ def build_sketch_pattern(plane, identifier, kind, edges, points, reference, valu
             if any((copy - previous).length <= 1e-6 for previous in seen_points[i]):
                 continue
             seen_points[i].append(copy)
-            output_points.append((f'{prefix}:point:{i}', copy))
+            if visible:
+                output_points.append((f'{prefix}:point:{i}', copy))
     return SketchReflection(tuple(output), tuple(output_points), frozenset(construction))
 
 
@@ -167,11 +224,20 @@ def rebuild_sketch_patterns(entries, plane, entities, tools, normal, derived, na
                 raise ValueError('Invalid sketch pattern sources.')
         if (not curves and not handles) or any(ref not in edges for ref in curves) or any(ref not in points for ref in handles):
             raise ValueError('A sketch pattern source is missing or ambiguous.')
+        second_reference = None
         if kind == 'rectangular':
             direction = entry.get('direction')
-            if not isinstance(direction, str) or direction not in edges:
+            if direction == SKETCH_X_DIRECTION:
+                reference = sketch_x_direction(plane)
+            elif isinstance(direction, str) and direction in edges:
+                reference = edges[direction][0]
+            else:
                 raise ValueError('The sketch pattern direction is missing or ambiguous.')
-            reference = edges[direction][0]
+            if 'direction_y' in entry:
+                second = entry['direction_y']
+                if not isinstance(second, str) or second not in edges:
+                    raise ValueError('The second sketch pattern direction is missing or ambiguous.')
+                second_reference = edges[second][0]
             values = (count(entry.get('count_x')), count(entry.get('count_y')),
                       number(entry.get('spacing_x')), number(entry.get('spacing_y')),
                       *(entry.get(key, default) for key, default in zip(RECTANGULAR_OPTIONS, RECTANGULAR_DEFAULTS)))
@@ -183,14 +249,15 @@ def rebuild_sketch_patterns(entries, plane, entities, tools, normal, derived, na
                 reference = plane.from_local_coords((*map(number, center), 0))
             else:
                 raise ValueError('The sketch pattern center is missing.')
-            values = count(entry.get('count')), number(entry.get('angle'))
+            values = count(entry.get('count')), number(entry.get('angle')), entry.get('symmetric', False)
         else:
             raise ValueError('Invalid sketch pattern type.')
         suppressed = entry.get('suppressed_instances', [])
         if not isinstance(suppressed, list):
             raise ValueError('Invalid suppressed pattern instance list.')
         result = build_sketch_pattern(plane, identifier, kind, [edges[ref] for ref in curves],
-                                      [points[ref] for ref in handles], reference, values, suppressed=suppressed)
+                                      [points[ref] for ref in handles], reference, values, suppressed=suppressed,
+                                      second_reference=second_reference)
         for name, edge in result.edges:
             edges[name] = edge, name in result.construction
         points.update(result.points)
@@ -242,82 +309,128 @@ def has_sketch_pattern_suppression_manifest(manifest):
 RECTANGULAR_VALUE_KEYS = ('count_x', 'count_y', 'spacing_x', 'spacing_y')
 
 
-def rectangular_pattern_entry(graph, sketch_id, pattern_id):
+def has_v41_sketch_pattern_manifest(manifest):
+    from UI.model.snapshot import _snapshot_graph_records
+
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for feature in graph['features']:
+            if not isinstance(feature, dict) or feature.get('kind') != 'planar_sketch':
+                continue
+            params = feature.get('parameters')
+            entries = params.get('patterns') if isinstance(params, dict) else None
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get('kind') == 'circular' and (entry.get('suppressed_instances') or entry.get('symmetric')):
+                    return True
+                if entry.get('kind') == 'rectangular' and (
+                        'direction_y' in entry or entry.get('direction') == SKETCH_X_DIRECTION):
+                    return True
+    return False
+
+
+def sketch_pattern_entry(graph, sketch_id, pattern_id, *, kind=None):
     sketch = next((feature for feature in graph.features if feature.id == sketch_id), None)
     if sketch is None:
         raise ValueError('The sketch pattern is no longer available.')
     entry = next((entry for entry in sketch.parameters.get('patterns', ())
-                  if entry['id'] == pattern_id and entry['kind'] == 'rectangular'), None)
+                  if entry['id'] == pattern_id and (kind is None or entry['kind'] == kind)), None)
     if entry is None:
-        raise ValueError('Select a copy of a rectangular sketch pattern.')
+        raise ValueError(f'Select a copy of a {kind or "linked"} sketch pattern.')
     return entry
 
 
-def rectangular_pattern_owner(name, sketch, graph, sketch_id):
-    """Resolve the exact owner's generated edge/point, never a lookalike or a circular copy."""
+def rectangular_pattern_entry(graph, sketch_id, pattern_id):
+    return sketch_pattern_entry(graph, sketch_id, pattern_id, kind='rectangular')
+
+
+def sketch_pattern_owner(name, sketch, graph, sketch_id, *, kind=None):
+    """Resolve the generated object's exact owner without accepting lookalikes."""
     if not isinstance(name, str) or not name.startswith('pattern:'):
         return None
     parts = name.split(':')
-    if len(parts) != 6 or parts[4] not in ('edge', 'point'):
+    if len(parts) not in (5, 6) or parts[-2] not in ('edge', 'point'):
         return None
-    if not any(ref == name for ref, _ in (sketch.pattern_edges if parts[4] == 'edge' else sketch.pattern_points)):
+    if not any(ref == name for ref, _ in (sketch.pattern_edges if parts[-2] == 'edge' else sketch.pattern_points)):
         return None
     try:
-        rectangular_pattern_entry(graph, sketch_id, parts[1])
+        record = sketch_pattern_entry(graph, sketch_id, parts[1], kind=kind)
     except ValueError:
+        return None
+    if (len(parts) == 6) != (record['kind'] == 'rectangular'):
         return None
     return parts[1]
 
 
-def edit_rectangular_pattern(graph, sketch_id, pattern_id, authored, suppressed):
-    """Update one existing pattern in a disposable candidate; protect persistent dependents."""
-    from UI.model.feature_graph import FeatureGraph, feature_dependencies
+def rectangular_pattern_owner(name, sketch, graph, sketch_id):
+    return sketch_pattern_owner(name, sketch, graph, sketch_id, kind='rectangular')
 
-    rectangular_pattern_entry(graph, sketch_id, pattern_id)
-    feature = next(feature for feature in graph.features if feature.id == sketch_id)
-    params = feature.parameters
-    entries = params['patterns']
-    index = next(i for i, entry in enumerate(entries) if entry['id'] == pattern_id)
-    original = entries[index]
+
+def edit_circular_pattern(graph, sketch_id, pattern_id, authored, suppressed, *, center=None):
+    original = sketch_pattern_entry(graph, sketch_id, pattern_id, kind='circular')
+    values = tuple(authored)
+    if len(values) not in (2, 3) or (len(values) == 3 and type(values[2]) is not bool):
+        raise ValueError('Invalid circular pattern settings.')
+    updated = {**original, 'count': values[0], 'angle': values[1]}
+    if len(values) == 3:
+        if values[2]:
+            updated['symmetric'] = True
+        else:
+            updated.pop('symmetric', None)
+    if center is not None:
+        updated['center'] = list(center) if isinstance(center, tuple) else center
+    if suppressed or 'suppressed_instances' in original:
+        updated['suppressed_instances'] = list(suppressed)
+    params = next(feature.parameters for feature in graph.features if feature.id == sketch_id)
+    return _edit_pattern_candidate(graph, sketch_id, pattern_id, params, original, updated)
+
+
+def edit_rectangular_pattern(graph, sketch_id, pattern_id, authored, suppressed, *, direction=None,
+                             second_direction=UNCHANGED_AXIS):
+    original = rectangular_pattern_entry(graph, sketch_id, pattern_id)
     values = tuple(authored)
     if len(values) != 8:
         raise ValueError('Invalid rectangular pattern settings.')
     updated = {**original, **dict(zip(RECTANGULAR_VALUE_KEYS, values[:4]))}
+    if direction is not None:
+        if not isinstance(direction, str):
+            raise ValueError('Select a straight sketch segment for the pattern direction.')
+        updated['direction'] = direction
+    if second_direction is None:
+        updated.pop('direction_y', None)
+    elif second_direction is not UNCHANGED_AXIS:
+        if not isinstance(second_direction, str):
+            raise ValueError('Select a straight sketch segment for the second pattern direction.')
+        updated['direction_y'] = second_direction
     for key, default, value in zip(RECTANGULAR_OPTIONS, RECTANGULAR_DEFAULTS, values[4:]):
         if key in original or value != default:
             updated[key] = value
     if suppressed or 'suppressed_instances' in original:
         updated['suppressed_instances'] = list(suppressed)
+    params = next(feature.parameters for feature in graph.features if feature.id == sketch_id)
+    return _edit_pattern_candidate(graph, sketch_id, pattern_id, params, original, updated)
+
+
+def _edit_pattern_candidate(graph, sketch_id, pattern_id, params, original, updated):
+    """Update an existing pattern in a disposable candidate; protect persistent dependents."""
     if updated == original:
         return graph
+    from UI.model.feature_graph import FeatureGraph
+    from UI.model.sketch_association_edit import require_sketch_association_edit
+
+    entries = params['patterns']
+    index = next(i for i, entry in enumerate(entries) if entry['id'] == pattern_id)
     entries[index] = updated
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
     candidate.edit(sketch_id, parameters=params)
-    if (candidate.blocked.keys() - graph.blocked.keys()
-            or any(issues.keys() - graph.link_issues.get(key, {}).keys()
-                   for key, issues in candidate.link_issues.items())):
-        raise ValueError('Pattern edit would leave a dependent feature or projected link unresolved.')
 
-    before, after = graph.results[sketch_id], candidate.results[sketch_id]
-    old_keys, new_keys = set(before.profile_keys), set(after.profile_keys)
-    missing = old_keys - new_keys - {None}
-
-    def references_lost_profile(value):
-        if isinstance(value, dict):
-            key = value.get('profile_key')
-            if isinstance(key, str) and key in missing:
-                return True
-            # A legacy index has no stable identity. Keep its previous slot
-            # and profile key, and refuse an unverifiable anonymous profile.
-            if key is None and type(index := value.get('profile_index')) is int:
-                if (not 0 <= index < min(len(before.profile_keys), len(after.profile_keys))
-                        or before.profile_keys[index] is None
-                        or before.profile_keys[index] != after.profile_keys[index]):
-                    return True
-            return any(references_lost_profile(item) for item in value.values())
-        return isinstance(value, list) and any(references_lost_profile(item) for item in value)
-
-    for dependent in graph.features:
-        if sketch_id in feature_dependencies(dependent) and references_lost_profile(dependent.parameters):
-            raise ValueError('Pattern edit would replace or remove a profile required by a downstream feature.')
+    require_sketch_association_edit(graph, candidate, sketch_id, 'Pattern edit')
+    after = candidate.results[sketch_id]
+    if updated['kind'] == 'circular' and not any(name.startswith(f'pattern:{pattern_id}:')
+            for name, _ in (*after.pattern_edges, *after.pattern_points)):
+        raise ValueError('Keep at least one unique circular copy enabled.')
     return candidate

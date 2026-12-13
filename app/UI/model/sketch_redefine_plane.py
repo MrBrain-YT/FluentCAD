@@ -1,5 +1,6 @@
 """Move a native sketch to an earlier datum while preserving local coordinates."""
 from dataclasses import dataclass
+import math
 
 import build123d as cad
 import numpy as np
@@ -7,8 +8,7 @@ import numpy as np
 from UI.model.feature_graph import FeatureGraph, feature_dependencies, sketch_profile_index
 
 _TOLERANCE = 2.e-7
-_UNSUPPORTED_SKETCH_ENTRIES = ('links', 'detached_links', 'offsets', 'corners', 'mirrors', 'patterns',
-                               'inline_spatial_curves')
+_AXES = ('x_dir', 'y_dir', 'z_dir')
 _NATIVE_TYPES = {'line', 'arc', 'circle', 'ellipse', 'spline', 'fit_spline', 'nurbs', 'periodic_nurbs'}
 
 
@@ -18,6 +18,7 @@ class PlaneChoice:
     name: str
     position: int
     shift: tuple
+    rotation: float = 0.
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,27 @@ class SketchRedefinition:
     graph: FeatureGraph
     shift: tuple
     extrusions: tuple
+    rotation: float = 0.
+    tilt: float = 0.
+
+
+class SketchFrameChange:
+    def __init__(self, source, target):
+        self.source = source
+        self.target = target
+        self.shift = target.origin - source.origin
+        self.parallel = all((getattr(source, axis) - getattr(target, axis)).length <= 1.e-9 for axis in _AXES)
+        self.location = target.location * source.location.inverse() if not self.parallel else None
+        trace = sum(getattr(source, axis).dot(getattr(target, axis)) for axis in _AXES)
+        self.rotation = 0. if self.parallel else math.degrees(math.acos(max(-1., min(1., (trace - 1.) / 2.))))
+        self.tilt = 0. if self.parallel else math.degrees(math.acos(
+            max(-1., min(1., source.z_dir.dot(target.z_dir)))))
+
+    def point(self, world):
+        return world + self.shift if self.parallel else self.target.from_local_coords(self.source.to_local_coords(world))
+
+    def shape(self, shape):
+        return shape.translate(self.shift) if self.parallel else shape.moved(self.location)
 
 
 def _named_sketch(graph, sketch_id):
@@ -33,35 +55,46 @@ def _named_sketch(graph, sketch_id):
     if index is None or steps[index].kind != 'planar_sketch' or sketch_id not in graph.results:
         raise ValueError('Choose an active native planar sketch.')
     step = steps[index]
-    if any(step.parameters.get(key) for key in _UNSUPPORTED_SKETCH_ENTRIES):
-        raise ValueError('This first Redefine tool does not change linked, detached, derived, or 3D sketch geometry.')
+    params = step.parameters
+    result = graph.results[sketch_id]
+    linked = params.get('links', ())
+    detached = params.get('detached_links', ())
+    if (params.get('inline_spatial_curves') or result.off_plane_edge_names
+            or any(item['geometry'].get('space', 'sketch') != 'sketch' for item in detached)
+            or any(link.get('operation') != 'project' for link in linked)):
+        raise ValueError('Redefine does not move spatial, included, or intersection sketch geometry.')
+    if linked and graph.link_issues.get(sketch_id):
+        raise ValueError('Resolve the lost projections before redefining the sketch plane.')
+
     def named(entity):
         refs = [entity.get('center')] if entity['type'] in ('circle', 'ellipse') else entity.get('points', [])
         return entity['type'] in _NATIVE_TYPES and bool(refs) and all(isinstance(ref, str) for ref in refs)
 
-    if (not step.parameters.get('points') or not step.parameters.get('entities')
-            or any(not named(entity) for entity in step.parameters['entities'])):
-        raise ValueError('Choose a native line, arc, circle, ellipse, or spline sketch with named geometry.')
+    if (any(not named(entity) for entity in params.get('entities', ()))
+            or not (params.get('points') or linked or detached)):
+        raise ValueError('Choose a sketch with named native geometry or exact planar projections.')
     plane = graph.results.get(step.input_id)
     if not isinstance(plane, cad.Plane):
         raise ValueError('The existing sketch plane is not available.')
     return steps, index, step, plane
 
 
-def compatible_redefine_planes(graph, sketch_id):
+def compatible_redefine_planes(graph, sketch_id, *, allow_reorient=False):
     steps, position, sketch, old = _named_sketch(graph, sketch_id)
     choices = []
     for i, step in enumerate(steps[:position]):
         if step.kind != 'datum_plane' or step.id == sketch.input_id:
             continue
         new = graph.results.get(step.id)
-        if not isinstance(new, cad.Plane) or any((getattr(old, axis) - getattr(new, axis)).length > 1.e-9
-                                                  for axis in ('x_dir', 'y_dir', 'z_dir')):
+        if not isinstance(new, cad.Plane):
             continue
-        shift = new.origin - old.origin
-        if abs(shift.dot(old.z_dir)) <= _TOLERANCE:
+        transform = SketchFrameChange(old, new)
+        if transform.parallel:
+            if abs(transform.shift.dot(old.z_dir)) <= _TOLERANCE:
+                continue
+        elif not allow_reorient:
             continue
-        choices.append(PlaneChoice(step.id, step.name, i + 1, tuple(shift)))
+        choices.append(PlaneChoice(step.id, step.name, i + 1, tuple(transform.shift), transform.rotation))
     return tuple(choices)
 
 
@@ -95,18 +128,62 @@ def _overlap(shape, other, measure):
     return sum(getattr(part, measure) for part in parts if isinstance(part, kind))
 
 
-def _same_moved_geometry(before, after, shift, measure):
+def _same_moved_geometry(before, after, transform, measure):
     expected = getattr(before, measure)
     tolerance = max(1.e-8, expected * 1.e-8)
     return (abs(expected - getattr(after, measure)) <= tolerance
-            and (before.center() + shift - after.center()).length <= _TOLERANCE
-            and abs(expected - _overlap(before.translate(shift), after, measure)) <= tolerance)
+            and (transform.point(before.center()) - after.center()).length <= _TOLERANCE
+            and abs(expected - _overlap(transform.shape(before), after, measure)) <= tolerance)
 
 
-def _same_local_sketch(old, new, shift):
+def _same_curves(old, new, transform):
+    if len(old) != len(new):
+        return False
+    for (name, first), (other, second) in zip(old, new):
+        if (name != other or first.geom_type != second.geom_type
+                or abs(first.length - second.length) > _TOLERANCE
+                or first.is_closed != second.is_closed):
+            return False
+        moved = transform.shape(first)
+        if first.is_closed and first.geom_type == cad.GeomType.CIRCLE:
+            # OCCT's arbitrary parameter seam can change when a full circle
+            # is rebuilt in a new world frame. A closed circle has no endpoint
+            # to preserve; compare its analytic center, radius, and normal.
+            from UI.model.curve_spans import native_curve
+            original, _, _ = native_curve(moved)
+            changed, _, _ = native_curve(second)
+            if ((moved.arc_center - second.arc_center).length > _TOLERANCE
+                    or abs(moved.radius - second.radius) > _TOLERANCE
+                    or abs(original.Axis().Direction().Dot(changed.Axis().Direction())) < 1. - 1.e-10):
+                return False
+            continue
+        # Match the parameter direction as well as the location, because
+        # downstream references can use a particular end of a shared edge.
+        for t in (0., .13, .25, .5, .61, .75, .91, 1.):
+            if (moved.position_at(t) - second.position_at(t)).length > _TOLERANCE:
+                return False
+        if first.geom_type in (cad.GeomType.BEZIER, cad.GeomType.BSPLINE, cad.GeomType.OFFSET):
+            from UI.model.sketch_curve_identity import same_native_planar_curve
+            if not same_native_planar_curve(moved, second, transform.target):
+                return False
+    return True
+
+
+def _match_profiles(before, after):
+    old_keys, new_keys = before.profile_keys, after.profile_keys
+    if old_keys == new_keys:
+        return zip(before.profiles, after.profiles)
+    if (None in old_keys or len(set(old_keys)) != len(old_keys)
+            or len(set(new_keys)) != len(new_keys) or set(old_keys) != set(new_keys)):
+        return None
+    profiles = dict(zip(new_keys, after.profiles))
+    return ((face, profiles[key]) for key, face in zip(old_keys, before.profiles))
+
+
+def _same_local_sketch(old, new, transform):
     a, b = old.constraint_status, new.constraint_status
-    if ((a is None) != (b is None) or old.profile_keys != new.profile_keys
-            or len(old.profiles) != len(new.profiles)):
+    profiles = _match_profiles(old, new)
+    if ((a is None) != (b is None) or len(old.profiles) != len(new.profiles) or profiles is None):
         return False
     if a is not None:
         if (a.points.keys() != b.points.keys() or a.radii != b.radii
@@ -114,19 +191,34 @@ def _same_local_sketch(old, new, shift):
                 or a.movable_points != b.movable_points or a.movable_radii != b.movable_radii
                 or any(not np.allclose(point, b.points[name], rtol=0., atol=1.e-9) for name, point in a.points.items())):
             return False
-    if len(old.projectable_curves) != len(new.projectable_curves):
-        return False
-    for (name, start), (other_name, end) in zip(old.projectable_curves, new.projectable_curves):
-        if (name != other_name or start.geom_type != end.geom_type or abs(start.length - end.length) > _TOLERANCE
-                or any((start.position_at(t) + shift - end.position_at(t)).length > _TOLERANCE for t in (0., .25, .5, .75, 1.))):
+    for group in ('projectable_curves', 'linked_edges', 'detached_edges', 'offset_edges', 'corner_edges',
+                  'mirror_edges', 'pattern_edges'):
+        if not _same_curves(getattr(old, group), getattr(new, group), transform):
             return False
-    return all(_same_moved_geometry(face, moved, shift, 'area') for face, moved in zip(old.profiles, new.profiles))
+    for group in ('linked_points', 'detached_points'):
+        before, after = getattr(old, group), getattr(new, group)
+        if len(before) != len(after) or any((transform.point(point) - moved).length > _TOLERANCE
+                                            for point, moved in zip(before, after)):
+            return False
+    for group in ('mirror_points', 'pattern_points'):
+        before, after = getattr(old, group), getattr(new, group)
+        if len(before) != len(after) or any(name != other or (transform.point(point) - moved).length > _TOLERANCE
+                                            for (name, point), (other, moved) in zip(before, after)):
+            return False
+    for attribute in ('mirror_construction_edges', 'pattern_construction_edges', 'suppressed_pattern_instances',
+                      'off_plane_edge_names', 'live_blend_projections'):
+        if getattr(old, attribute) != getattr(new, attribute):
+            return False
+    return all(_same_moved_geometry(face, moved, transform, 'area') for face, moved in profiles)
 
 
-def redefine_sketch_plane(graph, sketch_id, plane_id):
-    steps, _, _, _ = _named_sketch(graph, sketch_id)
-    choice = next((item for item in compatible_redefine_planes(graph, sketch_id) if item.identifier == plane_id), None)
+def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False):
+    steps, _, _, source = _named_sketch(graph, sketch_id)
+    choices = compatible_redefine_planes(graph, sketch_id, allow_reorient=allow_reorient)
+    choice = next((item for item in choices if item.identifier == plane_id), None)
     if choice is None:
+        if allow_reorient:
+            raise ValueError('Choose an earlier datum with a different origin or orientation.')
         raise ValueError('Choose an earlier, different parallel datum plane with the same local axes.')
     extrusions = _isolated_extrusions(steps, graph, sketch_id)
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
@@ -135,8 +227,10 @@ def redefine_sketch_plane(graph, sketch_id, plane_id):
             or candidate.link_issues != graph.link_issues):
         raise ValueError('Changing the sketch plane would break another model dependency.')
     original, changed = graph.results[sketch_id], candidate.results[sketch_id]
-    shift = cad.Vector(*choice.shift)
-    if not _same_local_sketch(original, changed, shift) or graph.measurements.get(sketch_id) != candidate.measurements.get(sketch_id):
+    transform = SketchFrameChange(source, changed.plane)
+    if not _same_local_sketch(original, changed, transform) or graph.measurements.get(sketch_id) != candidate.measurements.get(sketch_id):
+        if original.linked_edges or original.linked_points:
+            raise ValueError('The selected plane changes the local projected geometry. Keep this plane or break the link first.')
         raise ValueError('Cannot preserve local coordinates, constraints, or exact profile identities on this plane.')
     for step in extrusions:
         selectors = step.parameters.get('profiles', [step.parameters])
@@ -148,6 +242,6 @@ def redefine_sketch_plane(graph, sketch_id, plane_id):
                 raise ValueError(f'Cannot preserve the selected profile identity for “{step.name}”.')
         old, new = graph.results[step.id].solids(), candidate.results[step.id].solids()
         if (not old or len(old) != len(new) or graph.body_names[step.id] != candidate.body_names[step.id]
-                or any(not _same_moved_geometry(a, b, shift, 'volume') for a, b in zip(old, new))):
+                or any(not _same_moved_geometry(a, b, transform, 'volume') for a, b in zip(old, new))):
             raise ValueError(f'“{step.name}” did not rebuild as the same exact body on the new plane.')
-    return SketchRedefinition(candidate, choice.shift, tuple(step.name for step in extrusions))
+    return SketchRedefinition(candidate, choice.shift, tuple(step.name for step in extrusions), transform.rotation, transform.tilt)

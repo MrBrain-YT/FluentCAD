@@ -76,6 +76,36 @@ class SketchPatternDistributionTest(unittest.TestCase):
         self.assertIn(profile_key, reopened.results[sketch.id].profile_keys)
         np.testing.assert_allclose(tuple(reopened.latest_solid.center())[:2], (-3, -4))
 
+    def test_default_axes_create_pattern_and_rebind_to_tilted_sketch_axes(self):
+        from UI.model.sketch_pattern import SKETCH_X_DIRECTION
+        from test_sketch_scene_constraints import SketchSceneConstraintsTest
+
+        plane = Feature.create('Original', 'datum_plane', {'origin': [2., 3., 4.],
+                                                           'normal': [1., 0., 1.]})
+        circle = {'type': 'circle', 'center': 'o', 'radius': .5}
+        sketch = Feature.create('Default axes', 'planar_sketch', {'points': {'o': [3., -2.]},
+                                                                'entities': [circle]}, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        manager, _ = SketchSceneConstraintsTest.viewport(self, sketch, graph)
+        before = graph.to_data()
+        manager.set_history_selection([('entity', 0)])
+        manager.start_sketch_pattern('rectangular', lambda: (2, 2, 3., 7.))
+        session = manager.sketch_modifier
+        self.assertTrue(session.confirm())  # choose the implicit sketch axes
+        self.assertEqual(session.reference, SKETCH_X_DIRECTION)
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+        self.assertTrue(session.confirm())
+        candidate = manager.history_edit_graph
+        circles = candidate.results[sketch.id]
+        positions = [tuple(circles.plane.to_local_coords(edge.arc_center))[:2]
+                     for _, edge in circles.pattern_edges]
+        self.assertEqual(len(positions), 3)
+        np.testing.assert_allclose(positions, [(3., 5.), (6., -2.), (6., 5.)], atol=1e-8)
+        self.assertEqual(candidate.features[1].parameters['patterns'][0]['direction'], SKETCH_X_DIRECTION)
+        manager.stop_sketch_modifier()
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+
     def test_legacy_positive_names_and_opt_in_extent_signed_one_product(self):
         sketch, graph = design()
         graph.edit(sketch.id, parameters=pattern(graph, sketch.id))

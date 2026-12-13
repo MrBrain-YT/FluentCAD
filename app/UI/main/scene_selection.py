@@ -185,6 +185,10 @@ class SceneSelectionGesture(QtCore.QObject):
                     # viewport sees it. Keep Delete on the canvas after a box/lasso.
                     self.viewport.setFocus(QtCore.Qt.MouseFocusReason)
                 shape = getattr(self.manager, 'selection_shape', 'window')
+                if not event.modifiers() & (QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier):
+                    cursor = self._display_point(event.position())
+                    if getattr(self.manager, 'sketch_modifier_grip_at', lambda point: False)(cursor):
+                        return False
                 if shape != 'paint' and not event.modifiers() & (QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier):
                     cursor = self._display_point(event.position())
                     if self.manager.sketch_point_drag_at(cursor):

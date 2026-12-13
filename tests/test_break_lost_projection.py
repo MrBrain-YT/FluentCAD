@@ -97,12 +97,16 @@ class BreakLostProjectionTest(unittest.TestCase):
         self.assertEqual(restored.results[sketch.id].detached_edges[0][0], 'lost:link')
         self.assertAlmostEqual(restored.results[projection.id].linked_edges[0][1].arc_center.X, -4.)
 
-    def test_refuses_unsupported_curve_duplicate_key_and_unknown_profile_identity(self):
+    def test_detaches_exact_ellipse_and_refuses_duplicate_key_or_unknown_profile_identity(self):
         sketch, graph = model('ellipse')
-        self.assertFalse(lost_projections(graph, sketch.id)[0].can_break)
+        self.assertTrue(lost_projections(graph, sketch.id)[0].can_break)
         before = graph.to_data()
-        with self.assertRaisesRegex(ValueError, 'one saved planar line'):
-            break_lost_projection(graph, sketch.id, 'cached')
+        frozen = break_lost_projection(graph, sketch.id, 'cached')
+        original = graph.results[sketch.id].linked_edges[0][1]
+        ellipse = frozen.results[sketch.id].detached_edges[0][1]
+        self.assertEqual(ellipse.geom_type, cad.GeomType.ELLIPSE)
+        for t in (0., .17, .45, .81, 1.):
+            self.assertLess((ellipse.position_at(t) - original.position_at(t)).length, 1e-8)
         self.assertEqual(graph.to_data(), before)
 
         graph, sketch, _ = lost_fixture.setup()

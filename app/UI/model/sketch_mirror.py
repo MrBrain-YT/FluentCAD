@@ -24,9 +24,14 @@ def reflection_plane(plane, axis):
     return cad.Plane(axis.position_at(0), x_dir=direction, z_dir=direction.cross(plane.z_dir))
 
 
-def same_sketch_curve(edge, reflected):
-    original, mirror = edge.bounding_box(), reflected.bounding_box()
-    if max((original.min - mirror.min).length, (original.max - mirror.max).length) > TOLERANCE:
+def compatible_curve_bounds(original, alternate):
+    return max((original.min - alternate.min).length, (original.max - alternate.max).length) <= TOLERANCE
+
+
+def same_sketch_curve(edge, reflected, *, original_bounds=None, reflected_bounds=None):
+    original = edge.bounding_box() if original_bounds is None else original_bounds
+    alternate = reflected.bounding_box() if reflected_bounds is None else reflected_bounds
+    if not compatible_curve_bounds(original, alternate):
         return False
     return all(cad.Vertex(*tuple(a.position_at(t))).distance_to(b) <= TOLERANCE
                for a, b in ((edge, reflected), (reflected, edge)) for t in (0., .17, .41, .63, .83, 1.))
@@ -99,3 +104,50 @@ def rebuild_sketch_mirrors(entries, plane, entities, tools, normal, derived_edge
         reflected_points.extend(result.points)
         construction.update(result.construction)
     return SketchReflection(tuple(output), tuple(reflected_points), frozenset(construction))
+
+
+def sketch_mirror_entry(graph, sketch_id, mirror_id):
+    sketch = next((feature for feature in graph.features if feature.id == sketch_id), None)
+    if sketch is None:
+        raise ValueError('The sketch mirror is no longer available.')
+    entry = next((item for item in sketch.parameters.get('mirrors', ()) if item['id'] == mirror_id), None)
+    if entry is None:
+        raise ValueError('Select a copy of a linked sketch mirror.')
+    return entry
+
+
+def sketch_mirror_owner(name, sketch, graph, sketch_id):
+    """Only a live generated edge or point is a copy of this mirror."""
+    if not isinstance(name, str) or not name.startswith('mirror:'):
+        return None
+    parts = name.split(':')
+    if len(parts) != 4 or parts[2] not in ('edge', 'point'):
+        return None
+    if not any(ref == name for ref, _ in (sketch.mirror_edges if parts[2] == 'edge' else sketch.mirror_points)):
+        return None
+    try:
+        return sketch_mirror_entry(graph, sketch_id, parts[1])['id']
+    except ValueError:
+        return None
+
+
+def edit_sketch_mirror_axis(graph, sketch_id, mirror_id, axis):
+    from UI.model.feature_graph import FeatureGraph
+    from UI.model.sketch_association_edit import require_sketch_association_edit
+
+    original = sketch_mirror_entry(graph, sketch_id, mirror_id)
+    if axis == original['axis']:
+        return graph
+    if not isinstance(axis, str) or axis in original.get('curves', ()):
+        raise ValueError('Choose a straight axis that is not one of the source curves.')
+    params = next(feature.parameters for feature in graph.features if feature.id == sketch_id)
+    entries = params['mirrors']
+    index = next(i for i, entry in enumerate(entries) if entry['id'] == mirror_id)
+    entries[index] = {**original, 'axis': axis}
+    candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
+    candidate.edit(sketch_id, parameters=params)
+    require_sketch_association_edit(graph, candidate, sketch_id, 'Mirror edit')
+    after = candidate.results[sketch_id]
+    if not any(name.startswith(f'mirror:{mirror_id}:') for name, _ in (*after.mirror_edges, *after.mirror_points)):
+        raise ValueError('Choose an axis that leaves at least one reflected curve or point.')
+    return candidate

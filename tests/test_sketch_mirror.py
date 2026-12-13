@@ -92,6 +92,86 @@ class SketchMirrorTest(unittest.TestCase):
         self.assertAlmostEqual(reopened.results[extrusion.id].center().X, -3)
         self.assertAlmostEqual(saved.results[extrusion.id].volume, 12 * math.pi)
 
+    def test_context_axis_preview_cancel_undo_and_dependency_guard(self):
+        from PySide6 import QtWidgets
+        from UI.main.content import LayoutManager
+        from UI.main.sketch_tool_settings import SketchToolSettings
+        from UI.model.sketch_links import make_sketch_link
+        from UI.model.sketch_mirror import edit_sketch_mirror_axis, sketch_mirror_owner
+        from UI.model.sketch_projection_curves import projectable_sketch_curves
+        from test_sketch_offset_edit import host_offset_editor
+        import test_sketch_scene_constraints as viewport_fixture
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        plane = Feature.create('Plane', 'datum_plane', {})
+        circle = {'type': 'circle', 'center': 'o', 'radius': .6}
+        axes = [{'type': 'line', 'points': [a, b], 'construction': True}
+                for a, b in (('a', 'b'), ('c', 'd'), ('e', 'f'))]
+        names = [sketch_curve_name(axis, 0) for axis in axes]
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'o': [4, 0], 'a': [0, -4], 'b': [0, 4], 'c': [1, -3],
+                       'd': [1, 3], 'e': [4, -4], 'f': [4, 4]},
+            'entities': [circle, *axes],
+            'mirrors': [{'id': 'example', 'axis': names[0], 'curves': [sketch_curve_name(circle, 0)]}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        source = graph.results[sketch.id]
+        name, edge = source.mirror_edges[0]
+        self.assertEqual(sketch_mirror_owner(name, source, graph, sketch.id), 'example')
+        self.assertIsNone(sketch_mirror_owner('mirror:example:edge:99', source, graph, sketch.id))
+        self.assertIs(edit_sketch_mirror_axis(graph, sketch.id, 'example', names[0]), graph)
+        before = graph.to_data()
+        manager, hover = viewport_fixture.SketchSceneConstraintsTest.viewport(self, sketch, graph)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.action_manager = manager
+        owner.window = QtWidgets.QWidget()
+        owner.disable_active_tool = manager.stop_sketch_modifier
+        owner.report_status = manager.status_callback
+        owner.sketch_tools = SketchToolSettings(owner)
+        self.addCleanup(owner.window.close)
+        panels = host_offset_editor(self, owner, manager)
+
+        def open_and_repick():
+            point = edge.position_at(.25)
+            hover(*tuple(point)[:2])
+            self.assertEqual(manager.select_context_sketch_geometry(), ('mirror', 'example'))
+            menu = QtWidgets.QMenu()
+            owner.add_sketch_context_items(menu)
+            self.assertEqual(menu.actions()[0].text(), 'Edit Sketch Mirror…')
+            menu.actions()[0].trigger()
+            panel = panels[-1]
+            self.assertTrue(all(not actor.GetVisibility() for actor in panel.session.hidden_copies))
+            change = next(button for button in panel.findChildren(QtWidgets.QPushButton)
+                          if button.text() == 'Change Mirror Axis')
+            change.click()
+            hover(1., -1.)
+            manager._on_click()
+            self.assertEqual(panel.session.axis, names[1])
+            self.assertTrue(panel.session.preview)
+            self.assertEqual(manager.history_edit_graph.to_data(), before)
+            return panel
+
+        open_and_repick().done_button.click()
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+        open_and_repick().apply_button.click()
+        edited = manager.history_edit_graph
+        self.assertEqual(edited.features[1].parameters['mirrors'][0]['axis'], names[1])
+        new_name, new_edge = edited.results[sketch.id].mirror_edges[0]
+        self.assertEqual(new_name, name)
+        self.assertAlmostEqual(new_edge.arc_center.X, -2.)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(manager.history_edit_graph.to_data(), edited.to_data())
+        index = [key for key, _ in projectable_sketch_curves(source)].index(f'derived:{name}')
+        link, _ = make_sketch_link('project', 'sketch_curve', sketch.id, source, index, None, source.plane)
+        downstream = Feature.create('Projected', 'planar_sketch', {'entities': [], 'links': [link]}, plane.id)
+        linked = FeatureGraph([plane, sketch, downstream], previous=graph)
+        with self.assertRaisesRegex(ValueError, 'dependent feature|projected link'):
+            edit_sketch_mirror_axis(linked, sketch.id, 'example', names[2])
+        self.assertFalse(linked.link_issues)
+        app.processEvents()
+
     def test_reflected_half_outline_closes_and_rebuilds_as_one_profile(self):
         plane = Feature.create('Plane', 'datum_plane', {})
         outline = {'type': 'line', 'points': ['a', 'b', 'c', 'd']}

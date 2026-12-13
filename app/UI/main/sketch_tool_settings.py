@@ -86,12 +86,15 @@ class SketchModifierPanel(QtWidgets.QWidget):
         return True
 
 
-class EditRectangularPatternPanel(SketchModifierPanel):
-    def __init__(self, done):
+class EditSketchAssociationPanel(SketchModifierPanel):
+    def __init__(self, done, kind='rectangular'):
         self._done = done
-        super().__init__('Edit Rectangular Pattern', 'Apply Pattern', done)
+        title, action = {'rectangular': ('Edit Rectangular Pattern', 'Apply Pattern'),
+                         'circular': ('Edit Circular Pattern', 'Apply Pattern'),
+                         'mirror': ('Edit Sketch Mirror', 'Apply Mirror')}[kind]
+        super().__init__(title, action, done)
         self.done_button.setText('Cancel')
-        self.apply_button.setToolTip('Save changes to this pattern and close the editor')
+        self.apply_button.setToolTip('Save the changes and close the editor')
 
     def confirm(self):
         if self.session is None:
@@ -292,20 +295,131 @@ class SketchToolSettings:
             mode.currentIndexChanged.connect(instances.sync)
         return settings, instances, authored
 
+    def edit_mirror(self, identifier):
+        owner, manager = self.owner, self.owner.action_manager
+        if (manager.history_edit_id is None or manager.interaction_locked
+                or manager.active_tool is not None or manager.sketch_modifier is not None):
+            return False
+        panel = EditSketchAssociationPanel(owner.stop_sketch_modifier, kind='mirror')
+        try:
+            panel.action_button('Change Mirror Axis', 'choose_axis')
+            manager.edit_sketch_mirror(identifier)
+        except (ValueError, RuntimeError) as exc:
+            panel.deleteLater()
+            owner.report_status(str(exc))
+            return False
+        owner.show_sketch_modifier_panel(panel)
+        return True
+
+    @staticmethod
+    def _second_direction_controls(panel):
+        panel.action_button('Use Sketch Axes', 'use_sketch_axes')
+        panel.action_button('Select Second Direction', 'choose_second_direction')
+        panel.action_button('Use Perpendicular Direction', 'clear_second_direction')
+
+    def _circular_controls(self, panel, entry=None, variables=None):
+        from UI.main.sketch_pattern_instances import CircularPatternInstances
+        from UI.model.expressions import evaluate_expression
+
+        variables = variables or {}
+        count = panel.number('Count', 4, 2, 100, integer=True)
+        sweep = panel.number('Sweep', 360, -360, 360, suffix='°')
+        angular = QtWidgets.QComboBox()
+        angular.setObjectName('circularPatternAngularSpacing')
+        angular.addItem('Full', 'full')
+        angular.addItem('Angle', 'angle')
+        angular.addItem('Symmetric', 'symmetric')
+        panel.label_field('Angular Spacing', angular)
+        original_angle = None
+        if entry is not None:
+            count.setValue(int(evaluate_expression(str(entry['count']), variables)))
+            original_angle = evaluate_expression(str(entry['angle']), variables)
+            sweep.load_parameter(entry['angle'], variables)
+            if isinstance(entry['count'], str):
+                count.setToolTip(f'Current count expression: {entry["count"]}. Changing the count replaces it.')
+            if entry.get('symmetric'):
+                angular.setCurrentIndex(angular.findData('symmetric'))
+            elif isinstance(entry['angle'], str) or abs(original_angle) != 360.:
+                angular.setCurrentIndex(angular.findData('angle'))
+        saved_count, saved_sweep = count.value(), sweep.value()
+        full_value = -360 if original_angle == -360 else 360
+
+        def same_sweep():
+            return entry is not None and sweep.value() == saved_sweep and sweep.stored_expression() == (
+                entry['angle'] if isinstance(entry['angle'], str) else None)
+
+        def settings():
+            mode = angular.currentData()
+            angle = full_value if mode == 'full' else original_angle if same_sweep() else sweep.value()
+            return count.value(), angle, mode == 'symmetric'
+
+        def authored():
+            count_value = entry['count'] if entry is not None and count.value() == saved_count else count.value()
+            _, value, symmetric = settings()
+            if angular.currentData() == 'full':
+                angle_value = (entry['angle'] if entry is not None and not isinstance(entry['angle'], str)
+                               and entry['angle'] == value else value)
+            else:
+                angle_value = entry['angle'] if same_sweep() else sweep.stored_expression() or value
+            return count_value, angle_value, symmetric
+
+        instances = CircularPatternInstances(settings, panel.refresh)
+        if entry is not None:
+            instances.load_suppressed(entry.get('suppressed_instances', ()))
+        panel.form.addRow(instances)
+        count.valueChanged.connect(instances.sync)
+        sweep.valueChanged.connect(instances.sync)
+
+        def refresh_spacing():
+            panel.form.setRowVisible(sweep, angular.currentData() != 'full')
+            instances.sync()
+            panel.refresh()
+
+        angular.currentIndexChanged.connect(refresh_spacing)
+        refresh_spacing()
+        return settings, instances, authored, sweep
+
+    def edit_circular(self, pattern_id):
+        from UI.model.sketch_pattern import sketch_pattern_entry
+        from UI.main.sketch_pattern_instances import SketchPatternCanvasControls
+
+        owner, manager = self.owner, self.owner.action_manager
+        owner.disable_active_tool()
+        panel = EditSketchAssociationPanel(owner.stop_sketch_modifier, kind='circular')
+        try:
+            graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+            if graph is None or sketch_id is None:
+                raise ValueError('Edit a sketch before editing its pattern.')
+            entry = sketch_pattern_entry(graph, sketch_id, pattern_id, kind='circular')
+            settings, instances, authored, _ = self._circular_controls(panel, entry, graph.values_for(sketch_id))
+            panel.action_button('Change Center', 'choose_reference')
+            manager.edit_sketch_pattern('circular', pattern_id, settings, authored, instances.suppressed,
+                                        canvas_suppression=SketchPatternCanvasControls(panel, instances, authored, 'circular'))
+        except (ValueError, RuntimeError) as exc:
+            panel.deleteLater()
+            owner.report_status(str(exc))
+            return False
+        owner.show_sketch_modifier_panel(panel)
+        return True
+
     def edit_rectangular(self, pattern_id):
         from UI.model.sketch_pattern import rectangular_pattern_entry
+        from UI.main.sketch_pattern_instances import SketchPatternCanvasControls
 
         owner = self.owner
         manager = owner.action_manager
         owner.disable_active_tool()
-        panel = EditRectangularPatternPanel(owner.stop_sketch_modifier)
+        panel = EditSketchAssociationPanel(owner.stop_sketch_modifier)
         try:
             graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
             if graph is None or sketch_id is None:
                 raise ValueError('Edit a sketch before editing its pattern.')
             entry = rectangular_pattern_entry(graph, sketch_id, pattern_id)
             settings, instances, authored = self._rectangular_controls(panel, entry, graph.values_for(sketch_id))
-            manager.edit_sketch_rectangular_pattern(pattern_id, settings, authored, instances.suppressed)
+            panel.action_button('Change Direction', 'choose_reference')
+            self._second_direction_controls(panel)
+            manager.edit_sketch_rectangular_pattern(pattern_id, settings, authored, instances.suppressed,
+                                                    canvas_suppression=SketchPatternCanvasControls(panel, instances, authored, 'rectangular'))
         except (ValueError, RuntimeError) as exc:
             panel.deleteLater()
             owner.report_status(str(exc))
@@ -496,33 +610,51 @@ class SketchToolSettings:
             panel.action_button('Select Axis', 'choose_axis')
             start = manager.start_sketch_mirror
         elif command == 'move':
+            from UI.main.sketch_move_controls import SketchMoveControls
+
             x = panel.number('ΔX', 0, -LIMIT)
             y = panel.number('ΔY', 0, -LIMIT)
-            angle = panel.number('Angle', 0, -LIMIT, suffix='°')
-            angle.setToolTip('Rotate in the sketch plane about the sketch origin')
+            angle = panel.number('Angle', 0, -360, 360, suffix='°')
+            angle.setToolTip('Rotate in the sketch plane about the current pivot')
             copy = QtWidgets.QCheckBox('Create Copy')
             copy.toggled.connect(panel.refresh)
             panel.form.addRow(copy)
-            start = partial(manager.start_sketch_move, lambda: ((x.value(), y.value()), angle.value(), copy.isChecked()))
+            controls = SketchMoveControls(panel, x, y, angle, copy, manager)
+            panel.action_button('Set Pivot', 'choose_pivot')
+            panel.action_button('Center Pivot on Selection', 'use_selection_center')
+            panel.action_button('Use Sketch Origin', 'use_sketch_origin')
+            panel.action_button('Move Point to Point', 'choose_move_points')
+            panel.action_button('Cancel Point Selection', 'clear_reference_pick')
+            start = partial(manager.start_sketch_move, controls.values, controls=controls)
         elif command == 'scale':
             factor = panel.number('Factor', 1, .000001)
             panel.action_button('Select Center', 'choose_center')
             start = partial(manager.start_sketch_scale, factor.value)
         else:
             if command == 'rectangular':
-                settings, instances, _ = self._rectangular_controls(panel)
+                settings, instances, authored = self._rectangular_controls(panel)
                 reference = 'Direction'
             else:
-                panel.number('Count', 4, 2, 100, integer=True)
-                panel.number('Sweep', 360, -360, 360, suffix='°')
+                settings, instances, authored, sweep = self._circular_controls(panel)
                 reference = 'Center'
 
-                def settings():
-                    return tuple(field.value() for field in panel.numbers)
+            from UI.main.sketch_pattern_instances import SketchPatternCanvasControls
 
             panel.action_button(f'Select {reference}', 'choose_reference')
+            canvas_suppression = SketchPatternCanvasControls(panel, instances, authored, command)
             if command == 'rectangular':
-                start = partial(manager.start_sketch_pattern, command, settings, suppressed=instances.suppressed)
+                self._second_direction_controls(panel)
+                start = partial(manager.start_sketch_pattern, command, settings, suppressed=instances.suppressed,
+                                authored=authored, canvas_suppression=canvas_suppression)
             else:
-                start = partial(manager.start_sketch_pattern, command, settings)
+                def start():
+                    graph = manager.history_edit_graph or manager.parametric_graph
+                    variables = graph.values_for(manager.history_edit_id) if graph is not None else {}
+                    old = sweep.stored_expression() or sweep.value()
+                    try:
+                        sweep.load_parameter(old, variables)
+                    except ValueError:
+                        sweep.load_parameter(sweep.value(), variables)
+                    manager.start_sketch_pattern(command, settings, suppressed=instances.suppressed, authored=authored,
+                                                 canvas_suppression=canvas_suppression)
         return panel, start

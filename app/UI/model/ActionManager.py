@@ -123,8 +123,10 @@ class ActionManager():
         self.history_free_curves = set()
         from UI.model.sketch_constraint_badges import ConstraintBadges
         from UI.model.sketch_offset_badges import OffsetBadges
+        from UI.model.sketch_pattern_badges import PatternBadges
         self.history_constraint_badges = ConstraintBadges(self.plotter)
         self.history_offset_badges = OffsetBadges(self.plotter)
+        self.history_pattern_badges = PatternBadges(self.plotter)
         self._constraint_changes, self._constraint_redos = [], []
         self.sketch_display = dict(points=True, dimensions=True, constraints=True, construction=True, projected=True, profiles=True)
         self.sketch_modifier = None
@@ -670,7 +672,7 @@ class ActionManager():
         return self._get_face_under_mouse(actor)[0]
 
     def update_plotter(self, plotter):
-        for badges in (self.history_constraint_badges, self.history_offset_badges):
+        for badges in (self.history_constraint_badges, self.history_offset_badges, self.history_pattern_badges):
             if badges.plotter is not plotter:
                 badges.close()
                 badges.plotter = plotter
@@ -804,7 +806,7 @@ class ActionManager():
     def sketch_point_drag_at(self, cursor):
         return ('point' in self.scene_filters and self.sketch_editing and self.sketch_modifier is None and self._prepare_sketch_selection()
                 and self.history_constraint_at(cursor, include_dimensions=False) is None
-                and self.history_offset_at(cursor) is None
+                and self.history_offset_at(cursor) is None and self.history_pattern_at(cursor) is None
                 and self._history_handle_at_cursor(cursor=cursor) is not None)
 
     def _scene_actors(self):
@@ -890,8 +892,10 @@ class ActionManager():
                     target = ('offset', offset)
                 elif (corner := self._associative_corner_at_actor(target[1])) is not None:
                     target = ('corner', corner)
-                elif (pattern := self._rectangular_pattern_at_actor(target[1])) is not None:
+                elif (pattern := self._associative_pattern_at_actor(target[1])) is not None:
                     target = ('pattern', pattern)
+                elif (mirror := self._associative_mirror_at_actor(target[1])) is not None:
+                    target = ('mirror', mirror)
                 else:
                     return None
             else:
@@ -900,14 +904,24 @@ class ActionManager():
             self.set_history_selection([target])
         return target
 
-    def _rectangular_pattern_at_actor(self, actor):
-        from UI.model.sketch_pattern import rectangular_pattern_owner
-
+    def _associative_actor_name(self, actor):
         segment = self.history_segment_actors.get(actor)
-        name = (segment[1] if segment is not None and segment[0] < 0
+        return (segment[1] if segment is not None and segment[0] < 0
                 else self.history_mirror_point_actors.get(actor))
-        return rectangular_pattern_owner(name, self.history_edit_graph.results[self.history_edit_id],
-                                         self.history_edit_graph, self.history_edit_id)
+
+    def _associative_pattern_at_actor(self, actor):
+        from UI.model.sketch_pattern import sketch_pattern_owner
+
+        return sketch_pattern_owner(self._associative_actor_name(actor),
+                                    self.history_edit_graph.results[self.history_edit_id],
+                                    self.history_edit_graph, self.history_edit_id)
+
+    def _associative_mirror_at_actor(self, actor):
+        from UI.model.sketch_mirror import sketch_mirror_owner
+
+        return sketch_mirror_owner(self._associative_actor_name(actor),
+                                   self.history_edit_graph.results[self.history_edit_id],
+                                   self.history_edit_graph, self.history_edit_id)
 
     def _associative_offset_at_actor(self, actor):
         from UI.model.sketch_offset import offset_curve_id
@@ -984,6 +998,9 @@ class ActionManager():
         if self.sketch_editing and (spatial := getattr(self, 'inline_spatial_session', None)) is not None:
             spatial.hover()
             return
+        if self._selecting_for_sketch_move() and self.sketch_modifier.hover_manipulators():
+            self.clear_scene_hover()
+            return
         if self.sketch_modifier is not None and not self._selecting_for_sketch_move():
             self.clear_scene_hover()
             if self.control_modifier_active() and not self._selecting_sketch_sources():
@@ -1026,11 +1043,13 @@ class ActionManager():
 
     def clear_scene_hover(self, render=True):
         target = self.hover_target
-        badge_hover = target is not None and target[0] in ('constraint', 'offset')
+        badge_hover = target is not None and target[0] in ('constraint', 'offset', 'pattern')
         if badge_hover and target[0] == 'constraint':
             self._style_history_annotation(target[1], selected=target in self.history_selection_items)
-        elif badge_hover:
+        elif badge_hover and target[0] == 'offset':
             self.history_offset_badges.style_offset(target[1], selected=target in self.history_selection_items)
+        elif badge_hover:
+            self.history_pattern_badges.style_pattern(target[1], selected=target in self.history_selection_items)
         self.hover_target = None
         if self.hover_actor is not None:
             renderer = getattr(self, '_through_hover_renderer', None)
@@ -1896,6 +1915,7 @@ class ActionManager():
         self.history_free_curves = set()
         self.history_constraint_badges.close()
         self.history_offset_badges.close()
+        self.history_pattern_badges.close()
 
     def _prepare_named_sketch(self):
         if not self.sketch_editing:
@@ -1990,27 +2010,46 @@ class ActionManager():
         self._prepare_named_sketch()
         self._start_sketch_transform(SketchMirrorSession(self))
 
-    def start_sketch_move(self, settings):
+    def edit_sketch_mirror(self, identifier):
+        from UI.model.sketch_mirror_session import EditSketchMirrorSession
+
+        self._prepare_named_sketch()
+        session = EditSketchMirrorSession(self, identifier)
+        self.sketch_modifier = session
+        self.set_history_selection([], render=False)
+        session.refresh_preview()
+
+    def sketch_modifier_grip_at(self, cursor):
+        return self._selecting_for_sketch_move() and self.sketch_modifier.grip_at(cursor)
+
+    def start_sketch_move(self, settings, *, controls=None):
         from UI.model.sketch_move_session import SketchMoveSession
         self._prepare_named_sketch()
-        self._start_sketch_transform(SketchMoveSession(self, settings))
+        if controls is not None:
+            controls.set_variables()
+        self._start_sketch_transform(SketchMoveSession(self, settings, controls=controls))
 
     def start_sketch_scale(self, factor):
         from UI.model.sketch_scale_session import SketchScaleSession
         self._prepare_named_sketch()
         self._start_sketch_transform(SketchScaleSession(self, factor))
 
-    def start_sketch_pattern(self, kind, settings, *, suppressed=None):
+    def start_sketch_pattern(self, kind, settings, *, suppressed=None, authored=None, canvas_suppression=None):
         from UI.model.sketch_pattern_session import SketchPatternSession
         self._prepare_named_sketch()
-        self._start_sketch_transform(SketchPatternSession(self, kind, settings, suppressed=suppressed))
+        self._start_sketch_transform(SketchPatternSession(self, kind, settings, suppressed=suppressed, authored=authored,
+                                                         canvas_suppression=canvas_suppression))
 
-    def edit_sketch_rectangular_pattern(self, pattern_id, settings, authored, suppressed):
+    def edit_sketch_rectangular_pattern(self, pattern_id, settings, authored, suppressed, *, canvas_suppression=None):
+        self.edit_sketch_pattern('rectangular', pattern_id, settings, authored, suppressed,
+                                 canvas_suppression=canvas_suppression)
+
+    def edit_sketch_pattern(self, kind, pattern_id, settings, authored, suppressed, *, canvas_suppression=None):
         from UI.model.sketch_pattern_session import SketchPatternSession
 
         self._prepare_named_sketch()
-        session = SketchPatternSession(self, 'rectangular', settings, suppressed=suppressed,
-                                       edit_id=pattern_id, authored=authored)
+        session = SketchPatternSession(self, kind, settings, suppressed=suppressed,
+                                       edit_id=pattern_id, authored=authored, canvas_suppression=canvas_suppression)
         self.sketch_modifier = session
         self.set_history_selection([], render=False)
         session.refresh_preview()
@@ -2183,24 +2222,17 @@ class ActionManager():
         return [value for kind, value in self.history_selection_items if kind == 'link']
 
     def break_sketch_links(self, link_ids):
+        from UI.model.sketch_lost_projections import detach_sketch_links
+
         if not self.sketch_editing or self.history_edit_id is None:
             raise ValueError('Edit a sketch with linked geometry first.')
-        graph, feature_id = self.history_edit_graph, self.history_edit_id
-        params = next(feature.parameters for feature in graph.features if feature.id == feature_id)
-        links = params.get('links', [])
-        ids = set(link_ids)
-        selected = [item for item in links if item['id'] in ids and 'fallback' in item]
-        if not ids or len(selected) != len(ids):
-            raise ValueError('This link has no saved geometry to keep.')
-        params['links'] = [item for item in links if item['id'] not in ids]
-        params.setdefault('detached_links', []).extend({'id': link['id'], 'geometry': link['fallback']}
-                                                       for link in selected)
-        candidate = FeatureGraph.from_data(graph.to_data())
-        candidate.edit(feature_id, parameters=params)
+        links = tuple(link_ids)
+        candidate = detach_sketch_links(self.history_edit_graph, self.history_edit_id, links)
+        self.record_sketch_constraint_change(candidate)
         self.history_edit_graph = candidate
         self.history_selection = None
         self.render_history_sketch()
-        label = 'Link broken' if len(selected) == 1 else f'{len(selected)} links broken'
+        label = 'Link broken' if len(links) == 1 else f'{len(links)} links broken'
         self.status_callback(f'{label}. The curves and points remain in the sketch.')
 
     @staticmethod
@@ -2278,19 +2310,31 @@ class ActionManager():
         for index in (*self.history_constraint_labels, *self.history_dimension_lines):
             self._style_history_annotation(index, selected=('constraint', index) in selected)
         self.history_offset_badges.update_selection(selected)
+        self.history_pattern_badges.update_selection(selected)
         sketch = self.history_edit_graph.results[self.history_edit_id]
         tools = sketch.tools
         from UI.model.sketch_offset import offset_curve_id
         offset_names = {name for name, _ in sketch.offset_edges}
         corner_names = {name for name, _ in sketch.corner_edges}
+        associative_names = {name for name, _ in (*sketch.pattern_edges, *sketch.mirror_edges)}
+        associative_construction = sketch.pattern_construction_edges | sketch.mirror_construction_edges
+        detached_names = {name for name, _ in sketch.detached_edges}
         for actor, (index, segment, _, _) in self.history_segment_actors.items():
             if index < 0:
+                active = actor in related
                 if segment in offset_names:
-                    color = SELECTION_COLOR if ('offset', offset_curve_id(segment)) in selected else '#087f84'
-                    actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
+                    normal = '#087f84'
+                    active = active or ('offset', offset_curve_id(segment)) in selected
                 elif segment in corner_names:
-                    color = SELECTION_COLOR if ('corner', segment) in selected else '#087f84'
-                    actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
+                    normal = '#087f84'
+                    active = active or ('corner', segment) in selected
+                elif segment in associative_names:
+                    normal = '#43889d' if segment in associative_construction else '#087f84'
+                elif segment in detached_names:
+                    normal = '#2663a0'
+                else:
+                    continue
+                actor.GetProperty().SetColor(*pv.Color(SELECTION_COLOR if active else normal).float_rgb)
                 continue
             active = (index, segment) in active_segments or actor in related
             key = index, segment
@@ -2303,8 +2347,10 @@ class ActionManager():
                 color = self._history_point_color(name, sketch.constraint_status,
                                                   ('point', name) in selected or actor in related)
                 actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
+        for actor in self.history_mirror_point_actors:
+            actor.GetProperty().SetColor(*pv.Color(SELECTION_COLOR if actor in related else '#087f84').float_rgb)
         for actor, (link_id, color) in self.history_link_actors.items():
-            if ('link', link_id) in selected:
+            if ('link', link_id) in selected or actor in related:
                 color = SELECTION_COLOR
             actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
         if render:
@@ -2450,6 +2496,8 @@ class ActionManager():
                    for actor in self.history_constraint_sources.get(index, ())}
         related.update(actor for kind, identifier in self.history_selection_items if kind == 'offset'
                        for actor in self.history_offset_badges.sources.get(identifier, ()))
+        related.update(actor for kind, identifier in self.history_selection_items if kind == 'pattern'
+                       for actor in self.history_pattern_badges.related.get(identifier, ()))
         return related
 
     def _style_history_annotation(self, index, *, selected=False, hover=False):
@@ -2471,7 +2519,7 @@ class ActionManager():
         if (not self.sketch_editing or self.history_edit_id is None or self.sketch_modifier is not None
                 or self.active_tool is not None or self.interaction_locked or self.history_dimension_projection is None
                 or self.history_constraint_at(cursor, include_dimensions=False) is not None
-                or self.history_offset_at(cursor) is not None):
+                or self.history_offset_at(cursor) is not None or self.history_pattern_at(cursor) is not None):
             return None
         index = self._history_dimension_at(cursor)
         if index is None or index not in self.history_dimension_projection.dimensions:
@@ -2497,12 +2545,20 @@ class ActionManager():
         point = self.plotter.iren.get_event_position() if cursor is None else cursor
         return self.history_offset_badges.offset_at(point)
 
+    def history_pattern_at(self, cursor=None):
+        if 'constraint' not in self.scene_filters or not self.history_pattern_badges.labels:
+            return None
+        point = self.plotter.iren.get_event_position() if cursor is None else cursor
+        return self.history_pattern_badges.pattern_at(point)
+
     def _pick_history_selection(self, named_only=False, include_references=False, by_segment=False, *,
                                 filtered=False, constraints=False):
         if constraints and (index := self.history_constraint_at(include_dimensions=False)) is not None:
             return 'constraint', index
         if constraints and (identifier := self.history_offset_at()) is not None:
             return 'offset', identifier
+        if constraints and (identifier := self.history_pattern_at()) is not None:
+            return 'pattern', identifier
         points_ok = not filtered or 'point' in self.scene_filters
         name = self._history_handle_at_cursor(named_only=named_only) if points_ok else None
         if name is not None:
@@ -2543,10 +2599,14 @@ class ActionManager():
         if not force and kind == 'reference' and value in self.history_link_actors:
             if ('link', self.history_link_actors[value][0]) in selection:
                 return None
-        if kind == 'offset':
-            self.history_offset_badges.style_offset(value, selected=(kind, value) in selection, hover=True)
-            meshes = [actor.GetMapper().GetInput() for actor in self.history_offset_badges.actors(value)
-                      if actor.GetVisibility()]
+        if kind in ('offset', 'pattern'):
+            if kind == 'offset':
+                self.history_offset_badges.style_offset(value, selected=(kind, value) in selection, hover=True)
+                actors = self.history_offset_badges.actors(value)
+            else:
+                self.history_pattern_badges.style_pattern(value, selected=(kind, value) in selection, hover=True)
+                actors = self.history_pattern_badges.related.get(value, ())
+            meshes = [actor.GetMapper().GetInput() for actor in actors if actor.GetVisibility()]
             if meshes:
                 return self._highlight_geometry(meshes[0] if len(meshes) == 1 else pv.merge(meshes, merge_points=False),
                                                 HOVER_COLOR, width=4, size=13)
@@ -2855,6 +2915,11 @@ class ActionManager():
                                                self.history_segment_actors, offset_names,
                                                {name for name, _ in sketch.corner_edges}, sketch.plane,
                                                badge_slots, selected_targets)
+            badge_points = {**{name: actor for actor, name in self.history_mirror_point_actors.items()},
+                            **self.history_point_actors}
+            self.history_pattern_badges.rebuild(feature.parameters.get('patterns', ()), sketch,
+                                                self.history_segment_actors, badge_points, variables,
+                                                badge_slots, selected_targets)
         if self.sketch_display['profiles']:
             for profile in sketch.profiles:
                 actor = self.plotter.add_mesh(b123d_to_pro_mesh(profile),
@@ -2895,7 +2960,7 @@ class ActionManager():
                 self.history_edit_graph, self.history_edit_id, self.history_drag_name)
             if self.history_sliding_projector is not None:
                 self.history_sliding_graph = self.history_edit_graph
-        hits = [target] if target and target[0] in ('segment', 'entity', 'point', 'link', 'constraint', 'offset', 'corner') else []
+        hits = [target] if target and target[0] in ('segment', 'entity', 'point', 'link', 'constraint', 'offset', 'corner', 'pattern') else []
         self._apply_history_selection_hits(hits, extend, toggle=extend and toggle)
 
     def _history_handle_at_cursor(self, named_only=False, excluded=(), cursor=None):
@@ -2966,7 +3031,7 @@ class ActionManager():
         return points[0] + direction * (np.dot(origin-points[0], normal) / denominator)
 
     def _finish_history_drag(self, *args):
-        if getattr(self.sketch_modifier, 'command', None) in ('fit_tangent', 'fit_curvature', 'conic_rho', 'offset_edit'):
+        if getattr(self.sketch_modifier, 'command', None) in ('fit_tangent', 'fit_curvature', 'conic_rho', 'offset_edit', 'sketch_pattern', 'sketch_move'):
             self.sketch_modifier.release()
             return
         name, self.history_drag_name = self.history_drag_name, None

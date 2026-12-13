@@ -25,7 +25,8 @@ from UI.model.surface_body import (CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, P
                                    has_surface_manifest)
 from UI.model.project_to_surface import has_sketch_surface_projection_manifest
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
-from UI.model.sketch_pattern import (has_rectangular_pattern_distribution_manifest,
+from UI.model.sketch_pattern import (has_v41_sketch_pattern_manifest,
+                                     has_rectangular_pattern_distribution_manifest,
                                      has_sketch_pattern_suppression_manifest)
 from UI.model.closed_surface_stitch import CLOSED_STITCH_KIND
 from UI.model.cylindrical_surface_thicken import (
@@ -368,6 +369,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 39
     if has_v40_sketch_offset_manifest(manifest) or has_v40_sketch_corner_manifest(manifest):
         manifest['version'] = 40
+    if has_v41_sketch_pattern_manifest(manifest):
+        manifest['version'] = 41
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -543,11 +546,13 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 41)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 42)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 40) != (has_v40_sketch_offset_manifest(manifest)
-                                   or has_v40_sketch_corner_manifest(manifest)):
+            if (version == 41) != has_v41_sketch_pattern_manifest(manifest):
+                raise ValueError('Invalid circular sketch pattern spacing or suppression, or second rectangular direction/default sketch axes data version in snapshot.')
+            if version < 41 and (version == 40) != (has_v40_sketch_offset_manifest(manifest)
+                                                     or has_v40_sketch_corner_manifest(manifest)):
                 raise ValueError('Invalid exact elliptical offset data version, new profile or spline offset data, or advanced sketch chamfer and fillet data version in snapshot.')
             if version < 40 and (version == 39) != (has_sketch_curve_blend_manifest(manifest) or has_v39_sketch_constraint(manifest)):
                 raise ValueError('Invalid G1/G2 sketch Blend or sliding spline attachment/continuity data version in snapshot.')

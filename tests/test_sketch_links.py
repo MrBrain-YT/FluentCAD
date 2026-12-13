@@ -175,6 +175,10 @@ class SketchLinkTest(unittest.TestCase):
         self.assertEqual(manager.selected_sketch_links(), [link['id']])
         manager.break_sketch_links(manager.selected_sketch_links())
         graph = manager.history_edit_graph
+        self.assertTrue(manager.undo_solid())
+        self.assertIn(link['id'], manager.history_edit_graph.link_issues[sketch.id])
+        self.assertTrue(manager.redo_solid())
+        graph = manager.history_edit_graph
         graph.edit(source.id, suppressed=False)
         detached = graph.results[sketch.id]
         self.assertFalse(detached.linked_edges)

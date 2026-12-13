@@ -110,6 +110,138 @@ class SketchPatternEditorTest(unittest.TestCase):
         self.assertAlmostEqual(next(edge.arc_center.X for name, edge in result.pattern_edges
                                     if name == 'pattern:test:1:0:edge:0'), 6.)
 
+    def test_direction_badge_and_repick_only_commit_after_apply(self):
+        from UI.model.sketch_projection_curves import sketch_curve_name
+        from test_sketch_offset_edit import host_offset_editor
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        sketch, graph = fixture()
+        params = graph.features[1].parameters
+        params['points'].update({'c': [1, -3], 'd': [1, 4]})
+        direction = {'type': 'line', 'points': ['c', 'd'], 'construction': True}
+        params['entities'].append(direction)
+        graph.edit(sketch.id, parameters=params)
+        manager, hover = native_fixture.SketchSceneConstraintsTest.viewport(self, sketch, graph)
+        before = graph.to_data()
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.action_manager = manager
+        owner.window = QtWidgets.QWidget()
+        owner.sketch_tools = SketchToolSettings(owner)
+        owner.disable_active_tool = manager.stop_sketch_modifier
+        owner.report_status = manager.status_callback
+        self.addCleanup(owner.window.close)
+        panels = host_offset_editor(self, owner, manager)
+        badges = manager.history_pattern_badges
+        self.assertIn('test', badges.labels)
+        original_direction = next(actor for actor, record in manager.history_segment_actors.items()
+                                  if record[0] == 1)
+        self.assertIn(original_direction, badges.related['test'])
+        manager.set_sketch_display('construction', False)
+        self.assertIn('test', badges.labels)
+        self.assertTrue(all(actor.GetVisibility() for actor in badges.related['test']))
+        manager.set_sketch_display('construction', True)
+        self.assertTrue(owner.edit_sketch_pattern_at('test'))
+        panel = panels[-1]
+        change = next(button for button in panel.findChildren(QtWidgets.QPushButton)
+                      if button.text() == 'Change Direction')
+        change.click()
+        self.assertTrue(panel.session.repicking_reference)
+        panel.apply_button.click()
+        self.assertIs(manager.sketch_modifier, panel.session)
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+        hover(1., -2.)
+        manager._on_click()
+        self.assertEqual(panel.session.reference, sketch_curve_name(direction, 0))
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+        panel.apply_button.click()
+        current = manager.history_edit_graph.results[sketch.id]
+        old = graph.results[sketch.id]
+        self.assertEqual([name for name, _ in old.pattern_edges], [name for name, _ in current.pattern_edges])
+        edge = dict(current.pattern_edges)['pattern:test:1:0:edge:0']
+        self.assertAlmostEqual(edge.arc_center.X, 0.)
+        self.assertAlmostEqual(edge.arc_center.Y, 4.)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+        app.processEvents()
+
+    def test_nonorthogonal_second_direction_preview_clear_save_and_undo(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from zipfile import ZipFile
+
+        from UI.model.sketch_projection_curves import sketch_curve_name
+        from UI.model.snapshot import load_snapshot, save_snapshot
+        from test_sketch_offset_edit import host_offset_editor
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        sketch, graph = fixture()
+        params = graph.features[1].parameters
+        params['points'].update({'c': [1, -3], 'd': [4, 1]})
+        direction = {'type': 'line', 'points': ['c', 'd'], 'construction': True}
+        params['entities'].append(direction)
+        graph.edit(sketch.id, parameters=params)
+        manager, hover = native_fixture.SketchSceneConstraintsTest.viewport(self, sketch, graph)
+        before = graph.to_data()
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.action_manager = manager
+        owner.window = QtWidgets.QWidget()
+        owner.sketch_tools = SketchToolSettings(owner)
+        owner.disable_active_tool = manager.stop_sketch_modifier
+        owner.report_status = manager.status_callback
+        self.addCleanup(owner.window.close)
+        panels = host_offset_editor(self, owner, manager)
+        self.assertTrue(owner.edit_sketch_pattern_at('test'))
+        panel = panels[-1]
+
+        def click(text):
+            next(button for button in panels[-1].findChildren(QtWidgets.QPushButton) if button.text() == text).click()
+
+        click('Select Second Direction')
+        self.assertTrue(panel.session.repicking_reference)
+        hover(0., -4.)
+        manager._on_click()
+        self.assertTrue(panel.session.repicking_reference)  # parallel reference rejected
+        hover(2.5, -1.)
+        manager._on_click()
+        self.assertFalse(panel.session.repicking_reference)
+        expected = sketch_curve_name(direction, 0)
+        self.assertEqual(panel.session.second_reference, expected)
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+        panel.apply_button.click()
+        edited = manager.history_edit_graph
+        self.assertEqual(edited.features[1].parameters['patterns'][0]['direction_y'], expected)
+        by_name = dict(edited.results[sketch.id].pattern_edges)
+        self.assertEqual(set(by_name), set(dict(graph.results[sketch.id].pattern_edges)))
+        spacing = params['patterns'][0]['spacing_y']
+        edge = by_name['pattern:test:0:1:edge:0']
+        self.assertAlmostEqual(edge.arc_center.X, spacing * .6)
+        self.assertAlmostEqual(edge.arc_center.Y, spacing * .8)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+        self.assertTrue(manager.redo_solid())
+        self.assertTrue(owner.edit_sketch_pattern_at('test'))
+        click('Use Perpendicular Direction')
+        self.assertIsNone(panels[-1].session.second_reference)
+        panels[-1].apply_button.click()
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+        with TemporaryDirectory() as folder:
+            filename = Path(folder) / 'second-direction.fcad'
+            save_snapshot(filename, None, [], [], feature_graph=edited)
+            self.assertEqual(load_snapshot(filename, include_feature_graph=True)[-1].to_data(), edited.to_data())
+            with ZipFile(filename) as archive:
+                files = {name: archive.read(name) for name in archive.namelist()}
+            manifest = json.loads(files['manifest.json'])
+            self.assertEqual(manifest['version'], 41)
+            manifest['version'] = 40
+            files['manifest.json'] = json.dumps(manifest)
+            with ZipFile(filename, 'w') as archive:
+                for name, value in files.items():
+                    archive.writestr(name, value)
+            with self.assertRaisesRegex(ValueError, 'second rectangular direction'):
+                load_snapshot(filename, include_feature_graph=True)
+        app.processEvents()
+
     def test_exact_copy_owner_distinguishes_seed_edges_and_a_second_pattern(self):
         sketch, graph = fixture()
         params = graph.features[1].parameters

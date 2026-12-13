@@ -104,10 +104,12 @@ class SketchRedefinePlaneTest(unittest.TestCase):
             redefine_sketch_plane(extra, sketch.id, moved.id)
         self.assertEqual(extra.to_data(), before)
         linked_sketch = FeatureGraph.from_data(graph.to_data())
-        params = {**sketch.parameters, 'detached_links': [{'id': 'detached', 'geometry': {'points': [[5, 5]], 'edges': []}}]}
+        params = {**sketch.parameters, 'detached_links': [
+            {'id': 'detached', 'geometry': {'space': 'model', 'points': [[5, 5, 7]], 'edges': []}},
+        ]}
         linked_sketch.edit(sketch.id, parameters=params)
         before = linked_sketch.to_data()
-        with self.assertRaisesRegex(ValueError, 'linked, detached'):
+        with self.assertRaisesRegex(ValueError, 'spatial, included'):
             redefine_sketch_plane(linked_sketch, sketch.id, moved.id)
         self.assertEqual(linked_sketch.to_data(), before)
 
@@ -125,6 +127,147 @@ class SketchRedefinePlaneTest(unittest.TestCase):
         _, edge = moved.graph.results[sketch.id].projectable_curves[0]
         np.testing.assert_allclose(tuple(edge.position_at(0)), (0, 0, 2))
         np.testing.assert_allclose(tuple(edge.position_at(1)), (2, 3, 2))
+
+    def test_opt_in_rotates_and_tilts_exact_extrusion_with_local_geometry_unchanged(self):
+        _, _, rotated, tilted, _, sketch, solid, graph = model()
+        original = graph.results[sketch.id]
+        choices = compatible_redefine_planes(graph, sketch.id, allow_reorient=True)
+        self.assertIn(rotated.id, [choice.identifier for choice in choices])
+        self.assertIn(tilted.id, [choice.identifier for choice in choices])
+        for plane in (rotated, tilted):
+            with self.subTest(plane=plane.name):
+                report = redefine_sketch_plane(graph, sketch.id, plane.id, allow_reorient=True)
+                self.assertAlmostEqual(report.rotation, 90. if plane is rotated else 120.)
+                self.assertAlmostEqual(report.tilt, 0. if plane is rotated else 90.)
+                self.assertEqual(report.graph.body_names[solid.id], graph.body_names[solid.id])
+                moved = report.graph.results[sketch.id]
+                self.assertEqual(moved.profile_keys, original.profile_keys)
+                for name, old_edge in original.projectable_curves:
+                    edge = dict(moved.projectable_curves)[name]
+                    for t in (0., .3, 1.):
+                        predicted = moved.plane.from_local_coords(original.plane.to_local_coords(old_edge.position_at(t)))
+                        self.assertLess((predicted - edge.position_at(t)).length, 1e-8)
+                expected = moved.plane.from_local_coords(original.plane.to_local_coords(graph.latest_solid.center()))
+                self.assertLess((expected - report.graph.latest_solid.center()).length, 1e-8)
+                self.assertAlmostEqual(report.graph.latest_solid.volume, graph.latest_solid.volume)
+                report.graph.set_parameters({'width': 7., 'height': 2.5, 'level': 6.})
+                self.assertAlmostEqual(report.graph.latest_solid.volume, 52.5)
+        self.assertEqual(tuple(original.plane.origin), (0., 0., 0.))
+
+    def test_tilt_preserves_offset_mirror_patterns_points_names_and_version(self):
+        from UI.model.sketch_pattern import SKETCH_X_DIRECTION
+        from UI.model.sketch_projection_curves import sketch_curve_name
+
+        source = Feature.create('Original', 'datum_plane', {})
+        dest = Feature.create('New plane', 'datum_plane', {
+            'origin': ['lift', -2., 4.], 'x_dir': [1., 0., 0.], 'normal': [0., 1., 1.],
+        })
+        circle = {'type': 'circle', 'center': 'o', 'radius': .4}
+        axis = {'type': 'line', 'points': ['a', 'b'], 'construction': True}
+        ref = sketch_curve_name(circle, 0)
+        sketch = Feature.create('Associative sketch', 'planar_sketch', {
+            'points': {'o': [3., 1.], 'a': [0., -4.], 'b': [0., 4.], 'p': [4., 1.], 'center': [0., 0.]},
+            'entities': [circle, axis],
+            'offsets': [{'id': 'loop', 'sources': [[ref, False]], 'closed': True, 'distance': 'growth'}],
+            'mirrors': [{'id': 'reflect', 'axis': sketch_curve_name(axis, 0), 'curves': [ref], 'points': ['p']}],
+            'patterns': [
+                {'id': 'row', 'kind': 'rectangular', 'curves': [ref], 'points': ['p'],
+                 'direction': SKETCH_X_DIRECTION, 'count_x': 2, 'count_y': 1, 'spacing_x': 8., 'spacing_y': 0.},
+                {'id': 'ring', 'kind': 'circular', 'curves': [ref], 'points': ['p'],
+                 'count': 3, 'angle': 90., 'center': 'center', 'suppressed_instances': ['1']},
+            ],
+        }, source.id)
+        graph = FeatureGraph([source, dest, sketch], {'growth': .25, 'lift': 3.})
+        before = graph.to_data()
+        report = redefine_sketch_plane(graph, sketch.id, dest.id, allow_reorient=True)
+        original = graph.results[sketch.id]
+        moved = report.graph.results[sketch.id]
+        self.assertEqual(graph.to_data(), before)
+        self.assertAlmostEqual(report.rotation, 45.)
+        self.assertEqual(set(original.profile_keys), set(moved.profile_keys))
+        for key in ('mirror_edges', 'offset_edges', 'pattern_edges'):
+            old_edges, new_edges = getattr(original, key), dict(getattr(moved, key))
+            self.assertTrue(old_edges)
+            self.assertEqual({name for name, _ in old_edges}, set(new_edges))
+            for name, edge in old_edges:
+                counterpart = new_edges[name]
+                old_local = original.plane.to_local_coords(edge.arc_center)
+                new_local = moved.plane.to_local_coords(counterpart.arc_center)
+                self.assertLess((old_local - new_local).length, 1e-8)
+                self.assertAlmostEqual(edge.radius, counterpart.radius)
+        self.assertEqual(len(moved.mirror_points), 1)
+        self.assertEqual(len(moved.pattern_points), 2)
+        self.assertEqual(moved.suppressed_pattern_instances, frozenset({'pattern:ring:1'}))
+        with TemporaryDirectory() as folder:
+            filename = Path(folder) / 'oriented.fcad'
+            save_snapshot(filename, None, [], [], feature_graph=report.graph)
+            reopened = load_snapshot(filename, include_feature_graph=True)[-1]
+        reopened.set_parameters({'growth': .3, 'lift': 5.})
+        self.assertEqual(reopened.results[sketch.id].plane.origin.X, 5.)
+        self.assertAlmostEqual(dict(reopened.results[sketch.id].offset_edges)['offset:loop:0:0'].radius, .7, places=7)
+
+    def test_tilt_option_rebuilds_preview_and_never_applies_unconfirmed(self):
+        from UI.main.sketch_redefine_plane_dialog import SketchRedefinePlaneDialog
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        _, moved, _, tilted, _, sketch, solid, graph = model()
+        dialog = SketchRedefinePlaneDialog(graph, sketch.id)
+        self.addCleanup(dialog.deleteLater)
+        before = graph.to_data()
+        self.assertEqual(dialog.plane.count(), 2)
+        self.assertLess(dialog.plane.findData(tilted.id), 0)
+        dialog.allow_reorient.setChecked(True)
+        self.assertGreaterEqual(dialog.plane.findData(tilted.id), 1)
+        dialog.plane.setCurrentIndex(dialog.plane.findData(tilted.id))
+        self.assertTrue(dialog.confirm.isEnabled())
+        self.assertIn('90°', dialog.result.text())
+        self.assertEqual(graph.to_data(), before)
+        dialog.allow_reorient.setChecked(False)
+        self.assertIsNone(dialog.plan)
+        self.assertFalse(dialog.confirm.isEnabled())
+        self.assertEqual(graph.to_data(), before)
+        app.processEvents()
+
+    def test_review_overlay_is_read_only_and_cleans_on_cancel(self):
+        from UI.main.sketch_redefine_plane_dialog import SketchRedefinePlaneDialog
+        from UI.model.sketch_plane_preview import SketchPlanePreview
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        _, moved, _, tilted, _, sketch, solid, graph = model()
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 440))
+        self.addCleanup(plotter.close)
+        plotter.add_mesh(pv.Sphere(), color='gray', reset_camera=True, render=False)
+        plotter.view_isometric()
+        plotter.show(auto_close=False)
+        before_camera = plotter.camera_position
+        before_actors = tuple(plotter.actors)
+        preview = SketchPlanePreview(plotter, graph, sketch.id)
+        self.addCleanup(preview.close)
+        dialog = SketchRedefinePlaneDialog(graph, sketch.id, preview=preview.show)
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(preview.actors)
+        dialog.plane.setCurrentIndex(dialog.plane.findData(moved.id))
+        self.assertEqual(preview.pending[0].n_lines, 4)
+        self.assertTrue(all(not actor.GetPickable() and not actor.GetUseBounds() for actor in preview.actors))
+        self.assertTrue(np.allclose(preview.pending[0].points[:, 2], 4.))
+        dialog.allow_reorient.setChecked(True)
+        dialog.plane.setCurrentIndex(dialog.plane.findData(tilted.id))
+        local_normal = np.asarray(tuple(dialog.plan.graph.results[sketch.id].plane.z_dir))
+        world_origin = np.asarray(tuple(dialog.plan.graph.results[sketch.id].plane.origin))
+        self.assertTrue(np.allclose((preview.pending[0].points - world_origin) @ local_normal, 0.))
+        self.assertEqual(plotter.camera_position, before_camera)
+        self.assertEqual(graph.results[solid.id].center().Z, 1.)
+        dialog.preview_enabled.setChecked(False)
+        self.assertFalse(preview.actors)
+        self.assertEqual(tuple(plotter.actors), before_actors)
+        self.assertTrue(dialog.confirm.isEnabled())
+        dialog.preview_enabled.setChecked(True)
+        self.assertTrue(preview.actors)
+        dialog.reject()
+        preview.close()
+        self.assertEqual(tuple(plotter.actors), before_actors)
+        self.assertFalse(preview.actors)
+        app.processEvents()
 
     def test_native_browser_action_review_cancel_and_one_global_undo_redo(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

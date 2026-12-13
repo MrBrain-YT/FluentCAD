@@ -6043,19 +6043,37 @@ class LayoutManager:
         manager = self.action_manager
         if (not manager.sketch_editing or manager.history_edit_id is None or manager.sketch_modifier is not None
                 or manager.active_tool is not None or not (manager.history_dimension_labels
-                    or manager.history_constraint_labels or manager.history_offset_badges.labels)):
+                    or manager.history_constraint_labels or manager.history_offset_badges.labels
+                    or manager.history_pattern_badges.labels)):
             return False
-        from UI.model.sketch_dimension_session import dimension_label_at
         x, y = self.scene_selection._display_point(position)
         cursor = round(x), round(y)
-        index = dimension_label_at(manager, cursor=cursor)
-        if index is not None:
-            return self.edit_scene_dimension(index=index)
         constraint = manager.history_constraint_at(cursor, include_dimensions=False)
         if constraint is not None:
             return self.inspect_sketch_constraint(constraint)
         offset = manager.history_offset_at(cursor)
-        return self.edit_sketch_offset_distance(offset) if offset is not None else False
+        if offset is not None:
+            return self.edit_sketch_offset_distance(offset)
+        pattern = manager.history_pattern_at(cursor)
+        if pattern is not None:
+            return self.edit_sketch_pattern_at(pattern)
+        dimension = manager.history_constraint_at(cursor)
+        return self.edit_scene_dimension(index=dimension) if dimension is not None else False
+
+    def edit_sketch_pattern_at(self, identifier):
+        from UI.model.sketch_pattern import sketch_pattern_entry
+
+        manager = self.action_manager
+        if (manager.history_edit_graph is None or manager.history_edit_id is None or manager.interaction_locked
+                or manager.active_tool is not None or manager.sketch_modifier is not None):
+            return False
+        try:
+            entry = sketch_pattern_entry(manager.history_edit_graph, manager.history_edit_id, identifier)
+        except ValueError as exc:
+            self.report_status(str(exc))
+            return False
+        edit = self.sketch_tools.edit_circular if entry['kind'] == 'circular' else self.sketch_tools.edit_rectangular
+        return edit(identifier)
 
     def start_inline_dimension_input(self, dimension, preview, finish, anchor, *, name=False):
         return self.sketch_dimension_editor.begin(
@@ -6339,18 +6357,21 @@ class LayoutManager:
 
     def redefine_project_sketch_plane(self, sketch_id):
         from UI.main.sketch_redefine_plane_dialog import SketchRedefinePlaneDialog
+        from UI.model.sketch_plane_preview import SketchPlanePreview
 
         manager = self.action_manager
         graph = manager.parametric_graph
         if graph is None or not self._direct_model_allowed() or manager.active_component_occurrence is not None:
             self.report_status('Finish the active tool or component edit before redefining a sketch plane.')
             return False
+        preview = SketchPlanePreview(manager.plotter, graph, sketch_id)
         try:
-            dialog = SketchRedefinePlaneDialog(graph, sketch_id, self.window, units=manager.document_units)
+            dialog = SketchRedefinePlaneDialog(graph, sketch_id, self.window, units=manager.document_units, preview=preview.show)
             try:
                 accepted = self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
                 plan = dialog.plan
             finally:
+                preview.close()
                 dialog.deleteLater()
             if not accepted or plan is None:
                 return False
@@ -7013,9 +7034,21 @@ class LayoutManager:
     def add_sketch_context_items(self, menu):
         manager = self.action_manager
         selection = manager.history_selection
+        if selection is not None and selection[0] == 'mirror':
+            menu.addAction('Edit Sketch Mirror…', lambda: self.sketch_tools.edit_mirror(selection[1]))
+            return
         if selection is not None and selection[0] == 'pattern':
+            from UI.model.sketch_pattern import sketch_pattern_entry
+
             pattern_id = selection[1]
-            menu.addAction('Edit Rectangular Pattern…', lambda: self.sketch_tools.edit_rectangular(pattern_id))
+            try:
+                entry = sketch_pattern_entry(manager.history_edit_graph, manager.history_edit_id, pattern_id)
+            except ValueError:
+                return
+            if entry['kind'] == 'circular':
+                menu.addAction('Edit Circular Pattern…', lambda: self.sketch_tools.edit_circular(pattern_id))
+            else:
+                menu.addAction('Edit Rectangular Pattern…', lambda: self.sketch_tools.edit_rectangular(pattern_id))
             return
         if selection is not None and selection[0] == 'corner':
             from UI.model.sketch_corners import corner_entry
@@ -8610,7 +8643,7 @@ class LayoutManager:
 
     def manage_lost_projections(self, initial_id=None):
         from UI.main.lost_projection_dialog import LostProjectionDialog
-        from UI.model.sketch_lost_projections import break_lost_projection, lost_projections, remove_lost_projection
+        from UI.model.sketch_lost_projections import break_lost_projections, lost_projections, remove_lost_projections
 
         manager = self.action_manager
         if not manager.sketch_editing or manager.history_edit_id is None:
@@ -8628,27 +8661,29 @@ class LayoutManager:
         def current():
             return manager.history_edit_graph is graph and manager.history_edit_id == sketch_id
 
-        def highlight(identifier):
+        def highlight(identifiers):
             if current():
-                manager.set_history_selection([('link', identifier)] if identifier else [])
+                manager.set_history_selection([('link', identifier) for identifier in identifiers])
 
         dialog = LostProjectionDialog(rows, self.window, highlight)
         for i, row in enumerate(rows):
             if row.identifier == initial_id:
-                dialog.table.setCurrentItem(dialog.table.topLevelItem(i))
+                dialog.table.setCurrentItem(dialog.table.topLevelItem(i), 0, QtCore.QItemSelectionModel.ClearAndSelect)
                 break
         try:
             accepted = self.panel_inputs.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
-            action, identifier = dialog.action, dialog.identifier
+            action, identifiers = dialog.action, dialog.identifiers
         finally:
             if current():
                 manager.set_history_selection(selected, segments=segments)
             dialog.deleteLater()
-        if not accepted or not current():
+        if not accepted or not current() or not identifiers:
             return False
-        row = next(item for item in rows if item.identifier == identifier)
+        count = len(identifiers)
         try:
             if action == 'relink':
+                identifier, = identifiers
+                row = next(item for item in rows if item.identifier == identifier)
                 source_id = manager.preselected_sketch_link_source(row.kind, single=True)
                 if source_id is None:
                     source_id = self.choose_sketch_link_source(row.kind, 'Relink Lost Projection')
@@ -8657,15 +8692,18 @@ class LayoutManager:
                 manager.start_sketch_link('project', row.kind, source_id, replace_id=identifier, repair_lost=True)
                 return True
             if action == 'break':
-                candidate = break_lost_projection(graph, sketch_id, identifier)
-                title = 'Break Lost Projection Link'
-                message = 'Keep the last saved geometry as independent sketch geometry? It will not update from the source.'
-                status = 'Lost link broken. The last saved geometry remains.'
+                candidate = break_lost_projections(graph, sketch_id, identifiers)
+                title = 'Break Lost Projection Link' if count == 1 else 'Break Lost Projection Links'
+                message = ('Keep the last saved geometry as independent sketch geometry? It will not update from the source.'
+                           if count == 1 else f'Break {count} lost links and retain all of their last saved geometry?')
+                status = ('Lost link broken. The last saved geometry remains.' if count == 1
+                          else f'{count} lost links broken. Their last saved geometry remains.')
             else:
-                candidate = remove_lost_projection(graph, sketch_id, identifier)
-                title = 'Remove Lost Projection'
-                message = 'Remove this projection and its last saved geometry from the sketch?'
-                status = 'Lost projection removed.'
+                candidate = remove_lost_projections(graph, sketch_id, identifiers)
+                title = 'Remove Lost Projection' if count == 1 else 'Remove Lost Projections'
+                message = ('Remove this projection and its last saved geometry from the sketch?' if count == 1
+                           else f'Remove these {count} projections and their last saved geometry from the sketch?')
+                status = 'Lost projection removed.' if count == 1 else f'{count} lost projections removed.'
             choice = QtWidgets.QMessageBox.question(
                 self.window, title, message,
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel, QtWidgets.QMessageBox.Cancel)

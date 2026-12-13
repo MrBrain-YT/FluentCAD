@@ -6,6 +6,7 @@ import build123d as cad
 import numpy as np
 
 from UI.model.feature_graph import FeatureGraph
+from UI.model.sketch_association_edit import require_sketch_association_edit
 from UI.model.sketch_mirror import reflect_sketch
 from UI.model.sketch_projection_curves import sketch_curve_name
 
@@ -198,8 +199,9 @@ class SketchMirrorSession:
             'points': [name for kind, name in self.selected if kind == 'point'],
         })
         try:
-            candidate = FeatureGraph(features, graph.parameters)
-        except ValueError as exc:
+            candidate = FeatureGraph(features, graph.parameters, previous=graph)
+            require_sketch_association_edit(graph, candidate, feature.id, 'Mirror')
+        except (ValueError, RuntimeError) as exc:
             manager.status_callback(str(exc))
             return False
         sketch = candidate.results[feature.id]
@@ -211,8 +213,91 @@ class SketchMirrorSession:
         self.axis = None
         self.selecting_axis = False
         manager.history_selection = None
+        manager.record_sketch_constraint_change(candidate)
         manager.history_edit_graph = candidate
         manager.render_history_sketch()
         self._load_sources()
         manager.status_callback(f'Mirror applied. {self.prompt}')
+        return True
+
+
+class EditSketchMirrorSession(SketchMirrorSession):
+    """Replace the axis while leaving the authored geometry and copy names intact."""
+
+    def __init__(self, manager, identifier):
+        from UI.model.sketch_mirror import sketch_mirror_entry
+
+        super().__init__(manager)
+        self.identifier = identifier
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        entry = sketch_mirror_entry(graph, sketch_id, identifier)
+        self.axis = entry['axis']
+        self.selected = ([('curve', name) for name in entry.get('curves', ())] +
+                         [('point', name) for name in entry.get('points', ())])
+        if self.axis not in self.edges or any(name not in (self.edges if kind == 'curve' else self.points)
+                                              for kind, name in self.selected):
+            raise ValueError('The mirror axis or sources are no longer available for preview.')
+        self.selecting_axis = True
+        self.repicking = False
+        actors = {**self.actors, **manager.history_mirror_point_actors}
+        prefix = f'mirror:{identifier}:'
+        self.hidden_copies = {actor: actor.GetVisibility() for actor, name in actors.items()
+                              if name.startswith(prefix)}
+        for actor in self.hidden_copies:
+            actor.VisibilityOff()
+
+    def choose_axis(self):
+        self.repicking = True
+        self.preview_key = None
+        self.hover()
+        return True
+
+    def hover(self):
+        if self.repicking:
+            super().hover()
+
+    def apply(self):
+        if not self.repicking:
+            return False
+        axis = self._picked_curve()
+        if axis is None:
+            return False
+        # The model also checks dependency ordering. For example, a later
+        # mirror may use this result, but cannot become its own ancestor.
+        self.axis = axis
+        self.repicking = False
+        self.refresh_preview()
+        return True
+
+    def close(self):
+        had_preview = bool(self.preview)
+        hidden = bool(self.hidden_copies)
+        for actor, visible in self.hidden_copies.items():
+            actor.SetVisibility(visible)
+        self.hidden_copies.clear()
+        super().close()
+        if hidden and not had_preview:
+            self.manager.plotter.render()
+
+    def confirm(self):
+        from UI.model.sketch_mirror import edit_sketch_mirror_axis
+
+        manager = self.manager
+        if self.repicking:
+            manager.status_callback('Select the new mirror axis before applying.')
+            return False
+        graph = manager.history_edit_graph
+        try:
+            candidate = edit_sketch_mirror_axis(graph, manager.history_edit_id, self.identifier, self.axis)
+        except (ValueError, RuntimeError) as exc:
+            manager.status_callback(str(exc))
+            return False
+        if candidate is graph:
+            manager.status_callback('The mirror axis is unchanged.')
+            return True
+        self.close()
+        manager.record_sketch_constraint_change(candidate)
+        manager.history_edit_graph = candidate
+        manager.render_history_sketch()
+        manager.status_callback('Mirror axis updated.')
         return True
