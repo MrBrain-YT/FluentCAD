@@ -43,6 +43,16 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
+    if feature.kind == 'boundary_fill' or feature.kind in ('rib', 'web') and 'reinforcement' in feature.parameters:
+        if (extrusion_origins is None or len(input_names) != len(inputs) or len(extrusion_origins) != len(output)
+                or any(index is not None and (type(index) is not int or not 0 <= index < len(inputs))
+                       for index in extrusion_origins)):
+            raise ValueError(f'{feature.name} body provenance could not be verified.')
+        counts = Counter(extrusion_origins)
+        # Multiple disconnected outputs lack independent persistent slot
+        # names; use geometric references rather than assigning a name by order.
+        return tuple((f'body:{feature.id}' if index is None else input_names[index])
+                     if counts[index] == 1 else None for index in extrusion_origins)
     if extrusion_origins is not None:
         if (feature.kind not in ('extrude', 'pipe', 'sweep', 'loft', 'hole', 'coil') or len(input_names) != len(inputs) or len(extrusion_origins) != len(output)
                 or any(type(index) is not int or not 0 <= index < len(inputs) for index in extrusion_origins)):
@@ -195,7 +205,7 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
         remaining = [index for index, name in enumerate(assigned) if name is None]
         if target not in used and len(remaining) == 1 and target < len(input_names):
             assigned[remaining[0]] = input_names[target]
-    elif feature.kind == 'split_body' and inputs:
+    elif feature.kind == 'split_body' and inputs and 'surface_tool' not in args:
         from UI.model.split_body import splitting_plane
 
         value = args.get('offset', 0)

@@ -1235,6 +1235,10 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == 'boundary_fill':
+            return None if from_preview else lambda: self.open_boundary_fill(editing=feature)
+        if feature.kind in ('rib', 'web') and 'reinforcement' in feature.parameters:
+            return None if from_preview else lambda: self.open_reinforcement(feature.kind, editing=feature)
         if feature.kind == TOLERANT_OPEN_SHELL_KIND:
             return None if from_preview else lambda: self.open_tolerant_stitch(edit_id=feature.id)
         if feature.kind == CLOSED_STITCH_KIND:
@@ -2096,6 +2100,10 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'boundary_fill':
+            return self.open_boundary_fill(editing=feature)
+        if feature.kind in ('rib', 'web') and 'reinforcement' in feature.parameters:
+            return self.open_reinforcement(feature.kind, editing=feature)
         if feature.kind == 'plastic_screw_boss':
             from UI.main.plastic_screw_boss_dialog import open_screw_boss
             return open_screw_boss(self, editing=feature)
@@ -5166,12 +5174,66 @@ class LayoutManager:
             self.report_status(str(exc))
             return None
 
+    def open_boundary_fill(self, *, editing=None):
+        from UI.main.boundary_fill_dialog import BoundaryFillDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status('Activate Root and finish the active operation before using Boundary Fill.')
+            return None
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        try:
+            dialog = BoundaryFillDialog(manager, self.window, editing=editing,
+                                        hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
+            self.show_scene_operation(dialog, dialog.windowTitle())
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return None
+
+    def _open_solid_split(self, dialog_class, title):
+        manager = self.action_manager
+        if not self._direct_model_allowed():
+            self.report_status(f'Finish or cancel the current operation before opening {title}.')
+            return None
+        if manager.current_part is None:
+            self.report_status('Create a solid body first.')
+            return None
+        dialog = dialog_class(manager, self.window)
+        self.show_scene_operation(dialog, title)
+        return dialog
+
+    def open_split_body_command(self):
+        return self._open_solid_split(SplitBodyDialog, 'Split Body')
+
+    def open_split_face_command(self):
+        return self._open_solid_split(SplitFaceDialog, 'Split Face')
+
+    def open_reinforcement(self, kind, *, editing=None):
+        from UI.main.reinforcement_dialog import ReinforcementDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status(f'Activate Root and finish the active operation before using {kind.title()}.')
+            return None
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        try:
+            dialog = ReinforcementDialog(manager, kind, self.window, editing=editing,
+                                         hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
+            self.show_scene_operation(dialog, dialog.windowTitle())
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return None
+
     def show_scene_operation(self, dialog, title):
         """Keep the scene interactive while preventing conflicting model edits."""
+        from UI.main.boundary_fill_dialog import BoundaryFillDialog
         from UI.main.coil_dialog import CoilDialog
         from UI.main.joint_origin_commands import JointOriginDirectionDialog
         from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
         from UI.main.plastic_screw_boss_dialog import ScrewBossDialog
+        from UI.main.reinforcement_dialog import ReinforcementDialog
 
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
                 and not (type(dialog) is ExtrudeDialog and dialog.component_context is not None)
@@ -5205,7 +5267,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
-                                                        JointOriginDirectionDialog, ScrewBossDialog))
+                                                        JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -5228,12 +5290,12 @@ class LayoutManager:
             ids = self.hidden_extrude_body_ids()
             if hole_scope:
                 dialog.update_hole_visibility(ids)
-            elif isinstance(dialog, (SweepDialog, LoftDialog, CoilDialog)):
+            elif isinstance(dialog, (SweepDialog, LoftDialog, CoilDialog, BoundaryFillDialog)):
                 dialog.update_body_visibility(ids)
             else:
                 dialog.update_cut_visibility(ids)
 
-        if hole_scope or isinstance(dialog, (SweepDialog, LoftDialog, CoilDialog)) or type(dialog) is ExtrudeDialog and dialog._hidden_cut_ids is not None:
+        if hole_scope or isinstance(dialog, (SweepDialog, LoftDialog, CoilDialog, BoundaryFillDialog)) or type(dialog) is ExtrudeDialog and dialog._hidden_cut_ids is not None:
             browser = getattr(self, 'model_browser', None)
             cut_visibility_signal = getattr(browser, 'body_visibility_changed', None)
             if cut_visibility_signal is not None:
@@ -5310,6 +5372,10 @@ class LayoutManager:
                             manager.install_parametric_graph(
                                 dialog.candidate, preserve_camera=True,
                                 component_new_body=dialog.component_occurrence is not None)
+                    elif isinstance(dialog, (BoundaryFillDialog, ReinforcementDialog)):
+                        if manager.parametric_graph is not dialog.graph:
+                            raise ValueError('The model changed while reviewing this operation.')
+                        manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
                     elif isinstance(dialog, CoilDialog):
                         if (manager.parametric_graph is not dialog.graph
                                 or manager.active_component_occurrence != dialog.component_occurrence):
@@ -5324,7 +5390,8 @@ class LayoutManager:
                             manager.install_parametric_graph(dialog.candidate, preserve_camera=True,
                                                              component_new_body=dialog.component_occurrence is not None)
                     elif (isinstance(dialog, SweepDialog)
-                            or isinstance(dialog, (CombineDialog, SplitFaceDialog)) and dialog.feature_id is not None):
+                            or isinstance(dialog, (CombineDialog, SplitFaceDialog)) and dialog.feature_id is not None
+                            or isinstance(dialog, CombineDialog) and dialog.new_component.isChecked()):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError(f'The model changed. Open {title} again to refresh the selection.')
                         candidate = (dialog.graph.replacing(dialog.edited_feature)
@@ -8065,6 +8132,7 @@ class LayoutManager:
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
             ("pipe", "Pipe", self.open_pipe),
             ("coil", "Coil", self.open_coil),
+            ("boundary_fill", "Boundary Fill", self.open_boundary_fill),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("box", "Box", lambda: self.open_primitive_command("box")),
             ("cylinder", "Cylinder", lambda: self.open_primitive_command("cylinder")),
@@ -8132,24 +8200,6 @@ class LayoutManager:
                 return
             self.show_scene_operation(CombineDialog(manager, self.window), 'Combine')
 
-        def split_body():
-            manager = self.action_manager
-            if manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
-                return
-            if manager.current_part is None:
-                self.report_status('Create a solid body first.')
-                return
-            self.show_scene_operation(SplitBodyDialog(manager, self.window), 'Split Body')
-
-        def split_face():
-            manager = self.action_manager
-            if manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
-                return
-            if manager.current_part is None:
-                self.report_status('Create a solid body first.')
-                return
-            self.show_scene_operation(SplitFaceDialog(manager, self.window), 'Split Face')
-
         def modify_face_edges(kind):
             manager = self.action_manager
             faces = list(manager.current_part.faces())
@@ -8195,8 +8245,8 @@ class LayoutManager:
             ("align", "Align", lambda: transform_model("align")),
             ("draft", "Draft", lambda: solid_detail('draft')),
             ("offset_face", "Offset Face", lambda: solid_detail('press_pull')),
-            ("split_face", "Split Face", split_face),
-            ("split_body", "Split Body", split_body),
+            ("split_face", "Split Face", self.open_split_face_command),
+            ("split_body", "Split Body", self.open_split_body_command),
             ("scale", "Scale bodies", lambda: transform_model("scale")),
             ("appearance", "Appearance", lambda: self.open_appearance()),
             ("physical_material", "Physical Material", lambda: self.open_physical_material()),
@@ -8211,8 +8261,8 @@ class LayoutManager:
             ("offset_solid", "Offset solid", lambda: solid_feature("offset")),
             ("thread", "Thread", lambda: solid_detail('thread')),
             ("emboss", "Emboss", lambda: solid_detail('emboss')),
-            ("rib", "Rib", lambda: solid_detail('rib')),
-            ("web", "Web", lambda: solid_detail('web')),
+            ("rib", "Rib", lambda: self.open_reinforcement('rib')),
+            ("web", "Web", lambda: self.open_reinforcement('web')),
             ("delete_body", "Delete selected body", delete_selected_body),
         ], {"move", "press_pull", "fillet_selected", "chamfer_selected", "shell", "combine"})
 

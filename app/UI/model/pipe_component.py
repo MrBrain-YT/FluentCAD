@@ -11,14 +11,18 @@ def install_new_pipe(graph, feature, *, occurrence=None, create_name=None):
 
 
 def install_component_result(graph, feature, *, occurrence=None, create_name=None):
-    label = feature.kind.title()
-    if (feature.kind not in (PIPE_KIND, 'loft', 'coil') or feature.parameters.get('operation') != 'new_body'
+    label = feature.kind.replace('_', ' ').title()
+    if (feature.kind not in (PIPE_KIND, 'loft', 'coil', 'boundary_fill') or feature.parameters.get('operation') != 'new_body'
             or feature.parameters.get('base_id') != graph.latest_solid_id):
         raise ValueError(f'The {label} component operation must create a new body from the current model.')
     if occurrence is not None and create_name is not None:
         raise ValueError('Choose New Body in the active component or New Component at Root.')
     if occurrence is None and create_name is None:
         return graph.inserting(len(graph.features), [feature])
+    if feature.kind == 'boundary_fill':
+        body_graph = graph.inserting(len(graph.features), [feature])
+        if body_graph.body_names.get(feature.id, ()).count(f'body:{feature.id}') != 1:
+            raise ValueError('Select connected boundary cells that create one body for component assignment.')
     if occurrence is not None:
         destination = active_component_creation(graph, occurrence)
         if destination is None:

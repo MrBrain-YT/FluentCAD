@@ -17,10 +17,13 @@ CREATE = (
     ('sweep_surface', 'Sweep Surface', 'open_sweep_surface', ''),
     ('arc_sweep_surface', 'Sweep Surface Along Circular Arc', 'open_arc_sweep_surface', ''),
     ('loft_surface', 'Loft Surface', 'open_loft_surface', ''),
+    ('boundary_fill', 'Boundary Fill', 'open_boundary_fill', ''),
     ('surface_point_patch', 'Patch Rectangle to Interior Point…', 'open_point_patch', 'named'),
     ('surface_two_point_patch', 'Patch Rectangle to Two Interior Points…', 'open_two_point_patch', 'named'),
 )
 MODIFY = (
+    ('split_body', 'Split Solid Body', 'open_split_body_command', ''),
+    ('split_face', 'Split Solid Face', 'open_split_face_command', ''),
     ('surface_stitch_shell', 'Stitch Two Faces into an Open Shell…', 'open_shell_stitch', 'named'),
     ('surface_stitch_planar', 'Stitch Planar Surfaces as Copy…', 'open_planar_stitch', 'named'),
     ('surface_stitch_tolerant', 'Stitch Two Faces with Gap Tolerance…', 'open_tolerant_stitch', 'named'),
@@ -84,6 +87,7 @@ _ICON_PATHS = {
     'revolve_surface': _SWEEP + '<path fill="none" stroke="#f7f3e8" stroke-width="1.4" d="M3 5q9-6 16-1l-4 1m4-1-2-3"/>',
     'sweep_surface': _SWEEP,
     'arc_sweep_surface': _SWEEP,
+    'boundary_fill': _PANE + '<path fill="#9bdad7" stroke="#e1fffa" d="M6 9l8-3 5 3-8 3z M11 12l8-3v6l-8 4z"/>',
     'loft_surface': _SWEEP + '<path fill="none" stroke="#ffe8cf" d="M7 10l10 3m-12 1 9 3"/>',
     'surface_stitch_shell': _STITCH,
     'surface_stitch_planar': _STITCH,

@@ -24,8 +24,8 @@ def split_face_selections(parameters):
 def split_face_tools(parameters):
     tools = parameters.get('tools', [parameters['tool']] if 'tool' in parameters else [])
     if (not isinstance(tools, list) or not tools
-            or any(not isinstance(tool, dict) or tool.get('kind') not in ('face', 'sketch', 'plane') for tool in tools)):
-        raise ValueError('Select one or more splitting faces, sketches or planes.')
+            or any(not isinstance(tool, dict) or tool.get('kind') not in ('face', 'sketch', 'plane', 'surface') for tool in tools)):
+        raise ValueError('Select one or more splitting faces, sketches, planes or surfaces.')
     return tools
 
 
@@ -52,16 +52,20 @@ def _splitting_geometry(tool, source, source_id, names, results, target_bodies):
         return face, None
     if tool.get('kind') == 'plane':
         return extrusion_target(tool, source, source_id, names, results), None
+    if tool.get('kind') == 'surface':
+        from UI.model.split_body_surface import split_tool_geometry
+
+        return split_tool_geometry(tool, source, source_id, names, results), None
     if tool.get('kind') == 'sketch':
         plane, edges = splitting_sketch(results.get(tool.get('feature_id')))
         if not edges:
             raise ValueError('A splitting sketch has no non-construction geometry.')
         return plane, edges
-    raise ValueError('Select a face, sketch or plane as the splitting tool.')
+    raise ValueError('Select a face, sketch, plane or surface as the splitting tool.')
 
 
-def _cutters(face, surface, edges):
-    if isinstance(surface, cad.Face):
+def _cutters(face, surface, edges, projection, vector):
+    if isinstance(surface, (cad.Face, cad.Shell)):
         yield surface
     elif edges is None:
         plane = surface
@@ -71,13 +75,43 @@ def _cutters(face, surface, edges):
         size = 2 * face.bounding_box().size.length + 1e-5
         yield cad.Face.make_rect(size, size, plane)
     else:
-        plane = surface
-        bounds = plane.to_local_coords(face).bounding_box()
+        if projection == 'closest':
+            if face.geom_type != cad.GeomType.PLANE:
+                raise ValueError('Closest Point currently requires a planar target face.')
+            axis = face.normal_at().normalized()
+        elif projection == 'vector':
+            axis = vector
+        else:
+            axis = surface.z_dir.normalized()
+        frame = cad.Plane(origin=face.center(), z_dir=axis)
+        bounds = frame.to_local_coords(face).bounding_box()
         margin = max(1e-5, .01 * bounds.size.length)
-        shift = cad.Location(plane.z_dir * (bounds.min.Z - margin))
-        direction = plane.z_dir * (bounds.size.Z + 2 * margin)
         for edge in edges:
-            yield cad.Face.extrude(edge.moved(shift), direction)
+            if edge.geom_type == cad.GeomType.LINE and edge.tangent_at(.5).cross(axis).length <= 1e-8:
+                raise ValueError('A splitting sketch line is parallel to the projection vector.')
+            source = frame.to_local_coords(edge).bounding_box()
+            start = bounds.min.Z - source.max.Z - margin
+            length = bounds.max.Z - source.min.Z + margin - start
+            yield cad.Face.extrude(edge.moved(cad.Location(axis * start)), axis * length)
+
+
+def split_face_direction(selection, source, source_id, names, results):
+    if not isinstance(selection, dict):
+        raise ValueError('Select a world axis, named axis or straight edge for Along Vector.')
+    kind = selection.get('kind')
+    if kind == 'world' and set(selection) == {'kind', 'axis'}:
+        direction = {'X': (1, 0, 0), 'Y': (0, 1, 0), 'Z': (0, 0, 1)}.get(selection['axis'])
+        if direction is not None:
+            return cad.Vector(*direction)
+    elif kind == 'datum' and set(selection) == {'kind', 'feature_id'}:
+        datum = results.get(selection['feature_id'])
+        if isinstance(datum, cad.Axis):
+            return datum.direction.normalized()
+    elif kind == 'edge':
+        _, edge = resolve_operation_geometry(selection, source, source_id, names)
+        if edge.geom_type == cad.GeomType.LINE:
+            return edge.tangent_at(.5).normalized()
+    raise ValueError('The selected Along Vector axis is unavailable or not straight.')
 
 
 def _replace_faces(body, replacements):
@@ -101,7 +135,8 @@ def _replace_faces(body, replacements):
     return solid
 
 
-def split_face(source, face_selections, tools, *, source_id=None, names=None, results=None):
+def split_face(source, face_selections, tools, *, source_id=None, names=None, results=None,
+               projection='sketch_normal', axis_selection=None):
     if source is None or not hasattr(source, 'solids') or not source.solids():
         raise ValueError('Split Face requires a solid.')
     if isinstance(face_selections, dict):
@@ -111,7 +146,11 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
     if isinstance(tools, dict):
         tools = [tools]
     if not tools:
-        raise ValueError('Select one or more splitting faces, sketches or planes.')
+        raise ValueError('Select one or more splitting faces, sketches, planes or surfaces.')
+    if projection not in ('sketch_normal', 'closest', 'vector') or (axis_selection is not None) != (projection == 'vector'):
+        raise ValueError('Choose a supported Split Face projection.')
+    if projection != 'sketch_normal' and not any(tool.get('kind') == 'sketch' for tool in tools):
+        raise ValueError('Projection modes require a splitting sketch.')
 
     targets = {}
     for selection in face_selections:
@@ -128,6 +167,7 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
     bodies = list(source.solids())
     target_bodies = {owner for _, owner in targets.values()}
     results = results or {}
+    vector = split_face_direction(axis_selection, source, source_id, names, results) if projection == 'vector' else None
     try:
         geometry = [_splitting_geometry(tool, source, source_id, names, results, target_bodies) for tool in tools]
         for index, (face, owner) in targets.items():
@@ -137,7 +177,7 @@ def split_face(source, face_selections, tools, *, source_id=None, names=None, re
             # Intersect all tools with the original face in one pass so crossing
             # cuts share the same vertices and are preserved in the resulting patches.
             for surface, edges in geometry:
-                for cutter in _cutters(face, surface, edges):
+                for cutter in _cutters(face, surface, edges, projection, vector):
                     splitter.AddTool(cutter.wrapped)
             splitter.Perform()
             if splitter.HasErrors():

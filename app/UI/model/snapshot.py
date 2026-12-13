@@ -133,6 +133,25 @@ def _snapshot_graph_records(manifest):
     return graphs
 
 
+def _uses_v49_modify(manifest):
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for row in graph['features']:
+            if not isinstance(row, dict):
+                continue
+            if row.get('kind') == 'boundary_fill':
+                return True
+            args = row.get('parameters')
+            if isinstance(args, dict) and (
+                    row.get('kind') in ('rib', 'web') and 'reinforcement' in args
+                    or row.get('kind') == 'split_body' and 'surface_tool' in args
+                    or row.get('kind') == 'split_face' and ('split_projection' in args or any(
+                        isinstance(tool, dict) and tool.get('kind') == 'surface' for tool in args.get('tools', ())))):
+                return True
+    return False
+
+
 def _uses_v48_edge_treatments(manifest):
     for graph in _snapshot_graph_records(manifest):
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
@@ -436,6 +455,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 47
     if _uses_v48_edge_treatments(manifest):
         manifest['version'] = 48
+    if _uses_v49_modify(manifest):
+        manifest['version'] = 49
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -611,10 +632,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 49)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 50)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 48) != _uses_v48_edge_treatments(manifest):
+            if (version == 49) != _uses_v49_modify(manifest):
+                raise ValueError('Invalid Boundary Fill data version, Rib/Web reinforcement or surface Split Body version in snapshot.')
+            if version < 49 and (version == 48) != _uses_v48_edge_treatments(manifest):
                 raise ValueError('Invalid solid edge treatment data version in snapshot.')
             if version < 48 and (version == 47) != _uses_v47_hole_options(manifest):
                 raise ValueError('Invalid parametric Hole data version in snapshot.')

@@ -1,10 +1,13 @@
 """Split Body with a selected solid, cutting plane and viewport preview."""
-from PySide6 import QtWidgets
+import build123d as cad
+from PySide6 import QtCore, QtWidgets
 import pyvista as pv
 
 from UI.main.extrude_dialog import ExtrudeDialog
+from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.body_visibility import solid_body_reference
 from UI.model.split_body import split_body, splitting_plane
+from UI.model.split_body_surface import extended_cylinder_tool, split_body_with_surface, split_tool_geometry
 from UI.model.transforms import body_index_for_face
 
 
@@ -21,7 +24,7 @@ class SplitBodyDialog(ExtrudeDialog):
         self.body_names = self.graph.body_names.get(self.source_id, ()) if self.graph is not None else ()
         self.target = 0 if len(self.bodies) == 1 else manager.selected_body_index()
         self.pick_mode = 'body' if self.target is None else None
-        self.face_selection = self.preview_plane = None
+        self.face_selection = self.preview_plane = self.preview_surface = None
         self.result_shape = self.handle = None
         self.setWindowTitle('Split Body')
 
@@ -32,8 +35,14 @@ class SplitBodyDialog(ExtrudeDialog):
             self.plane.addItem(label, {'kind': 'plane', 'origin': [0, 0, 0], 'normal': list(normal)})
         for label, selection in manager.extrusion_planes():
             self.plane.addItem(label, selection)
-        self.plane.addItem('Planar face', 'face')
+        if self.graph is not None:
+            for _, identity, name, _ in self.graph.surface_body_steps():
+                self.plane.addItem(name, {'kind': 'surface', 'feature_id': identity})
+        self.plane.addItem('Solid face', 'face')
         self.plane.currentIndexChanged.connect(self._plane_changed)
+        self.extend = QtWidgets.QCheckBox('Extend Splitting Tool')
+        self.extend.setToolTip('Extend a planar or cylindrical face beyond its trimmed edges.')
+        self.extend.toggled.connect(self.update_preview)
         self.face_button = QtWidgets.QPushButton()
         self.face_button.clicked.connect(lambda: self.pick('face'))
         self.offset = self.number(0., -1000000., 1000000.)
@@ -47,8 +56,9 @@ class SplitBodyDialog(ExtrudeDialog):
 
         self.form = QtWidgets.QFormLayout()
         self.form.addRow('Body to split', self.body_button)
-        self.form.addRow('Splitting plane', self.plane)
+        self.form.addRow('Splitting tool', self.plane)
         self.form.addRow('Face', self.face_button)
+        self.form.addRow('', self.extend)
         self.form.addRow('Plane offset', self.offset)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(self.form)
@@ -58,7 +68,10 @@ class SplitBodyDialog(ExtrudeDialog):
         self.update_preview()
 
     def _plane_changed(self, *args):
-        self.pick_mode = 'face' if self.plane.currentData() == 'face' and self.face_selection is None else None
+        is_face = self.plane.currentData() == 'face'
+        self.pick_mode = 'face' if is_face and self.face_selection is None else None
+        with QtCore.QSignalBlocker(self.extend):
+            self.extend.setChecked(is_face)
         self.update_preview()
 
     def pick(self, mode):
@@ -66,7 +79,7 @@ class SplitBodyDialog(ExtrudeDialog):
         self.update_preview()
 
     def pick_instruction(self):
-        return 'Click the solid body to split.' if self.pick_mode == 'body' else 'Click a planar face.'
+        return 'Click the solid body to split.' if self.pick_mode == 'body' else 'Click a solid face.'
 
     def scene_click(self):
         if self.pick_mode is None:
@@ -91,26 +104,66 @@ class SplitBodyDialog(ExtrudeDialog):
     def plane_selection(self):
         return self.face_selection if self.plane.currentData() == 'face' else self.plane.currentData()
 
+    def _surface(self, selection):
+        return split_tool_geometry(selection, self.source, self.source_id, self.body_names,
+                                   self.graph.results if self.graph is not None else {})
+
+    def use_surface_tool(self, selection):
+        if selection.get('kind') == 'surface':
+            return True
+        if selection.get('kind') != 'face':
+            return False
+        return not self.extend.isChecked() or self._surface(selection).geom_type != cad.GeomType.PLANE
+
     def build_shape(self):
         if self.target is None:
             raise ValueError('Select the solid body to split.')
         selection = self.plane_selection()
         if selection is None:
-            raise ValueError('Select a plane or planar face.')
+            raise ValueError('Select a plane or surface.')
+        if self.use_surface_tool(selection):
+            tool = self._surface(selection)
+            if self.extend.isChecked() and isinstance(tool, cad.Face) and tool.geom_type == cad.GeomType.PLANE:
+                self.preview_plane = cad.Plane(tool)
+            elif self.extend.isChecked() and isinstance(tool, cad.Face) and tool.geom_type == cad.GeomType.CYLINDER:
+                self.preview_surface = extended_cylinder_tool(tool, self.bodies[self.target])
+            else:
+                self.preview_surface = tool
+            return split_body_with_surface(self.source, self.target, tool, extend=self.extend.isChecked())
         self.preview_plane = splitting_plane(selection, self.offset.value(), self.source, self.source_id,
                                              self.body_names, self.graph.results if self.graph is not None else None)
         return split_body(self.source, self.target, self.preview_plane)
 
     def feature_parameters(self, names):
-        return dict(target=solid_body_reference(self.bodies, names, self.target),
-                    plane=self.plane_selection(), offset=self.offset.value())
+        target = solid_body_reference(self.bodies, names, self.target)
+        selection = self.plane_selection()
+        if self.use_surface_tool(selection):
+            return {'target': target, 'surface_tool': selection, 'extend_tool': self.extend.isChecked()}
+        return {'target': target, 'plane': selection, 'offset': self.offset.value()}
 
     def update_preview(self, *args):
         self.body_button.setText('Select in scene' if self.target is None else f'Body {self.target + 1}')
         self.face_button.setText('Select in scene' if self.face_selection is None else 'Change selected face')
-        self.form.setRowVisible(self.face_button, self.plane.currentData() == 'face')
+        selection = self.plane_selection()
+        is_face = self.plane.currentData() == 'face'
+        surface_kind = is_face or isinstance(selection, dict) and selection.get('kind') == 'surface'
+        self.form.setRowVisible(self.face_button, is_face)
+        self.form.setRowVisible(self.extend, surface_kind)
+        face = None
+        if surface_kind and selection is not None:
+            try:
+                face = self._surface(selection)
+            except ValueError:
+                pass
+        extendable = isinstance(face, cad.Face) and face.geom_type in (cad.GeomType.PLANE, cad.GeomType.CYLINDER)
+        self.extend.setEnabled(extendable)
+        if face is not None and not extendable:
+            with QtCore.QSignalBlocker(self.extend):
+                self.extend.setChecked(False)
+        self.form.setRowVisible(self.offset, not surface_kind
+                                or is_face and self.extend.isChecked() and extendable and face.geom_type == cad.GeomType.PLANE)
         self.picking_geometry = self.pick_mode is not None
-        self.preview_plane = None
+        self.preview_plane = self.preview_surface = None
         self.manager.plotter.remove_actor('split_plane', render=False)
         self._update_common_preview()
         if self.preview_plane is not None:
@@ -122,6 +175,11 @@ class SplitBodyDialog(ExtrudeDialog):
                             i_size=size, j_size=size, i_resolution=1, j_resolution=1)
             actor = self.manager.plotter.add_mesh(mesh, name='split_plane', color='#e2ab63', opacity=.26,
                                                   lighting=False, pickable=False, reset_camera=False, render=False)
+            actor.UseBoundsOff()
+        elif self.preview_surface is not None:
+            actor = self.manager.plotter.add_mesh(b123d_to_pro_mesh(self.preview_surface, .025, .16), name='split_plane',
+                                                 color='#e2ab63', opacity=.32, lighting=False, pickable=False,
+                                                 reset_camera=False, render=False)
             actor.UseBoundsOff()
         self._finish_preview()
 

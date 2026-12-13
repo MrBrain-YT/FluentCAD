@@ -44,22 +44,30 @@ class CombineDialog(ExtrudeDialog):
         for label in ('Join', 'Cut', 'Intersect'):
             self.operation.addItem(label, label.lower())
         self.keep_tools = QtWidgets.QCheckBox('Keep tools')
+        self.new_component = QtWidgets.QCheckBox('New Component')
+        self.new_component.setVisible(params is None and self.graph is not None)
+        self.component_name = QtWidgets.QLineEdit()
+        self.component_name.setPlaceholderText('Combine Component')
         if params is not None:
             self.operation.setCurrentIndex(self.operation.findData(params['operation']))
             self.keep_tools.setChecked(params.get('keep_tools', False))
         self.operation.currentIndexChanged.connect(self.request_preview)
         self.keep_tools.toggled.connect(self.request_preview)
+        self.new_component.toggled.connect(self.update_preview)
+        self.component_name.textChanged.connect(self.request_preview)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
 
-        form = QtWidgets.QFormLayout()
+        self.form = form = QtWidgets.QFormLayout()
         form.addRow('Target body', self.target_button)
         form.addRow('Tool bodies', self.tools_button)
         form.addRow('Operation', self.operation)
         form.addRow(self.keep_tools)
+        form.addRow(self.new_component)
+        form.addRow('Name', self.component_name)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(self.message)
@@ -116,6 +124,13 @@ class CombineDialog(ExtrudeDialog):
             candidate.edit(self.feature_id, parameters=self.feature_parameters(self.input_names))
             self.candidate = candidate
             return candidate.results[self.feature_id]
+        if self.new_component.isChecked():
+            from UI.model.combine_component import install_combined_component
+
+            identities = self.graph.body_names.get(self.graph.latest_solid_id, ())
+            self.candidate, feature = install_combined_component(
+                self.graph, self.feature_parameters(identities), self.component_name.text())
+            return self.candidate.results[feature.id]
         return combine_bodies(self.source, self.target, sorted(self.tools),
                               self.operation.currentData(), self.keep_tools.isChecked())
 
@@ -127,6 +142,8 @@ class CombineDialog(ExtrudeDialog):
 
     def update_preview(self, *args):
         self.candidate = None
+        self.form.setRowVisible(self.new_component, self.feature_id is None and self.graph is not None)
+        self.form.setRowVisible(self.component_name, self.new_component.isChecked())
         self.target_button.setText('Select in scene' if self.target is None else f'Body {self.target + 1}')
         self.tools_button.setText(f'{len(self.tools)} selected' if self.tools else 'Select in scene')
         self.picking_geometry = self.pick_mode is not None

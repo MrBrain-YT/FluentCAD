@@ -1010,6 +1010,316 @@ class FusionModifyFlowTest(unittest.TestCase):
         owner.show_scene_operation(dialog, 'Hole')
         return dialog
 
+    def test_boundary_fill_picks_exact_overlap_cell_and_reopens_reviewed_selection(self):
+        import build123d as cad
+        from UI.model.legacy_conversion import encode_body
+
+        owner, manager = self.owner, self.owner.action_manager
+        first = cad.Solid.make_box(10, 8, 6)
+        second = first.translate((5, 0, 0))
+        other = first.translate((30, 0, 0))
+        stock = Feature.create('Stock', 'frozen_body', {'brep': encode_body(cad.Part([first, second, other]))})
+        manager.install_parametric_graph(FeatureGraph([stock]), reset_history=True)
+        initial = manager.current_part
+        self.assertIn('boundary_fill', owner.command_actions)
+        owner.command_actions['boundary_fill'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.kind, 'boundary_fill')
+        dialog.tools.topLevelItem(0).setCheckState(0, QtCore.Qt.Checked)
+        dialog.tools.topLevelItem(1).setCheckState(0, QtCore.Qt.Checked)
+        dialog.find_button.click()
+        self.assertEqual(dialog.cell_list.topLevelItemCount(), 3)
+        self.assertFalse(dialog.ok.isEnabled())
+        self.assertFalse(manager.graph_undo)
+
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (8, 4, 30), (8, 4, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 10
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        plotter.renderer.SetWorldPoint(7.5, 4., 6., 1.)
+        plotter.renderer.WorldToDisplay()
+        x, y = plotter.renderer.GetDisplayPoint()[:2]
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+        manager._on_click()
+        selected = [i for i in range(3) if dialog.cell_list.topLevelItem(i).checkState(0) == QtCore.Qt.Checked]
+        self.assertEqual(selected, [1])
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        dialog.show_result.setChecked(True)
+        self.assertIn('boundary_fill_result', plotter.actors)
+        self.assertIs(manager.current_part, initial)
+        dialog.accept()
+        result = manager.parametric_graph.features[-1]
+        self.assertEqual(result.kind, 'boundary_fill')
+        self.assertEqual(result.parameters['boundary_cells'][0]['members'], [0, 1])
+        self.assertAlmostEqual(manager.current_part.solids()[-1].volume, 240.)
+        self.assertTrue(manager.current_part.solids()[2].is_same(initial.solids()[2]))
+        self.assertNotIn('boundary_fill_result', plotter.actors)
+        owner.edit_feature_settings(result)
+        editor = owner.active_operation_dialog
+        self.assertEqual(editor.cell_list.topLevelItem(1).checkState(0), QtCore.Qt.Checked)
+        editor.keep.setChecked(False)
+        editor.accept()
+        self.assertEqual(len(manager.current_part.solids()), 2)
+        self.assertTrue(manager.current_part.solids()[0].is_same(initial.solids()[2]))
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.solids()), 4)
+
+    def test_boundary_fill_six_work_planes_and_component_without_existing_solid(self):
+        owner, manager = self.owner, self.owner.action_manager
+        data = (
+            ([0, 0, 0], [1, 0, 0]), ([10, 0, 0], [1, 0, 0]),
+            ([0, 0, 0], [0, 1, 0]), ([0, 8, 0], [0, 1, 0]),
+            ([0, 0, 0], [0, 0, 1]), ([0, 0, 6], [0, 0, 1]),
+        )
+        planes = [Feature.create(f'Cap {i + 1}', 'datum_plane', {'origin': origin, 'normal': normal})
+                  for i, (origin, normal) in enumerate(data)]
+        manager.install_parametric_graph(FeatureGraph(planes), reset_history=True, allow_empty=True)
+        self.assertIsNone(manager.current_part)
+        dialog = owner.open_boundary_fill()
+        self.assertIsNotNone(dialog)
+        for i in range(3, 9):
+            dialog.tools.topLevelItem(i).setCheckState(0, QtCore.Qt.Checked)
+        dialog.find_button.click()
+        self.assertEqual(dialog.cell_list.topLevelItemCount(), 1, dialog.message.text())
+        self.assertIsNone(manager.current_part)
+        dialog.cell_list.topLevelItem(0).setCheckState(0, QtCore.Qt.Checked)
+        dialog.operation.setCurrentIndex(dialog.operation.findData('new_component'))
+        dialog.component_name.setText('Cell from planes')
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        dialog.accept()
+        fill, component, assignment = manager.parametric_graph.features[-3:]
+        self.assertEqual((fill.kind, component.kind, assignment.kind),
+                         ('boundary_fill', 'component_create', 'component_assign'))
+        self.assertEqual(component.name, 'Cell from planes')
+        self.assertAlmostEqual(manager.current_part.volume, 480.)
+        self.assertTrue(manager.undo_solid())
+        self.assertIsNone(manager.current_part)
+
+    def test_combine_new_component_keeps_selected_tools_and_is_one_undo(self):
+        import build123d as cad
+        from UI.model.legacy_conversion import encode_body
+
+        owner, manager = self.owner, self.owner.action_manager
+        first = cad.Solid.make_box(10, 8, 6)
+        second = first.translate((5, 0, 0))
+        stock = Feature.create('Stock', 'frozen_body', {'brep': encode_body(cad.Part([first, second]))})
+        manager.install_parametric_graph(FeatureGraph([stock]), reset_history=True)
+        initial = manager.current_part
+        names = manager.parametric_graph.body_names[stock.id]
+        owner.command_actions['combine'].trigger()
+        dialog = owner.active_operation_dialog
+        first_face, second_face = [next(i for i, face in enumerate(initial.faces())
+                                        if body_index_for_face(initial, i) == target) for target in (0, 1)]
+        manager._get_face_under_mouse = Mock(side_effect=[(first_face, None), (second_face, None)])
+        manager._on_click()
+        manager._on_click()
+        self.assertEqual(dialog.target, 0)
+        self.assertEqual(dialog.tools, {1})
+        dialog.new_component.setChecked(True)
+        dialog.keep_tools.setChecked(True)
+        dialog.component_name.setText('Joined result')
+        dialog.flush_preview()
+        self.assertIsNotNone(dialog.candidate, dialog.message.text())
+        self.assertIs(manager.current_part, initial)
+        self.assertFalse(manager.graph_undo)
+        dialog.accept()
+        combine, component, assign = manager.parametric_graph.features[-3:]
+        self.assertEqual((combine.kind, component.kind, assign.kind), ('combine', 'component_create', 'component_assign'))
+        self.assertEqual(component.name, 'Joined result')
+        self.assertEqual(assign.parameters['body_ids'], [names[0]])
+        self.assertTrue(manager.current_part.solids()[1].is_same(initial.solids()[1]))
+        self.assertAlmostEqual(manager.current_part.solids()[0].volume, 720.)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.parametric_graph.features), 1)
+        self.assertTrue(manager.current_part.solids()[0].is_same(initial.solids()[0]))
+
+    def test_web_scoped_root_and_one_sided_wall_reopens_native_timeline_editor(self):
+        import build123d as cad
+        from UI.model.legacy_conversion import encode_body
+
+        owner, manager = self.owner, self.owner.action_manager
+        body = cad.Solid.make_box(10, 8, 4)
+        other = body.translate((30, 0, 0))
+        stock = Feature.create('Stock', 'frozen_body', {'brep': encode_body(cad.Part([other, body]))})
+        plane = Feature.create('Profile plane', 'datum_plane', {'origin': [0, 0, 4]})
+        sketch = Feature.create('Wall sketch', 'planar_sketch',
+                                {'points': {'A': [2, 4], 'B': [6, 4]},
+                                 'entities': [{'type': 'line', 'points': ['A', 'B']}]}, plane.id)
+        manager.install_parametric_graph(FeatureGraph([stock, plane, sketch]), reset_history=True)
+        initial = manager.current_part
+        self.assertIn('web', owner.command_actions)
+        owner.command_actions['web'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.kind, 'web')
+        self.assertEqual(dialog.curve_list.topLevelItemCount(), 1)
+        dialog.curve_list.topLevelItem(0).setCheckState(0, QtCore.Qt.Checked)
+        dialog.thickness_location.setCurrentIndex(dialog.thickness_location.findData('side_1'))
+        dialog.targets.setCurrentIndex(2)
+        dialog.fields['depth'].setValue(3.)
+        dialog.fields['root_radius'].setValue(.25)
+        dialog.refresh()
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertTrue(dialog.result_shape.solids()[0].is_same(initial.solids()[0]))
+        self.assertGreater(dialog.result_shape.solids()[1].volume, 332.)
+        self.assertFalse(manager.graph_undo)
+        dialog.accept()
+        web = manager.parametric_graph.features[-1]
+        self.assertEqual(web.parameters['reinforcement']['wall'], 'side_1')
+        self.assertEqual(web.parameters['reinforcement']['root_radius'], .25)
+        replay = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertAlmostEqual(replay.results[web.id].volume, manager.current_part.volume)
+        owner.edit_feature_settings(web)
+        editor = owner.active_operation_dialog
+        self.assertEqual(editor.curve_list.topLevelItem(0).checkState(0), QtCore.Qt.Checked)
+        editor.fields['root_radius'].setValue(0.)
+        editor.accept()
+        self.assertAlmostEqual(manager.current_part.solids()[1].volume, 332.)
+        self.assertTrue(manager.undo_solid())
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, initial.volume)
+
+    def test_rib_from_open_sketch_in_empty_stock_uses_actual_sketch_frame(self):
+        owner, manager = self.owner, self.owner.action_manager
+        plane = Feature.create('Tilted source', 'datum_plane', {'origin': [2, 3, 5], 'normal': [0, 1, 0],
+                                                              'x_dir': [0, 0, 1]})
+        sketch = Feature.create('Rib sketch', 'planar_sketch',
+                                {'points': {'A': [0, 0], 'B': [0, 6]},
+                                 'entities': [{'type': 'line', 'points': ['A', 'B']}]}, plane.id)
+        manager.install_parametric_graph(FeatureGraph([plane, sketch]), reset_history=True, allow_empty=True)
+        dialog = owner.open_reinforcement('rib')
+        self.assertIsNotNone(dialog)
+        self.assertEqual(dialog.operation.currentData(), 'new_body')
+        dialog.curve_list.topLevelItem(0).setCheckState(0, QtCore.Qt.Checked)
+        dialog.fields['depth'].setValue(3.)
+        dialog.thickness_location.setCurrentIndex(dialog.thickness_location.findData('side_1'))
+        dialog.refresh()
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(dialog.result_shape.volume, 18.)
+        box = dialog.result_shape.bounding_box()
+        self.assertAlmostEqual(box.min.Y, 3.)
+        self.assertAlmostEqual(box.max.Y, 4.)
+        self.assertAlmostEqual(box.max.Z, 8.)
+        dialog.accept()
+        self.assertTrue(manager.undo_solid())
+        self.assertIsNone(manager.current_part)
+
+    def test_boundary_fill_auto_cut_records_only_visible_reviewed_volume_targets(self):
+        import build123d as cad
+        from UI.model.legacy_conversion import encode_body
+
+        owner, manager = self.owner, self.owner.action_manager
+        first = cad.Solid.make_box(10, 8, 6)
+        second = first.translate((5, 0, 0))
+        other = first.translate((30, 0, 0))
+        stock = Feature.create('Stock', 'frozen_body', {'brep': encode_body(cad.Part([first, second, other]))})
+        manager.install_parametric_graph(FeatureGraph([stock]), reset_history=True)
+        initial = manager.current_part
+        names = manager.parametric_graph.body_names[stock.id]
+        dialog = owner.open_boundary_fill()
+        dialog.tools.topLevelItem(0).setCheckState(0, QtCore.Qt.Checked)
+        dialog.tools.topLevelItem(1).setCheckState(0, QtCore.Qt.Checked)
+        dialog.find_button.click()
+        dialog.operation.setCurrentIndex(dialog.operation.findData('cut'))
+        self.assertEqual(dialog.target_scope.currentData(), 'visible')
+        dialog.update_body_visibility({names[1]})
+        dialog.cell_list.topLevelItem(1).setCheckState(0, QtCore.Qt.Checked)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertEqual(dialog.parameters()['boundary_targets'], [names[0]])
+        dialog.accept()
+        result = manager.parametric_graph.features[-1]
+        self.assertEqual(result.parameters['boundary_targets'], [names[0]])
+        self.assertAlmostEqual(manager.current_part.solids()[0].volume, 240.)
+        self.assertTrue(manager.current_part.solids()[1].is_same(initial.solids()[1]))
+        self.assertTrue(manager.current_part.solids()[2].is_same(initial.solids()[2]))
+        owner.edit_feature_settings(result)
+        editor = owner.active_operation_dialog
+        self.assertEqual(editor.target_scope.currentData(), 'reviewed')
+        self.assertEqual(editor.parameters()['boundary_targets'], [names[0]])
+        editor.reject()
+
+    def test_split_body_named_surface_does_not_extend_unless_asked(self):
+        import build123d as cad
+        from UI.model.legacy_conversion import encode_body
+
+        owner, manager = self.owner, self.owner.action_manager
+        stock = Feature.create('Stock', 'frozen_body',
+                               {'brep': encode_body(cad.Solid.make_box(10, 8, 6))})
+        datum = Feature.create('Slice support', 'datum_plane', {'origin': [5, 4, 3], 'normal': [1, 0, 0],
+                                                              'x_dir': [0, 1, 0]})
+        points = {'A': [-1, -1], 'B': [1, -1], 'C': [1, 1], 'D': [-1, 1]}
+        sketch = Feature.create('Trim profile', 'planar_sketch',
+                                {'points': points, 'entities': [{'type': 'line', 'points': [a, b]}
+                                                                 for a, b in zip('ABCD', 'BCDA')]}, datum.id)
+        prefix = FeatureGraph([stock, datum, sketch])
+        sheet = Feature.create('Small sheet', 'patch_surface',
+                               {'profile_key': prefix.results[sketch.id].profile_keys[0]}, sketch.id)
+        graph = prefix.inserting(3, [sheet])
+        manager.install_parametric_graph(graph, reset_history=True)
+        original = manager.current_part
+        owner.command_actions['split_body'].trigger()
+        dialog = owner.active_operation_dialog
+        link = dialog.plane.findData({'kind': 'surface', 'feature_id': sheet.id})
+        self.assertGreaterEqual(link, 0)
+        dialog.plane.setCurrentIndex(link)
+        self.assertFalse(dialog.extend.isChecked())
+        self.assertIsNone(dialog.result_shape)
+        self.assertIn('does not divide', dialog.message.text())
+        dialog.extend.setChecked(True)
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertEqual([round(solid.volume) for solid in dialog.result_shape.solids()], [240, 240])
+        self.assertIs(manager.current_part, original)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['surface_tool']['feature_id'], sheet.id)
+        self.assertTrue(feature.parameters['extend_tool'])
+        reopened = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertEqual(len(reopened.results[feature.id].solids()), 2)
+        self.assertAlmostEqual(reopened.results[feature.id].volume, original.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_split_face_sketch_projection_modes_recompute_and_reopen_from_timeline(self):
+        owner, manager = self.owner, self.owner.action_manager
+        stock = manager.parametric_graph.features[-1]
+        plane = Feature.create('Tilted source', 'datum_plane',
+                               {'origin': [0, 0, 9.], 'normal': [1, 0, 1], 'x_dir': [0, 1, 0]})
+        sketch = Feature.create('Cutter line', 'planar_sketch',
+                                {'points': {'A': [-6, 0], 'B': [6, 0]},
+                                 'entities': [{'type': 'line', 'points': ['A', 'B']}]}, plane.id)
+        manager.install_parametric_graph(FeatureGraph([stock, plane, sketch]), reset_history=True)
+        initial = manager.current_part
+        top = next(i for i, face in enumerate(initial.faces()) if face.normal_at().Z > .9)
+        manager.selected_face_ids = {top}
+        self.assertIn('split_face', owner.command_actions)
+        owner.command_actions['split_face'].trigger()
+        dialog = owner.active_operation_dialog
+        dialog.tool_choices.setCurrentIndex(1)
+        self.assertIsNone(dialog.result_shape)
+        dialog.projection.setCurrentIndex(dialog.projection.findData('closest'))
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        dialog.projection.setCurrentIndex(dialog.projection.findData('vector'))
+        dialog.vector.setCurrentIndex(dialog.vector.findData({'kind': 'world', 'axis': 'X'}))
+        self.assertIsNone(dialog.result_shape)
+        dialog.vector.setCurrentIndex(dialog.vector.findData({'kind': 'world', 'axis': 'Z'}))
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertAlmostEqual(dialog.result_shape.volume, initial.volume)
+        self.assertEqual(len(dialog.result_shape.faces()), len(initial.faces()) + 1)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['split_projection'], 'vector')
+        self.assertEqual(feature.parameters['split_axis'], {'kind': 'world', 'axis': 'Z'})
+        owner.edit_split_face(feature.id)
+        reopened = owner.active_operation_dialog
+        self.assertEqual(reopened.projection.currentData(), 'vector')
+        self.assertEqual(reopened.vector.currentData()['axis'], 'Z')
+        self.assertIsNotNone(reopened.result_shape, reopened.message.text())
+        reopened.reject()
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(len(manager.current_part.faces()), len(initial.faces()))
+
     def test_coil_open_from_empty_document_mode_switch_edit_and_undo(self):
         owner, manager = self.owner, self.owner.action_manager
         manager.install_parametric_graph(FeatureGraph([]), reset_history=True, allow_empty=True)

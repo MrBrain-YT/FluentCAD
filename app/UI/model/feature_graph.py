@@ -192,6 +192,18 @@ def feature_dependencies(feature):
         if isinstance(sets, list):
             dependencies.update(identity for group in sets if isinstance(group, list)
                                 for identity in group if isinstance(identity, str))
+    if feature.kind == 'split_face':
+        dependencies.update(tool['feature_id'] for tool in args.get('tools', ())
+                            if isinstance(tool, dict) and isinstance(tool.get('feature_id'), str))
+        if isinstance(axis := args.get('split_axis'), dict) and isinstance(axis.get('feature_id'), str):
+            dependencies.add(axis['feature_id'])
+    if feature.kind == 'split_body' and isinstance(tool := args.get('surface_tool'), dict):
+        if tool.get('kind') == 'surface' and isinstance(tool.get('feature_id'), str):
+            dependencies.add(tool['feature_id'])
+    if feature.kind == 'boundary_fill':
+        from UI.model.boundary_fill_feature import boundary_tool_dependencies
+
+        dependencies.update(boundary_tool_dependencies(args))
     if feature.kind == 'coil' and isinstance(axis := args.get('coil_axis'), dict):
         dependencies.add(axis.get('feature_id'))
     if feature.kind == 'loft' and isinstance(tips := args.get('loft_point_tips'), dict):
@@ -1639,6 +1651,41 @@ class FeatureGraph:
                     from UI.model.combine_bodies import rebuild_combine
 
                     result = rebuild_combine(source, args, body_names.get(feature.input_id, ()))
+                elif feature.kind == 'boundary_fill':
+                    from UI.model.boundary_fill_feature import boundary_tool_dependencies, rebuild_boundary_fill
+
+                    if args.get('base_id') != feature.input_id or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Boundary Fill must use the active body state at this Timeline position.')
+                    tool_ids = boundary_tool_dependencies(args)
+                    if any(tool_id == feature.id or tool_id not in seen for tool_id in tool_ids):
+                        raise ValueError('A Boundary Fill tool is missing or occurs later in the timeline.')
+                    unavailable = next((tool_id for tool_id in tool_ids if tool_id not in results), None)
+                    if unavailable is not None:
+                        blocked[feature.id] = f'Boundary Fill tool {unavailable} is suppressed or blocked.'
+                        continue
+                    names = body_names.get(feature.input_id, ())
+                    partition = rebuild_boundary_fill(source, args, feature.input_id, names, results)
+                    result, extrusion_origins = partition.shape, partition.origins
+                    if partition.affected_indices:
+                        reviewed_touched[feature.id] = tuple(names[i] for i in partition.affected_indices)
+                elif feature.kind == 'split_body' and 'surface_tool' in args:
+                    from UI.model.split_body_surface import split_body_with_surface, split_tool_geometry
+
+                    if (source is None or not hasattr(source, 'solids') or 'plane' in args
+                            or feature.input_id != FeatureGraph._solid_id(features, results, index)):
+                        raise ValueError('Split Body needs the active solid input and one surface tool.')
+                    surface_tool = args['surface_tool']
+                    surface_id = surface_tool.get('feature_id') if isinstance(surface_tool, dict) else None
+                    if surface_id is not None:
+                        if not isinstance(surface_id, str) or surface_id == feature.id or surface_id not in seen:
+                            raise ValueError('The splitting surface is missing or occurs later in the timeline.')
+                        if surface_id not in results:
+                            blocked[feature.id] = f'Splitting surface {surface_id} is suppressed or blocked.'
+                            continue
+                    names = body_names.get(feature.input_id, ())
+                    target = resolve_solid_body_reference(args['target'], source.solids(), names)
+                    tool = split_tool_geometry(surface_tool, source, feature.input_id, names, results)
+                    result = split_body_with_surface(source, target, tool, extend=args.get('extend_tool', False))
                 elif feature.kind == 'split_body':
                     from UI.model.split_body import split_body, splitting_plane
 
@@ -1662,6 +1709,8 @@ class FeatureGraph:
 
                     tools = split_face_tools(args)
                     tool_ids = [tool['feature_id'] for tool in tools if 'feature_id' in tool]
+                    if isinstance(axis := args.get('split_axis'), dict) and 'feature_id' in axis:
+                        tool_ids.append(axis['feature_id'])
                     if any(not isinstance(tool_id, str) or tool_id == feature.id or tool_id not in seen
                            for tool_id in tool_ids):
                         raise ValueError('A splitting tool is missing or comes later in the timeline.')
@@ -1670,7 +1719,9 @@ class FeatureGraph:
                         blocked[feature.id] = f'Splitting tool {unavailable} is suppressed or blocked.'
                         continue
                     result, _ = split_face(source, split_face_selections(args), tools, source_id=feature.input_id,
-                                           names=body_names.get(feature.input_id), results=results)
+                                           names=body_names.get(feature.input_id), results=results,
+                                           projection=args.get('split_projection', 'sketch_normal'),
+                                           axis_selection=args.get('split_axis'))
                 elif feature.kind == 'offset':
                     if source is None: raise ValueError('Offset requires an input feature.')
                     result = offset_solid(source, number(args['distance']))
@@ -1696,8 +1747,19 @@ class FeatureGraph:
                     if dependencies - results.keys():
                         blocked[feature.id] = 'An operation source is suppressed or blocked.'
                         continue
-                    result = rebuild_detail(feature.kind, args, source, feature.input_id, results,
-                                            body_names.get(feature.input_id), number)
+                    if feature.kind in ('rib', 'web') and 'reinforcement' in args:
+                        from UI.model.reinforcement import rebuild_reinforcement
+
+                        if feature.input_id != FeatureGraph._solid_id(features, results, index):
+                            raise ValueError('The reinforcement must use the active body state at this Timeline position.')
+                        names = body_names.get(feature.input_id, ())
+                        rib = rebuild_reinforcement(feature.kind, args, source, results, names, number)
+                        result, extrusion_origins = rib.shape, rib.origins
+                        if rib.target_index is not None:
+                            reviewed_touched[feature.id] = (names[rib.target_index],)
+                    else:
+                        result = rebuild_detail(feature.kind, args, source, feature.input_id, results,
+                                                body_names.get(feature.input_id), number)
                 else:
                     raise ValueError(f'Unsupported feature type: {feature.kind}')
                 if body_index is not None:
@@ -1846,6 +1908,12 @@ class FeatureGraph:
             uses_body = any(self._reference_uses_body(reference, name) for reference in geometry_references(args))
             if feature.kind == 'planar_sketch':
                 uses_body |= any(link.get('body_id') == name for link in args.get('links', ()))
+            if feature.kind == 'boundary_fill':
+                uses_body |= name in args.get('boundary_targets', ())
+                uses_body |= any(tool.get('kind') == 'body' and tool.get('reference') == name
+                                 for tool in args.get('boundary_tools', ()))
+            if feature.kind in ('rib', 'web') and isinstance(options := args.get('reinforcement'), dict):
+                uses_body |= options.get('target') == name
             output_names = self.body_names.get(feature.id, ())
             if output_names.count(name) == 1:
                 parent_id = (args.get('base_id') if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'stitch_closed_solid', 'thicken_cylindrical_surface',

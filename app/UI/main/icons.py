@@ -145,6 +145,11 @@ def _solid(g, key):
         g.polygon((16, 7), (24, 11), (24, 21), (16, 25), fill=MID)
         g.arc(4, 11, 24, 13, 160, 205, ACCENT)
         g.head((23, 22), (28, 17), ACCENT)
+    elif key == 'boundary_fill':
+        g.cube(11, 12, 12, 11)
+        g.polygon((8, 15), (16, 11), (23, 15), (15, 20), fill=LIGHT)
+        g.polygon((15, 20), (23, 15), (23, 22), (15, 27), fill=ACCENT)
+        g.line((8, 15), (15, 20), color=VIOLET, dashed=True)
     elif key == 'coil':
         g.line((16, 3), (16, 29), color=VIOLET, dashed=True)
         for y in (8, 15, 22):

@@ -8,10 +8,13 @@ from PySide6 import QtCore, QtWidgets
 from vtkmodules.vtkRenderingCore import vtkCamera
 
 from UI.main.timeline_preview import TimelinePreview
+from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.feature_graph import FeatureGraph, RebuildError
 from UI.model.geometry_references import make_reference
 from UI.model.operation_geometry import extrusion_target, resolve_operation_geometry
 from UI.model.split_face import split_face, split_face_selections, split_face_tools, splitting_sketch
+from UI.model.split_body_surface import split_tool_geometry
+from UI.model.surface_body import SewnSurfaceBody, SurfaceBody
 from UI.model.transforms import body_index_for_face
 
 
@@ -62,6 +65,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
             'sketch': [(name, {'kind': 'sketch', 'feature_id': feature_id})
                        for feature_id, (name, _) in self.sketches.items()],
             'plane': self._available_planes(),
+            'surface': [(feature.name, {'kind': 'surface', 'feature_id': feature.id})
+                        for feature in self.source_features
+                        if isinstance(self.results.get(feature.id), (SurfaceBody, SewnSurfaceBody))],
         }
 
         self.face_button = QtWidgets.QPushButton()
@@ -72,6 +78,33 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.tool_kind.addItem('Plane', 'plane')
         if len(self.source.solids()) > 1:
             self.tool_kind.addItem('Face', 'face')
+        if self.tool_options['surface']:
+            self.tool_kind.addItem('Surface', 'surface')
+        self.projection = QtWidgets.QComboBox()
+        for title, key in (('Sketch Normal', 'sketch_normal'), ('Closest Point', 'closest'), ('Along Vector', 'vector')):
+            self.projection.addItem(title, key)
+        self.projection.setCurrentIndex(max(0, self.projection.findData((saved or {}).get('split_projection', 'sketch_normal'))))
+        self.vector = QtWidgets.QComboBox()
+        for axis in 'XYZ':
+            self.vector.addItem(axis, {'kind': 'world', 'axis': axis})
+        for feature in self.source_features:
+            if isinstance(self.results.get(feature.id), cad.Axis):
+                self.vector.addItem(feature.name, {'kind': 'datum', 'feature_id': feature.id})
+        selected_axis = (saved or {}).get('split_axis')
+        if self.feature_id is None and len(manager.selected_edge_indices) == 1:
+            index, = manager.selected_edge_indices
+            if (0 <= index < len(self.source.edges()) and self.source.edges()[index].geom_type == cad.GeomType.LINE):
+                try:
+                    record = ({'kind': 'edge', 'reference': make_reference(self.source_id, self.source, 'edge', index,
+                                                                          self.names, body_frame=True)}
+                              if self.source_id is not None else {'kind': 'edge', 'index': index})
+                except ValueError:
+                    pass
+                else:
+                    self.vector.addItem('Selected straight edge', record)
+        if selected_axis is not None and self.vector.findData(selected_axis) < 0:
+            self.vector.addItem('Saved straight edge or axis', selected_axis)
+        self.vector.setCurrentIndex(max(0, self.vector.findData(selected_axis)))
         self.tool_choices = QtWidgets.QComboBox()
         self.tool_button = QtWidgets.QPushButton()
         self.tool_button.clicked.connect(lambda: self.pick('tool'))
@@ -89,6 +122,8 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.form = QtWidgets.QFormLayout()
         self.form.addRow('Faces to split', self.face_button)
         self.form.addRow('Tool type', self.tool_kind)
+        self.form.addRow('Projection', self.projection)
+        self.form.addRow('Direction', self.vector)
         self.form.addRow('Add from list', self.tool_choices)
         self.form.addRow(self.tool_button)
         self.form.addRow('Selected tools', self.tool_list)
@@ -123,6 +158,8 @@ class SplitFaceDialog(QtWidgets.QDialog):
         elif not self.selected_tools:
             self.pick_mode = 'tool'
         self.tool_kind.currentIndexChanged.connect(self._change_tool_kind)
+        self.projection.currentIndexChanged.connect(self.update_preview)
+        self.vector.currentIndexChanged.connect(self.update_preview)
         self.tool_choices.currentIndexChanged.connect(self._add_tool_from_list)
         self.finished.connect(self.clear_preview)
         self.update_preview()
@@ -244,6 +281,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
             is_sketch = tool['kind'] == 'sketch'
             if is_sketch:
                 mesh = _curve_mesh(self.sketches[tool['feature_id']][1])
+            elif tool['kind'] == 'surface':
+                sheet = split_tool_geometry(tool, self.source, self.source_id, self.names, self.results)
+                mesh = b123d_to_pro_mesh(sheet, .025, .16)
             else:
                 plane = extrusion_target(tool, self.source, self.source_id, self.names, self.results)
                 point = plane.to_local_coords(bounds.center())
@@ -260,7 +300,7 @@ class SplitFaceDialog(QtWidgets.QDialog):
             selected = tool in self.selected_tools
             prop = actor.GetProperty()
             prop.SetColor(*pv.Color('#54e6ad' if selected else '#4cbbca').float_rgb)
-            if tool['kind'] == 'plane':
+            if tool['kind'] in ('plane', 'surface'):
                 prop.SetOpacity(.45 if selected else .26)
             else:
                 prop.SetLineWidth(4 if selected else 3)
@@ -321,7 +361,14 @@ class SplitFaceDialog(QtWidgets.QDialog):
         if self.manager.current_part is not self.current_part or self.manager.parametric_graph is not self.graph:
             raise ValueError('The model changed. Reopen Split Face to refresh the selection.')
         faces = [self._face_selection(index, names) for index in sorted(self.face_indices)]
-        return {'faces': faces, 'tools': list(self.selected_tools)}
+        result = {'faces': faces, 'tools': list(self.selected_tools)}
+        if any(tool['kind'] == 'sketch' for tool in self.selected_tools):
+            mode = self.projection.currentData()
+            if mode != 'sketch_normal':
+                result['split_projection'] = mode
+            if mode == 'vector':
+                result['split_axis'] = self.vector.currentData()
+        return result
 
     def _clear_highlights(self):
         for actor in self.highlights:
@@ -338,6 +385,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
         self.face_button.setText(f'{count} selected · Done' if selecting else f'{count} selected · Pick faces')
         picking = self.pick_mode == 'tool'
         picking_surfaces = picking and self.tool_kind.currentData() == 'face'
+        sketch_modes = self.tool_kind.currentData() == 'sketch' or any(tool['kind'] == 'sketch' for tool in self.selected_tools)
+        self.form.setRowVisible(self.projection, sketch_modes)
+        self.form.setRowVisible(self.vector, sketch_modes and self.projection.currentData() == 'vector')
         show_tool_actors = picking and not picking_surfaces
         self.tool_button.setText('Finish picking' if picking else 'Pick tools in scene')
         if self.main_actor is not None:
@@ -371,7 +421,9 @@ class SplitFaceDialog(QtWidgets.QDialog):
             try:
                 params = self.feature_parameters(self.names)
                 self.result_shape, seams = split_face(self.source, params['faces'], params['tools'],
-                                                      source_id=self.source_id, names=self.names, results=self.results)
+                                                      source_id=self.source_id, names=self.names, results=self.results,
+                                                      projection=params.get('split_projection', 'sketch_normal'),
+                                                      axis_selection=params.get('split_axis'))
                 if seams:
                     self.highlights.append(manager._highlight_geometry(_curve_mesh(seams), '#f3b842', width=4))
                 self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(True)
