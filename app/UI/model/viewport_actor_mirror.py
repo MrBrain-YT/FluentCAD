@@ -3,6 +3,8 @@ from dataclasses import dataclass
 
 import vtk
 
+from UI.model.construction_display import extended_datum_frame, extend_datum_actor, forget_datum_actor
+
 
 @dataclass(frozen=True)
 class ViewportHit:
@@ -52,6 +54,7 @@ class ViewportActorMirror:
     def _remove(self, name):
         entry = self._mirrors.pop(name)
         self._sources_by_prop.pop(entry.prop, None)
+        forget_datum_actor(entry.prop)
         self.renderer.RemoveActor(entry.prop)
 
     def sync(self, actors):
@@ -74,15 +77,21 @@ class ViewportActorMirror:
                 self._sources_by_prop[prop] = name
                 self.renderer.AddActor(prop)
             if version != entry.timestamp:
-                self._copy_changes(entry, mapper, mesh, independent=name in self.independent_mappers)
+                frame = extended_datum_frame(source)
+                self._copy_changes(entry, mapper, mesh, independent=name in self.independent_mappers,
+                                   already_extended=frame is not None and extended_datum_frame(entry.prop) is not None)
+                if frame is not None:
+                    extend_datum_actor(entry.prop, self.renderer, frame)
                 entry.timestamp = version
                 changed = True
         return changed
 
     @staticmethod
-    def _copy_changes(entry, mapper, mesh, *, independent):
+    def _copy_changes(entry, mapper, mesh, *, independent, already_extended=False):
         source, prop = entry.source, entry.prop
-        if independent:
+        if already_extended:
+            pass  # The mirrored mapper uses this pane's own frustum and mesh.
+        elif independent:
             if entry.local_mapper is None or entry.local_mapper.GetClassName() != mapper.GetClassName():
                 entry.local_mapper = mapper.NewInstance()
             entry.local_mapper.ShallowCopy(mapper)

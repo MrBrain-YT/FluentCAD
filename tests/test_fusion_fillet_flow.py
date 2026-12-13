@@ -1562,6 +1562,9 @@ class FusionModifyFlowTest(unittest.TestCase):
     def test_tangent_plane_from_real_cylinder_selection_edit_and_undo(self):
         from dataclasses import replace
         from build123d import GeomType
+        from UI.main.panel_inputs import PanelInputs
+        from UI.model.native_tangent_plane import TANGENT_CAD_FACE
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
 
         owner, manager = self.owner, self.owner.action_manager
         cylinder = Feature.create('Cylinder', 'primitive', {'type': 'cylinder', 'dimensions': [4, 10]})
@@ -1585,16 +1588,45 @@ class FusionModifyFlowTest(unittest.TestCase):
         manager.scene_priority = 'face'
         manager._on_click()
         self.assertEqual(manager.selected_face_id, face_index)
-        owner.panel_inputs = Mock()
-        owner.panel_inputs.getDouble.return_value = (90., False)
-        owner.command_actions['plane_tangent'].trigger()
+        owner.panel_inputs = PanelInputs(owner)
+
+        def run(command, angle, accept):
+            errors, widgets = [], []
+
+            def drive():
+                dialog = owner.panel_inputs.active_dialog
+                widgets.append(dialog)
+                try:
+                    self.assertTrue(dialog.angle.apply_input(str(angle)))
+                    dialog.update_preview()
+                    self.assertIsNotNone(dialog.plane, dialog.message.text())
+                    if accept:
+                        dialog.confirm.click()
+                    else:
+                        dialog.reject()
+                except BaseException as exc:
+                    errors.append(exc)
+                    dialog.reject()
+
+            timer = QtCore.QTimer()
+            timer.setSingleShot(True)
+            timer.timeout.connect(drive)
+            timer.start(0)
+            command()
+            timer.stop()
+            for dialog in widgets:
+                dispose_viewport_test_widget(dialog)
+            self.assertEqual(len(widgets), 1)
+            if errors:
+                raise errors[0]
+
+        run(owner.command_actions['plane_tangent'].trigger, 90., False)
         self.assertEqual(len(manager.parametric_graph.features), 1)
-        owner.panel_inputs.getDouble.return_value = (90., True)
-        owner.command_actions['plane_tangent'].trigger()
+        run(owner.command_actions['plane_tangent'].trigger, 90., True)
         graph = manager.parametric_graph
         feature = graph.features[-1]
         self.assertEqual(feature.name, 'Tangent Plane')
-        self.assertEqual(feature.parameters['method'], 'tangent')
+        self.assertEqual(feature.parameters['method'], TANGENT_CAD_FACE)
         self.assertTrue(feature.parameters['references'][0]['reference']['body_frame'])
         self.assertIn(feature.id, manager.visible_datum_planes)
         self.assertAlmostEqual(manager.current_part.volume, part.volume)
@@ -1607,10 +1639,7 @@ class FusionModifyFlowTest(unittest.TestCase):
         changed = updated.results[feature.id]
         self.assertAlmostEqual(math.hypot(changed.origin.X, changed.origin.Y), 7.)
         self.assertEqual([item.id for item in reference.deletion_order(cylinder.id)], [cylinder.id, feature.id])
-        owner.edit_feature_settings(feature)
-        editor = owner.active_operation_dialog
-        editor.fields['angle',][0].setText('0')
-        editor.accept()
+        run(lambda: owner.edit_feature_settings(feature), 0., True)
         new_normal = manager.parametric_graph.results[feature.id].z_dir
         self.assertAlmostEqual(target.z_dir.dot(new_normal), 0., places=8)
         self.assertTrue(manager.undo_solid())

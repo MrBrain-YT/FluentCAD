@@ -284,9 +284,56 @@ def perpendicular_plane_through_edge(support, edge):
     return cad.Plane(start + line * .5, x_dir=n, z_dir=transverse.normalized())
 
 
+ANGLE_PLANE = 'native_angle_plane'
+OFFSET_TO_OBJECT = 'offset_to_object'
+OFFSET_OBJECT_KINDS = frozenset(('vertex', 'sketch_point', 'spatial_point', 'datum_point'))
+
+
+def offset_plane(plane, distance, target=None):
+    """Translate only along the source normal; preserve its full sketch frame."""
+    if not isinstance(plane, cad.Plane):
+        raise ValueError('Select a planar face or construction plane.')
+    if not math.isfinite(distance) or abs(distance) > 1e6:
+        raise ValueError('Enter an offset between −1000000 and 1000000 mm.')
+    normal = plane.z_dir
+    if target is not None:
+        station = (target - plane.origin).dot(normal)
+        if not math.isfinite(station):
+            raise ValueError('The target point is unavailable.')
+        distance += station
+    return cad.Plane(origin=plane.origin + normal * distance, x_dir=plane.x_dir, z_dir=normal)
+
+
+def has_v43_construction_manifest(manifest):
+    from UI.model.native_tangent_plane import TANGENT_CAD_FACE
+    from UI.model.snapshot import _snapshot_graph_records
+    from UI.model.user_coordinate_system import FRAME_AXIS, USER_FRAME
+
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for feature in graph['features']:
+            if not isinstance(feature, dict) or feature.get('kind') not in ('datum_plane', 'datum_axis', 'datum_point'):
+                continue
+            args = feature.get('parameters')
+            if isinstance(args, dict) and (args.get('method') in (OFFSET_TO_OBJECT, USER_FRAME, FRAME_AXIS, TANGENT_CAD_FACE, ANGLE_PLANE)
+                                          or 'display_extent' in args or 'path_v2' in args):
+                return True
+    return False
+
+
 def build_construction(kind, args, results, names, number):
     refs = args.get('references', ())
     method = args.get('method')
+    from UI.model.native_tangent_plane import TANGENT_CAD_FACE, build_native_tangent_plane
+    from UI.model.user_coordinate_system import FRAME_AXIS, USER_FRAME, build_frame_axis, build_user_frame
+
+    if method == TANGENT_CAD_FACE:
+        return build_native_tangent_plane(kind, args, results, names, number)
+    if method == USER_FRAME:
+        return build_user_frame(kind, args, results, names, number)
+    if method == FRAME_AXIS:
+        return build_frame_axis(kind, args, results)
     if method == 'perpendicular_plane':
         if (kind != 'datum_plane' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) for ref in refs)
@@ -346,17 +393,33 @@ def build_construction(kind, args, results, names, number):
         index = resolve_reference(edge_ref, shape, ref_id, body_names=names.get(ref_id))
         return point_at_edge_and_plane(list(shape.edges())[index], plane_from_selection(plane_ref, results, names))
     if method in ('plane_along_path', 'point_along_path'):
-        from UI.model.plane_along_path import plane_along_edge, point_along_edge, resolve_path_frame
+        from UI.model.plane_along_path import object_station, plane_along_edge, point_along_edge, resolve_path_frame
 
         expected_kind = 'datum_plane' if method == 'plane_along_path' else 'datum_point'
-        if kind != expected_kind or ('relative' in args) == ('distance' in args):
-            raise ValueError('Choose exactly one relative or absolute path position.')
-        edge, start, frame = resolve_path_frame(refs, results, names)
-        mode = 'relative' if 'relative' in args else 'distance'
-        value = number(args[mode])
+        version2 = args.get('path_v2') is True
+        modes = set(args) & {'relative', 'distance', 'object_offset'}
+        if (kind != expected_kind or len(modes) != 1 or ('path_v2' in args and not version2)
+                or set(args) - {'method', 'references', 'path_v2', *modes}
+                or not isinstance(refs, (list, tuple))):
+            raise ValueError('Choose exactly one extent along the path.')
+        mode, = modes
+        if mode == 'object_offset':
+            if (not version2 or len(refs) != 3 or not isinstance(refs[-1], dict)
+                    or refs[-1].get('kind') not in OFFSET_OBJECT_KINDS):
+                raise ValueError('Select an associative point on the path.')
+            edge, start, frame = resolve_path_frame(refs[:2], results, names, extended=True)
+            target = point_from_selection(refs[-1], results, names)
+            distance = object_station(edge, start, target)
+            value = distance + number(args[mode])
+            if abs(value) <= 1e-8 * max(edge.length, 1.):
+                value = 0.
+            mode = 'distance'
+        else:
+            edge, start, frame = resolve_path_frame(refs, results, names, extended=version2)
+            value = number(args[mode])
         if expected_kind == 'datum_point':
-            return point_along_edge(edge, start, mode, value)
-        return plane_along_edge(edge, start, mode, value, body_frame=frame)
+            return point_along_edge(edge, start, mode, value, extended=version2)
+        return plane_along_edge(edge, start, mode, value, body_frame=frame, extended=version2)
     if kind == 'datum_point':
         return point_from_selection(refs[0], results, names)
     if method == 'axis_normal_through_point':
@@ -395,10 +458,21 @@ def build_construction(kind, args, results, names, number):
         if abs(distance) <= 1e-8:
             raise ValueError('The selected planes already coincide.')
         return cad.Plane(first.origin + first.z_dir * (distance / 2), x_dir=first.x_dir, z_dir=first.z_dir)
+    if method == OFFSET_TO_OBJECT:
+        if (kind != 'datum_plane' or set(args) - {'method', 'references', 'offset'}
+                or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) for ref in refs)
+                or refs[0].get('kind') not in ('plane', 'face')
+                or refs[1].get('kind') not in OFFSET_OBJECT_KINDS):
+            raise ValueError('Select one planar source and an associative point for Offset Plane.')
+        plane = plane_from_selection(refs[0], results, names)
+        target = point_from_selection(refs[1], results, names)
+        return offset_plane(plane, number(args.get('offset', 0)), target)
     if method == 'offset':
         plane = plane_from_selection(refs[0], results, names)
-        return cad.Plane(plane.origin + plane.z_dir * number(args.get('offset', 0)),
-                         x_dir=plane.x_dir, z_dir=plane.z_dir)
+        displacement = number(args.get('offset', 0))
+        # Historical offsets are not restricted by the new panel's range.
+        return cad.Plane(plane.origin + plane.z_dir * displacement, x_dir=plane.x_dir, z_dir=plane.z_dir)
     if method == 'two_edges':
         if kind != 'datum_plane' or len(refs) != 2:
             raise ValueError('Select two straight model edges.')
@@ -428,7 +502,14 @@ def build_construction(kind, args, results, names, number):
             raise ValueError('The selected cylindrical face is unavailable.')
         index = resolve_reference(ref, shape, source_id, body_names=names.get(source_id))
         return tangent_plane(list(shape.faces())[index], number(args.get('angle', 0)))
-    if method == 'angle':
+    if method in ('angle', ANGLE_PLANE):
+        if method == ANGLE_PLANE and (
+                kind != 'datum_plane' or set(args) - {'method', 'references', 'angle', 'offset'}
+                or not isinstance(refs, (list, tuple)) or not 1 <= len(refs) <= 2
+                or any(not isinstance(ref, dict) for ref in refs)
+                or refs[0].get('kind') not in ('coordinates', 'datum_axis', 'edge', 'sketch_curve')
+                or len(refs) == 2 and refs[1].get('kind') not in ('plane', 'face')):
+            raise ValueError('Choose a straight axis and an optional plane containing that axis.')
         axis = axis_from_selection(refs[0], results, names)
         if len(refs) == 2:
             reference = plane_from_selection(refs[1], results, names)
@@ -440,8 +521,11 @@ def build_construction(kind, args, results, names, number):
             world = cad.Vector(0, 0, 1) if abs(axis.direction.Z) < .99 else cad.Vector(1, 0, 0)
             normal = world - axis.direction * axis.direction.dot(world)
         angle = number(args.get('angle', 0))
+        if method == ANGLE_PLANE and (not math.isfinite(angle) or abs(angle) > 360.):
+            raise ValueError('The plane angle must be between −360° and 360°.')
         end = cad.Vertex(axis.position + normal.normalized()).rotate(axis, angle).center()
-        return cad.Plane(axis.position, x_dir=axis.direction, z_dir=end - axis.position)
+        result = cad.Plane(axis.position, x_dir=axis.direction, z_dir=end - axis.position)
+        return offset_plane(result, number(args.get('offset', 0))) if method == ANGLE_PLANE else result
     raise ValueError('Unsupported construction method.')
 
 

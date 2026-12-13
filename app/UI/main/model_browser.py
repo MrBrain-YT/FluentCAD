@@ -557,6 +557,26 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 command('Save As DXF…', 'save_sketch_dxf', 'export_dxf')
         command('Rename…', 'rename')
         if kind == 'datum' and graph is not None:
+            datum = graph.feature_step(key[1])
+            method = datum.parameters.get('method') if datum is not None else None
+            if datum is not None and datum.id in graph.results and method == 'user_coordinate_system':
+                command('Edit User Coordinate System', 'edit_user_frame', 'user_coordinate_system')
+                command('Create Local X/Y/Z Axes', 'axes_from_user_frame')
+            if datum is not None and datum.id in graph.results and method in (
+                    'offset', 'offset_to_object', 'angle', 'native_angle_plane', 'tangent', 'native_tangent_plane',
+                    'plane_along_path', 'point_along_path'):
+                command('Edit Feature', 'edit_construction_feature')
+            if (datum is not None and datum.id in graph.results and method != 'user_coordinate_system'
+                    and datum.kind in ('datum_plane', 'datum_axis')):
+                resize = menu.addMenu('Resize')
+                current = graph.datum_display_mode(datum.id)
+                for mode, label in (('default', 'Default'), ('extended', 'Extended')):
+                    size = resize.addAction(label)
+                    size.setCheckable(True)
+                    size.setChecked(mode == current)
+                    size.setEnabled(editable)
+                    size.triggered.connect(lambda _checked=False, value=mode:
+                                           self.object_command_requested.emit('datum_resize_' + value, key))
             origin_feature = next((entry for entry in graph.features if entry.id == key[1]
                                    and entry.kind in JOINT_ORIGIN_KINDS), None)
             if origin_feature is not None:

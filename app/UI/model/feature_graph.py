@@ -230,6 +230,19 @@ class FeatureGraph:
     def feature_name(self, feature_id):
         return next((feature.name for feature in self._features if feature.id == feature_id), None)
 
+    def feature_step(self, feature_id):
+        return deepcopy(next((feature for feature in self._features if feature.id == feature_id), None))
+
+    def construction_method(self, feature_id):
+        feature = next((item for item in self._features if item.id == feature_id), None)
+        return feature.parameters.get('method') if feature is not None else None
+
+    def datum_display_mode(self, feature_id):
+        from UI.model.construction_display import datum_display_mode
+
+        feature = next((feature for feature in self._features if feature.id == feature_id), None)
+        return datum_display_mode(feature) if feature is not None else 'default'
+
     @property
     def parameters(self):
         return deepcopy(self._parameters)
@@ -356,11 +369,19 @@ class FeatureGraph:
         body_names, link_issues, measurements = {}, {}, {}
         start = 0
         all_ids = {feature.id for feature in features}
+        from UI.model.construction_display import DISPLAY_EXTENT, construction_parameters, datum_display_mode, same_construction_geometry
+
+        for feature in features:
+            if DISPLAY_EXTENT in feature.parameters:
+                try:
+                    datum_display_mode(feature)
+                except ValueError as exc:
+                    raise RebuildError(str(exc), feature.id) from exc
         component_registry = validate_component_registry(features)
         if previous is not None and parameters == previous._parameters:
             new_ids = all_ids - {feature.id for feature in previous._features}
             for new, old in zip(features, previous._features):
-                if new != old:
+                if not same_construction_geometry(new, old):
                     break
                 if new.kind == 'planar_sketch' and new_ids and any(
                         link['source_id'] in new_ids for link in new.parameters.get('links', [])):
@@ -405,7 +426,8 @@ class FeatureGraph:
                 source = results[feature.input_id]
             failed = False
             try:
-                args = feature.parameters
+                args = (construction_parameters(feature) if DISPLAY_EXTENT in feature.parameters
+                        else feature.parameters)
                 full_source, body_index = source, None
                 if 'body_face' in args:
                     if feature.kind not in ('move', 'scale', 'mirror', 'rectangular_pattern', 'circular_pattern', 'offset', 'shell', 'hole'):

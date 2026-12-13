@@ -3602,7 +3602,10 @@ class ActionManager():
         if kind == 'origin':
             return self._origin_plane_mesh(identity)
         if kind == 'datum' and self.parametric_graph is not None:
+            from UI.model.construction_size import fitted_axis_mesh, fitted_plane_mesh
+
             plane = self.parametric_graph.results.get(identity)
+            feature = self.parametric_graph.feature_step(identity)
             from UI.model.joint_origin import JointOrigin, live_joint_frame
             if isinstance(plane, JointOrigin):
                 frame = live_joint_frame(self.parametric_graph, identity)
@@ -3615,11 +3618,18 @@ class ActionManager():
                 mesh = pv.PolyData(points, lines=np.asarray([2, 0, 1, 2, 0, 2, 2, 0, 3]))
                 mesh.cell_data['joint_axes'] = np.asarray([[228, 78, 72], [53, 173, 92], [70, 136, 239]], dtype=np.uint8)
                 return mesh
+            if isinstance(plane, cad_core.Plane) and self.parametric_graph.construction_method(identity) == 'user_coordinate_system':
+                origin = np.asarray(tuple(plane.origin))
+                points = np.asarray([origin, *(origin + 8. * np.asarray(tuple(axis))
+                                               for axis in (plane.x_dir, plane.y_dir, plane.z_dir))])
+                mesh = pv.PolyData(points, lines=np.asarray([2, 0, 1, 2, 0, 2, 2, 0, 3]))
+                mesh.cell_data['joint_axes'] = np.asarray([[228, 78, 72], [53, 173, 92], [70, 136, 239]], dtype=np.uint8)
+                return mesh
             if isinstance(plane, cad_core.Plane):
-                return self._datum_mesh(tuple(plane.origin), tuple(plane.z_dir))
+                return fitted_plane_mesh(self.parametric_graph, feature, plane)
             if isinstance(plane, cad_core.Axis):
                 length = max(10., self.current_part.bounding_box().diagonal / 4) if self.current_part is not None else 10.
-                return pv.Line(tuple(plane.position - plane.direction * length), tuple(plane.position + plane.direction * length))
+                return fitted_axis_mesh(self.parametric_graph, feature, plane, length)
             if isinstance(plane, cad_core.Vector):
                 return pv.PolyData(np.asarray([tuple(plane)]))
         if kind == 'construction':
@@ -3643,7 +3653,10 @@ class ActionManager():
     def set_datum_plane_visible(self, feature_id, visible):
         name = self.datum_actor_name(feature_id)
         actor = self.plotter.actors.get(name)
+        from UI.model.construction_display import ExtentFrame, extend_datum_actor, forget_datum_actor
+
         if not visible:
+            forget_datum_actor(actor)
             self.visible_datum_planes.discard(feature_id)
             self.datum_plane_labels.remove(feature_id)
             self.selected_scene_actors.pop(actor, None)
@@ -3652,14 +3665,16 @@ class ActionManager():
             from UI.model.joint_origin import JointOrigin
             geometry = self.parametric_graph.results.get(feature_id) if self.parametric_graph is not None else None
             joint = isinstance(geometry, JointOrigin)
+            user_frame = isinstance(geometry, cad_core.Plane) and (
+                self.parametric_graph.construction_method(feature_id) == 'user_coordinate_system')
             if joint:
                 # Keep intent even when owner/topology changes temporarily
                 # prevent attaching a true live frame.
                 self.visible_datum_planes.add(feature_id)
             mesh = self.project_plane_mesh(('datum', feature_id))
             if mesh is not None:
-                style = {'scalars': 'joint_axes', 'rgb': True, 'lighting': False} if joint else {'color': '#d8a24a'}
-                actor = self.plotter.add_mesh(mesh, opacity=.3 if isinstance(geometry, cad_core.Plane) else 1.,
+                style = {'scalars': 'joint_axes', 'rgb': True, 'lighting': False} if joint or user_frame else {'color': '#d8a24a'}
+                actor = self.plotter.add_mesh(mesh, opacity=.3 if isinstance(geometry, cad_core.Plane) and not user_frame else 1.,
                                               line_width=3, point_size=10, name=name, pickable=True,
                                               reset_camera=False, render=False, **style)
                 self.object_visibility.set(actor, 'construction', True)
@@ -3668,6 +3683,13 @@ class ActionManager():
                     center = np.asarray(mesh.center)
                     anchor = center + .65 * (mesh.points[-1] - center)
                     self.datum_plane_labels.add(self.plotter.renderer, feature_id, label, anchor, actor)
+                if not user_frame and isinstance(geometry, (cad_core.Plane, cad_core.Axis)):
+                    if self.parametric_graph.datum_display_mode(feature_id) == 'extended':
+                        def move_label(points):
+                            center = np.mean(points, axis=0)
+                            self.datum_plane_labels.anchor(feature_id, center + .65 * (points[-1] - center))
+                        extend_datum_actor(actor, self.plotter.renderer, ExtentFrame.from_datum(geometry),
+                                           move_label if isinstance(geometry, cad_core.Plane) else None)
 
     def show_origin_planes(self, *, visible=True, render=True):
         """Draw the three selectable datum planes with visible borders."""

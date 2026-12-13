@@ -33,6 +33,10 @@ class DatumPlaneLabels:
         if entry := self.entries.get(feature_id):
             entry[1].SetInput(name)
 
+    def anchor(self, feature_id, point):
+        if entry := self.entries.get(feature_id):
+            entry[1].SetPosition(*point)
+
     def sync(self):
         for _, actor, source in self.entries.values():
             actor.SetVisibility(self.visible and source.GetVisibility())

@@ -699,6 +699,10 @@ def _utility(g, key):
         _plane(g)
         g.line((6, 27), (25, 5), color=VIOLET, width=2)
         g.dot(16, 15, TEAL)
+    elif key == 'user_coordinate_system':
+        for point, color in (((28, 22), ACCENT), ((5, 23), TEAL), ((16, 4), VIOLET)):
+            g.arrow((16, 18), point, color)
+        g.dot(16, 18, INK)
     elif key == 'axis_normal_through_point':
         _plane(g)
         g.arrow((16, 26), (16, 4), TEAL)

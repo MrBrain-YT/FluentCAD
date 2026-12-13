@@ -2146,6 +2146,14 @@ class LayoutManager:
             return self.open_cylindrical_offset(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
             return self.open_offset_surface(edit_id=feature.id)
+        if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('tangent', 'native_tangent_plane'):
+            return self.create_tangent_plane(manager.parametric_graph, editing=feature)
+        if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('angle', 'native_angle_plane'):
+            return self.open_plane_at_angle(editing=feature)
+        if feature.kind == 'datum_plane' and feature.parameters.get('method') == 'user_coordinate_system':
+            return self.open_user_coordinate_system(editing=feature)
+        if feature.kind == 'datum_plane' and feature.parameters.get('method') in ('offset', 'offset_to_object'):
+            return self.open_offset_plane(editing=feature)
         if feature.kind == 'datum_plane' and feature.parameters.get('method') == 'plane_along_path':
             return self.open_plane_along_path(editing=feature)
         if feature.kind == 'datum_point' and feature.parameters.get('method') == 'point_along_path':
@@ -4604,6 +4612,8 @@ class LayoutManager:
     def create_construction(self, method):
         manager = self.action_manager
         graph = manager.parametric_graph
+        if method == 'angle':
+            return self.open_plane_at_angle()
         if graph is None:
             self.report_status('Use a parametric model for associative construction geometry.')
             return
@@ -4642,7 +4652,6 @@ class LayoutManager:
                 'three_points': ('Plane Through Three Points', 'datum_plane', points, 3,
                                  'Select three sketch points or vertices in the scene.'),
                 'midplane': ('Midplane', 'datum_plane', planes, 2, 'Select two parallel faces or planes in the scene.'),
-                'angle': ('Plane at Angle', 'datum_plane', axes, 1, 'Select a straight edge or construction axis in the scene.'),
                 'two_points': ('Axis Through Two Points', 'datum_axis', points, 2, 'Select two sketch points or vertices in the scene.'),
                 'axis_two_planes': ('Axis Through Two Planes', 'datum_axis', planes, 2,
                                     'Select two reference planes or planar model faces.'),
@@ -4654,14 +4663,6 @@ class LayoutManager:
             if len(refs) != count:
                 raise ValueError(f'{prompt} Use Ctrl to add to your selection.')
             params = {'method': method, 'references': refs[:] }
-            if method == 'angle':
-                if len(planes) > 1:
-                    raise ValueError('Select at most one reference plane for the angle.')
-                params['references'].extend(planes)
-                angle, ok = self.panel_inputs.getDouble(self.window, title, 'Angle (degrees)', 45., -360., 360., 3)
-                if not ok:
-                    return
-                params['angle'] = angle
             feature = Feature.create(title, kind, params)
             self.add_construction_feature(feature)
         except (ValueError, RuntimeError) as exc:
@@ -4846,6 +4847,116 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
+    def open_offset_plane(self, *, editing=None):
+        from UI.main.offset_plane_dialog import OffsetPlaneDialog
+
+        return self.run_construction_panel(OffsetPlaneDialog, editing=editing)
+
+    def open_plane_at_angle(self, *, editing=None):
+        from UI.main.angle_plane_dialog import AnglePlaneDialog
+
+        return self.run_construction_panel(AnglePlaneDialog, editing=editing)
+
+    def open_user_coordinate_system(self, *, editing=None):
+        from UI.main.user_coordinate_system_dialog import UserCoordinateSystemDialog
+
+        return self.run_construction_panel(UserCoordinateSystemDialog, editing=editing)
+
+    def run_construction_panel(self, dialog_class, *, editing=None):
+        from UI.main.sketch_import_preview import vector_import_busy
+
+        manager = self.action_manager
+        if vector_import_busy(manager) or getattr(self, 'timeline_preview', None) is not None:
+            self.report_status('Finish the active operation before placing construction geometry.')
+            return False
+        original = manager.parametric_graph
+        if original is None and (manager.current_part is not None or editing is not None):
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = None
+        try:
+            dialog = dialog_class(manager, self.window, editing=editing, translate=translate)
+            manager.interaction_locked = True
+            manager.operation_scene_click = dialog.scene_click
+            manager.operation_scene_hover = dialog.scene_move
+            manager.operation_scene_release = dialog.scene_release
+            dialog.update_preview()
+            result = self.panel_inputs.exec_dialog(dialog)
+        except (ValueError, KeyError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        finally:
+            if dialog is not None:
+                dialog.clear()
+                if manager.operation_scene_click == dialog.scene_click:
+                    manager.operation_scene_click = None
+                    manager.operation_scene_hover = None
+                    manager.operation_scene_release = None
+                    manager.interaction_locked = False
+                dialog.deleteLater()
+                manager.plotter.render()
+        if result != QtWidgets.QDialog.Accepted or dialog.candidate is None or manager.parametric_graph is not original:
+            return False
+        if dialog.candidate.to_data() == dialog.graph.to_data():
+            return False
+        manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+        if original is None:
+            manager.graph_undo.append(FeatureGraph().to_data())
+        if editing is None:
+            manager.set_datum_plane_visible(dialog.feature.id, True)
+            manager.timeline_callback()
+            manager.plotter.render()
+        return True
+
+    def change_datum_display(self, feature_id, mode):
+        from dataclasses import replace
+        from UI.model.construction_display import DISPLAY_EXTENT
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None or feature_id not in graph.results or mode not in ('default', 'extended'):
+            return False
+        feature = next((item for item in graph.features if item.id == feature_id
+                        and item.kind in ('datum_plane', 'datum_axis')), None)
+        if feature is None or graph.datum_display_mode(feature_id) == mode:
+            return False
+        params = dict(feature.parameters)
+        if mode == 'default':
+            params.pop(DISPLAY_EXTENT, None)
+        else:
+            params[DISPLAY_EXTENT] = mode
+        manager.install_parametric_graph(graph.replacing(replace(feature, parameters=params)),
+                                         allow_empty=True, preserve_camera=True)
+        return True
+
+    def add_axes_from_user_frame(self, feature_id):
+        from UI.model.user_coordinate_system import FRAME_AXIS, USER_FRAME
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if graph is None or feature_id not in graph.results:
+            return False
+        features = graph.features
+        source = next((item for item in features if item.id == feature_id
+                       and item.parameters.get('method') == USER_FRAME), None)
+        if source is None:
+            return False
+        refs = [{'kind': 'plane', 'feature_id': feature_id}]
+        existing = {item.parameters.get('axis') for item in features
+                    if item.kind == 'datum_axis' and item.parameters.get('method') == FRAME_AXIS
+                    and item.parameters.get('references') == refs}
+        additions = [Feature.create(f'{source.name} {axis}', 'datum_axis', {
+                     'method': FRAME_AXIS, 'axis': axis, 'references': refs}) for axis in 'XYZ' if axis not in existing]
+        if not additions:
+            return False
+        manager.install_parametric_graph(graph.inserting(len(features), additions),
+                                         allow_empty=True, preserve_camera=True)
+        for axis in additions:
+            manager.set_datum_plane_visible(axis.id, True)
+        manager.timeline_callback()
+        manager.plotter.render()
+        return True
+
     def open_plane_along_path(self, *, editing=None):
         return self.open_path_datum(PlaneAlongPathDialog, editing=editing)
 
@@ -4860,58 +4971,43 @@ class LayoutManager:
             return
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
-            refs = ()
+            refs, extended = (), False
             if editing is None:
-                from UI.model.plane_along_path import path_plane_references
+                from UI.model.plane_along_path import OLD_PATH_TYPES, path_plane_references, sketch_path_references
 
-                source_id = graph.latest_solid_id
-                shape = graph.results.get(source_id)
-                if shape is None or shape is not manager.current_part or len(manager.selected_edge_indices) != 1:
-                    raise ValueError('Select one open straight edge or circular arc for the path.')
-                index, = manager.selected_edge_indices
-                refs = path_plane_references(shape, source_id, graph.body_names.get(source_id), index)
-            dialog = dialog_class(manager, self.window, references=refs, editing=editing, translate=translate)
+                _, sketch_curves = manager.selected_sketch_operation_inputs()
+                solid_curves = manager.selected_edge_indices
+                if len(sketch_curves) + len(solid_curves) != 1:
+                    raise ValueError('Select one finite open line, arc, ellipse or spline path.')
+                if sketch_curves:
+                    source_id, token = sketch_curves[0]
+                    refs = sketch_path_references(graph.results.get(source_id), source_id, token)
+                    extended = True
+                else:
+                    source_id, shape = graph.latest_solid_id, graph.latest_solid
+                    if shape is None or shape is not manager.current_part:
+                        raise ValueError('Select one finite open line, arc, ellipse or spline path.')
+                    index, = solid_curves
+                    refs = path_plane_references(shape, source_id, graph.body_names.get(source_id), index, extended=True)
+                    extended = shape.edges()[index].geom_type not in OLD_PATH_TYPES
+            dialog = dialog_class(manager, self.window, references=refs, extended=extended,
+                                  editing=editing, translate=translate)
             self.show_scene_operation(dialog, dialog.windowTitle())
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
-    def create_tangent_plane(self, graph):
-        manager = self.action_manager
-        if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
-            return
-        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        title = 'Tangent Plane'
-        try:
-            from build123d import GeomType
-            from UI.model.geometry_references import make_reference
+    def create_tangent_plane(self, graph, *, editing=None):
+        from UI.main.tangent_plane_dialog import TangentPlaneDialog
 
-            source_id = graph.latest_solid_id
-            shape = graph.results.get(source_id)
-            selected = set(manager.selected_face_ids) | {manager.selected_face_id}
-            selected.discard(-1)
-            if shape is None or shape is not manager.current_part or len(selected) != 1:
-                raise ValueError('Select one cylindrical face for the tangent plane.')
-            index, = selected
-            faces = list(shape.faces())
-            if not 0 <= index < len(faces) or faces[index].geom_type != GeomType.CYLINDER:
-                raise ValueError('Select one cylindrical face for the tangent plane.')
-            ref = make_reference(source_id, shape, 'face', index, graph.body_names.get(source_id), body_frame=True)
-            angle, ok = self.panel_inputs.getDouble(self.window, translate(title),
-                                                    translate('Angle from the middle of the cylindrical face (°)'),
-                                                    0., -360., 360., 3)
-            if not ok:
-                return
-            if graph is not manager.parametric_graph:
-                raise ValueError('The model changed while creating the tangent plane.')
-            params = {'method': 'tangent', 'references': [{'kind': 'face', 'reference': ref}], 'angle': angle}
-            self.add_construction_feature(Feature.create(title, 'datum_plane', params))
-        except (ValueError, RuntimeError) as exc:
-            self.report_status(translate(str(exc)))
+        if graph is not self.action_manager.parametric_graph or graph is None:
+            return False
+        return self.run_construction_panel(TangentPlaneDialog, editing=editing)
 
     def add_construction_feature(self, feature):
         manager = self.action_manager
         graph = manager.parametric_graph
-        manager.install_parametric_graph(FeatureGraph([*graph.features, feature], graph.parameters), allow_empty=True)
+        manager.install_parametric_graph(graph.inserting(len(graph.features), [feature]),
+                                         allow_empty=True, preserve_camera=True)
         manager.set_datum_plane_visible(feature.id, True)
         manager.timeline_callback()
         manager.plotter.render()
@@ -5035,7 +5131,7 @@ class LayoutManager:
                                     and dialog.kind in ('move', 'mirror', 'circular', 'rectangular')
                                     and manager.current_part is not None)
         scene_pick = scene_pick or isinstance(dialog, SolidFeatureDialog) and dialog.kind in ('shell', 'hole', 'fillet_selected')
-        scene_pick = scene_pick or isinstance(dialog, (SpatialSketchDialog, CombineFaceGroupsDialog))
+        scene_pick = scene_pick or isinstance(dialog, (SpatialSketchDialog, CombineFaceGroupsDialog, PlaneAlongPathDialog))
         scene_pick = scene_pick or isinstance(dialog, (SolidDetailDialog, PressPullPicker, AppearanceDialog,
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
@@ -5086,7 +5182,7 @@ class LayoutManager:
                     elif isinstance(dialog, PlaneAlongPathDialog):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while editing the construction datum.')
-                        manager.install_parametric_graph(dialog.candidate, allow_empty=True)
+                        manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
                         if dialog.editing is None:
                             manager.set_datum_plane_visible(dialog.feature.id, True)
                             manager.timeline_callback()
@@ -6248,6 +6344,20 @@ class LayoutManager:
         if command == 'move_to_component' and key[0] == 'body':
             self.transfer_component_bodies(key)
             return
+        if command == 'edit_construction_feature' and key[0] == 'datum':
+            graph = manager.parametric_graph
+            feature = graph.feature_step(key[1]) if graph is not None else None
+            if feature is not None and feature.id in graph.results:
+                return self.edit_feature_settings(feature)
+        if command == 'edit_user_frame' and key[0] == 'datum':
+            graph = manager.parametric_graph
+            feature = next((item for item in graph.features if item.id == key[1]), None) if graph else None
+            if feature is not None:
+                return self.open_user_coordinate_system(editing=feature)
+        if command == 'axes_from_user_frame' and key[0] == 'datum':
+            return self.add_axes_from_user_frame(key[1])
+        if command in ('datum_resize_default', 'datum_resize_extended') and key[0] == 'datum':
+            return self.change_datum_display(key[1], command.rsplit('_', 1)[-1])
         if command == 'joint_origin_direction' and key[0] == 'datum':
             from UI.main.joint_origin_commands import reorient_joint_origin
             reorient_joint_origin(self, key[1])
@@ -7977,6 +8087,8 @@ class LayoutManager:
 
         def create_offset_plane():
             manager = self.action_manager
+            if manager.parametric_graph is not None or manager.current_part is None:
+                return self.open_offset_plane()
             if manager.sketch_editing or manager.selecting_sketch_plane:
                 QtWidgets.QMessageBox.information(self.window, "Offset plane", "Finish the active sketch or plane selection first.")
                 return
@@ -7992,15 +8104,6 @@ class LayoutManager:
             if ok:
                 offset *= scale
                 try:
-                    if manager.parametric_graph is not None:
-                        if base == 'Selected planar face':
-                            ref = manager.operation_geometry_selection('face', manager.selected_face_id)
-                        else:
-                            normal = {'XY': [0, 0, 1], 'XZ': [0, 1, 0], 'YZ': [1, 0, 0]}[base]
-                            ref = {'kind': 'plane', 'origin': [0, 0, 0], 'normal': normal}
-                        self.add_construction_feature(Feature.create('Offset Plane', 'datum_plane',
-                            {'method': 'offset', 'references': [ref], 'offset': offset}))
-                        return
                     if base == "Selected planar face":
                         manager.create_plane_from_selected_face(offset)
                     else:
@@ -8026,6 +8129,7 @@ class LayoutManager:
             ("plane_three_points", "Plane Through Three Points", lambda: self.create_construction('three_points')),
             ("plane_two_edges", "Plane Through Two Edges", lambda: self.create_construction('two_edges')),
             ("plane_perpendicular", "Perpendicular Plane", lambda: self.create_construction('perpendicular_plane')),
+            ("user_coordinate_system", "User Coordinate System", self.open_user_coordinate_system),
             ("plane_along_path", "Plane Along Path", self.open_plane_along_path),
             ("point_along_path", "Point Along Path", self.open_point_along_path),
             ("plane_midplane", "Midplane", lambda: self.create_construction('midplane')),
