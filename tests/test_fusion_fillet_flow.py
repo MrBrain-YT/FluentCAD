@@ -2185,6 +2185,142 @@ class FusionModifyFlowTest(unittest.TestCase):
         centers = sorted(tuple(round(axis, 5) for axis in body.center()) for body in manager.current_part.solids())
         self.assertEqual(centers[-1], tuple(a + b - c for a, b, c in zip((20., 0., 0.), goal, origin)))
 
+    def test_solid_patterns_live_under_create_pattern_family_with_canonical_actions(self):
+        from UI.main.ribbon_group import RibbonGroup
+
+        ribbon = self.owner.tool_tabs_widgets['solid']
+        groups = {group.settings_key: group for group in ribbon.findChildren(RibbonGroup)}
+        create = groups['toolbar/solid/create']
+        modify = groups['toolbar/solid/modify']
+        family = next(action.menu() for action in create.menu.actions() if action.text() == 'Pattern')
+        keys = ['rectangular_pattern', 'circular_pattern', 'path_pattern', 'face_pattern', 'feature_pattern']
+        self.assertEqual([action.property('toolKey') for action in family.actions()], keys)
+        for key in keys:
+            self.assertIs(create.commands[key], self.owner.command_actions[key])
+            self.assertNotIn(key, modify.commands)
+
+    def test_pattern_faces_selects_local_blind_hole_preview_suppression_and_timeline_edit(self):
+        from UI.model.geometry_references import make_reference
+
+        owner, manager = self.owner, self.owner.action_manager
+        plate = Feature.create('Plate', 'primitive', {'type': 'box', 'dimensions': [48., 34., 8.]})
+        original = FeatureGraph([plate])
+        stock = original.latest_solid
+        top = next(i for i, face in enumerate(stock.faces()) if face.normal_at().Z > .9)
+        hole = Feature.create('Blind hole', 'hole', {
+            'face': make_reference(plate.id, stock, 'face', top, original.body_names[plate.id], body_frame=True),
+            'diameter': 3., 'depth': 3.,
+        }, plate.id)
+        original = FeatureGraph([plate, hole], previous=original)
+        manager.install_parametric_graph(original, reset_history=True)
+        baseline = manager.current_part
+        selected = {i for i, face in enumerate(baseline.faces()) if face.geom_type.name == 'CYLINDER'
+                    or face.geom_type.name == 'PLANE' and face.area < 10 and face.normal_at().Z > .9}
+        self.assertEqual(len(selected), 2)
+        owner.command_actions['face_pattern'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(dialog.kind, 'face_pattern')
+        self.assertFalse(dialog.ok.isEnabled())
+        for fid in sorted(selected):
+            with patch.object(manager, '_get_face_under_mouse', return_value=(fid, None)):
+                dialog.scene_click()
+        dialog.sizes['x'].setValue(3)
+        dialog.fields['x'].setValue(8.)
+        dialog.refresh()
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(baseline.volume-dialog.result_shape.volume, 2 * math.pi * 1.5**2 * 3)
+        self.assertIs(manager.current_part, baseline)
+        self.assertIn('native_face_pattern_preview', manager.plotter.actors)
+        dialog.slot_list.item(1).setCheckState(QtCore.Qt.Unchecked)
+        dialog.refresh()
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertAlmostEqual(baseline.volume-dialog.result_shape.volume, math.pi * 1.5**2 * 3)
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.kind, 'face_pattern')
+        self.assertEqual(feature.parameters['seed_operation'], 'cut')
+        self.assertEqual(feature.parameters['suppressed_slots'], ['2,0'])
+        self.assertEqual(len(manager.graph_undo), 1)
+        committed = manager.current_part
+        editor = owner.edit_feature_settings(feature)
+        self.assertEqual(editor.windowTitle(), 'Edit Face Pattern')
+        self.assertEqual(editor.slot_list.item(1).checkState(), QtCore.Qt.Unchecked)
+        editor.slot_list.item(1).setCheckState(QtCore.Qt.Checked)
+        editor.refresh()
+        self.assertIs(manager.current_part, committed)
+        editor.reject()
+        self.assertIs(manager.current_part, committed)
+        self.assertNotIn('native_face_pattern_preview', manager.plotter.actors)
+        editor = owner.edit_feature_settings(feature)
+        editor.slot_list.item(1).setCheckState(QtCore.Qt.Checked)
+        editor.refresh()
+        editor.accept()
+        self.assertEqual(manager.parametric_graph.features[-1].id, feature.id)
+        self.assertAlmostEqual(committed.volume-manager.current_part.volume, math.pi * 1.5**2 * 3)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, committed.volume)
+
+    def test_pattern_faces_on_path_suppresses_copy_from_rendered_marker(self):
+        from UI.model.geometry_references import make_reference
+
+        owner, manager = self.owner, self.owner.action_manager
+        datum = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Pattern guide', 'planar_sketch', {
+            'points': {'a': [0, 0], 'b': [20, 0]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']}],
+        }, datum.id)
+        plate = Feature.create('Plate', 'primitive', {'type': 'box', 'dimensions': [48., 34., 8.]})
+        graph = FeatureGraph([datum, sketch, plate])
+        stock = graph.latest_solid
+        top = next(i for i, face in enumerate(stock.faces()) if face.normal_at().Z > .9)
+        hole = Feature.create('Through hole', 'hole', {
+            'face': make_reference(plate.id, stock, 'face', top, graph.body_names[plate.id], body_frame=True),
+            'diameter': 3., 'depth': 8., 'through_all': True,
+        }, plate.id)
+        manager.install_parametric_graph(graph.inserting(len(graph.features), [hole]), reset_history=True)
+        baseline = manager.current_part
+        manager.selected_face_ids = {i for i, face in enumerate(baseline.faces()) if face.geom_type.name == 'CYLINDER'}
+        owner.command_actions['face_pattern'].trigger()
+        dialog = owner.active_operation_dialog
+        dialog.pattern.setCurrentIndex(dialog.pattern.findData('path'))
+        dialog.path_list.setCurrentIndex(1)
+        dialog.canvas_slots.setChecked(True)
+        dialog.refresh()
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertEqual(set(dialog.slot_points), {'1', '2'})
+        previous = dialog.result_shape
+        dialog.result_preview.setChecked(False)
+        dialog.refresh()
+        self.assertIs(dialog.result_shape, previous)
+        dialog.result_preview.setChecked(True)
+        dialog.refresh()
+
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (10, 0, 100), (10, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 26
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        plotter.renderer.SetWorldPoint(*dialog.slot_points['1'], 1.)
+        plotter.renderer.WorldToDisplay()
+        x, y, _ = plotter.renderer.GetDisplayPoint()
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+        manager._on_click()
+        dialog.refresh()
+        self.assertEqual(dialog.suppression['path'], {'1'})
+        self.assertEqual(dialog.slot_list.item(0).checkState(), QtCore.Qt.Unchecked)
+        self.assertAlmostEqual(dialog.result_shape.volume - previous.volume, 18*math.pi)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['layout'], 'path')
+        self.assertEqual(feature.parameters['suppressed_slots'], ['1'])
+        self.assertEqual(feature.parameters['path'][0][0], sketch.id)
+        self.assertFalse(dialog.slot_points)
+        self.assertNotIn('native_face_pattern_preview', plotter.actors)
+
     def test_align_exact_vertices_hide_orientation_and_commit_native_references(self):
         owner, manager = self.owner, self.setup_two_bodies()
         original = manager.current_part

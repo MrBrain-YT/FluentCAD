@@ -43,11 +43,17 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
-    if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
-        from UI.model.face_edit_feature import all_face_targets
+    if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces', 'face_pattern'):
         from UI.model.transforms import body_index_for_face
 
-        targets = all_face_targets(feature.kind, feature.parameters, parent, parent_id, input_names)
+        if feature.kind == 'face_pattern':
+            from UI.model.native_face_pattern import face_pattern_seed_indices
+
+            targets = face_pattern_seed_indices(parent, parent_id, input_names, feature.parameters.get('seed_faces'))
+        else:
+            from UI.model.face_edit_feature import all_face_targets
+
+            targets = all_face_targets(feature.kind, feature.parameters, parent, parent_id, input_names)
         touched = {body_index_for_face(parent, index) for index in targets}
         if (len(output) != len(inputs) or len(input_names) != len(inputs)
                 or any(not old.is_same(new) for i, (old, new) in enumerate(zip(inputs, output)) if i not in touched)):

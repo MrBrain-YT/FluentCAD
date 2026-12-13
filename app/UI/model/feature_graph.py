@@ -222,6 +222,10 @@ def feature_dependencies(feature):
                             for segment in chain if isinstance(segment, list) and segment and isinstance(segment[0], str))
     if feature.kind == 'feature_pattern':
         dependencies.update((args.get('seed_id'), args.get('before_id')))
+    if feature.kind == 'face_pattern':
+        from UI.model.native_face_pattern import face_pattern_dependencies
+
+        dependencies.update(face_pattern_dependencies(args))
     if feature.kind in ('stitch_planar_surfaces', 'stitch_open_shell', 'stitch_open_shell_with_tolerance') and isinstance(second := args.get('second_surface_id'), str):
         dependencies.add(second)
     if feature.kind == 'unstitch_surface_face' and isinstance(source_face := args.get('source_face_id'), str):
@@ -1757,6 +1761,21 @@ class FeatureGraph:
                 elif feature.kind == 'offset':
                     if source is None: raise ValueError('Offset requires an input feature.')
                     result = offset_solid(source, number(args['distance']))
+                elif feature.kind == 'face_pattern':
+                    from UI.model.native_face_pattern import face_pattern_dependencies, rebuild_face_pattern
+
+                    if feature.input_id != FeatureGraph._solid_id(features, results, index) or body_index is not None:
+                        raise ValueError('Face Pattern must use the active body state at this Timeline position.')
+                    tool_ids = face_pattern_dependencies(args)
+                    if any(key == feature.id or key not in seen for key in tool_ids):
+                        raise ValueError('The pattern axis or path is missing or comes later in the timeline.')
+                    unavailable = next((key for key in tool_ids if key not in results), None)
+                    if unavailable is not None:
+                        blocked[feature.id] = f'Pattern reference {unavailable} is suppressed or blocked.'
+                        continue
+                    names = body_names.get(feature.input_id, ())
+                    result, touched = rebuild_face_pattern(source, feature.input_id, names, args, results, number, count)
+                    reviewed_touched[feature.id] = (names[touched],)
                 elif feature.kind == 'feature_pattern':
                     from UI.model.feature_pattern import pattern_feature
                     seed, before = args['seed_id'], args.get('before_id')

@@ -134,16 +134,21 @@ def _following_frames(wire, origin, stations):
     return rotations
 
 
+def path_instance_locations(wire, quantity, distribution, distance, *, follow=False):
+    """Rigid poses of the new instances, leaving the seed at station zero."""
+    origin, stations = _path_pattern_stations(wire, quantity, distribution, distance)
+    return (_following_frames(wire, origin, stations) if follow
+            else [cad.Pos(*offset) for _, offset in stations])
+
+
 def build_path_pattern(shape, indices, wire, quantity, distribution, distance, *, follow=False):
     bodies = list(shape.solids())
     if (not indices or len(set(indices)) != len(indices)
             or any(type(index) is not int or not 0 <= index < len(bodies) for index in indices)):
         raise ValueError('Choose one or more bodies to pattern.')
-    origin, stations = _path_pattern_stations(wire, quantity, distribution, distance)
+    poses = path_instance_locations(wire, quantity, distribution, distance, follow=follow)
     if len(bodies) + len(indices) * (quantity - 1) > MAX_PATTERN_BODIES:
         raise ValueError('Pattern on Path is limited to 100 resulting bodies.')
-    poses = (_following_frames(wire, origin, stations) if follow
-             else [cad.Pos(*offset) for _, offset in stations])
     result = cad.Part([*bodies, *(bodies[index].moved(pose) for pose in poses for index in indices)])
     if not result.is_valid:
         raise ValueError('The path pattern did not produce valid solid bodies.')

@@ -477,6 +477,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 50
     if _uses_v51_align(manifest):
         manifest['version'] = 51
+    if has_component_manifest(manifest, ('face_pattern',)):
+        manifest['version'] = 52
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -652,10 +654,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 52)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 53)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 51) != _uses_v51_align(manifest):
+            if (version == 52) != has_component_manifest(manifest, ('face_pattern',)):
+                raise ValueError('Invalid native Face Pattern data version in snapshot.')
+            if version < 52 and (version == 51) != _uses_v51_align(manifest):
                 raise ValueError('Invalid spatial Align data version in snapshot.')
             if version < 51 and (version == 50) != has_component_manifest(manifest, ('replace_face', 'delete_face_heal', 'move_planar_faces')):
                 raise ValueError('Invalid face replacement or healing data version (including Move Faces) in snapshot.')

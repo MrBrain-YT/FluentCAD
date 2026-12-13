@@ -1235,6 +1235,8 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == 'face_pattern':
+            return None if from_preview else lambda: self.open_face_pattern(editing=feature)
         if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
             return None if from_preview else lambda: self.open_face_edit(feature.kind, editing=feature)
         if feature.kind == 'boundary_fill':
@@ -2108,6 +2110,8 @@ class LayoutManager:
                                      translate=getattr(getattr(self, 'shell_language', None), 'text', None))
             self.show_scene_operation(dialog, dialog.windowTitle())
             return dialog
+        if feature.kind == 'face_pattern':
+            return self.open_face_pattern(editing=feature)
         if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
             return self.open_face_edit(feature.kind, editing=feature)
         if feature.kind == 'boundary_fill':
@@ -5256,6 +5260,7 @@ class LayoutManager:
     def show_scene_operation(self, dialog, title):
         """Keep the scene interactive while preventing conflicting model edits."""
         from UI.main.align_edit_dialog import AlignEditDialog
+        from UI.main.face_pattern_dialog import FacePatternDialog
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
         from UI.main.coil_dialog import CoilDialog
         from UI.main.face_edit_dialog import FaceEditDialog
@@ -5297,7 +5302,7 @@ class LayoutManager:
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
                                                         JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog,
-                                                        FaceEditDialog, AlignEditDialog))
+                                                        FaceEditDialog, AlignEditDialog, FacePatternDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -5402,9 +5407,9 @@ class LayoutManager:
                             manager.install_parametric_graph(
                                 dialog.candidate, preserve_camera=True,
                                 component_new_body=dialog.component_occurrence is not None)
-                    elif isinstance(dialog, AlignEditDialog):
+                    elif isinstance(dialog, (AlignEditDialog, FacePatternDialog)):
                         if manager.parametric_graph is not dialog.graph:
-                            raise ValueError('The model changed while editing Align.')
+                            raise ValueError('The model changed while reviewing this operation.')
                         if dialog.candidate is not dialog.graph:
                             manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
                     elif isinstance(dialog, (BoundaryFillDialog, ReinforcementDialog, FaceEditDialog)):
@@ -6827,22 +6832,33 @@ class LayoutManager:
         self.show_scene_operation(dialog, dialog.windowTitle())
         return True
 
-    def open_feature_pattern(self, *, feature=None, from_faces=False):
+    def open_face_pattern(self, *, editing=None):
+        from UI.main.face_pattern_dialog import FacePatternDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status('Activate Root and finish the current operation before patterning faces.')
+            return None
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        try:
+            dialog = FacePatternDialog(manager, self.window, editing=editing,
+                                       hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
+            self.show_scene_operation(dialog, dialog.windowTitle())
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return None
+
+    def open_feature_pattern(self, *, feature=None):
         manager = self.action_manager
         if manager.parametric_graph is None or manager.current_part is None:
             self.report_status('Create a parametric solid operation before starting a feature pattern.')
             return
-        if manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
-            self.report_status('Finish the active sketch before starting a feature pattern.')
+        if not self._direct_model_allowed():
+            self.report_status('Finish the active operation before starting a feature pattern.')
             return
-        from UI.model.feature_pattern import feature_for_faces
         try:
-            indices = sorted(manager.selected_face_ids)
-            if from_faces and not indices:
-                raise ValueError('Select the faces to pattern in the scene.')
-            seed = feature_for_faces(manager.parametric_graph, indices) if from_faces else None
-            self.show_scene_operation(FeaturePatternDialog(manager, self.window, feature=feature, seed=seed),
-                                      'Feature Pattern')
+            self.show_scene_operation(FeaturePatternDialog(manager, self.window, feature=feature), 'Feature Pattern')
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
 
@@ -8158,6 +8174,14 @@ class LayoutManager:
             except (ValueError, RuntimeError) as exc:
                 QtWidgets.QMessageBox.warning(self.window, title, str(exc))
 
+        pattern_commands = [
+            ("rectangular_pattern", "Rectangular pattern", lambda: transform_model("rectangular")),
+            ("circular_pattern", "Circular pattern", lambda: transform_model("circular")),
+            ("path_pattern", "Pattern on Path", self.open_path_pattern),
+            ("face_pattern", "Pattern Selected Faces", self.open_face_pattern),
+            ("feature_pattern", "Pattern Features", self.open_feature_pattern),
+        ]
+        pattern_keys = tuple(command[0] for command in pattern_commands)
         self.ribbon_group(top_layout, 'create', "Create", [
             ("sketch", "Create sketch", self.open_sketch_command),
             ("new_component", "New Component…", self.new_component),
@@ -8175,7 +8199,9 @@ class LayoutManager:
             ("cone", "Cone / frustum", lambda: self.open_primitive_command("cone")),
             ("torus", "Torus", lambda: self.open_primitive_command("torus")),
             ("spatial_sketch", "3D Sketch", self.open_spatial_sketch),
-        ], {"sketch", "extrude", "revolve", "sweep", "loft", "hole"})
+        ] + pattern_commands, {"sketch", "extrude", "revolve", "sweep", "loft", "hole"},
+            families=(('Pattern', pattern_keys),),
+            moved_pins=(('toolbar/solid/modify', pattern_keys, ()),))
 
         def transform_model(kind):
             manager = self.action_manager
@@ -8286,11 +8312,6 @@ class LayoutManager:
             ("appearance", "Appearance", lambda: self.open_appearance()),
             ("physical_material", "Physical Material", lambda: self.open_physical_material()),
             ("mirror", "Mirror bodies", lambda: transform_model("mirror")),
-            ("rectangular_pattern", "Rectangular pattern", lambda: transform_model("rectangular")),
-            ("circular_pattern", "Circular pattern", lambda: transform_model("circular")),
-            ("path_pattern", "Pattern on Path", self.open_path_pattern),
-            ("feature_pattern", "Pattern Features", self.open_feature_pattern),
-            ("face_pattern", "Pattern Selected Faces", lambda: self.open_feature_pattern(from_faces=True)),
             ("fillet_all", "Fillet all edges", lambda: solid_feature("fillet")),
             ("chamfer_all", "Chamfer all edges", lambda: solid_feature("chamfer")),
             ("offset_solid", "Offset solid", lambda: solid_feature("offset")),
