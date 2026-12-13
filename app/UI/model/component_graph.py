@@ -164,7 +164,7 @@ def same_model_after_component_edit(previous, data):
             == [entry for entry in after if entry['kind'] not in COMPONENT_KINDS])
 
 
-COMPONENT_CONTEXT_UNSUPPORTED = 'Activate Root to use this command. Only new solid primitives can be created inside an active component.'
+COMPONENT_CONTEXT_UNSUPPORTED = 'Activate Root to use this command. Inside an active component, use primitives or Extrude New Body.'
 
 
 def active_component_creation(graph, occurrence):

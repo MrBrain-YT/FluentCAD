@@ -41,6 +41,12 @@ class ParametricSketch:
     live_blend_projections: frozenset = frozenset()
 
     @cached_property
+    def whole_sketch_extrude_indices(self):
+        from UI.model.extrude_browser_profiles import whole_sketch_extrude_indices
+
+        return whole_sketch_extrude_indices(self)
+
+    @cached_property
     def projectable_curves(self):
         return named_sketch_curves(self.entities, self.tools, np.asarray(tuple(self.plane.z_dir)))
 

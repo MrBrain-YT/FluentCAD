@@ -62,12 +62,49 @@ def affected_bodies(refs, shape, feature_id=None, body_names=None):
     return owners
 
 
-def thin_sketch_chains(refs, sketch_id, results):
+MULTI_EXTRUDE_MAX_PROFILES = 128
+
+
+def multi_sketch_extrusion_profiles(selections, primary_id, results):
+    from UI.model.feature_graph import sketch_profile_index
+
+    if (not isinstance(selections, list) or not 2 <= len(selections) <= MULTI_EXTRUDE_MAX_PROFILES
+            or any(not isinstance(item, dict) or not isinstance(item.get('sketch_id'), str)
+                   or not item['sketch_id'] for item in selections)
+            or selections[0]['sketch_id'] != primary_id
+            or len({item['sketch_id'] for item in selections}) < 2):
+        raise ValueError('Choose distinct profiles from at least two coplanar sketches.')
+    seen = set()
+    resolved = []
+    for selection in selections:
+        sketch_id = selection['sketch_id']
+        sketch = results.get(sketch_id)
+        if sketch is None or not hasattr(sketch, 'profiles'):
+            raise ValueError('A selected source sketch is unavailable.')
+        index = sketch_profile_index(sketch, selection)
+        if (sketch_id, index) in seen:
+            raise ValueError('The same profile was selected more than once.')
+        seen.add((sketch_id, index))
+        resolved.append((sketch_id, index))
+    return resolved
+
+
+def thin_sketch_chains(refs, sketch_id, results, *, tangent_chain=None, wall=None):
     from UI.model.sketch_sweep import sweep_curves
 
     sketch = results.get(sketch_id)
     if not refs or any(not isinstance(ref, (list, tuple)) or len(ref) != 2 or ref[0] != sketch_id for ref in refs):
         raise ValueError('Select one or more curves from one planar sketch.')
+    if tangent_chain is not None:
+        from UI.model.thin_tangent_chain import reviewed_tangent_wires
+
+        return reviewed_tangent_wires(tangent_chain, refs, sketch_id, results), tuple(sketch.plane.z_dir)
+    from UI.model.thin_wall import EXACT_WALL_LOCATIONS
+
+    if wall in EXACT_WALL_LOCATIONS:
+        from UI.model.thin_tangent_chain import explicit_thin_wires
+
+        return explicit_thin_wires(refs, sketch_id, results), tuple(sketch.plane.z_dir)
     candidates = dict(sweep_curves({sketch_id: sketch}))
     try:
         edges = [candidates[tuple(ref)] for ref in refs]

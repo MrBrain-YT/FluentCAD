@@ -11,7 +11,8 @@ def dependent_profile_selections(graph, sketch_id):
         args = dependent.parameters
         if dependent.kind == 'loft':
             selections = (item for item in args.get('sections', ()) if item.get('sketch_id') == sketch_id)
-        elif dependent.kind == 'emboss':
+        elif dependent.kind == 'emboss' or dependent.kind == 'extrude' and any(
+                'sketch_id' in item for item in args.get('profiles', ())):
             selections = (item for item in args.get('profiles', ()) if item.get('sketch_id') == sketch_id)
         elif (dependent.input_id == sketch_id and dependent.kind in ('extrude', 'revolve', 'sweep')
               and not any(field in args for field in ('curves', 'profile_faces'))):

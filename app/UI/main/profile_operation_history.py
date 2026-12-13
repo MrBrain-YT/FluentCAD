@@ -25,9 +25,10 @@ def _choose(combo, value):
 
 
 class ProfileOperationHistory(ActionManager):
-    def __init__(self, manager, feature):
+    def __init__(self, manager, feature, *, hidden_body_ids=None):
         super().__init__(manager.plotter)
         self.feature = feature
+        self.hidden_body_ids = hidden_body_ids
         self.original_graph = manager.parametric_graph
         self.parametric_graph = self.original_graph.before(feature.id)
         self.base_id = feature.parameters.get('base_id')
@@ -84,14 +85,19 @@ class ProfileOperationHistory(ActionManager):
                     self.sketch_curve_sources[actor] = feature_id, index
             if not args.get('curves'):
                 records = args.get('profiles', [args])
-                if isinstance(sketch, cad.Face):
-                    chosen = [0]
+                if any('sketch_id' in record for record in records):
+                    from UI.model.operation_geometry import multi_sketch_extrusion_profiles
+
+                    chosen = multi_sketch_extrusion_profiles(records, source_id, self.parametric_graph.results)
+                elif isinstance(sketch, cad.Face):
+                    chosen = [(source_id, 0)]
                 elif not hasattr(sketch, 'profiles'):
                     raise ValueError('The operation no longer has a sketch profile. Reselect the profile first.')
                 else:
-                    chosen = [sketch_profile_index(sketch, record) for record in records]
-                self.selected_profile_indices = [i for index in chosen for i, profile in enumerate(self.profiles)
-                                                 if profile.get('sketch_id') == source_id and profile['profile_index'] == index]
+                    chosen = [(source_id, sketch_profile_index(sketch, record)) for record in records]
+                indices_by_reference = {(profile.get('sketch_id'), profile['profile_index']): i
+                                        for i, profile in enumerate(self.profiles)}
+                self.selected_profile_indices = [indices_by_reference[reference] for reference in chosen]
         return tuple(self.selected_profile_indices)
 
     def _set_scope(self, dialog, refs):
@@ -132,7 +138,12 @@ class ProfileOperationHistory(ActionManager):
                 _choose(dialog.direction, 'two')
                 dialog.second_angle.load_parameter(args['second_angle'], variables)
         else:
-            dialog = ExtrudeDialog(self, self.indices, parent, curves=args.get('curves', ()))
+            dialog = ExtrudeDialog(self, self.indices, parent, curves=args.get('curves', ()),
+                                   tangent_chain=args.get('thin_tangent_chain'), hidden_body_ids=self.hidden_body_ids,
+                                   saved_cut_scope=args.get('extrude_cut_targets'),
+                                   saved_intersect_scope=args.get('extrude_intersect_targets'), editing=True,
+                                   directional_all=args.get('directional_all', False),
+                                   saved_wall=args.get('wall', 'symmetric') if 'thickness' in args else None)
             for name in dialog.parameter_fields:
                 if args.get(name) is not None:
                     getattr(dialog, name).load_parameter(args[name], variables)
@@ -170,7 +181,8 @@ class ProfileOperationHistory(ActionManager):
             _choose(dialog.second_target_extend, args.get('second_target_extend', 'to_target'))
             dialog.reverse.setChecked(args.get('reverse', False))
             dialog.thin.setChecked(bool(args.get('thickness')))
-            _choose(dialog.wall, args.get('wall', 'symmetric'))
+            if 'thickness' in args:
+                _choose(dialog.wall, args.get('wall', 'symmetric'))
         _choose(dialog.operation, args.get('operation', 'new_body'))
         self._set_scope(dialog, args.get('affected'))
         dialog.setWindowTitle(f'Edit {dialog.windowTitle()}')

@@ -301,13 +301,14 @@ class ActionManager():
             return True
         return False
 
-    def show_profile_selection_geometry(self, feature_id, reason):
+    def show_profile_selection_geometry(self, feature_id, reason, *, additional=()):
         if self.object_visibility.visible('sketch'):
             return False
         actors = self.plotter.actors
+        sketch_ids = {feature_id, *additional}
         self.object_visibility.reveal(reason, [
-            *(actors.get(entry['name']) for entry in self.profiles if entry.get('sketch_id') == feature_id),
-            *self.sketch_spatial_by_feature.get(feature_id, ()),
+            *(actors.get(entry['name']) for entry in self.profiles if entry.get('sketch_id') in sketch_ids),
+            *(actor for identity in sketch_ids for actor in self.sketch_spatial_by_feature.get(identity, ())),
         ])
         self.refresh_camera_clipping()
         self.plotter.render()
@@ -547,6 +548,8 @@ class ActionManager():
 
     def _refresh_profile_selection(self, command=False):
         self.selected_profile_index = self.selected_profile_indices[0] if self.selected_profile_indices else None
+        if self.plotter is None:
+            return
         color = '#f39c12' if command else self.selection_color
         for i, profile in enumerate(self.profiles):
             candidate = self.plotter.actors.get(profile['name'])
@@ -3082,8 +3085,32 @@ class ActionManager():
             self.status_callback(str(exc))
 
     def move_history_point(self, name, position):
+        from UI.model.feature_graph import RebuildError
         from UI.model.sketch_drag import move_sketch_point
-        candidate = move_sketch_point(self.history_edit_graph, self.history_edit_id, name, position)
+        from UI.model.thin_tangent_chain import ThinChainChanged
+
+        graph, sketch_id = self.history_edit_graph, self.history_edit_id
+        try:
+            candidate = move_sketch_point(graph, sketch_id, name, position)
+        except RebuildError as problem:
+            review = getattr(self, 'thin_chain_sketch_review', None)
+            if review is None or not isinstance(problem.__cause__, ThinChainChanged):
+                raise
+            # The point solver probes a temporary fixed constraint. Review
+            # only the actual lasting edit, never that temporary constraint.
+            step = next(i for i, feature in enumerate(graph.features) if feature.id == sketch_id)
+            source_only = FeatureGraph(graph.features[:step + 1], graph.parameters, previous=graph)
+            solved = move_sketch_point(source_only, sketch_id, name, position)
+            try:
+                candidate = graph.replacing(solved.features[-1])
+            except RebuildError as proposal:
+                if not isinstance(proposal.__cause__, ThinChainChanged):
+                    raise
+                if (actor := self.history_point_actors.get(name)) is not None:
+                    actor.SetPosition(0, 0, 0)
+                if review(proposal):
+                    return
+                raise
         self.history_edit_graph = candidate
         self.render_history_sketch()
         self.status_callback('Sketch point updated. Finish the sketch to apply.')
@@ -4092,17 +4119,38 @@ class ActionManager():
     def prepare_selected_face_profile(self):
         if self.current_part is None or self.selected_face_id < 0:
             return False
-        faces = list(self.current_part.faces())
-        if self.selected_face_id >= len(faces):
-            return False
         indices = [self.selected_face_id, *sorted(self.selected_face_ids - {self.selected_face_id})]
+        return self.set_extrusion_face_profiles(indices)
+
+    def set_extrusion_face_profiles(self, faces_to_use, anchors=None):
+        if self.current_part is None:
+            return False
+        indices = tuple(dict.fromkeys(faces_to_use))
+        if not indices:
+            self.clear_temporary_face_profile()
+            return True
+        faces = list(self.current_part.faces())
         if any(not 0 <= index < len(faces) or faces[index].geom_type != cad_core.GeomType.PLANE for index in indices):
-            raise ValueError("Select planar faces for extrusion.")
-        self.active_normal = np.asarray(tuple(faces[indices[0]].normal_at()), dtype=float)
-        self.profiles = [{'name': f'temporary_selected_face_{index}', 'face': faces[index],
-                          'temporary': True, 'face_index': index} for index in indices]
-        self.selected_profile_index = 0
-        self.selected_profile_indices = list(range(len(indices)))
+            raise ValueError('Select planar faces for extrusion.')
+        first = faces[indices[0]]
+        normal, origin = first.normal_at(), first.center()
+        if any(abs(normal.dot(faces[index].normal_at())) < 1 - 1e-8
+               or abs(normal.dot(faces[index].center() - origin)) > 1e-6 for index in indices[1:]):
+            raise ValueError('Select profiles in the same plane.')
+        previous = {record['face_index']: record for record in self.profiles if record.get('temporary')}
+        stock_profile_indices = {record['face_index']: i for i, record in enumerate(self.profiles)
+                                 if record.get('temporary')}
+        if not stock_profile_indices or any(index not in stock_profile_indices for index in indices):
+            self.profiles = [previous.get(index, {'name': f'temporary_selected_face_{index}', 'face': faces[index],
+                                                   'temporary': True, 'face_index': index}) for index in indices]
+            stock_profile_indices = {index: i for i, index in enumerate(indices)}
+        if anchors:
+            for index in indices:
+                if index in anchors:
+                    self.profiles[stock_profile_indices[index]]['pick_point'] = anchors[index]
+        self.active_normal = np.asarray(tuple(normal), dtype=float)
+        self.selected_profile_indices = [stock_profile_indices[index] for index in indices]
+        self._refresh_profile_selection()
         return True
 
     def clear_temporary_face_profile(self):
@@ -4259,17 +4307,28 @@ class ActionManager():
                         taper=0.0, symmetric=False, second_distance=None, extent="distance", target=None, reverse=False,
                         **options):
         from UI.model.operation_geometry import affected_bodies, thin_sketch_chains
+        if getattr(self, 'active_component_occurrence', None) is not None and operation != 'new_body':
+            raise ValueError('New Body is the only Extrude result available inside an active component.')
+        if operation == 'new_component':
+            if self.parametric_graph is None or self.active_component_occurrence is not None:
+                raise ValueError('Activate Root in a parametric design to create an extruded component.')
+            operation = 'new_body'
         indices = (index,) if isinstance(index, int) else index
         graph = self.parametric_graph
         curves = options.pop('curves', None)
+        tangent_chain = options.pop('thin_tangent_chain', None)
+        if tangent_chain is not None and not curves:
+            raise ValueError('Tangent Chain needs one or more thin sketch curves.')
         if curves and graph is not None:
-            profiles, normal = thin_sketch_chains(curves, curves[0][0], graph.results)
+            profiles, normal = thin_sketch_chains(curves, curves[0][0], graph.results,
+                                                 tangent_chain=tangent_chain, wall=options.get('wall'))
         else:
             if not indices or any(not 0 <= i < len(self.profiles) for i in indices):
                 raise ValueError("Select a closed profile or thin sketch chain.")
-            if graph is not None and len({self.profiles[i].get('sketch_id') for i in indices}) != 1:
-                raise ValueError('Select profiles from the same sketch.')
-            profiles, normal = [self.profiles[i]['face'] for i in indices], self.extrusion_profile_normal(indices[0])
+            records = [self.profiles[i] for i in indices]
+            if graph is not None and len({record.get('sketch_id') for record in records}) != 1:
+                self._multi_sketch_extrusion_selections(records)
+            profiles, normal = [record['face'] for record in records], self.extrusion_profile_normal(indices[0])
         base_id = self.profile_operation_base()
         names, results = (graph.body_names.get(base_id), graph.results) if graph else (None, None)
         limit = (extrusion_target(target, self.current_part, base_id, names, results,
@@ -4282,14 +4341,51 @@ class ActionManager():
                 extend=options.get('second_target_extend', 'to_target'))
         if options.get('affected') is not None:
             options['affected'] = affected_bodies(options['affected'], self.current_part, base_id, names)
-        return build_extrusion(profiles, normal, amount, operation, self.current_part, offset, taper, symmetric,
+        for boolean in ('cut', 'intersect'):
+            if scope_ids := options.pop(f'{boolean}_scope_body_ids', None):
+                from UI.model.extrude_cut_scope import cut_target_indices
+
+                options[f'{boolean}_scope'] = cut_target_indices(scope_ids, names, self.current_part, operation=boolean)
+        capture = options.get('capture_cut_scope', False) or options.get('capture_intersect_scope', False)
+        result = build_extrusion(profiles, normal, amount, operation, self.current_part, offset, taper, symmetric,
                                second_distance, extent, limit, reverse, **options)
+        if capture:
+            shape, touched = result
+            return shape, tuple(names[index] for index in touched)
+        return result
 
     def commit_parametric_extrusion(self, index, distance, operation='new_body', offset=0.0,
                                     taper=0.0, symmetric=False, second_distance=None, extent='distance', target=None,
                                     reverse=False, **options):
-        feature = self.extrusion_feature(index, distance, operation, offset, taper, symmetric,
-                                         second_distance, extent, target, reverse, **options)
+        create_component = operation == 'new_component'
+        name = options.pop('component_result_name', None)
+        component_context = options.pop('component_context', None)
+        active = self.active_component_occurrence
+        if component_context is not None or active is not None:
+            graph, occurrence = component_context if component_context is not None else (None, None)
+            if (graph is None or graph is not self.parametric_graph or not occurrence or occurrence != active
+                    or graph.latest_solid is not self.current_part):
+                raise ValueError('The modeling context changed. Open Extrude again.')
+            if operation != 'new_body':
+                raise ValueError('New Body is the only Extrude result available inside an active component.')
+        feature = self.extrusion_feature(index, distance, 'new_body' if create_component else operation, offset,
+                                         taper, symmetric, second_distance, extent, target, reverse, **options)
+        if component_context is not None:
+            from UI.model.extrude_component import extrude_into_active_component
+
+            candidate = extrude_into_active_component(graph, feature, occurrence)
+            self.install_parametric_graph(candidate, preserve_camera=True, component_new_body=True)
+            self.parametric_sketch_id = None
+            return feature.id
+        if create_component:
+            from UI.model.extrude_component import extrude_new_component
+
+            if self.parametric_graph is None or self.active_component_occurrence is not None:
+                raise ValueError('Activate Root in a parametric design to create an extruded component.')
+            candidate, _ = extrude_new_component(self.parametric_graph, feature, name)
+            self.install_parametric_graph(candidate, preserve_camera=True)
+            self.parametric_sketch_id = None
+            return feature.id
         return self._install_profile_feature(feature)
 
     def extrusion_feature(self, index, distance, operation='new_body', offset=0.0,
@@ -4300,7 +4396,7 @@ class ActionManager():
                 'second_distance':float(second_distance) if second_distance is not None else None, 'extent':extent}
         if extent == 'to_object':
             args['target'] = target
-        if extent == 'to_object' or options.get('second_extent'):
+        if extent == 'to_object' or options.get('second_extent') or options.get('directional_all'):
             args['reverse'] = bool(reverse)
         args.update(options)
         args.update(expressions or {})
@@ -4309,7 +4405,34 @@ class ActionManager():
             if (base_id := self.profile_operation_base()) is not None:
                 args['base_id'] = base_id
             return Feature.create('Extrude', 'extrude', args, curves[0][0])
+        indices = (index,) if isinstance(index, int) else index
+        if self.parametric_graph is not None and indices and all(0 <= i < len(self.profiles) for i in indices):
+            records = [self.profiles[i] for i in indices]
+            if len({record.get('sketch_id') for record in records}) > 1:
+                args['profiles'] = self._multi_sketch_extrusion_selections(records)
+                if (base_id := self.profile_operation_base()) is not None:
+                    args['base_id'] = base_id
+                return Feature.create('Extrude', 'extrude', args, args['profiles'][0]['sketch_id'])
         return self._profile_feature(index, 'Extrude', 'extrude', args)
+
+    def _multi_sketch_extrusion_selections(self, records):
+        from UI.model.operation_geometry import MULTI_EXTRUDE_MAX_PROFILES
+
+        if len(records) > MULTI_EXTRUDE_MAX_PROFILES:
+            raise ValueError('Select at most 128 profiles for a multi-sketch Extrude.')
+        selections, identities = [], set()
+        for profile in records:
+            identity = profile.get('sketch_id')
+            sketch = self.parametric_graph.results.get(identity)
+            if sketch is None or not hasattr(sketch, 'profiles') or profile.get('temporary'):
+                raise ValueError('Multi-sketch Extrude needs closed sketch profiles, not model faces.')
+            index = profile['profile_index']
+            if (identity, index) in identities:
+                raise ValueError('The same profile was selected more than once.')
+            identities.add((identity, index))
+            selections.append({'sketch_id': identity, **self.profile_selection_parameters(
+                sketch, index, profile.get('pick_point'))})
+        return selections
 
     def commit_parametric_revolution(self, index, axis, angle, operation='new_body', **options):
         return self._install_profile_feature(self.revolution_feature(index, axis, angle, operation, **options))
@@ -4329,7 +4452,8 @@ class ActionManager():
         if all(profile.get('temporary') for profile in profiles):
             input_id = base_id
             args['profile_faces'] = [
-                self.operation_geometry_selection('face', profile['face_index'])['reference'] for profile in profiles
+                self.operation_geometry_selection('face', profile['face_index'],
+                                                  anchor=profile.get('pick_point'))['reference'] for profile in profiles
             ]
         else:
             input_id = profiles[0].get('sketch_id')
@@ -4431,14 +4555,14 @@ class ActionManager():
                 or self.active_component_occurrence != occurrence):
             raise ValueError('The modeling context changed. Open the primitive command again.')
         candidate = build_component_primitive(graph, occurrence, kind, dimensions, position)
-        self.install_parametric_graph(candidate, preserve_camera=self.current_part is not None, component_primitive=True)
+        self.install_parametric_graph(candidate, preserve_camera=self.current_part is not None, component_new_body=True)
 
     def install_parametric_graph(self, graph, record=True, reset_history=False, allow_empty=False,
-                                 *, preserve_camera=False, component_primitive=False):
+                                 *, preserve_camera=False, component_new_body=False):
         from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED, active_component_creation
 
         active = self.active_component_occurrence
-        if active is not None and record and not reset_history and not component_primitive:
+        if active is not None and record and not reset_history and not component_new_body:
             raise ValueError(COMPONENT_CONTEXT_UNSUPPORTED)
         solid = graph.latest_solid
         if solid is None and self.current_part is not None and not allow_empty:

@@ -366,6 +366,32 @@ _RU = {
     'Select a destination vertex.': 'Выберите целевую вершину.',
     'The source and destination coincide.': 'Исходная и целевая точки совпадают.',
     'Uniform': 'Равномерно', 'Non Uniform': 'По осям', 'Scale Type': 'Тип масштаба',
+    'New Component': 'Новый компонент', 'Active Component': 'Активный компонент', 'Component name': 'Имя компонента',
+    'Objects To Cut': 'Тела для вырезания', 'Objects To Intersect': 'Тела для пересечения',
+    'Start object': 'Объект начала',
+    'Click a visible named construction plane or choose one from the list.':
+        'Щёлкните видимую вспомогательную плоскость или выберите её из списка.',
+    'Auto-Select': 'Автовыбор',
+    'Keep original scope': 'Сохранить прежний набор',
+    'Tangent Chain': 'Цепочка касания',
+    'Review Thin Extrude chains': 'Проверка цепочек тонкого выдавливания',
+    'Thin Extrude operation': 'Операция тонкого выдавливания',
+    'The edit changes one or more saved tangent chains. Review the highlighted curves before applying the edit.':
+        'Правка меняет сохранённые касательные цепочки. Проверьте выделенные кривые перед применением.',
+    'Connected paths: {before} → {after}': 'Связанные цепочки: {before} → {after}',
+    'Retained curves': 'Сохранённые кривые', 'Added curves': 'Добавленные кривые',
+    'Removed curves': 'Исключённые кривые', 'Reversed curves': 'Кривые с изменённым направлением',
+    'Apply reviewed changes': 'Применить изменения',
+    'Apply and Finish Sketch': 'Применить и завершить эскиз',
+    'Open each changed chain in the list before applying.': 'Перед применением откройте каждую изменённую цепочку.',
+    'The model changed. Reopen the operation to review the current chains.':
+        'Модель изменилась. Откройте операцию снова, чтобы проверить текущие цепочки.',
+    'Wall Thickness': 'Толщина стенки', 'Wall Location': 'Расположение стенки',
+    'Center': 'По центру', 'Side 1': 'Сторона 1', 'Side 2': 'Сторона 2',
+    'Pick profiles on the same plane. Hold Ctrl or Shift to add a sketch from the Browser or Timeline.':
+        'Выберите профили в одной плоскости. Ctrl или Shift добавляет эскиз из браузера или истории.',
+    'Side 1 follows the left of an open chain or the material side of a closed region.':
+        'Сторона 1 идёт слева от открытой цепочки или со стороны материала замкнутой области.',
     'Scale factor': 'Коэффициент', 'Scale factor X': 'Коэффициент X',
     'Scale factor Y': 'Коэффициент Y', 'Scale factor Z': 'Коэффициент Z',
     'Mirror plane': 'Плоскость отражения', 'Planar face': 'Плоская грань',
@@ -912,10 +938,10 @@ _RU = {
     'Activate Component': 'Активировать компонент', 'Activate Root': 'Активировать корень',
     'Root modeling context is active.': 'Активен корень проекта.',
     'The active component is no longer available.': 'Активный компонент больше недоступен.',
-    'Active component: {name}. New solid primitives belong here.':
-        'Активный компонент: {name}. Новые примитивы добавляются в него.',
-    'Activate Root to use this command. Only new solid primitives can be created inside an active component.':
-        'Для этой команды активируйте корень. В активном компоненте можно создавать только новые примитивы.',
+    'Active component: {name}. New primitives and Extrude New Body belong here.':
+        'Активный компонент: {name}. Новые примитивы и тела выдавливания добавляются в него.',
+    'Activate Root to use this command. Inside an active component, use primitives or Extrude New Body.':
+        'Для этой команды активируйте корень. В активном компоненте доступны примитивы и выдавливание нового тела.',
     'The modeling context changed. Open the primitive command again.':
         'Контекст моделирования изменился. Откройте команду создания примитива снова.',
     'Component Properties': 'Свойства компонента', 'Solid bodies': 'Твёрдые тела',

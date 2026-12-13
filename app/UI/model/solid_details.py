@@ -303,7 +303,8 @@ def rebuild_detail(kind, args, shape, source_id, results, names, number):
         return apply_to_body(shape, body_index, lambda body: emboss_face(
             body, profiles, face, number(args['depth']), number(args.get('u', 0)),
             number(args.get('v', 0)), number(args.get('angle', 0))))
-    paths, normal = thin_sketch_chains(args['curves'], args['curves'][0][0], results)
+    paths, normal = thin_sketch_chains(args['curves'], args['curves'][0][0], results,
+                                      tangent_chain=args.get('thin_tangent_chain'))
     return ribs(shape, paths, normal, number(args['thickness']), number(args['depth']), method=kind,
                 angle=number(args.get('angle', 0)), flip=bool(args.get('flip')), operation=args.get('operation', 'join'),
                 to_next=bool(args.get('to_next', False)))

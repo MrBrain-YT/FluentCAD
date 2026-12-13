@@ -425,6 +425,7 @@ class FeatureGraph:
                     continue
                 source = results[feature.input_id]
             failed = False
+            extrusion_origins = None
             try:
                 args = (construction_parameters(feature) if DISPLAY_EXTENT in feature.parameters
                         else feature.parameters)
@@ -1004,8 +1005,26 @@ class FeatureGraph:
                     selections = args.get('profiles', [args])
                     if not isinstance(selections, list) or not selections or not all(isinstance(item, dict) for item in selections):
                         raise ValueError('Select at least one valid sketch profile.')
-                    if feature.kind == 'extrude' and 'curves' in args:
-                        profiles, normal = thin_sketch_chains(args['curves'], feature.input_id, results)
+                    if 'thin_tangent_chain' in args and (feature.kind != 'extrude' or 'thickness' not in args
+                                                          or 'curves' not in args or args['thin_tangent_chain'] is None):
+                        raise ValueError('Tangent Chain needs one or more thin sketch curves.')
+                    if 'profiles' in args and any('sketch_id' in item for item in selections):
+                        if feature.kind != 'extrude' or any(field in args for field in ('curves', 'profile_faces')):
+                            raise ValueError('Multi-sketch profiles only apply to sketch Extrude.')
+                        from UI.model.operation_geometry import multi_sketch_extrusion_profiles
+
+                        dependencies = {item.get('sketch_id') for item in selections if isinstance(item.get('sketch_id'), str)}
+                        if feature.id in dependencies or dependencies - seen:
+                            raise ValueError('A selected source sketch is missing or occurs later in the timeline.')
+                        if dependencies & blocked.keys():
+                            blocked[feature.id] = 'A selected Extrude sketch is suppressed or blocked.'
+                            continue
+                        resolved = multi_sketch_extrusion_profiles(selections, feature.input_id, results)
+                        profiles = [results[sketch_id].profiles[i] for sketch_id, i in resolved]
+                        normal = tuple(source.plane.z_dir)
+                    elif feature.kind == 'extrude' and 'curves' in args:
+                        profiles, normal = thin_sketch_chains(args['curves'], feature.input_id, results,
+                                                               tangent_chain=args.get('thin_tangent_chain'), wall=args.get('wall'))
                     elif 'profile_faces' in args:
                         refs = args['profile_faces']
                         if (not hasattr(source, 'solids') or not source.solids() or not isinstance(refs, list)
@@ -1073,6 +1092,15 @@ class FeatureGraph:
                             second_target = extrusion_target(
                                 second_target, base, base_id, body_names.get(base_id), results,
                                 extend=args.get('second_target_extend', 'to_target'))
+                        from UI.model.extrude_cut_scope import CUT_TARGETS, INTERSECT_TARGETS, saved_cut_indices
+
+                        scopes = {}
+                        for label, field in (('cut', CUT_TARGETS), ('intersect', INTERSECT_TARGETS)):
+                            if field in args:
+                                if args.get('operation') != label or args.get('affected') is not None:
+                                    raise ValueError('The reviewed body scope does not match the Extrude operation.')
+                                scopes[f'{label}_scope'] = saved_cut_indices(
+                                    args[field], body_names.get(base_id), base, operation=label)
                         result = build_extrusion(profiles, normal, number(args.get('distance', 0)),
                             args.get('operation', 'new_body'), base, number(args.get('offset', 0)),
                             number(args.get('taper', 0)), bool(args.get('symmetric', False)),
@@ -1087,7 +1115,12 @@ class FeatureGraph:
                             target_offset=number(args.get('target_offset', 0)),
                             second_target_offset=number(args.get('second_target_offset', 0)),
                             target_extend=args.get('target_extend', 'to_target'),
-                            second_target_extend=args.get('second_target_extend', 'to_target'))
+                            second_target_extend=args.get('second_target_extend', 'to_target'),
+                            directional_all=args.get('directional_all', False),
+                            capture_scope_provenance=bool(scopes), **scopes)
+                        if scopes:
+                            extrusion_origins = result.source_indices
+                            result = result.shape
                     else:
                         sketch_axis = args.get('sketch_axis')
                         if 'axis_selection' in args:
@@ -1450,7 +1483,8 @@ class FeatureGraph:
                         values[name] = measure_dimension(dimension, result.constraint_status)
                         measurements.setdefault(feature.id, {})[name] = values[name]
                 from UI.model.body_lineage import body_names_for_feature
-                body_names[feature.id] = body_names_for_feature(feature, result, results, body_names, values)
+                body_names[feature.id] = body_names_for_feature(feature, result, results, body_names, values,
+                                                                extrusion_origins=extrusion_origins)
             except Exception as exc:
                 failed = True
                 failure = RebuildError(f'{feature.name}: {exc}', feature.id)

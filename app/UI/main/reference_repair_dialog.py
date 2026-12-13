@@ -42,8 +42,8 @@ def failed_selections(graph, feature):
     args = feature.parameters
     records = []
     if feature.kind in ('extrude', 'revolve', 'sweep') and not (args.get('profile_faces') or args.get('curves')):
-        records = [(('profiles', i), feature.input_id, record) for i, record in enumerate(args['profiles'])] if 'profiles' in args else [
-            ((), feature.input_id, args)]
+        records = [(('profiles', i), record.get('sketch_id', feature.input_id), record)
+                   for i, record in enumerate(args['profiles'])] if 'profiles' in args else [((), feature.input_id, args)]
     elif feature.kind in ('loft', 'emboss'):
         field = 'sections' if feature.kind == 'loft' else 'profiles'
         records = [((field, i), record.get('sketch_id'), record) for i, record in enumerate(args.get(field, []))]

@@ -340,9 +340,13 @@ class ExtrudeHandle:
     def __init__(self, dialog):
         self.dialog = dialog
         self.plotter = dialog.manager.plotter
-        self.anchor = np.asarray(tuple(dialog.manager.profiles[dialog.index]['face'].center()), dtype=float)
-        self.normal = np.array(dialog.manager.extrusion_profile_normal(dialog.index), dtype=float)
-        self.normal /= np.linalg.norm(self.normal)
+        frame = getattr(dialog, '_handle_frame', None)
+        if frame is None:
+            self.anchor = np.asarray(tuple(dialog.manager.profiles[dialog.index]['face'].center()), dtype=float)
+            self.normal = np.array(dialog.manager.extrusion_profile_normal(dialog.index), dtype=float)
+            self.normal /= np.linalg.norm(self.normal)
+        else:
+            self.anchor, self.normal = frame
         self.drag_start = None
         self.updating = False
         self.value_editors = {}
@@ -384,7 +388,9 @@ class ExtrudeHandle:
         direction_mode = self.dialog.direction.currentData()
         origin = getattr(self.dialog, 'start', None)
         profile_start = origin is None or origin.currentData() in ('profile', 'offset')
-        has_profile = bool(getattr(self.dialog, 'indices', (0,))) and profile_start
+        has_profile = (getattr(self.dialog, '_handle_frame', True) is not None
+                       and (bool(getattr(self.dialog, 'indices', (0,))) or bool(getattr(self.dialog, 'curves', ())))
+                       and profile_start)
         primary = self.dialog.extent.currentData() == 'distance'
         opposite_extent = getattr(self.dialog, 'second_extent', None)
         opposite = (primary if direction_mode == 'symmetric' else direction_mode == 'two'

@@ -1,4 +1,5 @@
 """Conservative operation-derived names for solids in a rebuilt feature graph."""
+from collections import Counter
 import numpy as np
 import build123d as cad
 import hashlib
@@ -29,7 +30,7 @@ def frozen_body_lineage(entries, bodies):
     return tuple(names)
 
 
-def body_names_for_feature(feature, result, results, names, parameters):
+def body_names_for_feature(feature, result, results, names, parameters, *, extrusion_origins=None):
     from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KINDS,
                                                    cylindrical_thicken_cut_target)
 
@@ -42,6 +43,14 @@ def body_names_for_feature(feature, result, results, names, parameters):
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
+    if extrusion_origins is not None:
+        if (feature.kind != 'extrude' or len(input_names) != len(inputs) or len(extrusion_origins) != len(output)
+                or any(type(index) is not int or not 0 <= index < len(inputs) for index in extrusion_origins)):
+            raise ValueError('Extrude body provenance could not be verified.')
+        counts = Counter(extrusion_origins)
+        # A split body has no unique continuation. Do not assign the old
+        # visibility or owner to whichever child happens to come first.
+        return tuple(input_names[index] if counts[index] == 1 else None for index in extrusion_origins)
     if feature.kind in ('thicken_surface', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
         from UI.model.surface_body import thicken_cut_target
         target = (cylindrical_thicken_cut_target(feature.parameters) if feature.kind == CYLINDRICAL_THICKEN_CUT_KIND

@@ -87,6 +87,8 @@ from UI.main.section_dialog import SectionDialog
 from UI.main.sketch_text_dialog import SketchTextDialog
 from UI.main.spatial_sketch_dialog import SpatialSketchDialog
 from UI.main.reference_repair_dialog import ReferenceRepairDialog, failed_selections, reference_slots
+from UI.main.thin_chain_review_dialog import ThinChainReviewDialog
+from UI.model.thin_chain_review import prepare_thin_chain_review
 from UI.main.feature_pattern_dialog import FeaturePatternDialog
 from UI.main.path_pattern_dialog import PathPatternDialog
 from UI.main.isocurve_dialog import IsocurveDialog
@@ -172,6 +174,7 @@ class LayoutManager:
             self.action_manager.selection_shape = shape
         self.action_manager.status_callback = self.report_status
         self.action_manager.sketch_activity_callback = self.update_tool_state
+        self.action_manager.thin_chain_sketch_review = lambda error: self.offer_reference_repair(error, finish_sketch=True)
         self.add_workspace()
         self.add_3d_viewport()
         self.mesh_scene = MeshScene(self.plotter)
@@ -1658,7 +1661,7 @@ class LayoutManager:
         if record is None:
             self.report_status(translate('Root modeling context is active.'))
         else:
-            self.report_status(translate('Active component: {name}. New solid primitives belong here.').format(
+            self.report_status(translate('Active component: {name}. New primitives and Extrude New Body belong here.').format(
                 name=record[1].definition.name))
         return True
 
@@ -2047,6 +2050,17 @@ class LayoutManager:
                 return Compound(children=edges)
         return None
 
+    def hidden_extrude_body_ids(self):
+        browser = getattr(self, 'model_browser', None)
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        hidden = getattr(browser, 'hidden_bodies', None)
+        if graph is None or not isinstance(hidden, (set, frozenset)):
+            return None
+        names = graph.body_names.get(graph.latest_solid_id, ())
+        saved = getattr(browser, 'hidden_body_ids', ())
+        return frozenset([*saved, *(name for i, name in enumerate(names) if i in hidden)])
+
     def edit_profile_operation(self, feature):
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
@@ -2055,7 +2069,7 @@ class LayoutManager:
             dialog = SweepDialog(manager, self.window, feature=feature)
         else:
             from UI.main.profile_operation_history import ProfileOperationHistory
-            history = ProfileOperationHistory(manager, feature)
+            history = ProfileOperationHistory(manager, feature, hidden_body_ids=self.hidden_extrude_body_ids())
             try:
                 dialog = history.dialog(self.window)
             except Exception:
@@ -2324,6 +2338,10 @@ class LayoutManager:
         feature = next((item for item in graph.features if item.id == feature_id), None)
         if feature is None or feature.kind not in ('extrude', 'revolve', 'sweep') or not feature.input_id:
             raise ValueError('Choose a feature with a sketch dependency.')
+        if feature.kind == 'extrude' and (feature.parameters.get('curves') or any(
+                'sketch_id' in record for record in feature.parameters.get('profiles', ()))):
+            self.edit_profile_operation(feature)
+            return
         sketch_id = feature.input_id
         profiles = manager.show_parametric_profiles(sketch_id)
         if not profiles: raise ValueError('The sketch has no closed profiles.')
@@ -2394,6 +2412,12 @@ class LayoutManager:
     def offer_reference_repair(self, error, *, finish_sketch=False):
         if not isinstance(error, RebuildError):
             return False
+        if (plan := prepare_thin_chain_review(error, self.action_manager.parametric_graph)) is not None:
+            language = getattr(getattr(self, 'shell_language', None), 'text', None)
+            dialog = ThinChainReviewDialog(self.action_manager, plan, self.window,
+                                           finish_sketch=finish_sketch, translate=language)
+            self.show_scene_operation(dialog, 'Review Thin Extrude chains')
+            return True
         context = error.repair_prefix()
         if context is None or next(failed_selections(*context), None) is None:
             return False
@@ -5106,6 +5130,7 @@ class LayoutManager:
         from UI.main.plastic_screw_boss_dialog import ScrewBossDialog
 
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
+                and not (type(dialog) is ExtrudeDialog and dialog.component_context is not None)
                 and not isinstance(dialog, (PrimitiveDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
                                             IsocurveDialog, CombineFaceGroupsDialog))):
             dialog.reject()
@@ -5149,8 +5174,20 @@ class LayoutManager:
         for shortcut in self.shortcuts:
             if shortcut is not getattr(self, 'escape_shortcut', None):
                 shortcut.setEnabled(False)
+        cut_visibility_signal = None
+        def update_cut_visibility():
+            dialog.update_cut_visibility(self.hidden_extrude_body_ids())
+
+        if type(dialog) is ExtrudeDialog and dialog._hidden_cut_ids is not None:
+            browser = getattr(self, 'model_browser', None)
+            cut_visibility_signal = getattr(browser, 'body_visibility_changed', None)
+            if cut_visibility_signal is not None:
+                cut_visibility_signal.connect(update_cut_visibility)
+
         def finished(result):
             operation_error = None
+            if cut_visibility_signal is not None:
+                cut_visibility_signal.disconnect(update_cut_visibility)
             manager.interaction_locked = False
             if scene_pick:
                 manager.operation_scene_click = None
@@ -5192,6 +5229,14 @@ class LayoutManager:
                             raise ValueError('The model changed while editing the 3D sketch.')
                         manager.install_parametric_graph(dialog.candidate, allow_empty=True)
                         manager.show_parametric_profiles(dialog.sketch_id, append=True)
+                    elif isinstance(dialog, ThinChainReviewDialog):
+                        if manager.parametric_graph is not dialog.graph:
+                            raise ValueError('The model changed. Reopen the operation to review the current chains.')
+                        if dialog.finish_sketch:
+                            manager.finish_history_sketch(dialog.candidate)
+                            self.leave_sketch_workspace()
+                        else:
+                            manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
                     elif isinstance(dialog, ReferenceRepairDialog) and dialog.finish_sketch:
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while repairing sketch references.')
@@ -7527,7 +7572,7 @@ class LayoutManager:
         self.add_menu_commands(group.menu, commands, sketch=sketch, ribbon=True)
         if not sketch and key in ('create', 'modify', 'construct', 'assemble'):
             for action in group.menu.actions():
-                if action.property('toolKey') not in ('box', 'cylinder', 'sphere', 'cone', 'torus'):
+                if action.property('toolKey') not in ('box', 'cylinder', 'sphere', 'cone', 'torus', 'extrude'):
                     action.setProperty('requiresRootContext', True)
         family_by_key = {tool: family for family, tools in families for tool in tools}
         for action in group.menu.actions():
@@ -7579,12 +7624,16 @@ class LayoutManager:
         if type(dialog) is ExtrudeDialog:
             key = item.data(0, self.model_browser.OBJECT_ROLE)
             if key and key[0] == 'sketch':
-                dialog.choose_sketch(key[1])
+                modifiers = QtWidgets.QApplication.keyboardModifiers()
+                dialog.choose_sketch(key[1], additive=bool(modifiers & (
+                    QtCore.Qt.KeyboardModifier.ShiftModifier | QtCore.Qt.KeyboardModifier.ControlModifier)))
 
     def pick_extrusion_timeline_sketch(self, item):
         dialog = getattr(self, 'active_operation_dialog', None)
         if type(dialog) is ExtrudeDialog and (identity := item.data(QtCore.Qt.UserRole)):
-            dialog.choose_sketch(identity)
+            modifiers = QtWidgets.QApplication.keyboardModifiers()
+            dialog.choose_sketch(identity, additive=bool(modifiers & (
+                QtCore.Qt.KeyboardModifier.ShiftModifier | QtCore.Qt.KeyboardModifier.ControlModifier)))
 
     def open_measure(self):
         manager = self.action_manager
@@ -7797,7 +7846,7 @@ class LayoutManager:
             profile['pick_point'] = anchor
             manager.selected_profile_indices = [index]
             manager._refresh_profile_selection()
-            dialog = ExtrudeDialog(manager, (index,), self.window)
+            dialog = ExtrudeDialog(manager, (index,), self.window, hidden_body_ids=self.hidden_extrude_body_ids())
 
             def restore_profile():
                 if saved_point is marker:
@@ -7850,10 +7899,16 @@ class LayoutManager:
             automatic_profile = manager.sole_visible_extrusion_profile()
             if automatic_profile is not None:
                 indices = (automatic_profile,)
-        dialog = ExtrudeDialog(manager, indices, self.window, target=target, curves=curves,
-                               automatic_profile=automatic_profile)
-        if not (indices or curves) and len(sketches) == 1:
-            dialog.choose_sketch(sketches[0])
+        try:
+            dialog = ExtrudeDialog(manager, indices, self.window, target=target, curves=curves,
+                                   automatic_profile=automatic_profile, hidden_body_ids=self.hidden_extrude_body_ids(),
+                                   allow_active_component=True)
+        except ValueError as exc:
+            self.report_status(str(exc))
+            return
+        if not (indices or curves):
+            for sketch_id in sketches:
+                dialog.choose_sketch(sketch_id, additive=True)
         self.show_scene_operation(dialog, 'Extrude')
 
     def create_solid_tab(self):

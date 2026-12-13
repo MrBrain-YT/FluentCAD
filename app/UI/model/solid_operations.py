@@ -18,7 +18,9 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
                     target=None, reverse=False, *, start=None, second_taper=None, thickness=None,
                     wall='symmetric', affected=None, second_extent=None, second_target=None,
                     distance_measurement='half', target_offset=0., second_target_offset=0.,
-                    target_extend='to_target', second_target_extend='to_target'):
+                    target_extend='to_target', second_target_extend='to_target', cut_scope=None, capture_cut_scope=False,
+                    directional_all=False, intersect_scope=None, capture_intersect_scope=False,
+                    capture_scope_provenance=False):
     if distance_measurement not in ('half', 'whole'):
         raise ValueError('Unknown symmetric extrusion measurement.')
     if distance_measurement == 'whole':
@@ -34,6 +36,10 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
         raise ValueError('The sketch plane has no valid normal.')
     if extent not in ('distance', 'all', 'to_object'):
         raise ValueError('Unknown extrusion extent.')
+    if type(directional_all) is not bool or directional_all and 'all' not in (extent, second_extent):
+        raise ValueError('Directional Through All requires a Through All extent.')
+    if directional_all and symmetric:
+        raise ValueError('Directional Through All needs one side or two independent sides.')
     if extent == 'distance' and abs(distance) < 1e-9:
         raise ValueError('Distance must be non-zero.')
     if not -89.0 < taper < 89.0:
@@ -43,8 +49,12 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
     target = _extrusion_limit(target, direction, extent, target_offset, target_extend)
     second_target = _extrusion_limit(second_target, -direction, second_extent, second_target_offset,
                                      second_target_extend)
+    from UI.model.thin_wall import EXACT_WALL_LOCATIONS
+
     if thickness is not None:
-        profiles = thin_extrusion_profiles(profiles, normal, thickness, wall)
+        profiles = extrusion_wall_profiles(profiles, normal, thickness, wall)
+    elif wall in EXACT_WALL_LOCATIONS:
+        raise ValueError('Thin Wall Location requires wall thickness.')
     origin = profiles[0].center()
     for profile in profiles:
         if (profile.geom_type != cad.GeomType.PLANE
@@ -52,7 +62,7 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
                 or abs(cad.Vector(normal).dot(profile.center() - origin)) > 1e-6):
             raise ValueError('Select profiles in the same plane.')
     oblique_start = None
-    if start is not None and (extent != 'all' or second_extent is not None):
+    if start is not None and (extent != 'all' or second_extent is not None or directional_all):
         plane = start if isinstance(start, cad.Plane) else cad.Plane(start) if isinstance(start, cad.Face) else None
         if plane is None:
             raise ValueError('Select a planar start face or plane.')
@@ -91,6 +101,9 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
             second = _independent_side(shifted, -direction, second_distance, second_extent, second_target,
                                        taper if second_taper is None else second_taper, operation, current_part)
             tools.append(_solid_result(first.fuse(second)))
+    elif extent == 'all' and directional_all:
+        tools = [_independent_side(profile.translate(tuple(normal * offset)), direction, distance, extent,
+                                   target, 0., operation, current_part) for profile in profiles]
     elif extent == 'to_object':
         if symmetric or second_distance is not None or taper:
             raise ValueError('To Object requires a one-sided extrusion with no taper.')
@@ -106,6 +119,21 @@ def build_extrusion(face, normal, distance, operation='new_body', current_part=N
     tool = tools[0]
     if len(tools) > 1:
         tool = _solid_result(tool.fuse(*tools[1:]))
+    if cut_scope is not None or capture_cut_scope or intersect_scope is not None or capture_intersect_scope:
+        from UI.model.extrude_cut_scope import scoped_boolean
+
+        cut = cut_scope is not None or capture_cut_scope
+        intersect = intersect_scope is not None or capture_intersect_scope
+        if (cut and intersect or affected is not None or cut and operation != 'cut'
+                or intersect and (operation != 'intersect' or not directional_all)):
+            raise ValueError('Reviewed scope needs Extrude Cut or directed Through All Intersect.')
+        result = scoped_boolean(current_part, tool, cut_scope if cut else intersect_scope, operation)
+        if capture_scope_provenance:
+            return result
+        return (result.shape, result.touched) if capture_cut_scope or capture_intersect_scope else result.shape
+    if capture_scope_provenance:
+        raise ValueError('The extrusion has no reviewed body scope.')
+
     return combine_solid(tool, operation, current_part, affected)
 
 
@@ -209,6 +237,13 @@ def _extrude_from_plane(profile, direction, start, distance, extent, target, ope
     if result is None or not result.solids():
         raise ValueError('The start plane must be before the extrusion end.')
     return result
+
+
+def extrusion_wall_profiles(profiles, normal, thickness, wall):
+    from UI.model.thin_wall import EXACT_WALL_LOCATIONS, wall_profiles
+
+    builder = wall_profiles if wall in EXACT_WALL_LOCATIONS else thin_extrusion_profiles
+    return builder(profiles, normal, thickness, wall)
 
 
 def thin_extrusion_profiles(profiles, normal, thickness, wall):

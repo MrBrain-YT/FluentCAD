@@ -301,6 +301,10 @@ def _finalize_break(graph, sketch_id, features, step, before, middle, point, *, 
             for section in args.get('sections', ()):
                 if section['sketch_id'] == sketch_id:
                     _profile_selector_rewrite(before, after, section, mapping)
+        elif dependent.kind == 'extrude' and any('sketch_id' in item for item in args.get('profiles', ())):
+            for selection in args['profiles']:
+                if selection.get('sketch_id') == sketch_id:
+                    _profile_selector_rewrite(before, after, selection, mapping)
         elif dependent.input_id == sketch_id:
             if dependent.kind == 'sweep':
                 _profile_selector_rewrite(before, after, args, mapping)

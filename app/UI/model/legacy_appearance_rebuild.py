@@ -55,7 +55,11 @@ def _legacy_appearance_lineage(graph):
             if inferred is not None:
                 names[feature.id] = inferred
                 continue
-        names[feature.id] = body_names_for_feature(feature, result, graph.results, names, graph.values_for(feature.id))
+        if feature.kind == 'extrude' and ('extrude_cut_targets' in feature.parameters
+                                           or 'extrude_intersect_targets' in feature.parameters):
+            names[feature.id] = graph.body_names[feature.id]
+        else:
+            names[feature.id] = body_names_for_feature(feature, result, graph.results, names, graph.values_for(feature.id))
     return names.get(graph.latest_solid_id, ())
 
 

@@ -29,6 +29,8 @@ def _profile_selections(feature, sketch_id):
     args = feature.parameters
     if feature.kind == 'loft':
         return [section for section in args.get('sections', ()) if section.get('sketch_id') == sketch_id]
+    if feature.kind == 'extrude' and any('sketch_id' in item for item in args.get('profiles', ())):
+        return [item for item in args['profiles'] if item.get('sketch_id') == sketch_id]
     if feature.input_id != sketch_id:
         return []
     if feature.kind == 'sweep':

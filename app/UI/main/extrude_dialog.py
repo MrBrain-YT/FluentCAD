@@ -51,16 +51,31 @@ class ExtrudeDialog(QtWidgets.QDialog):
     parameter_fields = ('distance', 'offset', 'taper', 'second_distance', 'second_taper', 'thickness',
                         'target_offset', 'second_target_offset')
 
-    def __init__(self, manager, index, parent=None, *, target=None, curves=(), automatic_profile=None):
+    def __init__(self, manager, index, parent=None, *, target=None, curves=(), automatic_profile=None,
+                 tangent_chain=None, hidden_body_ids=None, saved_cut_scope=None, saved_intersect_scope=None, editing=False,
+                 directional_all=False, saved_wall=None, allow_active_component=False):
         super().__init__(parent)
         self.manager = manager
+        self.component_context = None
+        context_name = None
+        if allow_active_component and (occurrence := getattr(manager, 'active_component_occurrence', None)) is not None:
+            from UI.model.component_graph import active_component_creation
+
+            graph = manager.parametric_graph
+            record = active_component_creation(graph, occurrence) if graph is not None else None
+            if record is None or graph.latest_solid is not manager.current_part:
+                raise ValueError('The modeling context changed. Open Extrude again.')
+            self.component_context = graph, occurrence
+            context_name = record[1].definition.name
         self._automatic_profile = automatic_profile
+        self._new_through_all = not editing or directional_all
         if automatic_profile is not None:
             manager.selected_profile_indices = [automatic_profile]
             manager._refresh_profile_selection()
-        self.indices = tuple(index) if isinstance(index, (list, tuple)) else (index,)
+        self.indices = tuple(index) if isinstance(index, (list, tuple)) else () if index is None else (index,)
         self.index = self.indices[0] if self.indices else None
-        self.curves = list(curves)
+        self.curves = [tuple(ref) for ref in (tangent_chain['seeds'] if tangent_chain else curves)]
+        self._chain_key = self._chain_plan = self._chain_edges = self._chain_error = self._chain_actor = None
         self.target_selection = None
         self.target_label = None
         self.picking_geometry = False
@@ -71,6 +86,9 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.result_shape = None
         self._distance_dragging = self._distance_drag_dirty = False
         self._distance_guide = self._distance_guide_key = self._distance_body_opacity = None
+        self._thin_basis = self._thin_basis_key = None
+        self._handle_frame = None
+        self._face_stock_opacity = None
         self.setWindowTitle('Extrude')
         self.setMinimumWidth(290)
         layout = QtWidgets.QVBoxLayout(self)
@@ -97,10 +115,27 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.tool_type.changed.connect(self.thin.setChecked)
         self.thin.toggled.connect(self.tool_type.set_value)
         self.tool_type.setAccessibleName('Extrude type')
+        self.tangent_chain = QtWidgets.QCheckBox('Tangent Chain')
+        self.tangent_chain.setToolTip('Automatically follow one continuous, truly tangent sketch chain from each picked curve.')
+        self.tangent_chain.setChecked(bool(tangent_chain))
+        self._hidden_cut_ids = frozenset(hidden_body_ids) if hidden_body_ids is not None else None
+        self._saved_scopes = {'cut': saved_cut_scope, 'intersect': saved_intersect_scope}
+        self._reviewed_scope_ids = None
+        self.cut_scope_mode = self._body_scope_control(editing, saved_cut_scope)
+        self.intersect_scope_mode = self._body_scope_control(editing, saved_intersect_scope)
+        self.cut_scope_note = QtWidgets.QLabel()
+        self.cut_scope_note.setWordWrap(True)
+        self.cut_scope_note.setTextFormat(QtCore.Qt.PlainText)
         self.thickness = self.number(1., .001, 1000000.)
         self.wall = QtWidgets.QComboBox()
-        for label, key in [('Symmetric', 'symmetric'), ('Inside / left', 'inside'), ('Outside / right', 'outside')]:
+        from UI.model.thin_wall import EXACT_WALL_LOCATIONS
+
+        legacy_wall = editing and saved_wall is not None and saved_wall not in EXACT_WALL_LOCATIONS
+        wall_options = (('Symmetric', 'symmetric'), ('Inside / left', 'inside'), ('Outside / right', 'outside')) if legacy_wall else (
+            ('Center', 'center'), ('Side 1', 'side_1'), ('Side 2', 'side_2'))
+        for label, key in wall_options:
             self.wall.addItem(label, key)
+        self.wall.setToolTip('Side 1 follows the left of an open chain or the material side of a closed region.')
         self.start = QtWidgets.QComboBox()
         for label, key in [('Profile Plane', 'profile'), ('Offset', 'offset'), ('Object: Face', 'face'), ('Object: Plane', 'plane')]:
             self.start.addItem(label, key)
@@ -132,9 +167,10 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.second_plane = QtWidgets.QComboBox()
         self.reverse = QtWidgets.QCheckBox('Flip direction')
         self.profile_input = SelectionInput('profiles', self.focus_profile_selection, self.clear_profile_fields)
+        self._revealed_sketch = False
         self.profile_count = self.profile_input.button
         allow_clear(self.profile_count, self.clear_profile_fields)
-        self.profile_count.setToolTip('Select profiles in the canvas, Browser, or Timeline.')
+        self.profile_count.setToolTip('Pick profiles on the same plane. Hold Ctrl or Shift to add a sketch from the Browser or Timeline.')
 
         self.direction = QtWidgets.QComboBox()
         self.direction.addItem('One Side', 'one')
@@ -146,11 +182,18 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.measurement.setToolTip('Choose whether Distance measures one side or the complete extrusion.')
         self.operation = QtWidgets.QComboBox()
         self.operation.addItem('New body', 'new_body')
-        self.operation.addItem('Join', 'join')
-        self.operation.addItem('Cut', 'cut')
-        self.operation.addItem('Intersect', 'intersect')
-        if getattr(manager, 'current_part', None) is not None:
-            self.operation.setCurrentIndex(1)
+        if not editing and getattr(self.manager, 'parametric_graph', None) is not None and getattr(
+                self.manager, 'active_component_occurrence', None) is None:
+            self.operation.addItem('New Component', 'new_component')
+        self.component_name = QtWidgets.QLineEdit()
+        self.component_name.setMaxLength(80)
+        self.component_name.setPlaceholderText('Extruded Component')
+        if self.component_context is None:
+            self.operation.addItem('Join', 'join')
+            self.operation.addItem('Cut', 'cut')
+            self.operation.addItem('Intersect', 'intersect')
+            if getattr(manager, 'current_part', None) is not None:
+                self.operation.setCurrentIndex(self.operation.findData('join'))
         if target is not None:
             self.target_selection, face_index = target
             self.target_label = f'Face {face_index + 1}'
@@ -163,7 +206,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         form.addRow('Type', self.tool_type)
         form.addRow('Profiles', self.profile_input)
         form.addRow('Start', self.start)
-        form.addRow('Start face', self.pick_start)
+        form.addRow('Start object', self.pick_start)
         form.addRow('Start plane', self.start_plane)
         form.addRow('Start offset', self.offset)
         form.addRow('Direction', self.direction)
@@ -188,11 +231,21 @@ class ExtrudeDialog(QtWidgets.QDialog):
         form.addRow('Extend', self.second_target_extend)
         form.addRow('Offset', self.second_target_offset)
         form.addRow('Taper Angle', self.second_taper)
+        form.addRow(self.tangent_chain)
         form.addRow('Wall Thickness', self.thickness)
         form.addRow('Wall Location', self.wall)
         form.addRow('Operation', self.operation)
+        if context_name is not None:
+            component_label = QtWidgets.QLabel(context_name)
+            component_label.setTextFormat(QtCore.Qt.PlainText)
+            component_label.setWordWrap(True)
+            form.addRow('Active Component', component_label)
+        form.addRow('Component name', self.component_name)
         if self.affected is not None:
             form.addRow('Affected bodies', self.affected)
+        form.addRow('Objects To Cut', self.cut_scope_mode)
+        form.addRow('Objects To Intersect', self.intersect_scope_mode)
+        form.addRow(self.cut_scope_note)
         self.add_preview_control(form)
         layout.addLayout(form)
         self.form = form
@@ -222,6 +275,9 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.second_target_extend.currentIndexChanged.connect(self.request_preview)
         self.pick_second.clicked.connect(self._toggle_second_picker)
         self.thin.toggled.connect(self.request_preview)
+        self.tangent_chain.toggled.connect(self.request_preview)
+        self.cut_scope_mode.currentIndexChanged.connect(self.request_preview)
+        self.intersect_scope_mode.currentIndexChanged.connect(self.request_preview)
         self.wall.currentIndexChanged.connect(self.request_preview)
         self.direction.currentIndexChanged.connect(self._direction_changed)
         self.measurement.currentIndexChanged.connect(self.request_preview)
@@ -230,20 +286,69 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.finished.connect(self.clear_preview)
         self._update_profile_count()
         self.update_preview()
-        self._sync_profile_handle()
+
+    def _body_scope_control(self, editing, saved_scope):
+        control = QtWidgets.QComboBox()
+        if editing and saved_scope is None:
+            control.addItem('Keep original scope', 'legacy')
+        if self._hidden_cut_ids is not None:
+            control.addItem('Auto-Select', 'auto')
+        if saved_scope:
+            control.addItem(f"{len(saved_scope['bodies'])} reviewed bodies", 'keep')
+            control.setCurrentIndex(control.findData('keep'))
+        return control
 
     def _sync_profile_handle(self):
-        if self.index is None:
+        self._handle_frame = None
+        profiles = getattr(self.manager, 'profiles', ())
+        if type(self.index) is int and 0 <= self.index < len(profiles):
+            anchor = tuple(profiles[self.index]['face'].center())
+            normal = self.manager.extrusion_profile_normal(self.index)
+        elif self.thin.isChecked() and self.curves:
+            try:
+                faces, normal = self._thin_drag_profiles()
+                anchor = tuple(faces[0].center())
+            except (IndexError, ValueError, RuntimeError):
+                return
+        else:
             return
+        anchor, normal = np.asarray(anchor, dtype=float), np.asarray(normal, dtype=float)
+        self._handle_frame = (anchor, normal / np.linalg.norm(normal))
         if self.handle is None:
             try:
                 self.handle = ExtrudeHandle(self)
             except (AttributeError, RuntimeError, ValueError):
                 self.handle = None
         else:
-            self.handle.anchor = np.asarray(tuple(self.manager.profiles[self.index]['face'].center()), dtype=float)
-            normal = np.asarray(self.manager.extrusion_profile_normal(self.index), dtype=float)
-            self.handle.normal = normal / np.linalg.norm(normal)
+            self.handle.anchor, self.handle.normal = self._handle_frame
+
+    def _thin_drag_profiles(self):
+        from UI.model.operation_geometry import thin_sketch_chains
+        from UI.model.solid_operations import extrusion_wall_profiles
+
+        width, wall = self.thickness.value(), self.wall.currentData()
+        graph = getattr(self.manager, 'parametric_graph', None)
+        self._refresh_tangent_chain()
+        if self._chain_error is not None:
+            raise ValueError(self._chain_error)
+        if self.curves:
+            identity = (id(graph), tuple(self.curves), bool(self._chain_plan))
+        else:
+            identity = tuple(id(self.manager.profiles[i]['face']) for i in self.indices)
+        key = (identity, width, wall)
+        if self._thin_basis_key != key:
+            if self.curves:
+                if graph is None:
+                    raise ValueError('Thin Extrude requires a saved sketch.')
+                record = self._chain_plan.record() if self._chain_plan is not None else None
+                curves = self._chain_plan.references if record is not None else self.curves
+                profiles, normal = thin_sketch_chains(curves, curves[0][0], graph.results, tangent_chain=record, wall=wall)
+            else:
+                profiles = tuple(self.manager.profiles[i]['face'] for i in self.indices)
+                normal = self.manager.extrusion_profile_normal(self.index)
+            faces = tuple(extrusion_wall_profiles(profiles, normal, width, wall))
+            self._thin_basis_key, self._thin_basis = key, (faces, normal)
+        return self._thin_basis
 
     @staticmethod
     def number(value, minimum, maximum):
@@ -281,6 +386,15 @@ class ExtrudeDialog(QtWidgets.QDialog):
 
     def feature_options(self):
         options = self.extrusion_options()
+        if self.operation.currentData() == 'new_component':
+            options['component_result_name'] = self.component_name.text()
+        if (context := getattr(self, 'component_context', None)) is not None:
+            options['component_context'] = context
+        if (scope := self._active_body_policy()) is not None:
+            operation, mode = scope
+            if not self._reviewed_scope_ids:
+                raise ValueError('Preview and review the bodies affected by this extrusion first.')
+            options[f'extrude_{operation}_targets'] = {'mode': mode, 'bodies': list(self._reviewed_scope_ids)}
         names = []
         if self.extent.currentData() == 'distance':
             names.extend(('distance', 'taper'))
@@ -331,7 +445,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
         if (self.extent.currentData() != 'distance'
                 or mode == 'two' and self.second_extent.currentData() != 'distance'
                 or self.start.currentData() not in ('profile', 'offset')
-                or self.thin.isChecked() or self.taper.value()
+                or self.taper.value()
                 or mode == 'two' and self.second_taper.value()):
             return None
         offset = self.effective_start_offset()
@@ -359,15 +473,23 @@ class ExtrudeDialog(QtWidgets.QDialog):
         if body is not None:
             body.SetVisibility(getattr(self, '_body_original_visibility', True))
         limits = self._distance_guide_range()
-        if limits is None or self.index is None or self.picking_geometry:
+        if limits is None or self._handle_frame is None or self.picking_geometry:
             self._clear_distance_guide()
             self.message.setText('Release to update the exact preview.')
             return
 
         operation = self.operation.currentData()
         handle = self.handle
-        faces = tuple(self.manager.profiles[index]['face'] for index in self.indices)
-        key = (tuple(id(face) for face in faces), tuple(handle.normal), operation)
+        try:
+            if self.thin.isChecked():
+                faces, _ = self._thin_drag_profiles()
+            else:
+                faces = tuple(self.manager.profiles[index]['face'] for index in self.indices)
+        except (IndexError, ValueError, RuntimeError):
+            self._clear_distance_guide()
+            self.message.setText('Release to update the exact preview.')
+            return
+        key = (tuple(id(face) for face in faces), tuple(handle.normal), tuple(handle.anchor), operation)
         if key != self._distance_guide_key:
             self._clear_distance_guide()
             self._distance_guide_key = key
@@ -440,28 +562,29 @@ class ExtrudeDialog(QtWidgets.QDialog):
         second_limit = two and self.second_extent.currentData() == 'to_object'
         second_plane = self.second_target.currentData() == 'plane'
         self.form.setRowVisible(self.target, to_object)
-        self.form.setRowVisible(self.pick_target, to_object and not use_plane)
+        self.form.setRowVisible(self.pick_target, to_object)
         self.form.setRowVisible(self.target_plane, to_object and use_plane)
         self.form.setRowVisible(self.target_extend, to_object and not use_plane)
         self.form.setRowVisible(self.target_offset, to_object)
         self.target_offset.setEnabled(to_object)
-        self.form.setRowVisible(self.reverse, to_object or second_limit)
+        self.form.setRowVisible(self.reverse, to_object or second_limit or self.directional_through_all())
         self.form.setRowVisible(self.primary_heading, two)
         self.form.setRowVisible(self.second_heading, two)
         self.form.setRowVisible(self.measurement, self.direction.currentData() == 'symmetric')
         self.form.setRowVisible(self.second_extent, two)
         self.form.setRowVisible(self.second_target, second_limit)
-        self.form.setRowVisible(self.pick_second, second_limit and not second_plane)
+        self.form.setRowVisible(self.pick_second, second_limit)
         self.form.setRowVisible(self.second_plane, second_limit and second_plane)
         self.form.setRowVisible(self.second_target_extend, second_limit and not second_plane)
         self.form.setRowVisible(self.second_target_offset, second_limit)
         self.second_target_offset.setEnabled(second_limit)
+        self.form.setRowVisible(self.tangent_chain, self.thin.isChecked() and getattr(self.manager, 'parametric_graph', None) is not None)
         self.form.setRowVisible(self.thickness, self.thin.isChecked())
         self.form.setRowVisible(self.wall, self.thin.isChecked())
-        start_allowed = self.extent.currentData() != 'all' or two
+        start_allowed = self.extent.currentData() != 'all' or two or self.directional_through_all()
         start_mode = self.start.currentData()
         self.form.setRowVisible(self.start, start_allowed)
-        self.form.setRowVisible(self.pick_start, start_allowed and start_mode == 'face')
+        self.form.setRowVisible(self.pick_start, start_allowed and start_mode in ('face', 'plane'))
         self.form.setRowVisible(self.start_plane, start_allowed and start_mode == 'plane')
         use_offset = start_allowed and start_mode != 'profile'
         self.form.setRowVisible(self.second_taper, second_distance)
@@ -470,21 +593,39 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.form.setRowVisible(self.second_distance, second_distance)
         self.form.setRowVisible(self.offset, use_offset)
         if self.affected is not None:
-            self.form.setRowVisible(self.affected, self.operation.currentData() != 'new_body')
+            self.form.setRowVisible(self.affected, self.operation.currentData() not in ('new_body', 'new_component'))
+        self.form.setRowVisible(self.component_name, self.operation.currentData() == 'new_component')
+        active = self.active_body_scope_control()
+        self.form.setRowVisible(self.cut_scope_mode, active is self.cut_scope_mode)
+        self.form.setRowVisible(self.intersect_scope_mode, active is self.intersect_scope_mode)
+        self.form.setRowVisible(self.cut_scope_note, active is not None)
+        if active is not None:
+            active.setEnabled(not chosen_body_faces(self.manager, self.affected))
         self.distance.setEnabled(is_distance)
         self.offset.setEnabled(use_offset)
         self.taper.setEnabled(is_distance)
         self.second_distance.setEnabled(second_distance)
         self.second_taper.setEnabled(second_distance)
+        self._refresh_tangent_chain()
         self._update_profile_count()
         self._sync_geometry_pickers()
-        self._update_common_preview()
+        self._restore_face_stock()
+        self._update_common_preview(discard_stale=True)
+        if self._face_profile_mode() and not self.picking_geometry and not self.show_changes.isChecked():
+            if (body := self.preview_body()) is not None and self.result_shape is not None:
+                prop = body.GetProperty()
+                opacity = prop.GetOpacity()
+                self._face_stock_opacity = (prop, opacity)
+                prop.SetOpacity(min(opacity, .18))
+                body.SetVisibility(getattr(self, '_body_original_visibility', True))
+        self._sync_profile_handle()
         self._finish_preview()
 
     def _direction_changed(self):
         if self.picking_second and self.direction.currentData() != 'two':
             self.picking_second = self.picking_geometry = False
-        if self.picking_start and self.direction.currentData() != 'two' and self.extent.currentData() == 'all':
+        if (self.picking_start and self.direction.currentData() != 'two' and self.extent.currentData() == 'all'
+                and not self.directional_through_all()):
             self.picking_start = self.picking_geometry = False
         self.request_preview()
 
@@ -560,15 +701,51 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.update_preview()
 
     def _update_target_button(self):
-        label = f'{self.target_label} · Change' if self.target_label else 'Select in scene'
+        target_label = self.target_label
+        if self.target.currentData() == 'plane':
+            target_label = self.target_plane.currentText() if self.target_plane.currentData() else None
+        label = f'{target_label} · Change' if target_label else 'Select in scene'
         is_active = self.picking_geometry and not self.picking_second and not self.picking_start
         self.pick_target.setText('Cancel selection' if is_active else label)
 
     def _sync_geometry_pickers(self):
         self._update_target_button()
-        for button, active, label in ((self.pick_start, self.picking_start, self.start_label),
-                                      (self.pick_second, self.picking_second, self.second_label)):
+        start_label = self.start_label
+        second_label = self.second_label
+        if self.start.currentData() == 'plane':
+            start_label = self.start_plane.currentText() if self.start_plane.currentData() else None
+        if self.second_target.currentData() == 'plane':
+            second_label = self.second_plane.currentText() if self.second_plane.currentData() else None
+        for button, active, label in ((self.pick_start, self.picking_start, start_label),
+                                      (self.pick_second, self.picking_second, second_label)):
             button.setText('Cancel selection' if active else f'{label} · Change' if label else 'Select in scene')
+
+    def _picking_extrude_plane(self):
+        if self.picking_start:
+            return self.start_plane if self.start.currentData() == 'plane' else None
+        if self.picking_second:
+            return self.second_plane if self.second_target.currentData() == 'plane' else None
+        return self.target_plane if self.target.currentData() == 'plane' else None
+
+    def _pick_extrude_plane(self, combo):
+        from UI.main.construction_pick import pick_reference_actor
+
+        graph = getattr(self.manager, 'parametric_graph', None)
+        eligible = {}
+        if graph is not None:
+            for index in range(combo.count()):
+                reference = combo.itemData(index)
+                feature_id = reference.get('feature_id') if isinstance(reference, dict) else None
+                if isinstance(graph.results.get(feature_id), cad.Plane):
+                    actor = self.manager.plotter.actors.get(self.manager.datum_actor_name(feature_id))
+                    if actor is not None and actor.GetVisibility() and actor.GetPickable():
+                        eligible[index] = actor
+        if (match := pick_reference_actor(self.manager, eligible)) is None:
+            self.message.setText('Click a visible named construction plane or choose one from the list.')
+            return
+        self.picking_geometry = self.picking_start = self.picking_second = False
+        combo.setCurrentIndex(match)
+        self.request_preview()
 
     def focus_profile_selection(self):
         if self.picking_geometry:
@@ -577,18 +754,80 @@ class ExtrudeDialog(QtWidgets.QDialog):
         if isinstance(plotter, QtWidgets.QWidget):
             plotter.setFocus()
 
+    def _clear_tangent_chain_actor(self):
+        if (actor := getattr(self, '_chain_actor', None)) is not None:
+            self.manager.highlight_renderer.RemoveActor(actor)
+            self._chain_actor = None
+
+    def _refresh_tangent_chain(self):
+        from UI.model.thin_tangent_chain import resolve_tangent_plan
+
+        graph = getattr(self.manager, 'parametric_graph', None)
+        sketch_id = self.curves[0][0] if self.curves else None
+        sketch = graph.results.get(sketch_id) if graph is not None and sketch_id is not None else None
+        enabled = self.thin.isChecked() and self.tangent_chain.isChecked() and bool(self.curves)
+        key = (enabled, id(sketch), tuple(self.curves))
+        if key == self._chain_key:
+            return
+        self._chain_key = key
+        self._chain_plan = self._chain_edges = self._chain_error = None
+        self._clear_tangent_chain_actor()
+        if not enabled:
+            return
+        if graph is None:
+            self._chain_error = 'Tangent Chain requires one planar sketch.'
+            return
+        try:
+            self._chain_plan, self._chain_edges = resolve_tangent_plan(self.curves, sketch_id, graph.results)
+            self._sync_tangent_chain_actor()
+        except (ValueError, KeyError, RuntimeError) as exc:
+            self._chain_plan = self._chain_edges = None
+            self._chain_error = str(exc)
+
+    def _sync_tangent_chain_actor(self):
+        from vtkmodules.vtkRenderingCore import vtkRenderer
+
+        if not isinstance(getattr(self.manager, 'highlight_renderer', None), vtkRenderer):
+            return
+        from UI.main.thin_chain_overlay import edge_overlay_mesh
+
+        edges = tuple(self._chain_edges[token] for path in self._chain_plan.paths for token, _ in path)
+        if (mesh := edge_overlay_mesh(edges)) is not None:
+            self._chain_actor = self.manager._highlight_geometry(mesh, '#41c9ae', opacity=.9, width=3.)
+
     def _update_profile_count(self):
-        label = (f'{len(self.curves)} curves selected' if self.curves else
-                 f'{len(self.indices)} selected' if self.indices else 'Select')
+        if self.curves and self._chain_plan is not None:
+            label = f'{len(self._chain_plan.references)} curves from {len(self.curves)} seeds'
+        else:
+            label = (f'{len(self.curves)} curves selected' if self.curves else
+                     f'{len(self.indices)} selected' if self.indices else 'Select')
         self.profile_input.set_selection(label, bool(self.curves or self.indices), picking=not self.picking_geometry)
+
+    def toggle_thin_curve(self, ref):
+        self._refresh_tangent_chain()
+        if self._chain_plan is not None and ref[0] == self._chain_plan.sketch_id:
+            for path in self._chain_plan.paths:
+                tokens = {name for name, _ in path}
+                if ref[1] in tokens:
+                    self.curves[:] = [seed for seed in self.curves if seed[0] != ref[0] or seed[1] not in tokens]
+                    return
+        if ref in self.curves:
+            self.curves.remove(ref)
+        else:
+            self.curves.append(ref)
 
     def scene_click(self):
         if self.picking_geometry:
+            if (plane_field := self._picking_extrude_plane()) is not None:
+                self._pick_extrude_plane(plane_field)
+                return
             kind = ('face' if self.picking_start else self.second_target.currentData() if self.picking_second
                     else self.target.currentData())
             try:
                 selection, index = self.manager.pick_extrusion_target(kind)
-            except ValueError as exc:
+                if self.picking_start and self.manager.current_part.faces()[index].geom_type != cad.GeomType.PLANE:
+                    raise ValueError('Click a planar start face in the scene.')
+            except (IndexError, ValueError) as exc:
                 self.message.setText(str(exc))
                 return
             self.picking_geometry = False
@@ -618,19 +857,18 @@ class ExtrudeDialog(QtWidgets.QDialog):
                 curves = projectable_sketch_curves(graph.results.get(sketch_id))
                 if 0 <= index < len(curves):
                     ref = (sketch_id, curves[index][0])
-                    if ref in self.curves:
-                        self.curves.remove(ref)
-                    else:
-                        self.curves.append(ref)
+                    self.toggle_thin_curve(ref)
                     self._update_profile_count()
                     self.request_preview()
                     return
-        if self.manager._select_profile(toggle=True):
+        if self._face_profile_mode():
+            self._pick_face_profile()
+        elif self.manager._select_profile(toggle=True):
             self._apply_profile_selection()
         elif not self.manager.profiles and self.manager.current_part is not None:
-            self._pick_first_face()
+            self._pick_face_profile()
 
-    def choose_sketch(self, feature_id):
+    def choose_sketch(self, feature_id, *, additive=False):
         manager = self.manager
         graph = manager.parametric_graph
         sketch = graph.results.get(feature_id) if graph is not None else None
@@ -638,13 +876,38 @@ class ExtrudeDialog(QtWidgets.QDialog):
         if profiles is None:
             return False
         if not profiles:
-            self.message.setText('The selected sketch has no closed profiles.')
-            return False
+            if not self.thin.isChecked():
+                self.message.setText('The selected sketch has no closed profiles.')
+                return False
+            from UI.model.thin_tangent_chain import candidate_curves
+
+            try:
+                curves = candidate_curves(sketch)
+            except ValueError as exc:
+                self.message.setText(str(exc))
+                return False
+            if not curves:
+                self.message.setText('The selected sketch has no eligible open curves.')
+                return False
+            manager.clear_temporary_face_profile()
+            manager.show_parametric_profiles(feature_id, append=True)
+            self._revealed_sketch = manager.show_profile_selection_geometry(feature_id, 'extrude')
+            manager.selected_profile_indices.clear()
+            manager._refresh_profile_selection()
+            self.indices, self.index = (), None
+            self.curves[:] = [(feature_id, name) for name in curves]
+            self.request_preview()
+            return True
         manager.clear_temporary_face_profile()
+        existing = list(manager.extrusion_profile_indices()) if additive and self._automatic_profile is None else []
         manager.show_parametric_profiles(feature_id, append=True)
-        self._revealed_sketch = manager.show_profile_selection_geometry(feature_id, 'extrude')
-        manager.selected_profile_indices = [i for i, profile in enumerate(manager.profiles)
-                                            if profile.get('sketch_id') == feature_id]
+        prior_sketches = [manager.profiles[i].get('sketch_id') for i in existing]
+        self._revealed_sketch = manager.show_profile_selection_geometry(
+            feature_id, 'extrude', additional=prior_sketches) or self._revealed_sketch
+        selected = frozenset(getattr(sketch, 'whole_sketch_extrude_indices', range(len(profiles))))
+        added = [i for i, profile in enumerate(manager.profiles)
+                 if profile.get('sketch_id') == feature_id and profile['profile_index'] in selected]
+        manager.selected_profile_indices = list(dict.fromkeys([*existing, *added]))
         manager._refresh_profile_selection()
         self._apply_profile_selection()
         return True
@@ -658,21 +921,34 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self._update_profile_count()
         self.request_preview()
 
-    def _pick_first_face(self):
+    def _face_profile_mode(self):
+        profiles = getattr(self.manager, 'profiles', ())
+        return bool(self.indices and all(type(i) is int and 0 <= i < len(profiles)
+                                         and profiles[i].get('temporary') for i in self.indices))
+
+    def _restore_face_stock(self):
+        if (saved := getattr(self, '_face_stock_opacity', None)) is not None:
+            prop, opacity = saved
+            prop.SetOpacity(opacity)
+            self._face_stock_opacity = None
+
+    def _pick_face_profile(self):
         manager = self.manager
         index, _ = manager._get_face_under_mouse()
         if index < 0:
             return
-        before = manager.selected_face_id, manager.selected_face_ids
-        manager.selected_face_id, manager.selected_face_ids = index, {index}
+        selected = [manager.profiles[i]['face_index'] for i in self.indices] if self._face_profile_mode() else []
+        if index in selected:
+            selected.remove(index)
+        else:
+            selected.append(index)
+        anchor = tuple(manager.cell_picker.GetPickPosition())
         try:
-            if not manager.prepare_selected_face_profile():
+            if not manager.set_extrusion_face_profiles(selected, {index: anchor}):
                 return
         except ValueError as exc:
             self.message.setText(str(exc))
             return
-        finally:
-            manager.selected_face_id, manager.selected_face_ids = before
         self._apply_profile_selection()
 
     def preview_body(self):
@@ -686,6 +962,14 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self._opacities = {}
 
     def clear_pick_field(self, button, key):
+        if type(self) is ExtrudeDialog:
+            plane_controls = {'start_selection': (self.start, self.start_plane),
+                              'target_selection': (self.target, self.target_plane),
+                              'second_selection': (self.second_target, self.second_plane)}
+            if key in plane_controls:
+                mode, combo = plane_controls[key]
+                if mode.currentData() == 'plane' and combo.count():
+                    combo.setCurrentIndex(0)
         setattr(self, key, None)
         if key in ('target_selection', 'start_selection', 'second_selection'):
             setattr(self, key.replace('_selection', '_label'), None)
@@ -741,7 +1025,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
     def preview_mesh(self, shape):
         return b123d_to_pro_mesh(shape, 0.01, 0.1)
 
-    def _update_common_preview(self, *, live_geometry=False):
+    def _update_common_preview(self, *, live_geometry=False, discard_stale=False):
         self.result_shape = None
         body = self.preview_body()
         if body is not None and not hasattr(self, '_body_original_visibility'):
@@ -780,6 +1064,9 @@ class ExtrudeDialog(QtWidgets.QDialog):
             self.message.clear()
         except Exception as exc:
             self.message.setText(str(exc))
+            if discard_stale:
+                self._clear_material_preview()
+                self.manager.plotter.remove_actor('extrude_preview', render=False)
             if body is not None and 'extrude_preview' not in self.manager.plotter.actors and not getattr(self, '_opacities', {}):
                 if live_geometry:
                     body.SetVisibility(self._body_original_visibility)
@@ -806,6 +1093,8 @@ class ExtrudeDialog(QtWidgets.QDialog):
         return True
 
     def pick_instruction(self):
+        if self._picking_extrude_plane() is not None:
+            return 'Click a visible named construction plane or choose one from the list.'
         if self.picking_start:
             return 'Click a planar start face in the scene.'
         if self.picking_second:
@@ -822,28 +1111,93 @@ class ExtrudeDialog(QtWidgets.QDialog):
                 distance_mode and self.direction.currentData() == 'symmetric',
                 self.second_distance.value() if two and self.second_extent.currentData() == 'distance' else None,
                 extent, target if extent == 'to_object' else None,
-                self.reverse.isChecked() and (extent == 'to_object' or two and self.second_extent.currentData() == 'to_object'))
+                self.reverse.isChecked() and (extent == 'to_object' or self.directional_through_all()
+                                              or two and self.second_extent.currentData() == 'to_object'))
+
+    def update_cut_visibility(self, hidden_body_ids):
+        if self._hidden_cut_ids is None or hidden_body_ids is None:
+            return
+        hidden = frozenset(hidden_body_ids)
+        if hidden == self._hidden_cut_ids:
+            return
+        self._hidden_cut_ids = hidden
+        scope = self._active_body_policy()
+        if scope is not None and scope[1] == 'auto':
+            self.request_preview()
+
+    def active_body_scope_control(self):
+        operation = self.operation.currentData()
+        if operation == 'cut' and self.cut_scope_mode.count():
+            return self.cut_scope_mode
+        if operation == 'intersect' and self.directional_through_all() and self.intersect_scope_mode.count():
+            return self.intersect_scope_mode
+        return None
+
+    def _active_body_policy(self):
+        if (control := self.active_body_scope_control()) is None or chosen_body_faces(self.manager, self.affected):
+            return None
+        mode = control.currentData()
+        return (self.operation.currentData(), mode) if mode in ('auto', 'keep') else None
+
+    def _scope_candidate_ids(self, operation, mode):
+        if mode == 'keep':
+            return self._saved_scopes[operation]['bodies']
+        graph = getattr(self.manager, 'parametric_graph', None)
+        base = self.manager.profile_operation_base()
+        source = graph.results.get(base) if graph is not None else None
+        names = graph.body_names.get(base, ()) if graph is not None else ()
+        if source is None or not hasattr(source, 'solids') or len(names) != len(source.solids()):
+            raise ValueError('The visible Extrude bodies could not be identified.')
+        candidates = [name for name in names if name not in self._hidden_cut_ids]
+        if not candidates:
+            raise ValueError('Show at least one body before Auto-Select Extrude.')
+        return candidates
 
     def build_shape(self):
+        self._reviewed_scope_ids = None
+        self.cut_scope_note.clear()
         if not (self.indices or self.thin.isChecked() and self.curves):
             raise ValueError('Select a profile or planar face, or choose a sketch in the Browser or Timeline.')
-        return self.manager.build_extrusion(*self.extrusion_arguments(), **self.extrusion_options())
+        options = self.extrusion_options()
+        scope = self._active_body_policy()
+        if scope is None:
+            return self.manager.build_extrusion(*self.extrusion_arguments(), **options)
+        operation, mode = scope
+        picked = self._scope_candidate_ids(operation, mode)
+        options.update({f'{operation}_scope_body_ids': picked, f'capture_{operation}_scope': True})
+        result, touched = self.manager.build_extrusion(*self.extrusion_arguments(), **options)
+        self._reviewed_scope_ids = tuple(picked) if mode == 'keep' else tuple(touched)
+        self.cut_scope_note.setText(f'{len(touched)} bodies lose material' if operation == 'cut'
+                                    else f'{len(touched)} bodies intersect the extrusion')
+        return result
+
+    def directional_through_all(self):
+        return bool(getattr(self, '_new_through_all', False) and (
+            self.extent.currentData() == 'all' or self.direction.currentData() == 'two'
+            and self.second_extent.currentData() == 'all'))
 
     def effective_start_offset(self):
-        available = self.extent.currentData() != 'all' or self.direction.currentData() == 'two'
+        available = self.extent.currentData() != 'all' or self.direction.currentData() == 'two' or self.directional_through_all()
         return self.offset.value() if available and self.start.currentData() != 'profile' else 0.
 
     def distance_scale(self):
         return .5 if self.direction.currentData() == 'symmetric' and self.measurement.currentData() == 'whole' else 1.
 
     def extrusion_options(self):
-        options = {}
+        options = {'directional_all': True} if self.directional_through_all() else {}
         if self.distance_scale() == .5:
             options['distance_measurement'] = 'whole'
         if self.thin.isChecked():
             options.update(thickness=self.thickness.value(), wall=self.wall.currentData())
             if self.curves:
-                options['curves'] = [list(ref) for ref in self.curves]
+                self._refresh_tangent_chain()
+                if self._chain_error is not None:
+                    raise ValueError(self._chain_error)
+                if self._chain_plan is not None:
+                    options['curves'] = self._chain_plan.references
+                    options['thin_tangent_chain'] = self._chain_plan.record()
+                else:
+                    options['curves'] = [list(ref) for ref in self.curves]
         mode = self.start.currentData()
         two = self.direction.currentData() == 'two'
         if self.extent.currentData() == 'to_object':
@@ -852,7 +1206,7 @@ class ExtrudeDialog(QtWidgets.QDialog):
             extend = self.target_extend.currentData()
             if extend not in (None, 'to_target'):
                 options['target_extend'] = extend
-        if mode in ('face', 'plane') and (self.extent.currentData() != 'all' or two):
+        if mode in ('face', 'plane') and (self.extent.currentData() != 'all' or two or self.directional_through_all()):
             start = self.start_selection if mode == 'face' else self.start_plane.currentData()
             if start is None:
                 raise ValueError('Select the start object.')
@@ -872,14 +1226,16 @@ class ExtrudeDialog(QtWidgets.QDialog):
                     options['second_target_extend'] = extend
         elif self.direction.currentData() == 'symmetric' and self.extent.currentData() != 'distance':
             raise ValueError('Use Distance for a symmetric extrusion.')
-        if self.operation.currentData() != 'new_body' and (affected := chosen_body_faces(self.manager, self.affected)):
+        if self.operation.currentData() not in ('new_body', 'new_component') and (affected := chosen_body_faces(self.manager, self.affected)):
             options['affected'] = affected
         return options
 
     def clear_preview(self, *args):
+        self._clear_tangent_chain_actor()
         if hasattr(self, '_distance_dragging'):
             self._distance_dragging = self._distance_drag_dirty = False
             self._clear_distance_guide()
+        self._restore_face_stock()
         automatic = getattr(self, '_automatic_profile', None)
         if (automatic is not None and args == (QtWidgets.QDialog.Rejected,)
                 and self.manager.selected_profile_indices == [automatic]):
