@@ -145,6 +145,11 @@ def _solid(g, key):
         g.polygon((16, 7), (24, 11), (24, 21), (16, 25), fill=MID)
         g.arc(4, 11, 24, 13, 160, 205, ACCENT)
         g.head((23, 22), (28, 17), ACCENT)
+    elif key == 'pipe':
+        g.curve((8, 24), (10, 9), (18, 5), (28, 8), color=INK, width=9)
+        g.curve((8, 24), (10, 9), (18, 5), (28, 8), color=MID, width=7)
+        g.oval(8, 24, 5, 4, fill=LIGHT)
+        g.oval(8, 24, 2.5, 1.8, fill=INK)
     elif key in ('loft', 'sweep'):
         if key == 'loft':
             g.polygon((10, 7), (22, 7), (28, 24), (4, 24), fill=MID)
@@ -807,7 +812,7 @@ def _utility(g, key):
             g.line((11, 20), (19, 20))
 
 
-SOLID = set('box cylinder sphere cone torus extrude revolve sweep loft combine split_body split_face '
+SOLID = set('box cylinder sphere cone torus extrude revolve sweep pipe loft combine split_body split_face '
             'fillet fillet_all fillet_selected chamfer chamfer_all chamfer_selected shell offset_solid '
             'shell_sharp shell_rounded hole hole_point_flat hole_point_angle press_pull offset_face delete_body frozen_body view_menu projection'.split())
 SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_rectangle circle circle_center_diameter '

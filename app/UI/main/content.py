@@ -104,6 +104,7 @@ from UI.main.combine_dialog import CombineDialog
 from UI.main.split_body_dialog import SplitBodyDialog
 from UI.main.split_face_dialog import SplitFaceDialog
 from UI.main.sweep_dialog import SweepDialog
+from UI.main.pipe_dialog import PipeDialog
 from UI.main.loft_dialog import LoftDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.body_appearance import DEFAULT_BODY_OPACITY, MIN_BODY_OPACITY
@@ -1309,6 +1310,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_path_pattern(editing=feature)
         if feature.kind == 'loft':
             return lambda: self.edit_loft(feature.id)
+        if feature.kind == 'pipe':
+            return None if feature.suppressed else lambda: self.open_pipe(editing=feature)
         if SplitFaceDialog.can_edit(graph, feature):
             return lambda: self.edit_split_face(feature.id)
         if SolidDetailDialog.can_edit_thread(graph, feature):
@@ -2066,7 +2069,9 @@ class LayoutManager:
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the active scene operation first.')
         if feature.kind == 'sweep':
-            dialog = SweepDialog(manager, self.window, feature=feature)
+            translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+            dialog = SweepDialog(manager, self.window, feature=feature,
+                                 hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
         else:
             from UI.main.profile_operation_history import ProfileOperationHistory
             history = ProfileOperationHistory(manager, feature, hidden_body_ids=self.hidden_extrude_body_ids())
@@ -2079,7 +2084,7 @@ class LayoutManager:
 
     def can_edit_feature(self, feature):
         return (feature.id in self.action_manager.parametric_graph.results
-                and feature.kind not in ('extrude', 'revolve', 'sweep', 'loft', 'split_face', 'combine',
+                and feature.kind not in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
                                          'frozen_body', 'delete_body', 'remove_construction_plane', 'rigid_joint_as_built',
                                          RESTORE_OUTER_TRIM_KIND, SPLIT_TRIM_SURFACE_KIND, UNSTITCH_SURFACE_KIND,
@@ -5123,6 +5128,22 @@ class LayoutManager:
             return False
         return True
 
+    def open_pipe(self, *, editing=None):
+        manager = self.action_manager
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        if (manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
+                or manager.selecting_sketch_plane or manager.parametric_graph is None):
+            self.report_status(translate('Finish the parametric sketch or active operation before using Pipe.'))
+            return None
+        try:
+            dialog = PipeDialog(manager, self.window, editing=editing,
+                                hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
+            self.show_scene_operation(dialog, dialog.windowTitle())
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(translate(str(exc)))
+            return None
+
     def show_scene_operation(self, dialog, title):
         """Keep the scene interactive while preventing conflicting model edits."""
         from UI.main.joint_origin_commands import JointOriginDirectionDialog
@@ -5131,6 +5152,7 @@ class LayoutManager:
 
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
                 and not (type(dialog) is ExtrudeDialog and dialog.component_context is not None)
+                and not (isinstance(dialog, PipeDialog) and dialog.component_occurrence is not None)
                 and not isinstance(dialog, (PrimitiveDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
                                             IsocurveDialog, CombineFaceGroupsDialog))):
             dialog.reject()
@@ -5150,7 +5172,7 @@ class LayoutManager:
         if action is not None and action.property('ribbonControl') is not None:
             self.set_ribbon_action(action, dialog)
         manager.interaction_locked = True
-        scene_pick = type(dialog) is ExtrudeDialog or isinstance(dialog, (RevolveDialog, SweepDialog, LoftDialog,
+        scene_pick = type(dialog) is ExtrudeDialog or isinstance(dialog, (RevolveDialog, SweepDialog, PipeDialog, LoftDialog,
                                                                            CombineDialog, SplitBodyDialog, SplitFaceDialog))
         scene_pick = scene_pick or (isinstance(dialog, TransformDialog)
                                     and dialog.kind in ('move', 'mirror', 'circular', 'rectangular')
@@ -5176,9 +5198,13 @@ class LayoutManager:
                 shortcut.setEnabled(False)
         cut_visibility_signal = None
         def update_cut_visibility():
-            dialog.update_cut_visibility(self.hidden_extrude_body_ids())
+            ids = self.hidden_extrude_body_ids()
+            if isinstance(dialog, SweepDialog):
+                dialog.update_body_visibility(ids)
+            else:
+                dialog.update_cut_visibility(ids)
 
-        if type(dialog) is ExtrudeDialog and dialog._hidden_cut_ids is not None:
+        if isinstance(dialog, SweepDialog) or type(dialog) is ExtrudeDialog and dialog._hidden_cut_ids is not None:
             browser = getattr(self, 'model_browser', None)
             cut_visibility_signal = getattr(browser, 'body_visibility_changed', None)
             if cut_visibility_signal is not None:
@@ -5247,6 +5273,14 @@ class LayoutManager:
                             raise ValueError(f'The model changed. Open {title} again to refresh the selection.')
                         if not isinstance(dialog, PathPatternDialog) or dialog.candidate is not dialog.graph:
                             manager.install_parametric_graph(dialog.candidate, allow_empty=isinstance(dialog, ReferenceRepairDialog))
+                    elif isinstance(dialog, PipeDialog):
+                        if (manager.parametric_graph is not dialog.graph
+                                or manager.active_component_occurrence != dialog.component_occurrence):
+                            raise ValueError('The modeling context changed while editing the pipe.')
+                        if dialog.candidate is not dialog.graph:
+                            manager.install_parametric_graph(
+                                dialog.candidate, preserve_camera=True,
+                                component_new_body=dialog.component_occurrence is not None)
                     elif (isinstance(dialog, (SweepDialog, LoftDialog))
                             or isinstance(dialog, (CombineDialog, SplitFaceDialog)) and dialog.feature_id is not None):
                         if manager.parametric_graph is not dialog.graph:
@@ -7953,7 +7987,10 @@ class LayoutManager:
                     self.leave_sketch_workspace()
                 if manager.parametric_graph is None or manager.selecting_sketch_plane:
                     raise ValueError(f'Finish the parametric sketches before starting {title}.')
-                self.show_scene_operation(dialog_type(manager, self.window), title)
+                dialog = (SweepDialog(manager, self.window, hidden_body_ids=self.hidden_extrude_body_ids() or (),
+                                      translate=getattr(getattr(self, 'shell_language', None), 'text', None))
+                          if dialog_type is SweepDialog else dialog_type(manager, self.window))
+                self.show_scene_operation(dialog, title)
             except (ValueError, RuntimeError) as exc:
                 QtWidgets.QMessageBox.warning(self.window, title, str(exc))
 
@@ -7964,6 +8001,7 @@ class LayoutManager:
             ("revolve", "Revolve", revolve),
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),
             ("loft", "Loft", lambda: sketch_solid(LoftDialog, 'Loft')),
+            ("pipe", "Pipe", self.open_pipe),
             ("hole", "Hole", lambda: solid_feature("hole")),
             ("box", "Box", lambda: self.open_primitive_command("box")),
             ("cylinder", "Cylinder", lambda: self.open_primitive_command("cylinder")),

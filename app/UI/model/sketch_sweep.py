@@ -5,6 +5,7 @@ import math
 
 import build123d as cad
 
+from UI.model.finite_curve_path import finite_path_prefix
 from UI.model.sketch_offset import order_offset_chain
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.solid_operations import combine_solid
@@ -39,8 +40,13 @@ def sweep_chain(path, results):
 
 
 def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow', twist=0., guide=None,
-                       support=None, operation='new_body'):
-    segments = sweep_chain(path, results)
+                       support=None, operation='new_body', fraction=1., model_edge=None, taper=0., scaling='none', scope_indices=None):
+    if (type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1):
+        raise ValueError('Sweep Distance must be greater than zero and at most one.')
+    if model_edge is not None and path:
+        raise ValueError('Choose a sketch path or a model edge, not both.')
+    segments = [model_edge] if model_edge is not None else sweep_chain(path, results)
+
     normal = profile.normal_at()
     origin = profile.center()
 
@@ -52,6 +58,10 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         if not starts_on_profile(segments[-1], 1):
             raise ValueError('The sweep path must start or end on the profile plane and leave it at that point.')
         segments = [edge.reversed() for edge in reversed(segments)]
+    if fraction < 1:
+        if guide:
+            raise ValueError('Use the full path with a guide rail.')
+        segments = finite_path_prefix(segments, fraction)
     wire = cad.Wire(segments)
     if not wire.is_valid or len(wire.edges()) != len(segments):
         raise ValueError('The selected segments do not form a valid sweep path.')
@@ -59,6 +69,12 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         raise ValueError('Choose a sweep orientation.')
     if not math.isfinite(twist) or abs(twist) > 3600:
         raise ValueError('Sweep twist must be between −3600° and 3600°.')
+    if (type(taper) not in (int, float) or not math.isfinite(taper) or not -89 < taper < 89):
+        raise ValueError('Sweep taper must be between −89° and 89°.')
+    if scaling not in ('none', 'scale', 'stretch') or scaling != 'none' and not guide:
+        raise ValueError('Choose a guide rail before enabling profile scaling.')
+    if taper and (guide or support is not None or twist or orientation == 'parallel'):
+        raise ValueError('Use Sweep Taper with one perpendicular path and no twist or guide.')
     controls = sum((bool(guide), bool(twist), support is not None))
     if controls > 1 or controls and orientation != 'follow':
         raise ValueError('Use Follow path and choose one of twist, guide rail or guide surface.')
@@ -69,7 +85,11 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
         rail = cad.Wire(sweep_chain(guide, results))
         if (rail.position_at(1) - wire.position_at(0)).length < (rail.position_at(0) - wire.position_at(0)).length:
             rail = rail.reversed()
-    if support is not None:
+    if taper:
+        solid = _tapered_straight_sweep(profile, segments, taper)
+    elif scaling != 'none':
+        solid = _scaled_straight_rail_sweep(profile, segments, rail, scaling)
+    elif support is not None:
         solid = _surface_sweep(profile, segments, support)
     else:
         try:
@@ -82,7 +102,95 @@ def build_sketch_sweep(profile, path, results, base=None, *, orientation='follow
             raise ValueError('Could not sweep this profile along the selected path.') from exc
     if len(solid.solids()) != 1 or not solid.is_valid or solid.volume <= 1e-9:
         raise ValueError('The sweep did not produce one valid solid.')
+    if scope_indices is not None:
+        from UI.model.extrude_cut_scope import scoped_boolean
+
+        return scoped_boolean(base, solid, scope_indices, operation, label='Sweep')
     return combine_solid(solid, operation, base)
+
+
+def _straight_section(profile, segments, label):
+    if len(segments) != 1 or segments[0].geom_type != cad.GeomType.LINE:
+        raise ValueError(f'{label} requires one straight path.')
+    edge, = segments
+    direction = edge.tangent_at(0).normalized()
+    if abs(direction.dot(profile.normal_at())) < 1 - 1.e-8:
+        raise ValueError(f'{label} requires a section perpendicular to the path.')
+    return edge.position_at(0), direction, edge.length
+
+
+def _tapered_straight_sweep(profile, segments, taper):
+    start, direction, length = _straight_section(profile, segments, 'Sweep Taper')
+    try:
+        # Keep the actual tapered prism, not an angle-dependent sampled loft.
+        solid = cad.extrude(profile, amount=length, dir=direction, taper=taper)
+    except (ValueError, RuntimeError) as exc:
+        raise ValueError('The taper collapses the section. Reduce the angle or the distance.') from exc
+    caps = [face for face in solid.faces() if face.geom_type == cad.GeomType.PLANE and
+            abs((face.center() - start).dot(direction) - length) <= 1.e-7 * max(1., length)
+            and abs(face.normal_at().dot(direction)) > 1 - 1.e-8]
+    if len(caps) != 1 or caps[0].area <= 1.e-9 or len(caps[0].inner_wires()) != len(profile.inner_wires()):
+        raise ValueError('The taper collapses or splits a contour before the end of the path.')
+    return solid
+
+
+def _scaled_straight_rail_sweep(profile, segments, rail, scaling):
+    start, direction, length = _straight_section(profile, segments, 'Guide rail scaling')
+    if len(rail.edges()) != 1 or rail.edges()[0].geom_type != cad.GeomType.LINE:
+        raise ValueError('Scale and Stretch currently require one straight guide rail.')
+    end = start + direction * length
+    first, last = rail.position_at(0) - start, rail.position_at(1) - end
+    tolerance = 1.e-7 * max(1., length, first.length, last.length)
+    if abs(first.dot(direction)) > tolerance or abs(last.dot(direction)) > tolerance:
+        raise ValueError('The guide rail must meet the planes at both path endpoints.')
+    if min(first.length, last.length) <= tolerance or first.cross(last).length > tolerance * first.length or first.dot(last) <= 0:
+        raise ValueError('The guide rail must stay on one side of the path without crossing or rotating.')
+    scale = last.length / first.length
+    if not 1.e-3 <= scale <= 1.e3:
+        raise ValueError('The guide rail creates a section scale outside 0.001 to 1000.')
+    y_scale = scale if scaling == 'scale' else 1.
+    frame = cad.Plane(start, x_dir=first.normalized(), z_dir=direction)
+    matrix = cad.Matrix([[scale, 0, 0, 0], [0, y_scale, 0, 0], [0, 0, 1, length]])
+
+    def contour(wire):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
+        from OCP.TopoDS import TopoDS
+
+        # Use the same exact rational representation at both ends. Joining
+        # an analytic circle directly to an affine-transformed spline can
+        # reparameterize one end and bulge the ruled section.
+        local = frame.to_local_coords(wire)
+        rational = cad.Wire(TopoDS.Wire_s(BRepBuilderAPI_NurbsConvert(local.wrapped, True).Shape()))
+        first = frame.from_local_coords(rational)
+        final = frame.from_local_coords(rational.transform_geometry(matrix))
+        return cad.Solid.make_loft([first, final], ruled=True)
+
+    try:
+        body = contour(profile.outer_wire())
+        inner = [contour(wire) for wire in profile.inner_wires()]
+        if any(not item.is_valid or item.volume <= 1.e-9 for item in inner):
+            raise ValueError('An inner swept contour is invalid.')
+        result = body.cut(*inner) if inner else body
+    except (ValueError, RuntimeError) as exc:
+        raise ValueError('The scaled guide rail did not form a valid section.') from exc
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    # An affine section changes area by x(t)*y(t). Independently
+    # integrate that polynomial and compare against adaptive B-rep mass
+    # properties. Default mass quadrature can be coarse on rational lofts.
+    if not hasattr(result, 'solids') or len(result.solids()) != 1 or not result.is_valid:
+        raise ValueError('The scaled guide rail did not produce one valid solid.')
+    area, volume = GProp_GProps(), GProp_GProps()
+    BRepGProp.SurfaceProperties_s(profile.wrapped, area, 1.e-10)
+    BRepGProp.VolumeProperties_s(result.wrapped, volume, 1.e-10)
+    dx, dy = scale - 1., y_scale - 1.
+    expected = area.Mass() * length * (1. + (dx + dy) / 2. + dx * dy / 3.)
+    observed = volume.Mass()
+    if (not math.isfinite(expected) or not math.isfinite(observed)
+            or abs(observed - expected) > 2.e-6 * max(1., expected)):
+        raise ValueError('The scaled guide rail did not preserve the requested section law.')
+    return result
 
 
 def _surface_sweep(profile, segments, support):
@@ -134,3 +242,17 @@ def _twisted_sweep(profile, path, angle):
             copies.append(moved)
     solid, *holes = (cad.Solid.sweep_multi(copies, path, make_solid=True) for copies in sections)
     return solid.cut(*holes) if holes else solid
+
+
+def has_v45_sweep_options(manifest):
+    from UI.model.snapshot import _snapshot_graph_records
+
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for row in graph['features']:
+            if isinstance(row, dict) and row.get('kind') == 'sweep':
+                parameters = row.get('parameters')
+                if isinstance(parameters, dict) and {'fraction', 'solid_path', 'face_profile', 'sweep_taper', 'rail_scaling', 'sweep_body_scope'}.intersection(parameters):
+                    return True
+    return False

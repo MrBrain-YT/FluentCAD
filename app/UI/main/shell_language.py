@@ -314,6 +314,47 @@ _RU = {
     'Edit Sketch': 'Редактировать эскиз', 'New curve': 'Новая кривая', 'Line': 'Линия',
     'Circle': 'Окружность', 'Rectangle': 'Прямоугольник', 'Arc': 'Дуга',
     'Extrude': 'Выдавливание', 'Revolve': 'Вращение', 'Sweep': 'Вдоль траектории', 'Loft': 'Лофт',
+    'Pipe': 'Труба', 'Edit Pipe': 'Редактировать трубу',
+    'Edit Sweep': 'Редактировать операцию вдоль траектории',
+    'Select Planar Face': 'Выбрать плоскую грань', 'Select Solid Edge': 'Выбрать ребро тела',
+    'Extend Path Tangents': 'Продлить путь по касательной',
+    'Cancel face selection': 'Отменить выбор грани', 'Cancel edge selection': 'Отменить выбор ребра',
+    'Profile Scaling': 'Масштабирование профиля', 'Objects To Cut': 'Тела для выреза',
+    'All bodies (legacy)': 'Все тела (режим совместимости)',
+    'Auto-select visible bodies': 'Автовыбор видимых тел',
+    'Keep previously selected bodies': 'Сохранить прежние тела',
+    'Preview Analysis': 'Анализ предпросмотра', 'Isocurves': 'Изокривые',
+    'Zebra stripes are shown only on the preview.': 'Полосы зебры показаны только на предпросмотре.',
+    'Curvature is sampled from the native surfaces, not from mesh angles.':
+        'Кривизна вычисляется по поверхностям модели, а не по углам сетки.',
+    'No reliable CAD curvature samples are available on this preview.':
+        'Для этого предпросмотра нет надёжных данных о кривизне.',
+    'Click a rectangular face or a complete cylindrical side of the preview.':
+        'Щёлкните по прямоугольной грани или полной цилиндрической стенке.',
+    'Constant U in blue and constant V in orange.': 'Линии U синие, линии V оранжевые.',
+
+    'Path type': 'Тип траектории', 'Path sketch': 'Эскиз траектории',
+    'Select a sketch': 'Выберите эскиз', 'Solid edge': 'Ребро тела',
+    'Use whole sketch': 'Весь эскиз', 'Extend tangents': 'Продлить по касательной',
+    'Hollow': 'Полая', 'Section size': 'Размер сечения', 'Section thickness': 'Толщина стенки',
+    'Affected bodies': 'Затрагиваемые тела', 'Pipe Component': 'Компонент трубы',
+    'Circular section': 'Круглое', 'Square section': 'Квадратное', 'Triangular section': 'Треугольное',
+    'Reverse pipe direction': 'Обратить направление',
+    'Enter a percentage or drag the gold endpoint on the path.':
+        'Введите процент или потяните золотую ручку вдоль траектории.',
+    'Drag along the path. Release to update the solid preview.':
+        'Потяните вдоль траектории. Отпустите, чтобы обновить предпросмотр.',
+    'Click one open straight, circular or elliptical edge of the solid.':
+        'Щёлкните по прямому, круговому или эллиптическому открытому ребру тела.',
+    'Choose a sketch and select its connected segments, or use the whole sketch.':
+        'Выберите связанные сегменты эскиза или используйте весь эскиз.',
+    '{count} path segment(s). Click OK to apply the pipe.':
+        'Сегментов траектории: {count}. Нажмите ОК, чтобы построить трубу.',
+    'Create an open sketch path or select an open edge of a solid first.':
+        'Сначала создайте траекторию в эскизе или выберите незамкнутое ребро тела.',
+    'Finish the parametric sketch or active operation before using Pipe.':
+        'Завершите эскиз или текущую операцию перед построением трубы.',
+
     'Fillet': 'Скругление', 'Chamfer': 'Фаска', 'Hole': 'Отверстие', 'Thread': 'Резьба', 'Shell': 'Оболочка',
     'Draft': 'Уклон', 'Combine': 'Объединить', 'Press Pull': 'Нажать / вытянуть', 'Offset Face': 'Смещение грани',
     'Trim': 'Обрезать', 'Extend': 'Удлинить', 'Offset': 'Смещение', 'Mirror': 'Отразить',

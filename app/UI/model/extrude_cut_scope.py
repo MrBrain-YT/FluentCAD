@@ -55,14 +55,15 @@ def scoped_cut(base, tool, indices):
     return result.shape, result.touched
 
 
-def scoped_boolean(base, tool, indices, operation):
+def scoped_boolean(base, tool, indices, operation, *, label='Extrude'):
+    noun = 'extrusion' if label == 'Extrude' else label
     if operation not in ('cut', 'intersect'):
-        raise ValueError('The reviewed extrusion needs Cut or Intersect.')
+        raise ValueError(f'The reviewed {noun} needs Cut or Intersect.')
     solids = tuple(base.solids()) if base is not None else ()
     if (not isinstance(indices, (list, tuple)) or not indices
             or any(type(index) is not int or not 0 <= index < len(solids) for index in indices)
             or len(set(indices)) != len(indices)):
-        raise ValueError('No valid visible bodies are available for this extrusion.')
+        raise ValueError(f'No valid visible bodies are available for this {noun}.')
     candidates = set(indices)
     tool_bounds = tool.bounding_box()
     touched, parts, origins = [], [], []
@@ -77,7 +78,7 @@ def scoped_boolean(base, tool, indices, operation):
         before = original.volume
         tolerance = max(1e-9, before * 1e-11)
         if not math.isfinite(remaining) or remaining > before + tolerance or any(not item.is_valid for item in portions):
-            raise ValueError('The selected Extrude boolean returned invalid geometry.')
+            raise ValueError(f'The selected {label} boolean returned invalid geometry.')
         if (operation == 'cut' and before - remaining <= tolerance
                 or operation == 'intersect' and remaining <= tolerance):
             parts.append(original)
@@ -91,15 +92,15 @@ def scoped_boolean(base, tool, indices, operation):
         origins.extend([index] * len(kept))
     if not touched:
         if operation == 'cut':
-            raise ValueError('The extrusion does not remove material from the selected bodies.')
-        raise ValueError('The extrusion does not overlap any selected body.')
+            raise ValueError(f'The {noun} does not remove material from the selected bodies.')
+        raise ValueError(f'The {noun} does not overlap any selected body.')
     if not parts:
-        raise ValueError('The extrusion would remove every solid in the document.')
+        raise ValueError(f'The {noun} would remove every solid in the document.')
     result = cad.Part(parts)
     output = result.solids()
     if (not result.is_valid or result.volume <= 1e-9 or len(output) != len(parts)
             or any(not before.wrapped.IsSame(after.wrapped) for before, after in zip(parts, output, strict=True))):
-        raise ValueError('The selected Extrude boolean could not preserve the resulting body order.')
+        raise ValueError(f'The selected {label} boolean could not preserve the resulting body order.')
     return ScopedBoolean(result, tuple(touched), tuple(origins))
 
 

@@ -366,7 +366,7 @@ class FeatureGraph:
             raise RebuildError(issue[1], issue[0])
         values = resolve_parameters(parameters)
         results, blocked, seen = {}, {}, set()
-        body_names, link_issues, measurements = {}, {}, {}
+        body_names, link_issues, measurements, sweep_touched = {}, {}, {}, {}
         start = 0
         all_ids = {feature.id for feature in features}
         from UI.model.construction_display import DISPLAY_EXTENT, construction_parameters, datum_display_mode, same_construction_geometry
@@ -390,7 +390,8 @@ class FeatureGraph:
                 seen.add(key)
                 for source, target in ((previous.results, results), (previous.blocked, blocked),
                                        (previous.body_names, body_names), (previous.link_issues, link_issues),
-                                       (previous.measurements, measurements)):
+                                       (previous.measurements, measurements),
+                                       (previous.sweep_touched, sweep_touched)):
                     if key in source:
                         target[key] = source[key]
                 values.update(measurements.get(key, {}))
@@ -962,15 +963,46 @@ class FeatureGraph:
                         guides=[] if centerline else [available[key] for key in guide_keys], ends=ends,
                         rim_ends=rim_ends, hole_matches=hole_matches, centerline=centerline,
                         operation=args.get('operation', 'new_body'))
+                elif feature.kind == 'pipe':
+                    from UI.model.sketch_pipe import pipe_input_id, rebuild_pipe
+
+                    path_id = pipe_input_id(args)
+                    if path_id != feature.input_id or ('path' in args and not isinstance(source, ParametricSketch)):
+                        raise ValueError('Pipe requires its saved sketch or solid path source.')
+                    base_id = args.get('base_id')
+                    if base_id is not None:
+                        if not isinstance(base_id, str) or base_id == feature.id or base_id not in seen:
+                            raise ValueError('The Pipe base is missing or occurs later in the timeline.')
+                        if base_id not in results:
+                            blocked[feature.id] = 'The Pipe base is suppressed or blocked.'
+                            continue
+                        if not hasattr(results[base_id], 'solids'):
+                            raise ValueError('The Pipe base has no solid bodies.')
+                    result, extrusion_origins = rebuild_pipe(
+                        args, results, results.get(base_id), body_names.get(base_id), number, body_names)
                 elif feature.kind == 'sweep':
                     from UI.model.sketch_sweep import build_sketch_sweep
-                    if not isinstance(source, ParametricSketch):
+                    face_profile = args.get('face_profile')
+                    if face_profile is not None:
+                        if (not isinstance(face_profile, dict) or face_profile.get('kind') != 'face'
+                                or face_profile.get('feature_id') != feature.input_id
+                                or not hasattr(source, 'faces')):
+                            raise ValueError('Select a stable planar model face for the Sweep section.')
+                    elif not isinstance(source, ParametricSketch):
                         raise ValueError('Sweep requires a planar sketch profile.')
-                    path = args.get('path')
+                    path = args.get('path', [])
+                    solid_path = args.get('solid_path')
                     if not isinstance(path, list) or any(not isinstance(ref, list) or len(ref) != 2
                             or not isinstance(ref[0], str) for ref in path):
                         raise ValueError('Select a chain of sketch segments.')
                     dependencies = {ref[0] for ref in path}
+                    if solid_path is not None:
+                        if (path or not isinstance(solid_path, list) or len(solid_path) != 2
+                                or any(not isinstance(ref, dict) or not isinstance(ref.get('feature_id'), str)
+                                       for ref in solid_path)
+                                or [ref.get('kind') for ref in solid_path] != ['edge', 'vertex']):
+                            raise ValueError('Select one stable model edge and its start vertex.')
+                        dependencies.update(ref['feature_id'] for ref in solid_path)
                     guide = args.get('guide', [])
                     if not isinstance(guide, list) or any(not isinstance(ref, list) or len(ref) != 2 or
                             not all(isinstance(item, str) for item in ref) for ref in guide):
@@ -992,15 +1024,41 @@ class FeatureGraph:
                     if dependencies - results.keys():
                         blocked[feature.id] = 'A sweep dependency is suppressed or blocked.'
                         continue
-                    profile = source.profiles[sketch_profile_index(source, args)]
+                    if face_profile is not None:
+                        profile = source.faces()[resolve_reference(
+                            face_profile, source, feature.input_id, body_names=body_names.get(feature.input_id))]
+                        if profile.geom_type != cad.GeomType.PLANE:
+                            raise ValueError('Sweep requires a planar face.')
+                    else:
+                        profile = source.profiles[sketch_profile_index(source, args)]
+                    model_edge = None
+                    if solid_path is not None:
+                        from UI.model.plane_along_path import resolve_path_frame
+
+                        model_edge, start, _ = resolve_path_frame(solid_path, results, body_names, extended=True)
+                        if (model_edge.position_at(0) - start).length > 1.e-7:
+                            model_edge = model_edge.reversed()
                     support = None
                     if support_id is not None:
                         from UI.model.operation_geometry import resolve_operation_geometry
                         _, support = resolve_operation_geometry(support_selection, results[support_id], support_id,
                                                                 body_names.get(support_id))
-                    result = build_sketch_sweep(profile, path, results, results.get(args.get('base_id')),
+                    from UI.model.sweep_scope import SCOPE, sweep_scope_indices
+
+                    base_id = args.get('base_id')
+                    base, names = results.get(base_id), body_names.get(base_id, ())
+                    operation = args.get('operation', 'new_body')
+                    indices = sweep_scope_indices(args[SCOPE], operation, base, names) if SCOPE in args else None
+                    result = build_sketch_sweep(profile, path, results, base,
                                                orientation=args.get('orientation', 'follow'), twist=number(args.get('twist', 0)),
-                                               guide=guide, support=support, operation=args.get('operation', 'new_body'))
+                                               guide=guide, support=support, operation=operation,
+                                               fraction=number(args.get('fraction', 1.)), model_edge=model_edge,
+                                               taper=number(args.get('sweep_taper', 0.)),
+                                               scaling=args.get('rail_scaling', 'none'), scope_indices=indices)
+                    if indices is not None:
+                        sweep_touched[feature.id] = tuple(names[index] for index in result.touched)
+                        extrusion_origins = result.source_indices
+                        result = result.shape
                 elif feature.kind in ('extrude', 'revolve'):
                     selections = args.get('profiles', [args])
                     if not isinstance(selections, list) or not selections or not all(isinstance(item, dict) for item in selections):
@@ -1495,19 +1553,19 @@ class FeatureGraph:
                     status = 'failed' if failed else 'blocked' if feature.id in blocked else 'computed'
                     record_feature_timing(timings, feature, started, status)
             results[feature.id] = result
-        return results, blocked, body_names, link_issues, measurements
+        return results, blocked, body_names, link_issues, measurements, sweep_touched
 
     def rebuild(self, *, previous=None):
         features = self.features
-        self.results, self.blocked, self.body_names, self.link_issues, self.measurements = self._build(
-            features, self.parameters, previous)
+        (self.results, self.blocked, self.body_names, self.link_issues,
+         self.measurements, self.sweep_touched) = self._build(features, self.parameters, previous)
         self._features = features
         return self.results
 
     def _commit(self, features, parameters):
         features = tuple(deepcopy(features))
         parameters = self._parameters.with_expressions(parameters)
-        results, blocked, body_names, link_issues, measurements = self._build(features, parameters, self)
+        results, blocked, body_names, link_issues, measurements, sweep_touched = self._build(features, parameters, self)
         self._features, self._parameters = features, parameters
         self.results, self.blocked, self.body_names = results, blocked, body_names
         self.link_issues = link_issues
@@ -1613,7 +1671,7 @@ class FeatureGraph:
                 uses_body |= any(link.get('body_id') == name for link in args.get('links', ()))
             output_names = self.body_names.get(feature.id, ())
             if output_names.count(name) == 1:
-                parent_id = (args.get('base_id') if feature.kind in ('extrude', 'revolve', 'sweep', 'loft', 'stitch_closed_solid', 'thicken_cylindrical_surface',
+                parent_id = (args.get('base_id') if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'stitch_closed_solid', 'thicken_cylindrical_surface',
                                                                    'thicken_cylindrical_surface_symmetric', 'thicken_cylindrical_surface_cut')
                              else feature.input_id)
                 parent_names = self.body_names.get(parent_id, ())

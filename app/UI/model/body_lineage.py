@@ -38,19 +38,24 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
         return ()
     output = list(result.solids())
     parent_id = feature.input_id
-    if feature.kind in ('extrude', 'revolve', 'sweep', 'loft', 'thicken_surface', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
+    if feature.kind in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'thicken_surface', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
         parent_id = feature.parameters.get('base_id')
     parent = results.get(parent_id)
     inputs = list(parent.solids()) if parent is not None and hasattr(parent, 'solids') else []
     input_names = names.get(parent_id, ())
     if extrusion_origins is not None:
-        if (feature.kind != 'extrude' or len(input_names) != len(inputs) or len(extrusion_origins) != len(output)
+        if (feature.kind not in ('extrude', 'pipe', 'sweep') or len(input_names) != len(inputs) or len(extrusion_origins) != len(output)
                 or any(type(index) is not int or not 0 <= index < len(inputs) for index in extrusion_origins)):
-            raise ValueError('Extrude body provenance could not be verified.')
+            raise ValueError(f'{feature.kind.title()} body provenance could not be verified.')
         counts = Counter(extrusion_origins)
         # A split body has no unique continuation. Do not assign the old
         # visibility or owner to whichever child happens to come first.
         return tuple(input_names[index] if counts[index] == 1 else None for index in extrusion_origins)
+    if feature.kind == 'pipe':
+        if len(output) != len(inputs) + 1 or any(not a.is_same(b) for a, b in zip(output, inputs)):
+            raise ValueError('Pipe New Body did not preserve the existing bodies.')
+        originals = tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
+        return (*originals, f'body:{feature.id}')
     if feature.kind in ('thicken_surface', 'stitch_closed_solid', 'sheet_base_flange', *CYLINDRICAL_THICKEN_KINDS):
         from UI.model.surface_body import thicken_cut_target
         target = (cylindrical_thicken_cut_target(feature.parameters) if feature.kind == CYLINDRICAL_THICKEN_CUT_KIND

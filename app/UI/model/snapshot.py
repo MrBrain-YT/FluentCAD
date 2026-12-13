@@ -48,6 +48,8 @@ from UI.model.canvas_image import CanvasImage, has_canvas_placement_manifest
 from UI.model.construction_geometry import has_v43_construction_manifest
 from UI.model.thin_tangent_chain import has_v44_thin_chain_manifest
 from UI.model.extrude_cut_scope import has_v44_extrude_options
+from UI.model.sketch_pipe import PIPE_KIND
+from UI.model.sketch_sweep import has_v45_sweep_options
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
                                       SLIDER_JOINT_KIND, has_component_manifest)
 from UI.model.component_placement import PLACEMENT_KIND
@@ -381,6 +383,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 43
     if has_v44_thin_chain_manifest(manifest) or has_v44_extrude_options(manifest):
         manifest['version'] = 44
+    if has_component_manifest(manifest, (PIPE_KIND,)) or has_v45_sweep_options(manifest):
+        manifest['version'] = 45
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -556,10 +560,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 45)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 46)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 44) != (has_v44_thin_chain_manifest(manifest) or has_v44_extrude_options(manifest)):
+            if (version == 45) != (has_component_manifest(manifest, (PIPE_KIND,)) or has_v45_sweep_options(manifest)):
+                raise ValueError('Invalid parametric Pipe or Sweep data version in snapshot.')
+            if version < 45 and (version == 44) != (has_v44_thin_chain_manifest(manifest) or has_v44_extrude_options(manifest)):
                 raise ValueError('Invalid reviewed Thin Extrude tangent-chain data version or new Extrude profile/extent/scope version in snapshot.')
             if version < 44 and (version == 43) != has_v43_construction_manifest(manifest):
                 raise ValueError('Invalid associative construction data version in snapshot.')
