@@ -187,6 +187,11 @@ def feature_dependencies(feature):
         for field in ('hole_placement', 'depth_target'):
             if isinstance(reference := args.get(field), dict):
                 dependencies.add(reference.get('feature_id'))
+    if feature.kind == 'fillet' and isinstance(rule := args.get('rule_fillet'), dict):
+        sets = rule.get('operation_sets')
+        if isinstance(sets, list):
+            dependencies.update(identity for group in sets if isinstance(group, list)
+                                for identity in group if isinstance(identity, str))
     if feature.kind == 'coil' and isinstance(axis := args.get('coil_axis'), dict):
         dependencies.add(axis.get('feature_id'))
     if feature.kind == 'loft' and isinstance(tips := args.get('loft_point_tips'), dict):
@@ -1411,6 +1416,10 @@ class FeatureGraph:
                         result = circular_pattern(source, count(args['count']), number(args['angle']), axis)
                 elif feature.kind in ('fillet', 'chamfer'):
                     if source is None: raise ValueError('Edge operation requires an input feature.')
+                    modes = {'full_round_sets', 'full_round', 'asymmetric_fillet', 'curvature_fillet',
+                             'rule_fillet', 'edge_groups', 'edges'}
+                    if len(modes.intersection(args)) != 1:
+                        raise ValueError('Choose exactly one edge treatment selection format.')
                     def selected_edges(refs):
                         if not isinstance(refs, list) or not refs or any(
                                 not isinstance(ref, dict) or ref.get('kind') != 'edge' for ref in refs):
@@ -1418,16 +1427,46 @@ class FeatureGraph:
                         return [resolve_reference(ref, source, feature.input_id,
                                                   body_names=body_names.get(feature.input_id)) for ref in refs]
 
-                    if feature.kind == 'fillet' and 'full_round' in args:
+                    if feature.kind == 'fillet' and 'full_round_sets' in args:
+                        from UI.model.full_round_fillet import rebuild_full_round_sets
+
+                        result = rebuild_full_round_sets(source, args['full_round_sets'], feature.input_id,
+                                                         body_names.get(feature.input_id))
+                    elif feature.kind == 'fillet' and 'full_round' in args:
                         from UI.model.full_round_fillet import rebuild_full_round_fillet
 
+                        if 'full_round_cap' in args and args['full_round_cap'] is not True:
+                            raise ValueError('Invalid Full Round cap method.')
                         result = rebuild_full_round_fillet(source, args['full_round'], feature.input_id,
-                                                           body_names.get(feature.input_id))
+                                                           body_names.get(feature.input_id),
+                                                           use_cap=args.get('full_round_cap', False))
+                    elif feature.kind == 'fillet' and {'asymmetric_fillet', 'curvature_fillet'}.intersection(args):
+                        from UI.model.asymmetric_fillet import asymmetric_fillet, curvature_fillet
+
+                        curvature = 'curvature_fillet' in args
+                        spec = args['curvature_fillet' if curvature else 'asymmetric_fillet']
+                        keys = {'edge', 'side', 'first_setback'} | ({'tangency_weight'} if curvature else {'second_setback', 'flip'})
+                        if (not isinstance(spec, dict) or set(spec) != keys
+                                or not isinstance(side_ref := spec.get('side'), dict) or side_ref.get('kind') != 'face'
+                                or curvature and 'asymmetric_fillet' in args
+                                or not curvature and type(spec['flip']) is not bool):
+                            raise ValueError('Invalid profiled Fillet settings.')
+                        edge, = selected_edges([spec['edge']])
+                        side = resolve_reference(side_ref, source, feature.input_id,
+                                                 body_names=body_names.get(feature.input_id))
+                        first = number(spec['first_setback'])
+                        if curvature:
+                            result = curvature_fillet(source, edge, side, first, number(spec['tangency_weight']))
+                        else:
+                            second = number(spec['second_setback'])
+                            result = asymmetric_fillet(source, edge, side, *((second, first) if spec['flip'] else (first, second)))
                     elif feature.kind == 'fillet' and 'rule_fillet' in args:
+                        from types import SimpleNamespace
                         from UI.model.rule_fillet import rebuild_rule_fillet
 
                         result = rebuild_rule_fillet(source, args['rule_fillet'], number(args['radius']),
-                                                     feature.input_id, body_names.get(feature.input_id))
+                                                     feature.input_id, body_names.get(feature.input_id),
+                                                     graph=SimpleNamespace(features=features[:index], results=results))
                     elif feature.kind == 'fillet' and 'edge_groups' in args:
                         groups = args['edge_groups']
                         if not isinstance(groups, list) or not groups or any(
@@ -1439,14 +1478,29 @@ class FeatureGraph:
                                 raise ValueError('Invalid fillet radius points.')
                             return [(number(point['position_percent']), number(point['radius'])) for point in points]
 
-                        result = fillet_edge_groups(source, [
-                            (selected_edges(group['edges']), number(group['radius']),
-                             number(group['end_radius']) if group.get('end_radius') is not None else None,
-                             radius_points(group))
-                            for group in groups])
+                        def fillet_group(group):
+                            chord = 'chord_length' in group
+                            if chord and 'radius' in group:
+                                raise ValueError('Choose chord length or radius for the selection set.')
+                            reviewed = group.get('reviewed_edges', False)
+                            if type(reviewed) is not bool:
+                                raise ValueError('Invalid reviewed fillet edge selection.')
+                            return (selected_edges(group['edges']),
+                                    number(group['chord_length' if chord else 'radius']),
+                                    number(group['end_radius']) if group.get('end_radius') is not None else None,
+                                    radius_points(group), chord, reviewed)
+
+                        result = fillet_edge_groups(source, [fillet_group(group) for group in groups])
                     elif feature.kind == 'fillet':
                         end = number(args['end_radius']) if args.get('end_radius') is not None else None
-                        result = fillet_edges(source, selected_edges(args['edges']), number(args['radius']), end)
+                        indices, radius = selected_edges(args['edges']), number(args['radius'])
+                        reviewed = args.get('reviewed_edges', False)
+                        if type(reviewed) is not bool:
+                            raise ValueError('Invalid reviewed fillet edge selection.')
+                        if reviewed:
+                            result = fillet_edge_groups(source, [(indices, radius, end, (), False, True)])
+                        else:
+                            result = fillet_edges(source, indices, radius, end)
                     elif 'edge_groups' in args:
                         def chamfer_groups_from_data(groups):
                             if not isinstance(groups, list) or any(not isinstance(group, dict) for group in groups):
@@ -1462,10 +1516,14 @@ class FeatureGraph:
                                             raise ValueError('Expected chamfer reference face.')
                                         face = resolve_reference(face, source, feature.input_id, body_names=names)
                                     picks.append((edge, face))
+                                reviewed = group.get('reviewed_edges', False)
+                                if type(reviewed) is not bool:
+                                    raise ValueError('Invalid reviewed chamfer edge selection.')
                                 yield ChamferSpec(tuple(picks), group['mode'], number(group['distance']),
                                                   number(group.get('second_distance', 1)), number(group.get('angle', 45)),
-                                                  bool(group.get('flip', False)))
-                        result = chamfer_groups(source, chamfer_groups_from_data(args['edge_groups']))
+                                                  bool(group.get('flip', False)), reviewed)
+                        result = chamfer_groups(source, chamfer_groups_from_data(args['edge_groups']),
+                                                corner=args.get('corner_type', 'default'))
                     else:
                         result = chamfer_edges(source, selected_edges(args['edges']), number(args['distance']))
                 elif feature.kind == 'shell' and 'target' in args:

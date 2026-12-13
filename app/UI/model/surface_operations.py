@@ -75,20 +75,30 @@ def fillet_edges(shape, indices, radius, end_radius=None):
     return fillet_edge_groups(shape, [(indices, radius, end_radius)])
 
 
-def fillet_edge_groups(shape, groups):
+def fillet_edge_groups(shape, groups, *, strict_scope=False):
     """Build all rounds against the same input; never remap edges on a partially rounded shape."""
     from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 
-    groups = [(*group, ()) if len(group) == 3 else group for group in groups]
-    if not groups or any(not indices for indices, _, _, _ in groups):
+    extended = []
+    for group in groups:
+        if not 3 <= len(group) <= 6:
+            raise ValueError('Invalid fillet selection set.')
+        # Legacy callers supply (indices, radius, end), optionally with
+        # radius points. New callers can also select chord and exact scope.
+        defaults = ((), False, False)
+        extended.append((*group, *defaults[len(group) - 3:]))
+    groups = extended
+    if not groups or any(not indices for indices, _, _, _, _, _ in groups):
         raise ValueError('Select one or more edges in every selection set.')
     used = set()
     checked_groups = []
-    for indices, radius, end, points in groups:
+    for indices, radius, end, points, chord, reviewed in groups:
+        if chord and (end is not None or points):
+            raise ValueError('Chord length and variable radius cannot share a selection set.')
         if points and (end is None or len(indices) != 1):
             raise ValueError('Radius points require Variable and one straight edge.')
-        checked_groups.append((indices, radius, end, validated_radius_points(points)))
-        _positive(radius, 'Radius')
+        checked_groups.append((indices, radius, end, validated_radius_points(points), chord, reviewed))
+        _positive(radius, 'Chord length' if chord else 'Radius')
         if end is not None:
             _positive(end, 'End radius')
         if used.intersection(indices):
@@ -103,7 +113,7 @@ def fillet_edge_groups(shape, groups):
     # Work on each touched solid in source order so Browser body IDs stay stable.
     if len(body.solids()) == 1:
         _, edges = _selected_edges(shape, sorted(used))
-        return _fillet_solid(body, groups, dict(zip(sorted(used), edges)), BRepFilletAPI_MakeFillet)
+        return _fillet_solid(body, groups, dict(zip(sorted(used), edges)), BRepFilletAPI_MakeFillet, strict_scope)
     pending = set(used)
     output = []
     for solid in body.solids():
@@ -113,10 +123,11 @@ def fillet_edge_groups(shape, groups):
             if index is not None:
                 edges[index] = edge
                 pending.remove(index)
-        local_groups = [(local, radius, end, points) for indices, radius, end, points in groups
+        local_groups = [(local, radius, end, points, chord, reviewed)
+                        for indices, radius, end, points, chord, reviewed in groups
                         if (local := [i for i in indices if i in edges])]
         if local_groups:
-            result = _fillet_solid(cad.Part([solid]), local_groups, edges, BRepFilletAPI_MakeFillet)
+            result = _fillet_solid(cad.Part([solid]), local_groups, edges, BRepFilletAPI_MakeFillet, strict_scope)
             output.append(result.solids()[0])
         else:
             output.append(solid)
@@ -125,17 +136,27 @@ def fillet_edge_groups(shape, groups):
     return _validate(cad.Part(output))
 
 
-def _fillet_solid(body, groups, edges, make_fillet):
-    if len(groups) == 1 and not groups[0][3] and groups[0][2] in (None, groups[0][1]):
+def _fillet_solid(body, groups, edges, make_fillet, strict_scope):
+    if not strict_scope and len(groups) == 1 and not any(groups[0][3:]) and groups[0][2] in (None, groups[0][1]):
         result = _validate(body.fillet(groups[0][1], list(edges.values())))
         if len(result.solids()) != 1:
             raise ValueError('A fillet must preserve the original solid.')
         return result
 
     builder = make_fillet(body.wrapped)
+    from UI.model.fillet_chord import planar_chord_radii
+
     contours = {}
     try:
-        for group_index, (indices, radius, end, points) in enumerate(groups):
+        for group_index, (indices, radius, end, points, chord, reviewed) in enumerate(groups):
+            # Input indices are global on compounds. Resolve local edges by
+            # identity before measuring adjacent faces on the touched solid.
+            if chord:
+                local_edges = list(body.edges())
+                chosen = [edges[i].wrapped for i in indices]
+                local_indices = [next(j for j, candidate in enumerate(local_edges)
+                                      if candidate.wrapped.IsSame(edge)) for edge in chosen]
+                chord_radii = list(zip(chosen, planar_chord_radii(body, local_indices, radius)))
             variable = end is not None and (end != radius or points)
             for index in sorted(set(indices)):
                 edge = edges[index].wrapped
@@ -150,11 +171,26 @@ def _fillet_solid(body, groups, edges, make_fillet):
                     add_point_radius_law(builder, edges[index], radius, end, points)
                 elif variable:
                     builder.Add(radius, end, edge)
+                elif chord:
+                    measured = next(r for e, r in chord_radii if e.IsSame(edge))
+                    builder.Add(measured, edge)
                 else:
                     builder.Add(radius, edge)
                 contour = builder.Contour(edge)
                 if not contour:
                     raise ValueError('A selected edge does not support a fillet.')
+                if chord:
+                    for member in range(1, builder.NbEdges(contour) + 1):
+                        native = builder.Edge(contour, member)
+                        target = next((r for e, r in chord_radii if e.IsSame(native)), None)
+                        if target is None or not math.isclose(target, measured, rel_tol=1e-8, abs_tol=1e-8):
+                            raise ValueError('Chord length needs the complete compatible tangent chain in one selection set.')
+                if strict_scope or reviewed:
+                    selected = [edges[i].wrapped for i in indices]
+                    if any(not any(e.IsSame(builder.Edge(contour, member)) for e in selected)
+                           for member in range(1, builder.NbEdges(contour) + 1)):
+                        raise ValueError('The tangent contour extends outside the edges allowed by this rule.' if strict_scope
+                                         else 'This edge needs its complete tangent chain. Turn on Tangent Chain or select the remaining edges.')
                 contours[contour] = group_index
         builder.Build()
         if builder.IsDone():

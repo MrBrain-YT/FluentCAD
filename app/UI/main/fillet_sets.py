@@ -11,6 +11,13 @@ class FilletSet:
     end_radius: float = .5
     variable: bool = False
     points: list[tuple[float, float]] = field(default_factory=list)
+    chord: bool = False
+    tangent: bool = True
+    asymmetric: bool = False
+    side: int | None = None
+    flip: bool = False
+    curvature: bool = False
+    weight: float = 1.
 
 
 class EdgeSetList(QtWidgets.QWidget):
@@ -18,8 +25,9 @@ class EdgeSetList(QtWidgets.QWidget):
     added = QtCore.Signal()
     removed = QtCore.Signal()
 
-    def __init__(self, command, dimension, parent=None):
+    def __init__(self, command, dimension, parent=None, *, entity='edge'):
         super().__init__(parent)
+        self.entity = entity
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(3)
@@ -63,7 +71,7 @@ class EdgeSetList(QtWidgets.QWidget):
                 item = self.table.topLevelItem(index)
                 if item is None:
                     item = QtWidgets.QTreeWidgetItem(self.table)
-                selection = f'{index + 1}: {count} edge' + ('s' if count != 1 else '')
+                selection = f'{index + 1}: {count} {self.entity}' + ('s' if count != 1 else '')
                 for col, value in enumerate((selection, mode, measure)):
                     item.setText(col, value)
                     item.setToolTip(col, value)
@@ -78,13 +86,15 @@ class FilletSetList(EdgeSetList):
     def __init__(self, parent=None):
         super().__init__('Fillet', 'Radius', parent)
 
-    def show_sets(self, sets, active, display_length):
+    def show_sets(self, sets, active, display_length, edge_count=None):
         rows = []
         for group in sets:
             radius = display_length(group.radius)
-            if group.variable:
+            if group.variable or group.asymmetric:
                 radius += ' → ' + display_length(group.end_radius)
-            rows.append((len(group.edges), 'Variable' if group.variable else 'Constant', radius))
+            mode = ('Asymmetric' if group.asymmetric else 'Chord Length' if group.chord
+                    else 'Variable' if group.variable else 'Curvature (G2)' if group.curvature else 'Constant')
+            rows.append(((edge_count(group) if edge_count is not None else len(group.edges)), mode, radius))
         self.show_rows(rows, active)
 
 

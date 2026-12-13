@@ -2709,6 +2709,9 @@ class SolidFeatureDialog(ExtrudeDialog):
         self.edge_indices = sorted(manager.selected_edge_indices if edge_indices is None else edge_indices)
         self._original_edge_highlights = []
         if kind == 'fillet_selected':
+            from UI.model.edge_treatment_chain import EdgeTreatmentChains
+
+            self._fillet_chains = EdgeTreatmentChains(manager.current_part)
             self.fillet_sets = [FilletSet(self.edge_indices)]
             self.active_fillet_set = 0
             self._original_edge_highlights = [(actor, actor.GetVisibility())
@@ -2795,6 +2798,29 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.edge_input.setToolTip('Click to edit the active set. Hold Ctrl (Command on Mac) to edit it during preview.')
             allow_clear(self.edge_button, self.clear_edge_pick)
             form.addRow('Edges', self.edge_input)
+            self.fillet_pick_type = QtWidgets.QComboBox()
+            self.fillet_pick_type.addItem('Edges', 'edges')
+            self.fillet_pick_type.addItem('Face Boundaries', 'faces')
+            self.fillet_pick_type.addItem('Feature Edges', 'features')
+            self.fillet_pick_type.currentIndexChanged.connect(self._change_fillet_pick_type)
+            form.addRow('Pick', self.fillet_pick_type)
+            self.fillet_feature = QtWidgets.QComboBox()
+            self.fillet_feature.setAccessibleName('Source Operation')
+            self.fillet_feature_choice_group = QtWidgets.QWidget()
+            feature_row = QtWidgets.QHBoxLayout(self.fillet_feature_choice_group)
+            feature_row.setContentsMargins(0, 0, 0, 0)
+            feature_row.addWidget(self.fillet_feature, 1)
+            self.fillet_feature_pick = QtWidgets.QToolButton()
+            self.fillet_feature_pick.setText('Select')
+            self.fillet_feature_pick.setToolTip('Toggle reviewed edges created by this operation that still exist.')
+            self.fillet_feature_pick.clicked.connect(self._toggle_fillet_feature)
+            feature_row.addWidget(self.fillet_feature_pick)
+            form.addRow('Source Operation', self.fillet_feature_choice_group)
+            self.fillet_tangent = QtWidgets.QCheckBox('Tangent Chain')
+            self.fillet_tangent.setChecked(True)
+            self.fillet_tangent.setToolTip('Include the full native tangent contour from selected edges.')
+            self.fillet_tangent.toggled.connect(self.update_preview)
+            form.addRow('', self.fillet_tangent)
             self.rule_fillet = RuleFilletControls(self, form)
             number('rule_radius', 'Radius', 1., 0.)
             self.rule_fillet.changed.connect(self.update_preview)
@@ -2807,15 +2833,40 @@ class SolidFeatureDialog(ExtrudeDialog):
                 variable.hide()
                 self.controls['variable'] = variable
                 self.radius_type = QtWidgets.QComboBox()
-                self.radius_type.addItem('Constant', False)
-                self.radius_type.addItem('Variable', True)
-                self.radius_type.currentIndexChanged.connect(lambda: variable.setChecked(bool(self.radius_type.currentData())))
-                variable.toggled.connect(lambda value: self.radius_type.setCurrentIndex(int(value)))
-                variable.toggled.connect(self.request_preview)
+                self.radius_type.addItem('Constant', 'constant')
+                self.radius_type.addItem('Variable', 'variable')
+                self.radius_type.addItem('Chord Length', 'chord')
+                self.radius_type.addItem('Asymmetric', 'asymmetric')
+
+                def change_radius_type():
+                    with QtCore.QSignalBlocker(variable):
+                        variable.setChecked(self.radius_type.currentData() == 'variable')
+                    self.update_preview()
+
+                def change_variable(value):
+                    self.radius_type.setCurrentIndex(int(value))
+
+                self.radius_type.currentIndexChanged.connect(change_radius_type)
+                variable.toggled.connect(change_variable)
                 form.addRow('Radius Type', self.radius_type)
+                self.fillet_continuity = QtWidgets.QComboBox()
+                self.fillet_continuity.addItem('Tangent (G1)', 'g1')
+                self.fillet_continuity.addItem('Curvature (G2)', 'g2')
+                self.fillet_continuity.currentIndexChanged.connect(self.update_preview)
+                form.addRow('Continuity', self.fillet_continuity)
+                self.fillet_weight = QtWidgets.QDoubleSpinBox()
+                self.fillet_weight.setRange(.25, 2.)
+                self.fillet_weight.setSingleStep(.05)
+                self.fillet_weight.setValue(1.)
+                self.fillet_weight.setKeyboardTracking(False)
+                self.fillet_weight.valueChanged.connect(self.request_preview)
+                form.addRow('Tangency Weight', self.fillet_weight)
             number('value', 'Radius', 1., 0.)
             if kind == 'fillet_selected':
                 number('end_radius', 'End Radius', .5, 0.)
+                self.fillet_flip = QtWidgets.QCheckBox('Flip Sides')
+                self.fillet_flip.toggled.connect(self.request_preview)
+                form.addRow('', self.fillet_flip)
         elif kind in ('chamfer', 'chamfer_selected'):
             number('value', 'Distance', 1., 0.)
         elif kind == 'shell':
@@ -2949,12 +3000,36 @@ class SolidFeatureDialog(ExtrudeDialog):
         group.radius = self.controls['value'].value()
         group.end_radius = self.controls['end_radius'].value()
         group.variable = self.controls['variable'].isChecked()
+        group.chord = self.radius_type.currentData() == 'chord'
+        group.tangent = self.fillet_tangent.isChecked()
+        group.asymmetric = self.radius_type.currentData() == 'asymmetric'
+        group.flip = self.fillet_flip.isChecked()
+        group.curvature = self._using_curvature_fillet()
+        group.weight = self.fillet_weight.value()
+
+    def _fillet_chain(self, group, index):
+        return self._fillet_chains.chain(index) if group.tangent and not (group.asymmetric or group.curvature) else (index,)
+
+    def _fillet_selection(self, group, *, strict=False):
+        selected = set()
+        for index in group.edges:
+            try:
+                selected.update(self._fillet_chain(group, index))
+            except ValueError:
+                if strict:
+                    raise
+                selected.add(index)
+        return tuple(sorted(selected))
 
     def fillet_values(self):
         self._save_active_fillet_set()
-        return [(group.edges, group.radius, group.end_radius if group.variable else None,
-                 tuple(group.points) if group.variable else ())
-                for group in self.fillet_sets]
+        # A variable radius law attaches to its original seed's orientation,
+        # not to every member of an OCC contour. A constant applies to the
+        # whole reviewed contour; with chain off require exact picked scope.
+        return [(tuple(group.edges) if group.variable else self._fillet_selection(group, strict=True),
+                 group.radius, group.end_radius if group.variable else None,
+                 tuple(group.points) if group.variable else (), group.chord,
+                 not group.variable or not group.tangent) for group in self.fillet_sets]
 
     def select_fillet_set(self, index, *, save=True):
         if save:
@@ -2965,11 +3040,17 @@ class SolidFeatureDialog(ExtrudeDialog):
         value, end = self.controls['value'], self.controls['end_radius']
         variable = self.controls['variable']
         with (QtCore.QSignalBlocker(value), QtCore.QSignalBlocker(end),
-              QtCore.QSignalBlocker(variable), QtCore.QSignalBlocker(self.radius_type)):
+              QtCore.QSignalBlocker(variable), QtCore.QSignalBlocker(self.radius_type),
+              QtCore.QSignalBlocker(self.fillet_tangent), QtCore.QSignalBlocker(self.fillet_flip),
+              QtCore.QSignalBlocker(self.fillet_continuity), QtCore.QSignalBlocker(self.fillet_weight)):
             value.load_parameter(group.radius, {})
             end.load_parameter(group.end_radius, {})
             variable.setChecked(group.variable)
-            self.radius_type.setCurrentIndex(int(group.variable))
+            self.radius_type.setCurrentIndex(3 if group.asymmetric else 2 if group.chord else int(group.variable))
+            self.fillet_tangent.setChecked(group.tangent)
+            self.fillet_flip.setChecked(group.flip)
+            self.fillet_continuity.setCurrentIndex(int(group.curvature))
+            self.fillet_weight.setValue(group.weight)
         self.picking_geometry = True
         self.update_preview()
 
@@ -3036,7 +3117,8 @@ class SolidFeatureDialog(ExtrudeDialog):
     def _show_fillet_sets(self):
         field = self.controls['value']
         self.fillet_set_list.show_sets(self.fillet_sets, self.active_fillet_set,
-                                       lambda value: f'{value / field.length_scale:.4g}{field.suffix()}')
+                                       lambda value: f'{value / field.length_scale:.4g}{field.suffix()}',
+                                       lambda group: len(self._fillet_selection(group)))
 
     def uses_rule_fillet(self):
         return self.fillet_type.currentData() == 'rule'
@@ -3055,20 +3137,144 @@ class SolidFeatureDialog(ExtrudeDialog):
 
     def _fillet_other_set(self, index):
         return next((i for i, group in enumerate(self.fillet_sets)
-                     if i != self.active_fillet_set and index in group.edges), None)
+                     if i != self.active_fillet_set and index in self._fillet_selection(group)), None)
+
+    def _change_fillet_pick_type(self):
+        self.picking_geometry = True
+        if self._picking_fillet_features() and not self.fillet_feature.count():
+            from UI.model.fillet_feature_selection import fillet_feature_choices
+
+            for feature_id, title in fillet_feature_choices(self.manager.parametric_graph):
+                self.fillet_feature.addItem(title, feature_id)
+        self.update_preview()
+
+    def _picking_fillet_features(self):
+        return (self.fillet_pick_type.currentData() == 'features'
+                and self.radius_type.currentData() != 'variable' and not self._using_profile_fillet())
+
+    def _toggle_fillet_feature(self):
+        from UI.model.fillet_feature_selection import surviving_operation_edges
+
+        if not self._picking_fillet_features() or not (feature_id := self.fillet_feature.currentData()):
+            return
+        try:
+            candidates = surviving_operation_edges(self.manager.parametric_graph, feature_id, self.manager.current_part)
+            edges = self._eligible_fillet_seeds(candidates)
+        except ValueError as exc:
+            self.message.setText(str(exc))
+            return
+        self._toggle_fillet_seeds(edges)
+
+    def _using_asymmetric_fillet(self):
+        return self.radius_type.currentData() == 'asymmetric'
+
+    def _using_curvature_fillet(self):
+        return self.radius_type.currentData() == 'constant' and self.fillet_continuity.currentData() == 'g2'
+
+    def _using_profile_fillet(self):
+        return self._using_asymmetric_fillet() or self._using_curvature_fillet()
+
+    def profiled_fillet_selection(self):
+        from UI.model.chamfer_operations import chamfer_reference_face
+
+        self._save_active_fillet_set()
+        active = self.fillet_sets[self.active_fillet_set]
+        if len(self.fillet_sets) != 1 or len(active.edges) != 1:
+            raise ValueError('This fillet mode needs one edge in one selection set.')
+        index, = active.edges
+        face = chamfer_reference_face(self.manager.current_part, index, active.side)
+        if face is None:
+            raise ValueError('Pick a straight edge from one of its planar faces.')
+        return index, face, active.radius, active.end_radius, active.flip, active.weight
+
+    def _asymmetric_fillet_hit(self):
+        from UI.model.chamfer_operations import chamfer_reference_faces
+
+        face, _ = self.manager._get_face_under_mouse()
+        if face < 0:
+            return None
+        index = self.manager._edge_on_face(face)
+        if index is None:
+            return None
+        if not hasattr(self, '_asymmetric_faces'):
+            self._asymmetric_faces = chamfer_reference_faces(self.manager.current_part)
+        return (index, face) if face in self._asymmetric_faces.get(index, ()) else None
+
+    def _picking_fillet_faces(self):
+        return (self.fillet_pick_type.currentData() == 'faces'
+                and self.radius_type.currentData() != 'variable' and not self._using_profile_fillet())
+
+    def _fillet_face_edges(self, index):
+        from UI.model.rule_fillet import rule_fillet_edges
+
+        candidates = rule_fillet_edges(self.manager.current_part, 'all', (index,))
+        return self._eligible_fillet_seeds(candidates)
+
+    def _eligible_fillet_seeds(self, candidates):
+        usable = []
+        for edge in candidates:
+            try:
+                self._fillet_chains.chain(edge)
+            except ValueError:
+                continue
+            usable.append(edge)
+        if not usable:
+            raise ValueError('This selection has no supported fillet edges.')
+        return tuple(usable)
+
+    def _toggle_fillet_seeds(self, indices):
+        group = self.fillet_sets[self.active_fillet_set]
+        self._save_active_fillet_set()
+        try:
+            target = {member for i in indices for member in self._fillet_chain(group, i)}
+        except ValueError as exc:
+            self.message.setText(str(exc))
+            return
+        other = next((found for member in sorted(target) if (found := self._fillet_other_set(member)) is not None), None)
+        if other is not None:
+            self.message.setText(f'That edge or tangent chain is already in selection set {other + 1}.')
+            return
+        selected = set(self._fillet_selection(group))
+        if target <= selected:
+            for seed in tuple(group.edges):
+                try:
+                    chain = self._fillet_chain(group, seed)
+                except ValueError:
+                    chain = (seed,)
+                if target.intersection(chain):
+                    group.edges.remove(seed)
+            if not group.edges:
+                self.picking_geometry = True
+        else:
+            for index in indices:
+                if index not in selected:
+                    group.edges.append(index)
+                    selected.update(self._fillet_chain(group, index))
+            group.edges.sort()
+        self.update_preview()
 
     def fillet_scene_hover(self):
         manager = self.manager
         target = None
         if self._fillet_editing_edges():
-            if self.uses_rule_fillet() or self.uses_full_round():
+            if self.uses_rule_fillet() and self.rule_fillet.uses_operations:
+                pass
+            elif self.uses_rule_fillet() or self.uses_full_round() or self._picking_fillet_faces():
                 index, _ = manager._get_face_under_mouse()
                 if index >= 0:
                     target = 'face', index
-            else:
+            elif self._using_profile_fillet():
+                if (pick := self._asymmetric_fillet_hit()) is not None:
+                    target = 'edge', pick[0]
+            elif not self._picking_fillet_features():
                 index = manager._edge_at_cursor()
-                if index is not None and self._fillet_other_set(index) is None:
-                    target = 'edge', index
+                if index is not None:
+                    try:
+                        contour = self._fillet_chain(self.fillet_sets[self.active_fillet_set], index)
+                    except ValueError:
+                        contour = (index,)
+                    if all(self._fillet_other_set(member) is None for member in contour):
+                        target = ('edge_chain', contour) if len(contour) > 1 else ('edge', index)
         if target != manager.hover_target:
             manager.preview_scene_target(target)
             manager.hover_target = target
@@ -3269,6 +3475,18 @@ class SolidFeatureDialog(ExtrudeDialog):
         return super().cancel_geometry_pick()
 
     def pick_instruction(self):
+        if self.kind == 'fillet_selected':
+            if self._using_profile_fillet() and not (self.uses_rule_fillet() or self.uses_full_round()):
+                return 'Pick one straight edge from the first of its two planar faces.'
+            if self.uses_full_round():
+                return 'Select a rectangular center and its two opposite planar sides.'
+            if self.uses_rule_fillet() and self.rule_fillet.uses_operations:
+                return 'Add operations to derive their surviving faces.'
+            if self.uses_rule_fillet() or self._picking_fillet_faces():
+                return 'Select faces to include their eligible edges.'
+            if self._picking_fillet_features():
+                return 'Select an operation and click Select to include its surviving edges.'
+            return 'Select edges to fillet.'
         if self.picking_reference is not None:
             return 'Click a straight boundary edge of the placement face.'
         if self.picking_depth:
@@ -3285,25 +3503,38 @@ class SolidFeatureDialog(ExtrudeDialog):
             if not self._fillet_editing_edges():
                 return
             if self.uses_rule_fillet() or self.uses_full_round():
+                if self.uses_rule_fillet() and self.rule_fillet.uses_operations:
+                    return
                 index, _ = self.manager._get_face_under_mouse()
                 if index >= 0:
                     (self.full_round if self.uses_full_round() else self.rule_fillet).pick(index)
                 return
-            index = self.manager._edge_at_cursor()
-            if index is None:
+            if self._using_profile_fillet():
+                if (pick := self._asymmetric_fillet_hit()) is not None:
+                    index, face = pick
+                    group = self.fillet_sets[self.active_fillet_set]
+                    if index in group.edges and group.side == face:
+                        group.edges.clear()
+                        group.side = None
+                        self.picking_geometry = True
+                    else:
+                        group.edges[:] = [index]
+                        group.side = face
+                    self.update_preview()
                 return
-            other = self._fillet_other_set(index)
-            if other is not None:
-                self.message.setText(f'That edge is already in selection set {other + 1}.')
-                return
-            if index in self.edge_indices:
-                self.edge_indices.remove(index)
-                if not self.edge_indices:
-                    self.picking_geometry = True
-            else:
-                self.edge_indices.append(index)
-                self.edge_indices.sort()
-            self.update_preview()
+            if self._picking_fillet_faces():
+                index, _ = self.manager._get_face_under_mouse()
+                if index >= 0:
+                    try:
+                        indices = self._fillet_face_edges(index)
+                    except ValueError as exc:
+                        self.message.setText(str(exc))
+                    else:
+                        self._toggle_fillet_seeds(indices)
+            elif not self._picking_fillet_features():
+                index = self.manager._edge_at_cursor()
+                if index is not None:
+                    self._toggle_fillet_seeds((index,))
             return
         if self.picking_reference is not None:
             self.pick_hole_reference()
@@ -3562,25 +3793,39 @@ class SolidFeatureDialog(ExtrudeDialog):
             return op.chamfer_all(shape, c['value'].value())
         if self.kind == 'fillet_selected':
             if self.uses_full_round():
-                from UI.model.full_round_fillet import full_round_fillet
+                from UI.model.full_round_fillet import preview_full_round_sets
 
-                indices = tuple(self.full_round.faces)
+                groups = tuple(tuple(group) for group in self.full_round.sets)
                 cached = getattr(self, '_full_round_cache', None)
-                if cached is not None and cached[0] is shape and cached[1] == indices:
+                if cached is not None and cached[0] is shape and cached[1] == groups:
                     return cached[2]
-                result = full_round_fillet(shape, indices)
-                self._full_round_cache = shape, indices, result
+                result, use_cap = preview_full_round_sets(shape, groups)
+                self._full_round_cache = shape, groups, result, use_cap
+                return result
+            strict_rule = self.uses_rule_fillet() and (self.rule_fillet.edge_type != 'both' or self.rule_fillet.uses_operations)
+            if not self.uses_rule_fillet() and self._using_profile_fillet():
+                from UI.model.asymmetric_fillet import asymmetric_fillet, curvature_fillet
+
+                edge, face, first, second, flip, weight = self.profiled_fillet_selection()
+                curvature = self._using_curvature_fillet()
+                values = (first, weight) if curvature else (second, first) if flip else (first, second)
+                key = (curvature, edge, face, values)
+                cached = getattr(self, '_profile_fillet_cache', None)
+                if cached is not None and cached[0] is shape and cached[1] == key:
+                    return cached[2]
+                operation = curvature_fillet if curvature else asymmetric_fillet
+                result = operation(shape, edge, face, *values)
+                self._profile_fillet_cache = shape, key, result
                 return result
             if self.uses_rule_fillet():
                 groups = ((self.rule_fillet.edges(), c['rule_radius'].value(), None, ()),)
             else:
-                groups = tuple((tuple(indices), radius, end, points)
-                               for indices, radius, end, points in self.fillet_values())
+                groups = tuple(self.fillet_values())
             cache = getattr(self, '_fillet_shape_cache', None)
-            if cache is not None and cache[0] is shape and cache[1] == groups:
-                return cache[2]
-            result = op.fillet_edge_groups(shape, groups)
-            self._fillet_shape_cache = shape, groups, result
+            if cache is not None and cache[0] is shape and cache[1:3] == (groups, strict_rule):
+                return cache[3]
+            result = op.fillet_edge_groups(shape, groups, strict_scope=strict_rule)
+            self._fillet_shape_cache = shape, groups, strict_rule, result
             return result
         if self.kind == 'chamfer_selected':
             return op.chamfer_edges(shape, self.edge_indices, c['value'].value())
@@ -3776,31 +4021,49 @@ class SolidFeatureDialog(ExtrudeDialog):
             self.rule_fillet.update_fields(rule)
             self.full_round.update_fields(full_round)
             self.fillet_set_list.setVisible(not face_mode)
-            for field in (self.edge_input, self.radius_type, self.controls['value']):
+            for field in (self.edge_input, self.fillet_pick_type, self.fillet_tangent, self.radius_type, self.controls['value']):
                 self.form.setRowVisible(field, not face_mode)
             self.form.setRowVisible(self.controls['rule_radius'], rule)
             self._save_active_fillet_set()
             self._show_fillet_sets()
             group = self.fillet_sets[self.active_fillet_set]
             variable = group.variable and not face_mode
+            asymmetric = group.asymmetric and not face_mode
+            curvature = group.curvature and not face_mode
+            profiled = asymmetric or curvature
+            self.fillet_pick_type.setEnabled(not (variable or profiled))
+            self.form.setRowVisible(self.fillet_tangent, not (face_mode or profiled))
+            self.form.setRowVisible(self.fillet_flip, asymmetric)
+            self.form.setRowVisible(self.fillet_continuity, not face_mode and self.radius_type.currentData() == 'constant')
+            self.form.setRowVisible(self.fillet_weight, curvature)
+            feature_mode = not face_mode and self._picking_fillet_features()
+            self.form.setRowVisible(self.fillet_feature_choice_group, feature_mode)
+            self.fillet_feature_pick.setEnabled(bool(self.fillet_feature.count()))
+            self.form.labelForField(self.edge_input).setText(
+                'Edge from First Face' if profiled else 'Face Edges' if self._picking_fillet_faces()
+                else 'Feature Edges' if feature_mode else 'Edges')
             if face_mode:
                 self.radius_points.hide()
                 self._clear_radius_point_labels()
             else:
                 self._show_radius_points(group, self._fillet_endpoints() if variable else None)
             start = self.form.labelForField(self.controls['value'])
-            start.setText('Start Radius' if variable else 'Radius')
-            self.controls['end_radius'].setEnabled(variable)
-            self.form.setRowVisible(self.controls['end_radius'], variable)
-            label = f'{len(self.edge_indices)} selected' if self.edge_indices else 'Select'
-            self.edge_input.set_selection(label, bool(self.edge_indices), picking=self.picking_geometry)
+            start.setText('Setback 1' if asymmetric else 'Setback' if curvature else 'Chord Length' if group.chord
+                          else 'Start Radius' if variable else 'Radius')
+            end_field = self.controls['end_radius']
+            self.form.labelForField(end_field).setText('Setback 2' if asymmetric else 'End Radius')
+            end_field.setEnabled(variable or asymmetric)
+            self.form.setRowVisible(end_field, variable or asymmetric)
+            displayed = () if face_mode else self._fillet_selection(group)
+            label = f'{len(displayed)} selected' if displayed else 'Select'
+            self.edge_input.set_selection(label, bool(displayed), picking=self.picking_geometry)
             self.manager.plotter.remove_actor('extrude_preview', render=False)
             self.manager.plotter.remove_actor('fillet_input_edges', render=False)
             body = self.preview_body()
             if body is not None and hasattr(self, '_body_original_opacity'):
                 body.GetProperty().SetOpacity(self._body_original_opacity)
                 body.SetVisibility(self._body_original_visibility)
-            edge_indices = () if full_round else self.edge_indices
+            edge_indices = displayed
             if rule:
                 try:
                     edge_indices = self.rule_fillet.edges()

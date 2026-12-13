@@ -19,6 +19,7 @@ class ChamferSpec:
     second: float = 1.
     angle: float = 45.
     flip: bool = False
+    reviewed: bool = False
 
 
 def _valid_index(index, values):
@@ -46,12 +47,14 @@ def chamfer_reference_face(shape, edge_index, preferred=None, *, candidates=None
     return sides[0] if sides else None
 
 
-def chamfer_groups(shape, groups):
+def chamfer_groups(shape, groups, *, corner='default'):
     body = _body(shape)
     edges, faces = list(shape.edges()), list(shape.faces())
     groups = tuple(groups)
     used = set()
-    sides = chamfer_reference_faces(shape) if any(spec.mode != 'equal' for spec in groups) else {}
+    if corner not in ('default', 'miter'):
+        raise ValueError('Unknown chamfer corner type.')
+    sides = chamfer_reference_faces(shape) if corner == 'miter' or any(spec.mode != 'equal' for spec in groups) else {}
     if not groups:
         raise ValueError('Add at least one chamfer selection set.')
     for spec in groups:
@@ -73,6 +76,11 @@ def chamfer_groups(shape, groups):
             used.add(edge)
             if spec.mode != 'equal' and side not in sides.get(edge, ()):
                 raise ValueError('For this type, select a straight edge between two planar faces.')
+
+    if corner == 'miter':
+        from UI.model.miter_chamfer import miter_chamfer
+
+        return miter_chamfer(shape, groups, sides)
 
     remaining = {edges[i]: i for i in used}
     output = []
@@ -118,6 +126,11 @@ def _chamfer_solid(solid, local_edges, faces, groups):
                     raise ValueError('The selected edge does not support a chamfer.')
                 if spec.mode != 'equal' and builder.NbEdges(contour) != 1:
                     raise ValueError('Unequal chamfers require isolated straight edges without tangent propagation.')
+                if spec.reviewed:
+                    selected = [local_edges[k].wrapped for k, _ in spec.picks if k in local_edges]
+                    if any(not any(e.IsSame(builder.Edge(contour, member)) for e in selected)
+                           for member in range(1, builder.NbEdges(contour) + 1)):
+                        raise ValueError('This edge needs its complete tangent chain. Turn on Tangent Chain or select the remaining edges.')
                 contours[contour] = group
         builder.Build()
         if builder.IsDone():

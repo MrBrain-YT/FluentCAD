@@ -31,7 +31,7 @@ _VECTOR_LABELS = {
 }
 _DIMENSIONS = {'box': ('Width', 'Depth', 'Height'), 'cylinder': ('Radius', 'Height'), 'sphere': ('Radius',),
                'cone': ('Bottom radius', 'Top radius', 'Height'), 'torus': ('Major radius', 'Tube radius')}
-_LENGTH_KEYS = {'distance', 'offset', 'thickness', 'outside', 'radius', 'end_radius', 'diameter', 'depth',
+_LENGTH_KEYS = {'distance', 'offset', 'thickness', 'outside', 'radius', 'end_radius', 'chord_length', 'first_setback', 'second_setback', 'diameter', 'depth',
                 'head_depth', 'head_diameter', 'taper_length', 'second_distance', 'offset_u', 'offset_v', 'spacing_x', 'spacing_y', 'extent_x', 'extent_y', 'dimensions',
                 'position', 'translation', 'pivot', 'center', 'origin', 'diameter_offset'}
 
@@ -59,7 +59,8 @@ class FeatureEditor(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout()
         layout.addLayout(form)
         for key, value in feature.parameters.items():
-            if key in ('type', 'base_id') or feature.kind == 'hole' and key in ('drill_point', 'tip_angle'):
+            if key in ('type', 'base_id', 'reviewed_edges', 'full_round_cap') or (
+                    feature.kind == 'hole' and key in ('drill_point', 'tip_angle')):
                 continue
             if feature.kind == 'hole' and key == 'diameter' and (
                     feature.parameters.get('clearance') or feature.parameters.get('taper_tap')):
@@ -95,8 +96,31 @@ class FeatureEditor(QtWidgets.QDialog):
                 continue
             elif feature.kind == 'fillet' and key == 'edge_groups':
                 self.add_fillet_groups(form, value)
+            elif feature.kind == 'fillet' and key == 'curvature_fillet':
+                for setting, title in (('first_setback', 'Setback'), ('tangency_weight', 'Tangency Weight')):
+                    self.add_field(form, (key, setting), title, value[setting])
+            elif feature.kind == 'fillet' and key == 'asymmetric_fillet':
+                for setting, title in (('first_setback', 'Setback 1'), ('second_setback', 'Setback 2'),
+                                       ('flip', 'Flip Sides')):
+                    self.add_field(form, (key, setting), title, value[setting])
+            elif feature.kind == 'fillet' and key == 'rule_fillet':
+                from UI.model.rule_fillet import RULE_EDGE_TYPES
+
+                path = ('rule_fillet', 'edge_type')
+                self.add_field(form, path, 'Edge Type', value.get('edge_type', 'both'),
+                               choices=tuple(key for _, key in RULE_EDGE_TYPES))
+                field = self.fields[path][0]
+                for title, key in RULE_EDGE_TYPES:
+                    field.setItemText(field.findData(key), title)
             elif feature.kind == 'chamfer' and key == 'edge_groups':
                 self.add_chamfer_groups(form, value)
+                path = ('corner_type',)
+                self.add_field(form, path, 'Corner Type', feature.parameters.get('corner_type', 'default'),
+                               choices=('default', 'miter'))
+                field = self.fields[path][0]
+                field.setItemText(field.findData('default'), 'Chamfer')
+            elif feature.kind == 'chamfer' and key == 'corner_type':
+                continue
             elif key in _VECTOR_LABELS and isinstance(value, (tuple, list)):
                 for index, field in enumerate(value):
                     axes = _VECTOR_LABELS[key]
@@ -167,8 +191,9 @@ class FeatureEditor(QtWidgets.QDialog):
             title.setProperty('role', 'muted')
             form.addRow(title)
             variable = group.get('end_radius') is not None
-            self.add_field(form, ('edge_groups', index, 'radius'),
-                           f'Set {index + 1} ' + ('Start Radius' if variable else 'Radius'), group['radius'])
+            size_key = 'chord_length' if 'chord_length' in group else 'radius'
+            label = 'Chord Length' if size_key == 'chord_length' else 'Start Radius' if variable else 'Radius'
+            self.add_field(form, ('edge_groups', index, size_key), f'Set {index + 1} {label}', group[size_key])
             if variable:
                 self.add_field(form, ('edge_groups', index, 'end_radius'),
                                f'Set {index + 1} End Radius', group['end_radius'])
@@ -289,7 +314,10 @@ class FeatureEditor(QtWidgets.QDialog):
                 if isinstance(target[key], tuple) and isinstance(next_key, int):
                     target[key] = list(target[key])
                 target = target[key]
-            target[path[-1]] = value
+            if (path, value) in ((('rule_fillet', 'edge_type'), 'both'), (('corner_type',), 'default')):
+                target.pop(path[-1], None)
+            else:
+                target[path[-1]] = value
         return parameters
 
     def schedule(self):

@@ -1,6 +1,7 @@
 """Center/side face roles for the analytic Full Round command."""
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.fillet_sets import EdgeSetList
 from UI.main.operation_fields import SelectionInput
 
 
@@ -10,18 +11,45 @@ class FullRoundControls(QtCore.QObject):
     def __init__(self, dialog, form):
         super().__init__(dialog)
         self.dialog, self.form = dialog, form
-        self.faces = [None, None, None]
+        self.sets = [[None, None, None]]
+        self.active_set = 0
         self.active = 0
-        self.note = QtWidgets.QLabel('Supports one rectangular box. Select the center and two opposite side faces.')
+        self.note = QtWidgets.QLabel('Select a rectangular center and two opposite sides. The rounding band must be solid, with planar sides and ends.')
         self.note.setWordWrap(True)
         self.note.setProperty('role', 'muted')
         form.addRow(self.note)
+        self.set_list = EdgeSetList('Full Round Fillet', 'Support', dialog, entity='face')
+        self.set_list.selection_changed.connect(self.select_set)
+        self.set_list.added.connect(self.add_set)
+        self.set_list.removed.connect(self.remove_set)
+        form.addRow(self.set_list)
         self.inputs = []
         for i, label in enumerate(('Center Face', 'Side Face 1', 'Side Face 2')):
             field = SelectionInput(label.lower(), lambda _checked=False, index=i: self.toggle_pick(index),
                                    lambda _checked=False, index=i: self.clear(index))
             self.inputs.append(field)
             form.addRow(label, field)
+
+    @property
+    def faces(self):
+        return self.sets[self.active_set]
+
+    def select_set(self, index):
+        self.active_set = index
+        self.active = self.faces.index(None) if None in self.faces else 0
+        self.dialog.picking_geometry = True
+        self.changed.emit()
+
+    def add_set(self):
+        available = next((i for i, group in enumerate(self.sets) if None in group), len(self.sets))
+        if available == len(self.sets):
+            self.sets.append([None, None, None])
+        self.select_set(available)
+
+    def remove_set(self):
+        if len(self.sets) > 1:
+            del self.sets[self.active_set]
+            self.select_set(min(self.active_set, len(self.sets) - 1))
 
     def toggle_pick(self, index):
         self.dialog.picking_geometry = (self.active != index or not self.dialog.picking_geometry
@@ -52,6 +80,11 @@ class FullRoundControls(QtCore.QObject):
 
     def update_fields(self, visible):
         self.form.setRowVisible(self.note, visible)
+        self.form.setRowVisible(self.set_list, visible)
+        if visible:
+            self.set_list.show_rows([(3 - group.count(None), 'Full Round',
+                                      'Ready' if None not in group else 'Choose faces') for group in self.sets],
+                                    self.active_set)
         for i, field in enumerate(self.inputs):
             self.form.setRowVisible(field, visible)
             selected = self.faces[i] is not None

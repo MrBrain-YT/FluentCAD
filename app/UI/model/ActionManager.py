@@ -1077,6 +1077,11 @@ class ActionManager():
         elif kind == 'edge':
             if force or value not in self.selected_edge_indices:
                 return self._highlight_geometry(self._edge_mesh(value), HOVER_COLOR, width=4)
+        elif kind == 'edge_chain':
+            self._cache_body_topology()
+            edges = [self._edge_mesh(index) for index in value if 0 <= index < len(self._body_edges)]
+            if edges:
+                return self._highlight_geometry(pv.merge(edges, merge_points=False), HOVER_COLOR, width=4)
         elif kind == 'vertex':
             if force or value not in self.selected_vertices:
                 return self._highlight_geometry(pv.PolyData(np.asarray([value])), HOVER_COLOR, size=10)

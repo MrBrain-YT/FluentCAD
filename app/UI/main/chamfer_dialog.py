@@ -7,6 +7,7 @@ import pyvista as pv
 from UI.main.extrude_dialog import ExtrudeDialog
 from UI.main.fillet_sets import EdgeSetList
 from UI.main.operation_fields import SelectionInput, compact_form
+from UI.model.edge_treatment_chain import EdgeTreatmentChains
 from UI.model.chamfer_operations import (CHAMFER_TYPES, ChamferSpec, chamfer_groups,
                                         chamfer_reference_face, chamfer_reference_faces)
 
@@ -19,9 +20,11 @@ class _Set:
     second: float = 1.
     angle: float = 45.
     flip: bool = False
+    tangent: bool = True
 
-    def spec(self):
-        return ChamferSpec(tuple(sorted(self.picks.items())), self.mode, self.distance, self.second, self.angle, self.flip)
+    def spec(self, picks):
+        return ChamferSpec(tuple(sorted(picks.items())), self.mode, self.distance, self.second, self.angle, self.flip,
+                           reviewed=True)
 
 
 class ChamferDialog(ExtrudeDialog):
@@ -34,6 +37,7 @@ class ChamferDialog(ExtrudeDialog):
         self.picking_geometry = True
         shape = manager.current_part
         self._reference_faces = chamfer_reference_faces(shape)
+        self._chains = EdgeTreatmentChains(shape, chamfer=True)
         self.groups = [_Set({i: self._reference_face(i, manager.selected_face_id)
                              for i in sorted(manager.selected_edge_indices)})]
         self.active = 0
@@ -65,6 +69,17 @@ class ChamferDialog(ExtrudeDialog):
             self.mode.addItem(name, mode)
         self.mode.currentIndexChanged.connect(self.request_preview)
         self.form.addRow('Type', self.mode)
+        self.tangent = QtWidgets.QCheckBox('Tangent Chain')
+        self.tangent.setChecked(True)
+        self.tangent.setToolTip('Include the full native tangent contour for equal-distance chamfers.')
+        self.tangent.toggled.connect(self.update_preview)
+        self.form.addRow('', self.tangent)
+        self.corner_type = QtWidgets.QComboBox()
+        self.corner_type.addItem('Chamfer', 'default')
+        self.corner_type.addItem('Miter', 'miter')
+        self.corner_type.setToolTip('Miter intersects the bevel planes directly on supported perpendicular edges.')
+        self.corner_type.currentIndexChanged.connect(self.update_preview)
+        self.form.addRow('Corner Type', self.corner_type)
         self.distance = self.number(1., 0., 1000000.)
         self.second = self.number(1., 0., 1000000.)
         self.angle = self.number(45., 0., 90.)
@@ -91,9 +106,25 @@ class ChamferDialog(ExtrudeDialog):
         self.finished.connect(self.clear_preview)
         self.update_preview()
 
+    def _chain(self, group, index):
+        return self._chains.chain(index) if group.tangent and group.mode == 'equal' else (index,)
+
+    def _expanded_picks(self, group, *, strict=False):
+        picks = dict(group.picks)
+        for index in group.picks:
+            try:
+                indices = self._chain(group, index)
+            except ValueError:
+                if strict:
+                    raise
+                continue
+            for member in indices:
+                picks.setdefault(member, None)
+        return picks
+
     @property
     def edge_indices(self):
-        return sorted(self.groups[self.active].picks)
+        return sorted(self._expanded_picks(self.groups[self.active]))
 
     def set_document_units(self, unit):
         for field in (self.distance, self.second):
@@ -105,10 +136,11 @@ class ChamferDialog(ExtrudeDialog):
         group.mode = self.mode.currentData()
         group.distance, group.second = self.distance.value(), self.second.value()
         group.angle, group.flip = self.angle.value(), self.flip.isChecked()
+        group.tangent = self.tangent.isChecked()
 
     def specs(self):
         self._save()
-        return tuple(group.spec() for group in self.groups)
+        return tuple(group.spec(self._expanded_picks(group, strict=True)) for group in self.groups)
 
     def select_set(self, index, *, save=True):
         if save:
@@ -116,12 +148,14 @@ class ChamferDialog(ExtrudeDialog):
         self.active = index
         group = self.groups[index]
         with (QtCore.QSignalBlocker(self.mode), QtCore.QSignalBlocker(self.distance),
-              QtCore.QSignalBlocker(self.second), QtCore.QSignalBlocker(self.angle), QtCore.QSignalBlocker(self.flip)):
+              QtCore.QSignalBlocker(self.second), QtCore.QSignalBlocker(self.angle), QtCore.QSignalBlocker(self.flip),
+              QtCore.QSignalBlocker(self.tangent)):
             self.mode.setCurrentIndex(self.mode.findData(group.mode))
             self.distance.load_parameter(group.distance, {})
             self.second.load_parameter(group.second, {})
             self.angle.load_parameter(group.angle, {})
             self.flip.setChecked(group.flip)
+            self.tangent.setChecked(group.tangent)
         self.picking_geometry = True
         self.update_preview()
 
@@ -161,12 +195,20 @@ class ChamferDialog(ExtrudeDialog):
         return None if index is None else (index, face)
 
     def _belongs_to_another_set(self, index):
-        return any(index in group.picks for i, group in enumerate(self.groups) if i != self.active)
+        return any(index in self._expanded_picks(group) for i, group in enumerate(self.groups) if i != self.active)
 
     def scene_hover(self):
         manager = self.manager
         pick = self._pick_edge_from_face() if self._edge_editing_enabled() else None
-        target = ('edge', pick[0]) if pick is not None and not self._belongs_to_another_set(pick[0]) else None
+        target = None
+        if pick is not None:
+            index, _ = pick
+            try:
+                contour = self._chain(self.groups[self.active], index)
+            except ValueError:
+                contour = (index,)
+            if not any(self._belongs_to_another_set(member) for member in contour):
+                target = ('edge_chain', contour) if len(contour) > 1 else ('edge', index)
         if target != manager.hover_target:
             manager.preview_scene_target(target)
             manager.hover_target = target
@@ -175,12 +217,25 @@ class ChamferDialog(ExtrudeDialog):
         if not self._edge_editing_enabled() or (pick := self._pick_edge_from_face()) is None:
             return
         index, face = pick
-        if self._belongs_to_another_set(index):
-            self.message.setText('That edge is already in another chamfer selection set.')
+        group = self.groups[self.active]
+        self._save()
+        try:
+            chain = self._chain(group, index)
+        except ValueError as exc:
+            self.message.setText(str(exc))
             return
-        picks = self.groups[self.active].picks
-        if index in picks:
-            del picks[index]
+        if any(self._belongs_to_another_set(member) for member in chain):
+            self.message.setText('That edge or tangent chain is already in another chamfer selection set.')
+            return
+        picks = group.picks
+        if index in self._expanded_picks(group):
+            for seed in tuple(picks):
+                try:
+                    includes_index = index in self._chain(group, seed)
+                except ValueError:
+                    includes_index = seed == index
+                if includes_index:
+                    del picks[seed]
             if not picks:
                 self.picking_geometry = True
         else:
@@ -200,13 +255,15 @@ class ChamferDialog(ExtrudeDialog):
                 size += ' / ' + length(group.second)
             elif group.mode == 'angle':
                 size += f' / {group.angle:g}°'
-            rows.append((len(group.picks), {'equal': 'Equal', 'two': 'Two Dist.', 'angle': 'Dist. / Angle'}[group.mode], size))
+            rows.append((len(self._expanded_picks(group)), {'equal': 'Equal', 'two': 'Two Dist.', 'angle': 'Dist. / Angle'}[group.mode], size))
         self.set_list.show_rows(rows, self.active)
 
     def build_shape(self):
         source, specs = self.manager.current_part, self.specs()
-        if self.cache is None or self.cache[0] is not source or self.cache[1] != specs:
-            self.cache = source, specs, chamfer_groups(source, specs)
+        corner = self.corner_type.currentData()
+        key = specs, corner
+        if self.cache is None or self.cache[0] is not source or self.cache[1] != key:
+            self.cache = source, key, chamfer_groups(source, specs, corner=corner)
         return self.cache[2]
 
     def preview_mesh(self, shape):
@@ -227,6 +284,7 @@ class ChamferDialog(ExtrudeDialog):
         self.hint.setText('Distance 2 uses the picked side after flipping.' if mode == 'two' and self.flip.isChecked()
                           else 'Distance is measured along the face where you picked the edge.')
         self.hint.setVisible(mode != 'equal')
+        self.tangent.setEnabled(mode == 'equal')
         count = len(self.edge_indices)
         self.edges.set_selection(f'{count} selected' if count else 'Select', bool(count), picking=self.picking_geometry)
         plotter = self.manager.plotter

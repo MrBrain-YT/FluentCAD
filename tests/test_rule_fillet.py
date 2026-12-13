@@ -67,3 +67,31 @@ class RuleFilletTest(unittest.TestCase):
         with self.assertRaises(RebuildError):
             graph.edit(fillet.id, parameters={**fillet.parameters, 'radius': 100})
         self.assertEqual(graph.to_data(), before)
+
+    def test_rounds_and_fillets_choose_opposite_edges_of_native_blind_pocket(self):
+        block = cad.Solid.make_box(20, 20, 10)
+        tool = cad.Solid.make_cylinder(4, 6, plane=cad.Plane(origin=(10, 10, 5)))
+        stock = block.cut(tool)
+        wall = next(i for i, face in enumerate(stock.faces()) if face.geom_type == cad.GeomType.CYLINDER)
+        both = rule_fillet_edges(stock, 'all', (wall,))
+        convex = rule_fillet_edges(stock, 'all', (wall,), edge_type='convex')
+        concave = rule_fillet_edges(stock, 'all', (wall,), edge_type='concave')
+        self.assertEqual(len(convex), 1)
+        self.assertEqual(len(concave), 1)
+        self.assertEqual(set(both), {*convex, *concave})
+        self.assertAlmostEqual(stock.edges()[convex[0]].center().Z, 10)
+        self.assertAlmostEqual(stock.edges()[concave[0]].center().Z, 5)
+        self.assertLess(fillet_edge_groups(stock, [(convex, .5, None)], strict_scope=True).volume, stock.volume)
+        self.assertGreater(fillet_edge_groups(stock, [(concave, .5, None)], strict_scope=True).volume, stock.volume)
+
+    def test_convex_rule_fails_instead_of_silently_using_concave_edges(self):
+        self.assertEqual(len(rule_fillet_edges(self.body, 'all', (self.top,), edge_type='convex')), 4)
+        with self.assertRaisesRegex(ValueError, 'matching'):
+            rule_fillet_edges(self.body, 'all', (self.top,), edge_type='concave')
+
+    def test_strict_scope_does_not_modify_edges_outside_reviewed_selection(self):
+        slot = cad.extrude(cad.SlotOverall(10, 4), amount=5)
+        rim = [i for i, edge in enumerate(slot.edges()) if abs(edge.center().Z - 5) < 1e-8]
+        with self.assertRaisesRegex(ValueError, 'outside'):
+            fillet_edge_groups(slot, [(rim[:1], .45, None)], strict_scope=True)
+        self.assertLess(fillet_edge_groups(slot, [(rim, .45, None)], strict_scope=True).volume, slot.volume)

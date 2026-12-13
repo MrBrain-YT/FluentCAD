@@ -226,6 +226,74 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, original.volume)
 
+    def test_rule_edge_filter_previews_and_edits_only_supported_matches(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.fillet_type.setCurrentIndex(dialog.fillet_type.findData('rule'))
+        rule = dialog.rule_fillet
+        top = next(i for i, face in enumerate(original.faces()) if face.normal_at().Z > .9)
+        manager._get_face_under_mouse = Mock(return_value=(top, None))
+        manager._on_click()
+        rule.edge_types.setCurrentIndex(rule.edge_types.findData('concave'))
+        self.assertIsNone(dialog.result_shape)
+        self.assertIn('matching', dialog.message.text())
+        rule.edge_types.setCurrentIndex(rule.edge_types.findData('convex'))
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['rule_fillet']['edge_type'], 'convex')
+        self.assertLess(manager.current_part.volume, original.volume)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        field = editor.fields['rule_fillet', 'edge_type'][0]
+        field.setCurrentIndex(field.findData('concave'))
+        editor.refresh()
+        self.assertFalse(editor.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        field.setCurrentIndex(field.findData('both'))
+        editor.accept()
+        self.assertNotIn('edge_type', manager.parametric_graph.features[-1].parameters['rule_fillet'])
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.features[-1].parameters['rule_fillet']['edge_type'], 'convex')
+
+    def test_rule_fillet_accepts_operation_sets_and_revalidates_exact_creation_faces(self):
+        from UI.model.feature_graph import feature_dependencies
+        from UI.model.geometry_references import make_reference
+
+        owner, manager = self.owner, self.owner.action_manager
+        prefix = manager.parametric_graph
+        block = prefix.features[-1]
+        stock = prefix.results[block.id]
+        top = next(i for i, face in enumerate(stock.faces()) if face.normal_at().Z > .9)
+        hole = Feature.create('Hole 1', 'hole', {
+            'face': make_reference(block.id, stock, 'face', top, prefix.body_names[block.id]),
+            'diameter': 3., 'depth': 3.,
+        }, block.id)
+        manager.install_parametric_graph(FeatureGraph([block, hole], previous=prefix), reset_history=True)
+        initial = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.fillet_type.setCurrentIndex(dialog.fillet_type.findData('rule'))
+        rule = dialog.rule_fillet
+        rule.source.setCurrentIndex(rule.source.findData('operations'))
+        rule.edge_types.setCurrentIndex(rule.edge_types.findData('concave'))
+        dialog.controls['rule_radius'].setValue(.3)
+        self.assertEqual(rule.feature_rows[0][1].currentData(), hole.id)
+        rule.toggle_operation(0)
+        self.assertEqual(rule.feature_rows[0][2].text(), '1')
+        result = dialog.result_shape
+        self.assertIsNotNone(result, dialog.message.text())
+        self.assertGreater(result.volume, initial.volume)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['rule_fillet']['operation_sets'], [[hole.id], []])
+        self.assertIn(hole.id, feature_dependencies(feature))
+        reopened = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertAlmostEqual(reopened.results[feature.id].volume, result.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, initial.volume)
+
     def test_full_round_command_uses_three_roles_and_undoes_one_exact_feature(self):
         owner, manager = self.owner, self.owner.action_manager
         original = manager.current_part
@@ -270,6 +338,182 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, original.volume)
 
+    def test_full_round_cap_preserves_nonrectangular_lower_body_in_graph(self):
+        import build123d as cad
+        from UI.model.legacy_conversion import encode_body
+
+        owner, manager = self.owner, self.owner.action_manager
+        lower = cad.Solid.make_box(18, 12, 3, cad.Plane(origin=(-4, -2, 0)))
+        upper = cad.Solid.make_box(10, 8, 8, cad.Plane(origin=(0, 0, 3)))
+        stock = Feature.create('Stock', 'frozen_body', {'brep': encode_body(lower.fuse(upper).clean())})
+        manager.install_parametric_graph(FeatureGraph([stock]), reset_history=True)
+        initial = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.fillet_type.setCurrentIndex(dialog.fillet_type.findData('full_round'))
+        cap, a, b = [next(i for i, face in enumerate(initial.faces())
+                          if face.center().Z > 6 and face.normal_at().dot(direction) > .9999)
+                     for direction in (cad.Vector(0, 0, 1), cad.Vector(0, 1, 0), cad.Vector(0, -1, 0))]
+        manager._get_face_under_mouse = Mock(side_effect=[(cap, None), (a, None), (b, None)])
+        for _ in range(3):
+            manager._on_click()
+        result = dialog.result_shape
+        self.assertIsNotNone(result, dialog.message.text())
+        self.assertAlmostEqual(initial.volume - result.volume, (32. - 8. * math.pi) * 10.)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertIs(feature.parameters['full_round_cap'], True)
+        replay = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertAlmostEqual(replay.results[feature.id].volume, result.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, initial.volume)
+
+    def test_asymmetric_fillet_pick_first_face_flip_edit_and_rebuild(self):
+        owner, manager = self.owner, self.owner.action_manager
+        initial = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.radius_type.setCurrentIndex(dialog.radius_type.findData('asymmetric'))
+        self.assertFalse(dialog.form.isRowVisible(dialog.fillet_tangent))
+        self.assertTrue(dialog.form.isRowVisible(dialog.fillet_flip))
+        edge = 0
+        first = next(i for i, f in enumerate(initial.faces())
+                     if any(e.is_same(initial.edges()[edge]) for e in f.edges()))
+        manager._get_face_under_mouse = Mock(return_value=(first, None))
+        manager._edge_on_face = Mock(return_value=edge)
+        manager._on_click()
+        dialog.controls['value'].setValue(1.25)
+        dialog.controls['end_radius'].setValue(2.)
+        dialog.fillet_flip.setChecked(True)
+        dialog.flush_preview()
+        result = dialog.result_shape
+        self.assertIsNotNone(result, dialog.message.text())
+        self.assertFalse(manager.graph_undo)
+        self.assertAlmostEqual(initial.volume - result.volume, initial.edges()[edge].length * 2.5 * (1 - math.pi / 4))
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        params = feature.parameters['asymmetric_fillet']
+        self.assertTrue(params['flip'])
+        self.assertEqual(params['side']['kind'], 'face')
+        replay = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertAlmostEqual(replay.results[feature.id].volume, result.volume)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        editor.fields['asymmetric_fillet', 'second_setback'][0].setText('1.75')
+        editor.accept()
+        self.assertGreater(manager.current_part.volume, result.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, result.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, initial.volume)
+
+    def test_curvature_fillet_weight_updates_native_preview_and_history(self):
+        owner, manager = self.owner, self.owner.action_manager
+        initial = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        self.assertFalse(dialog.form.isRowVisible(dialog.fillet_weight))
+        dialog.fillet_continuity.setCurrentIndex(dialog.fillet_continuity.findData('g2'))
+        self.assertTrue(dialog.form.isRowVisible(dialog.fillet_weight))
+        index = 0
+        face = next(i for i, f in enumerate(initial.faces())
+                    if any(e.is_same(initial.edges()[index]) for e in f.edges()))
+        manager._get_face_under_mouse = Mock(return_value=(face, None))
+        manager._edge_on_face = Mock(return_value=index)
+        manager._on_click()
+        dialog.controls['value'].setValue(1.75)
+        dialog.fillet_weight.setValue(.5)
+        dialog.flush_preview()
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        low = dialog.result_shape.volume
+        dialog.fillet_weight.setValue(1.5)
+        dialog.flush_preview()
+        high = dialog.result_shape.volume
+        self.assertGreater(high, low)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['curvature_fillet']['tangency_weight'], 1.5)
+        self.assertAlmostEqual(FeatureGraph.from_data(manager.parametric_graph.to_data()).results[feature.id].volume, high)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        editor.fields['curvature_fillet', 'tangency_weight'][0].setText('.5')
+        editor.accept()
+        self.assertAlmostEqual(manager.current_part.volume, low)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, high)
+
+    def test_full_round_sets_commit_multiple_bodies_and_keep_untouched_identity(self):
+        import build123d as cad
+        from UI.model.legacy_conversion import encode_body
+
+        owner, manager = self.owner, self.owner.action_manager
+        solids = [cad.Solid.make_box(10, 8, 6, cad.Plane(origin=(x, 0, 0))) for x in (0, 20, 40)]
+        stock = Feature.create('Three bodies', 'frozen_body', {'brep': encode_body(cad.Part(solids))})
+        manager.install_parametric_graph(FeatureGraph([stock]), reset_history=True)
+        initial = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.fillet_type.setCurrentIndex(dialog.fillet_type.findData('full_round'))
+        full = dialog.full_round
+
+        def roles(center_x):
+            return [next(i for i, face in enumerate(initial.faces())
+                         if abs(face.center().X - center_x) < .1 and face.normal_at().dot(direction) > .9999)
+                    for direction in (cad.Vector(0, 0, 1), cad.Vector(0, 1, 0), cad.Vector(0, -1, 0))]
+
+        first, second = roles(5), roles(45)
+        def pick(group):
+            manager._get_face_under_mouse = Mock(side_effect=[(index, None) for index in group])
+            # A selected set auto-advances its fields and ends picking on completion.
+            for _ in range(3):
+                manager._on_click()
+
+        pick(first)
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        full.set_list.add_button.click()
+        self.assertIsNone(dialog.result_shape)
+        pick(first)
+        self.assertIn('different solid', dialog.message.text())
+        full.set_list.remove_button.click()
+        full.set_list.add_button.click()
+        pick(second)
+        result = dialog.result_shape
+        self.assertIsNotNone(result, dialog.message.text())
+        self.assertTrue(result.solids()[1].is_same(initial.solids()[1]))
+        self.assertAlmostEqual(result.solids()[0].volume, result.solids()[2].volume)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(len(feature.parameters['full_round_sets']), 2)
+        replay = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertAlmostEqual(replay.results[feature.id].volume, result.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, initial.volume)
+
+    def test_press_pull_on_exact_round_face_edits_originating_timeline_feature(self):
+        from UI.model.geometry_references import make_reference
+
+        owner, manager = self.owner, self.owner.action_manager
+        prefix = manager.parametric_graph
+        block = prefix.features[-1]
+        stock = prefix.results[block.id]
+        edge = make_reference(block.id, stock, 'edge', 0, prefix.body_names[block.id])
+        rounded = Feature.create('Original Fillet', 'fillet', {'edges': [edge], 'radius': .75}, block.id)
+        manager.install_parametric_graph(FeatureGraph([block, rounded], previous=prefix), reset_history=True)
+        shape = manager.current_part
+        index = next(i for i, face in enumerate(shape.faces()) if face.geom_type.name == 'CYLINDER')
+        manager.selected_face_ids = {index}
+        manager.selected_face_id = index
+        owner.open_press_pull()
+        editor = owner.active_operation_dialog
+        self.assertEqual(editor.feature.id, rounded.id)
+        editor.fields['radius',][0].setText('1.25')
+        editor.accept()
+        self.assertEqual(len(manager.parametric_graph.features), 2)
+        self.assertEqual(manager.parametric_graph.features[-1].id, rounded.id)
+        self.assertLess(manager.current_part.volume, shape.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, shape.volume)
+
     def test_radius_type_switches_fields_and_clear_button_empties_selection(self):
         owner, manager = self.owner, self.owner.action_manager
         self.press_f(owner.plotter)
@@ -289,6 +533,106 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertFalse(dialog.edge_input.clear_button.isEnabled())
         self.assertFalse(dialog.edge_indices)
         self.assertIsNone(dialog.result_shape)
+
+    def test_chord_fillet_preview_history_edit_and_undo(self):
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.radius_type.setCurrentIndex(dialog.radius_type.findData('chord'))
+        manager._edge_at_cursor = Mock(return_value=0)
+        manager._on_click()
+        dialog.controls['value'].setValue(1.25)
+        dialog.flush_preview()
+        self.assertFalse(dialog.controls['variable'].isChecked())
+        self.assertFalse(dialog.form.isRowVisible(dialog.controls['end_radius']))
+        self.assertEqual(dialog.form.labelForField(dialog.controls['value']).text(), 'Chord Length')
+        self.assertEqual(dialog.fillet_set_list.table.topLevelItem(0).text(1), 'Chord Length')
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        preview_volume = dialog.result_shape.volume
+        self.assertFalse(manager.graph_undo)
+        dialog.accept()
+        graph = manager.parametric_graph
+        feature = graph.features[-1]
+        self.assertEqual(feature.parameters['edge_groups'][0]['chord_length'], 1.25)
+        self.assertAlmostEqual(FeatureGraph.from_data(graph.to_data()).results[feature.id].volume, preview_volume)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        editor.fields['edge_groups', 0, 'chord_length'][0].setText('1.5')
+        editor.accept()
+        self.assertLess(manager.current_part.volume, preview_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, preview_volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_fillet_face_boundary_adds_and_toggles_exact_edges_as_one_pick(self):
+        from UI.model.rule_fillet import rule_fillet_edges
+
+        owner, manager = self.owner, self.owner.action_manager
+        original = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        top = next(i for i, face in enumerate(original.faces()) if face.normal_at().Z > .9)
+        expected = list(rule_fillet_edges(original, 'all', (top,)))
+        dialog.fillet_pick_type.setCurrentIndex(dialog.fillet_pick_type.findData('faces'))
+        manager._get_face_under_mouse = Mock(return_value=(top, None))
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, expected)
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        dialog.controls['value'].setValue(.75)
+        dialog.flush_preview()
+        volume = dialog.result_shape.volume
+        manager._on_click()
+        self.assertEqual(dialog.edge_indices, [])
+        self.assertIsNone(dialog.result_shape)
+        self.assertAlmostEqual(dialog.controls['value'].value(), .75)
+        manager._on_click()
+        self.assertAlmostEqual(dialog.result_shape.volume, volume)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(len(feature.parameters['edges']), 4)
+        self.assertTrue(feature.parameters['reviewed_edges'])
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_fillet_feature_edges_toggle_only_new_brep_rims_without_timeline_rollback(self):
+        from UI.model.geometry_references import make_reference
+
+        owner, manager = self.owner, self.owner.action_manager
+        graph = manager.parametric_graph
+        block = graph.features[-1]
+        stock = graph.results[block.id]
+        top = next(i for i, face in enumerate(stock.faces()) if face.normal_at().Z > .9)
+        hole = Feature.create('Hole 1', 'hole', {
+            'face': make_reference(block.id, stock, 'face', top, graph.body_names[block.id]),
+            'diameter': 3., 'depth': 3.,
+        }, block.id)
+        manager.install_parametric_graph(FeatureGraph([block, hole], previous=graph), reset_history=True)
+        initial = manager.current_part
+        self.press_f(owner.plotter)
+        dialog = owner.active_operation_dialog
+        dialog.fillet_pick_type.setCurrentIndex(dialog.fillet_pick_type.findData('features'))
+        self.assertTrue(dialog.form.isRowVisible(dialog.fillet_feature_choice_group))
+        self.assertEqual(dialog.fillet_feature.currentData(), hole.id)
+        dialog.controls['value'].setValue(.3)
+        dialog.fillet_feature_pick.click()
+        self.assertEqual(len(dialog.edge_indices), 2)
+        self.assertTrue(all(initial.edges()[i].geom_type.name == 'CIRCLE' for i in dialog.edge_indices))
+        result = dialog.result_shape
+        self.assertIsNotNone(result, dialog.message.text())
+        self.assertIs(manager.current_part, initial)
+        dialog.fillet_feature_pick.click()
+        self.assertFalse(dialog.edge_indices)
+        self.assertIsNone(dialog.result_shape)
+        dialog.fillet_feature_pick.click()
+        self.assertAlmostEqual(dialog.result_shape.volume, result.volume)
+        dialog.accept()
+        selected = manager.parametric_graph.features[-1]
+        replay = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertAlmostEqual(replay.results[selected.id].volume, result.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, initial.volume)
 
     def test_preselection_toggle_clear_and_cancel_restore_source(self):
         owner, manager = self.owner, self.owner.action_manager
@@ -435,6 +779,64 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, rounded_volume)
 
+    def test_edge_treatment_tangent_chain_toggle_and_reviewed_replay(self):
+        import build123d as cad
+        from UI.model.legacy_conversion import encode_body
+
+        owner, manager = self.owner, self.owner.action_manager
+        slot = cad.extrude(cad.SlotOverall(10, 4), amount=5)
+        solid = Feature.create('Slot', 'frozen_body', {'brep': encode_body(slot)})
+        base = FeatureGraph([solid])
+        for command in ('fillet_selected', 'chamfer_selected'):
+            with self.subTest(command=command):
+                manager.install_parametric_graph(base, reset_history=True)
+                initial = manager.current_part
+                top = tuple(i for i, e in enumerate(initial.edges()) if abs(e.center().Z - 5) < 1e-8)
+                owner.command_actions[command].trigger()
+                dialog = owner.active_operation_dialog
+                if command == 'fillet_selected':
+                    tangent = dialog.fillet_tangent
+                    pick = manager._edge_at_cursor = Mock(return_value=top[0])
+                    field = dialog.controls['value']
+                    count = lambda: len(dialog.fillet_values()[0][0])
+                else:
+                    tangent = dialog.tangent
+                    pick = manager._edge_on_face = Mock(return_value=top[0])
+                    manager._get_face_under_mouse = Mock(return_value=(0, None))
+                    field = dialog.distance
+                    count = lambda: len(dialog.edge_indices)
+                field.setValue(.4)
+                manager._on_hover()
+                self.assertEqual(manager.hover_target, ('edge_chain', top))
+                self.assertIsNotNone(manager.hover_actor)
+                manager._on_click()
+                self.assertEqual(count(), 4)
+                self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+                expected = dialog.result_shape.volume
+                tangent.setChecked(False)
+                self.assertEqual(count(), 1)
+                self.assertIsNone(dialog.result_shape)
+                self.assertIn('complete tangent chain', dialog.message.text())
+                self.assertAlmostEqual(field.value(), .4)
+                tangent.setChecked(True)
+                self.assertEqual(count(), 4)
+                pick.return_value = top[1]
+                manager._on_click()
+                self.assertEqual(count(), 0)
+                self.assertIsNone(dialog.result_shape)
+                manager._on_click()
+                self.assertEqual(count(), 4)
+                self.assertAlmostEqual(dialog.result_shape.volume, expected)
+                dialog.accept()
+                feature = manager.parametric_graph.features[-1]
+                group = feature.parameters.get('edge_groups', [feature.parameters])[0]
+                self.assertTrue(group['reviewed_edges'])
+                self.assertEqual(len(group.get('edges', group.get('picks'))), 4)
+                restored = FeatureGraph.from_data(manager.parametric_graph.to_data())
+                self.assertAlmostEqual(restored.results[feature.id].volume, expected)
+                self.assertTrue(manager.undo_solid())
+                self.assertAlmostEqual(manager.current_part.volume, initial.volume)
+
     def test_chamfer_locked_preview_ctrl_edits_actual_edge_and_reference_face(self):
         owner, manager = self.owner, self.owner.action_manager
         # Other Qt tests can leave a synthetic global keyboard modifier behind.
@@ -564,6 +966,41 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertAlmostEqual(manager.current_part.volume, preview.volume)
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.current_part.volume, original.volume)
+
+    def test_chamfer_corner_combo_switches_native_patch_and_exact_miter(self):
+        from UI.main.chamfer_dialog import ChamferDialog
+
+        owner, manager = self.owner, self.owner.action_manager
+        shape = manager.current_part
+        points = list(shape.vertices())
+        corner = min((v.center() for v in points), key=lambda v: tuple(v))
+        adjacent = [i for i, edge in enumerate(shape.edges())
+                    if any((v.center() - corner).length < 1e-8 for v in edge.vertices())]
+        self.assertEqual(len(adjacent), 3)
+        manager.selected_edge_indices = set(adjacent)
+        dialog = ChamferDialog(manager, owner.window)
+        owner.show_scene_operation(dialog, 'Chamfer')
+        patched = dialog.result_shape
+        self.assertIsNotNone(patched, dialog.message.text())
+        self.assertFalse(manager.graph_undo)
+        dialog.corner_type.setCurrentIndex(dialog.corner_type.findData('miter'))
+        rounded = dialog.result_shape
+        self.assertIsNotNone(rounded, dialog.message.text())
+        self.assertGreater(rounded.volume, patched.volume)
+        dialog.accept()
+        feature = manager.parametric_graph.features[-1]
+        self.assertEqual(feature.parameters['corner_type'], 'miter')
+        replay = FeatureGraph.from_data(manager.parametric_graph.to_data())
+        self.assertAlmostEqual(replay.results[feature.id].volume, rounded.volume)
+        owner.edit_feature_settings(feature)
+        editor = owner.active_operation_dialog
+        field = editor.fields['corner_type',][0]
+        field.setCurrentIndex(field.findData('default'))
+        editor.accept()
+        self.assertNotIn('corner_type', manager.parametric_graph.features[-1].parameters)
+        self.assertAlmostEqual(manager.current_part.volume, patched.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, rounded.volume)
 
     def open_hole(self):
         from UI.main.extrude_dialog import SolidFeatureDialog

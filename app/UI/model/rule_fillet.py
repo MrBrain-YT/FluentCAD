@@ -1,16 +1,62 @@
 """Resolve a face-based fillet rule against the current B-rep."""
+from build123d import GeomType
 from OCP.BRep import BRep_Tool
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+from OCP.Precision import Precision
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_IN, TopAbs_OUT
 from OCP.TopExp import TopExp
 from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
+from OCP.gp import gp_Pnt
 from UI.model.geometry_references import resolve_reference
 
 RULE_FILLET_MODES = (('All Edges', 'all'), ('Between Faces', 'between'))
+RULE_EDGE_TYPES = (('Rounds and Fillets', 'both'), ('Rounds Only', 'convex'), ('Fillets Only', 'concave'))
 
 
-def rule_fillet_edges(shape, mode, first, second=()):
+def _edge_sense(edge, supports, classifier):
+    # In a local normal section the two mixed-sign quadrants are outside
+    # a convex wedge and inside a concave wedge. Work on one owning solid
+    # (not fused tessellation), and require agreement along the native edge.
+    if edge.geom_type not in (GeomType.LINE, GeomType.CIRCLE) or any(
+            face.geom_type not in (GeomType.PLANE, GeomType.CYLINDER) for face in supports):
+        return None
+    sense = None
+    tolerance = max(Precision.Confusion_s(), BRep_Tool.Tolerance_s(edge.wrapped),
+                    *(BRep_Tool.Tolerance_s(face.wrapped) for face in supports))
+    for station in (.25, .5, .75):
+        position = edge.position_at(station)
+        try:
+            a, b = (face.normal_at(position).normalized() for face in supports)
+            difference = a - b
+            if difference.length < 1e-4 or (a + b).length < 1e-4:
+                return None
+            direction = difference.normalized()
+        except (RuntimeError, ValueError):
+            return None
+        # Probe both sides with two offsets safely above modeling tolerance.
+        # Classifications that change with scale are not reliable witnesses.
+        scale = max(48 * tolerance / difference.length, edge.length * 2e-6)
+        if scale > edge.length * .002:
+            return None
+        for distance in (scale, scale * 2.):
+            states = []
+            for sign in (-1, 1):
+                point = position + direction * (sign * distance)
+                classifier.Perform(gp_Pnt(point.X, point.Y, point.Z), tolerance)
+                states.append(classifier.State())
+            observed = ('convex' if states == [TopAbs_OUT, TopAbs_OUT]
+                        else 'concave' if states == [TopAbs_IN, TopAbs_IN] else None)
+            if observed is None or sense is not None and observed != sense:
+                return None
+            sense = observed
+    return sense
+
+
+def rule_fillet_edges(shape, mode, first, second=(), edge_type='both'):
     if mode not in ('all', 'between'):
         raise ValueError('Choose a supported fillet rule.')
+    if edge_type not in {key for _, key in RULE_EDGE_TYPES}:
+        raise ValueError('Choose a supported Rule Fillet edge type.')
     if not first or mode == 'between' and not second:
         raise ValueError('Select faces for every set used by the rule.')
     if mode == 'between' and set(first).intersection(second):
@@ -31,6 +77,9 @@ def rule_fillet_edges(shape, mode, first, second=()):
     def touches(neighbors, group):
         return any(neighbor.IsSame(face) for neighbor in neighbors for face in group)
 
+    owners = []
+    if edge_type != 'both':
+        owners = [(tuple(solid.edges()), BRepClass3d_SolidClassifier(solid.wrapped)) for solid in shape.solids()]
     edges = []
     for index, edge in enumerate(shape.edges()):
         native = edge.wrapped
@@ -39,17 +88,42 @@ def rule_fillet_edges(shape, mode, first, second=()):
         neighbors = tuple(adjacency.FindFromKey(native))
         if (len(neighbors) == 2 and touches(neighbors, first)
                 and (mode != 'between' or touches(neighbors, second))):
+            if owners:
+                classifiers = [c for candidates, c in owners
+                               if any(candidate.wrapped.IsSame(native) for candidate in candidates)]
+                supports = [face for face in faces if any(a.IsSame(face.wrapped) for a in neighbors)]
+                if len(classifiers) != 1 or len(supports) != 2 or _edge_sense(edge, supports, classifiers[0]) != edge_type:
+                    continue
             edges.append(index)
+    if not edges and edge_type != 'both':
+        raise ValueError('The selected faces do not have any edges matching this Rule Fillet type.')
     if not edges:
         raise ValueError('The selected face sets do not share any edges.' if mode == 'between'
                          else 'The selected faces do not have any edges.')
     return tuple(edges)
 
 
-def rebuild_rule_fillet(shape, config, radius, source_id, body_names):
+def resolve_rule_feature_sets(graph, shape, selections):
+    from UI.model.fillet_feature_selection import surviving_operation_faces
+
+    if (not isinstance(selections, (tuple, list)) or len(selections) != 2 or not selections[0]
+            or any(not isinstance(group, (tuple, list)) or len(group) > 40
+                   or any(not isinstance(identity, str) or not identity for identity in group)
+                   or len(set(group)) != len(group) for group in selections)
+            or set(selections[0]).intersection(selections[1])):
+        raise ValueError('Select different operations for the Rule Fillet sets.')
+    output = []
+    for group in selections:
+        indices = {index for identity in group for index in surviving_operation_faces(graph, identity, shape)}
+        output.append(tuple(sorted(indices)))
+    return tuple(output)
+
+
+def rebuild_rule_fillet(shape, config, radius, source_id, body_names, *, graph=None):
     from UI.model.surface_operations import fillet_edge_groups
 
-    if not isinstance(config, dict) or set(config) != {'mode', 'first', 'second'}:
+    keys = {'mode', 'first', 'second'}
+    if not isinstance(config, dict) or not keys <= set(config) <= keys | {'edge_type', 'operation_sets'}:
         raise ValueError('Invalid Rule Fillet settings.')
 
     def faces(group):
@@ -58,5 +132,13 @@ def rebuild_rule_fillet(shape, config, radius, source_id, body_names):
             raise ValueError('Rule Fillet requires saved face references.')
         return [resolve_reference(ref, shape, source_id, body_names=body_names) for ref in group]
 
-    edges = rule_fillet_edges(shape, config['mode'], faces(config['first']), faces(config['second']))
-    return fillet_edge_groups(shape, [(edges, radius, None)])
+    edge_type = config.get('edge_type', 'both')
+    first, second = faces(config['first']), faces(config['second'])
+    operation_sets = config.get('operation_sets')
+    if 'operation_sets' in config:
+        live = resolve_rule_feature_sets(graph, shape, operation_sets)
+        if live != (tuple(sorted(first)), tuple(sorted(second))):
+            raise ValueError('The selected operations changed their reviewed faces. Review the sets again.')
+    edges = rule_fillet_edges(shape, config['mode'], first, second, edge_type)
+    return fillet_edge_groups(shape, [(edges, radius, None)],
+                              strict_scope=edge_type != 'both' or operation_sets is not None)

@@ -7891,6 +7891,16 @@ class LayoutManager:
             popup.deleteLater()
         return True
 
+    def try_edit_press_pull_round(self, index):
+        from UI.model.fillet_face_edit import editable_fillet_face
+
+        manager = self.action_manager
+        feature = editable_fillet_face(manager.parametric_graph, manager.current_part, index)
+        if feature is None:
+            return False
+        self.edit_feature_settings(feature)
+        return True
+
     def open_press_pull(self):
         manager = self.action_manager
         if manager.interaction_locked or manager.profile_selection_callback is not None:
@@ -7904,7 +7914,11 @@ class LayoutManager:
         elif manager.current_part is not None and manager.selected_edge_indices:
             self.show_scene_operation(SolidFeatureDialog(manager, 'fillet_selected', self.window), 'Fillet')
         elif manager.current_part is not None and (manager.selected_face_id >= 0 or manager.selected_face_ids):
-            self.show_scene_operation(SolidDetailDialog(manager, 'press_pull', self.window), 'Offset Face')
+            pick = set(manager.selected_face_ids)
+            if manager.selected_face_id >= 0:
+                pick.add(manager.selected_face_id)
+            if len(pick) != 1 or not self.try_edit_press_pull_round(next(iter(pick))):
+                self.show_scene_operation(SolidDetailDialog(manager, 'press_pull', self.window), 'Offset Face')
         else:
             picker = PressPullPicker(manager, self.window)
             picker.picked.connect(self.route_press_pull)
@@ -7939,7 +7953,7 @@ class LayoutManager:
         elif kind == 'edge':
             dialog = SolidFeatureDialog(manager, 'fillet_selected', self.window, edge_indices=(index,))
             self.show_scene_operation(dialog, 'Fillet')
-        elif kind == 'face':
+        elif kind == 'face' and not self.try_edit_press_pull_round(index):
             dialog = SolidDetailDialog(manager, 'press_pull', self.window, face_indices=(index,))
             self.show_scene_operation(dialog, 'Offset Face')
 

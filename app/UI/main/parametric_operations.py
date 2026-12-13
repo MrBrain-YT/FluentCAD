@@ -51,8 +51,16 @@ def commit_parametric_operation(manager, dialog):
         from UI.model.full_round_fillet import full_round_references
 
         kind = 'fillet'
-        params = {'full_round': full_round_references(
-            dialog.full_round.faces, lambda i: make_reference(source.id, shape, 'face', i, body_names))}
+        groups = tuple(tuple(group) for group in dialog.full_round.sets)
+        saved = [full_round_references(group, lambda i: make_reference(source.id, shape, 'face', i, body_names))
+                 for group in groups]
+        if len(saved) > 1:
+            params = {'full_round_sets': saved}
+        else:
+            params = {'full_round': saved[0]}
+            observed = getattr(dialog, '_full_round_cache', None)
+            if observed is not None and observed[1] == groups and observed[3]:
+                params['full_round_cap'] = True
     elif kind == 'fillet_selected' and getattr(dialog, 'rule_fillet', None) is not None and dialog.uses_rule_fillet():
         kind = 'fillet'
         mode, first, second = dialog.rule_fillet.geometry()
@@ -60,25 +68,45 @@ def commit_parametric_operation(manager, dialog):
                                       for index in indices]
         params = {'radius': value('rule_radius'),
                   'rule_fillet': {'mode': mode, 'first': face_refs(first), 'second': face_refs(second)}}
+        if dialog.rule_fillet.edge_type != 'both':
+            params['rule_fillet']['edge_type'] = dialog.rule_fillet.edge_type
+        if (operations := dialog.rule_fillet.operation_sets()) is not None:
+            params['rule_fillet']['operation_sets'] = [list(group) for group in operations]
+    elif kind == 'fillet_selected' and getattr(dialog, '_using_profile_fillet', lambda: False)():
+        kind = 'fillet'
+        edge, face, first, second, flip, weight = dialog.profiled_fillet_selection()
+        selection = {'edge': make_reference(source.id, shape, 'edge', edge, body_names),
+                     'side': make_reference(source.id, shape, 'face', face, body_names)}
+        if dialog._using_curvature_fillet():
+            params = {'curvature_fillet': {**selection, 'first_setback': first, 'tangency_weight': weight}}
+        else:
+            params = {'asymmetric_fillet': {**selection, 'first_setback': first,
+                                            'second_setback': second, 'flip': flip}}
     elif kind == 'fillet_selected':
         kind = 'fillet'
         groups = []
         for indices, radius, end, *points in dialog.fillet_values():
             group = {'edges': [make_reference(source.id, shape, 'edge', i, body_names) for i in indices],
                      'radius': radius}
+            if len(points) > 1 and points[1]:
+                group['chord_length'] = group.pop('radius')
+            if len(points) > 2 and points[2]:
+                group['reviewed_edges'] = True
             if end is not None:
                 group['end_radius'] = end
             if points and points[0]:
                 group['radius_points'] = [{'position_percent': position, 'radius': radius}
                                           for position, radius in sorted(points[0])]
             groups.append(group)
-        params = (groups[0] if len(groups) == 1 and 'end_radius' not in groups[0]
+        params = (groups[0] if len(groups) == 1 and {'end_radius', 'chord_length'}.isdisjoint(groups[0])
                   else {'edge_groups': groups})
     elif kind == 'chamfer_selected':
         kind = 'chamfer'
         groups = []
         for spec in dialog.specs():
             group = {'mode': spec.mode, 'distance': spec.distance, 'picks': []}
+            if spec.reviewed:
+                group['reviewed_edges'] = True
             if spec.mode == 'two':
                 group.update(second_distance=spec.second, flip=spec.flip)
             elif spec.mode == 'angle':
@@ -90,6 +118,8 @@ def commit_parametric_operation(manager, dialog):
                 group['picks'].append(pick)
             groups.append(group)
         params = {'edge_groups': groups}
+        if getattr(dialog, 'corner_type', None) is not None and dialog.corner_type.currentData() == 'miter':
+            params['corner_type'] = 'miter'
     elif kind in ('fillet', 'chamfer'):
         params = {'edges': [make_reference(source.id, shape, 'edge', i, body_names)
                             for i in range(len(list(shape.edges())))],

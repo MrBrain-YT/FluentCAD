@@ -67,14 +67,76 @@ def full_round_fillet(shape, indices):
     return cad.Part(list(result.solids()))
 
 
-def rebuild_full_round_fillet(shape, config, source_id, body_names):
+def rebuild_full_round_fillet(shape, config, source_id, body_names, *, use_cap=False):
     if not isinstance(config, dict) or set(config) != set(_ROLES):
         raise ValueError('Invalid Full Round settings.')
     if any(not isinstance(ref, dict) or ref.get('kind') != 'face' for ref in config.values()):
         raise ValueError('Full Round requires three saved face references.')
-    return full_round_fillet(shape, tuple(resolve_reference(config[role], shape, source_id, body_names=body_names)
-                                          for role in _ROLES))
+    indices = tuple(resolve_reference(config[role], shape, source_id, body_names=body_names) for role in _ROLES)
+    if use_cap:
+        from UI.model.full_round_cap import full_round_cap
+
+        return full_round_cap(shape, indices)
+    return full_round_fillet(shape, indices)
+
+
+def preview_full_round(shape, indices):
+    try:
+        return full_round_fillet(shape, indices), False
+    except ValueError:
+        if len(indices) != 3 or any(index is None for index in indices) or len(set(indices)) != 3:
+            raise
+
+    from UI.model.full_round_cap import full_round_cap
+
+    return full_round_cap(shape, indices), True
 
 
 def full_round_references(indices, reference):
     return {role: reference(index) for role, index in zip(_ROLES, indices)}
+
+
+
+def preview_full_round_sets(shape, groups):
+    """One full-round strip per reviewed solid, preserving untouched bodies."""
+    if len(groups) == 1:
+        return preview_full_round(shape, groups[0])
+    if not groups or len(groups) > 40 or any(len(group) != 3 or None in group for group in groups):
+        raise ValueError('Select a center and both sides for every Full Round set.')
+    faces, originals = list(shape.faces()), list(shape.solids())
+    rounds = {}
+    local_faces = [tuple(solid.faces()) for solid in originals]
+    for group in groups:
+        if len(set(group)) != 3 or any(type(i) is not int or not 0 <= i < len(faces) for i in group):
+            raise ValueError('Each Full Round set needs three different valid faces.')
+        matches = []
+        for owner, local in enumerate(local_faces):
+            indices = [next((j for j, candidate in enumerate(local) if candidate.is_same(faces[index])), None)
+                       for index in group]
+            if None not in indices:
+                matches.append((owner, indices))
+        if len(matches) != 1:
+            raise ValueError('The faces of each Full Round set must belong to one unambiguous solid.')
+        owner, indices = matches[0]
+        if owner in rounds:
+            raise ValueError('Use a different solid body for each Full Round set in one operation.')
+        result, _ = preview_full_round(cad.Part([originals[owner]]), indices)
+        round_solid, = result.solids()
+        rounds[owner] = round_solid
+    combined = cad.Part([rounds.get(i, original) for i, original in enumerate(originals)])
+    if not combined.is_valid:
+        raise ValueError('The Full Round sets did not leave valid solid bodies.')
+    return combined, True
+
+
+def rebuild_full_round_sets(shape, settings, source_id, body_names):
+    if not isinstance(settings, list) or not 2 <= len(settings) <= 40:
+        raise ValueError('Choose two or more Full Round sets.')
+    groups = []
+    for config in settings:
+        if (not isinstance(config, dict) or set(config) != set(_ROLES)
+                or any(not isinstance(ref, dict) or ref.get('kind') != 'face' for ref in config.values())):
+            raise ValueError('Each Full Round set requires three saved face references.')
+        groups.append(tuple(resolve_reference(config[role], shape, source_id, body_names=body_names)
+                            for role in _ROLES))
+    return preview_full_round_sets(shape, groups)[0]
