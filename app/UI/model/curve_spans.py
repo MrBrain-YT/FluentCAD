@@ -21,7 +21,7 @@ def native_curve(edge):
     return curve, first, last
 
 
-def curve_fraction_at_point(edge, point):
+def curve_fraction_at_point(edge, point, *, require_unique=False):
     """Project to the bounded native parameter range, in edge traversal direction."""
     point = cad.Vector(point)
     for end in (0, 1):
@@ -31,7 +31,14 @@ def curve_fraction_at_point(edge, point):
     projector = GeomAPI_ProjectPointOnCurve(point.to_pnt(), curve, first, last)
     if not projector.NbPoints():
         raise ValueError('Could not locate the point on the curve.')
-    fraction = min(1., max(0., (projector.LowerDistanceParameter() - first) / (last - first)))
+    nearest = projector.LowerDistanceParameter()
+    if require_unique:
+        distance = projector.LowerDistance()
+        tolerance = max(1e-8, (last - first) * 1e-8)
+        if any(abs(projector.Parameter(i) - nearest) > tolerance and projector.Distance(i) <= distance + 1e-8
+               for i in range(1, projector.NbPoints() + 1)):
+            raise ValueError('This pick meets the same curve at more than one station; choose an unambiguous point.')
+    fraction = min(1., max(0., (nearest - first) / (last - first)))
     return fraction if edge.is_forward else 1. - fraction
 
 

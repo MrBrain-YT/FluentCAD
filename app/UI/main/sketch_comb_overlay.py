@@ -12,6 +12,10 @@ SKETCH_COMB_ACTOR = 'sketch_curvature_comb_overlay'
 
 
 def spline_key(entity):
+    if entity.get('type') in ('line_blend', 'curve_blend'):
+        from UI.model.sketch_projection_curves import sketch_curve_name
+
+        return 'blend', sketch_curve_name(entity, 0)
     points = entity.get('points', ())
     if entity.get('type') in SPLINE_COMB_TYPES and points and all(isinstance(point, str) for point in points):
         return entity['type'], tuple(points)

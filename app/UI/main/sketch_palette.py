@@ -96,6 +96,25 @@ class SketchPalette(QtWidgets.QFrame):
         row.addStretch(1)
         form.addWidget(self.arc_options)
         self.arc_options.hide()
+        self.blend_options = QtWidgets.QWidget()
+        self.blend_options.setObjectName('sketchBlendOptions')
+        blend_layout = QtWidgets.QVBoxLayout(self.blend_options)
+        blend_layout.setContentsMargins(0, 0, 0, 0)
+        blend_layout.setSpacing(3)
+        blend_title = QtWidgets.QLabel('Feature Options')
+        blend_title.setProperty('role', 'sectionTitle')
+        blend_layout.addWidget(blend_title)
+        self.blend_mode = QtWidgets.QComboBox()
+        self.blend_mode.setAccessibleName('Blend Curve Type')
+        for mode, title in (('G1', 'Tangent Blend Curve (G1)'), ('G2', 'Curvature Blend Curve (G2)')):
+            self.blend_mode.addItem(title, mode)
+        self.blend_mode.currentIndexChanged.connect(self.change_blend_mode)
+        blend_layout.addWidget(self.blend_mode)
+        self.finish_blend = QtWidgets.QPushButton('Done')
+        self.finish_blend.clicked.connect(lambda: owner.stop_sketch_modifier())
+        blend_layout.addWidget(self.finish_blend, alignment=QtCore.Qt.AlignLeft)
+        form.addWidget(self.blend_options)
+        self.blend_options.hide()
         self.spline_options = QtWidgets.QWidget()
         self.spline_options.setObjectName('sketchSplineOptions')
         spline_layout = QtWidgets.QVBoxLayout(self.spline_options)
@@ -312,6 +331,28 @@ class SketchPalette(QtWidgets.QFrame):
             button.setEnabled(action is not None and action.isEnabled())
         self.arc_buttons[current].setChecked(True)
 
+    def active_blend(self):
+        manager = self.manager
+        session = manager.sketch_modifier
+        if manager.sketch_editing and not manager.interaction_locked and getattr(session, 'command', '') == 'blend':
+            return session
+        return None
+
+    def change_blend_mode(self, index):
+        if index >= 0 and (session := self.active_blend()) is not None:
+            session.set_continuity(self.blend_mode.itemData(index))
+            self.owner.plotter.setFocus()
+
+    def refresh_blend_options(self):
+        session = self.active_blend()
+        self.blend_options.setVisible(session is not None)
+        if session is not None:
+            translate = getattr(getattr(self.owner, 'shell_language', None), 'text', lambda text: text)
+            with QtCore.QSignalBlocker(self.blend_mode):
+                self.blend_mode.setItemText(0, translate('Tangent Blend Curve (G1)'))
+                self.blend_mode.setItemText(1, translate('Curvature Blend Curve (G2)'))
+                self.blend_mode.setCurrentIndex(self.blend_mode.findData(session.continuity))
+
     def control_spline_tool(self):
         manager = self.manager
         tool = manager.active_tool
@@ -370,6 +411,7 @@ class SketchPalette(QtWidgets.QFrame):
 
     def refresh(self):
         self.refresh_arc_options()
+        self.refresh_blend_options()
         self.refresh_spline_options()
         self.curvature_comb.refresh()
         if not self.manager.sketch_editing:

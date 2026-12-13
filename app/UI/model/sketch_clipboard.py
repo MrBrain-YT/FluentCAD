@@ -10,8 +10,11 @@ from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
 from UI.model.parametric_sketch import ELLIPSE_AXES, circle_radius_name, ellipse_radius_name, has_named_ellipse_axes
 from UI.model.sketch_projection_curves import sketch_curve_name
+from UI.model.sketch_curve_blend import connector_supports
 
-# No external or derived geometry descriptors enter a clipboard snapshot.
+_BLEND_TYPES = frozenset({'line_blend', 'curve_blend'})
+
+# Portable types are native entities or Blends with both of their local sources.
 GEOMETRY = {'line': (), 'arc': (), 'circle': (),
             'ellipse': ('radius_x', 'radius_y', 'rotation', 'start_angle', 'end_angle'),
             'spline': (), 'fit_spline': ('fit_parameters', 'fit_end_tangents', 'fit_closed', 'fit_period', 'fit_interior_tangents', 'fit_curvatures'), 'nurbs': ('knots', 'weights'),
@@ -22,6 +25,7 @@ RELATIONS = {
     'symmetric', 'symmetric_line', 'symmetric_circle', 'point_on_line',
     'point_on_circle', 'point_on_arc', 'tangent_line_circle', 'tangent_line_arc',
     'tangent_arc_arc', 'tangent_arc_circle', 'tangent_circle_circle',
+    'point_sliding_spline', 'point_sliding_ellipse', 'tangent_spline_arc', 'tangent_spline_line', 'curvature_spline_line',
 }
 DIMENSIONS = DRIVING_DIMENSIONS - {'slot_width', 'slot_length'}
 LINE_REFERENCES = {
@@ -33,12 +37,20 @@ LINE_REFERENCES = {
     'parallel_line_distance': (0, 1), 'axis_diameter': (0,),
     'circle_tangent_minus': (0,), 'circle_tangent_plus': (0,),
     'arc_tangent_minus': (0,), 'arc_tangent_plus': (0,),
+    'tangent_spline_line': (2,), 'curvature_spline_line': (2,),
 }
 ARC_REFERENCES = {
     'arc_tangent_minus': (1,), 'arc_tangent_plus': (1,),
     'point_on_arc': (1,), 'tangent_line_arc': (1,), 'tangent_arc_arc': (0, 1),
     'tangent_arc_circle': (0,), 'arc_radius': (0,), 'arc_diameter': (0,), 'arc_sweep': (0,),
+    'tangent_spline_arc': (2,),
 }
+_CURVE_INDEX_MARKERS = frozenset({'@nurbs', '@curve'})
+
+
+def _curve_index_reference(ref):
+    return (isinstance(ref, list) and len(ref) == 2 and isinstance(ref[0], str)
+            and ref[0] in _CURVE_INDEX_MARKERS and type(ref[1]) is int)
 MIME = 'application/x-fluentcad-sketch-selection'
 
 
@@ -84,10 +96,19 @@ class SketchClipboard:
                 entity['points'] = [names[name] for name in entity['points']]
             if 'center' in entity:
                 entity['center'] = names[entity['center']]
+            if entity['type'] == 'line_blend':
+                entity['supports'] = [[names[name] for name in pair] for pair in entity['supports']]
+            if entity['type'] == 'curve_blend':
+                for support in entity['supports']:
+                    support['points'] = [names[name] for name in support['points']]
             indices.append(entity)
 
         def mapped(ref):
-            return [mapped(item) for item in ref] if isinstance(ref, list) else remap[ref]
+            if _curve_index_reference(ref):
+                return [ref[0], new_entities[ref[1]]]
+            if isinstance(ref, list):
+                return [mapped(item) for item in ref]
+            return ref if ref == '@fit' else remap[ref]
 
         constraints = params.setdefault('constraints', [])
         for entry in deepcopy(self.constraints):
@@ -118,8 +139,8 @@ class SketchClipboard:
         return candidate, selection
 
 
-def capture_sketch_selection(graph, sketch_id, selection, segments=()):
-    """Capture solved geometry and portable internal constraints, not external links."""
+def capture_sketch_selection(graph, sketch_id, selection, segments=(), *, independent_blend=False):
+    """Capture native geometry, retaining Blend connections only with their selected sources."""
     feature = next(item for item in graph.features if item.id == sketch_id)
     if feature.kind != 'planar_sketch' or any(kind not in ('point', 'entity', 'constraint') for kind, _ in selection):
         raise ValueError('Copy native planar geometry. Projected and derived objects are not supported.')
@@ -132,12 +153,52 @@ def capture_sketch_selection(graph, sketch_id, selection, segments=()):
     parts = {}
     for index, segment in segments:
         parts.setdefault(index, []).append(segment)
-    entities, owners = [], {}
+    entities, owners, entity_ordinals = [], {}, {}
     points = dict.fromkeys(name for kind, name in selection if kind == 'point')
     corner_sources = {source for corner in params.get('corners', []) for source in corner['sources']}
-    for index in dict.fromkeys(index for kind, index in selection if kind == 'entity'):
+    selected_indices = tuple(dict.fromkeys(index for kind, index in selection if kind == 'entity'))
+    if independent_blend and (
+            len(selection) != 1 or len(selected_indices) != 1
+            or source_entities[selected_indices[0]]['type'] not in _BLEND_TYPES):
+        raise ValueError('Select exactly one Blend to copy an independent curve.')
+    extras = {}
+    derived = []
+    for index in selected_indices:
         original = source_entities[index]
         kind = original['type']
+        if kind in _BLEND_TYPES:
+            sketch = graph.results[sketch_id]
+            tool = sketch.tools[index]
+            if (original.get('curve_spans') or getattr(tool, 'corner_limits', {})
+                    or sketch_curve_name(original, 0) in corner_sources):
+                raise ValueError('A trimmed Blend cannot be copied as an entire curve.')
+            if independent_blend:
+                local = [sketch.plane.to_local_coords(tuple(p)) for p in tool.points]
+                if len(local) not in (4, 6) or any(abs(point.Z) > 1e-6 for point in local):
+                    raise ValueError('The Blend has no exact planar Bézier representation.')
+                prefix = uuid4().hex
+                names = [f'frozen-blend:{prefix}:{i}' for i in range(len(local))]
+                extras.update({name: np.asarray((point.X, point.Y)) for name, point in zip(names, local)})
+                degree = len(local) - 1
+                entities.append({'type': 'nurbs', 'points': names, 'degree': degree,
+                                 'knots': [0.] * (degree + 1) + [1.] * (degree + 1),
+                                 'weights': [1.] * len(local),
+                                 'construction': bool(original.get('construction', False))})
+            else:
+                sources, _ = connector_supports(source_entities, index)
+                if any(source not in selected_indices for source in sources):
+                    raise ValueError('Select both source curves to copy the Blend, or use Copy Blend as Independent Curve.')
+                # The portable Blend resolves its sources by full names, so they
+                # must have been copied whole, not as individual trimmed pieces.
+                for source in sources:
+                    from UI.model.profiles import indexed_sketch_edges
+                    if source in parts:
+                        normal = tuple(sketch.plane.z_dir)
+                        spans = {token for token, _ in indexed_sketch_edges(sketch.tools[source], normal)}
+                        if set(parts[source]) != spans:
+                            raise ValueError('Select the whole of both Blend source curves.')
+                derived.append(deepcopy(original))
+            continue
         if kind not in GEOMETRY:
             raise ValueError(f'Copy does not yet support {kind.replace("_", " ")} sketch entities.')
         refs = original.get('points', [original.get('center')])
@@ -165,18 +226,29 @@ def capture_sketch_selection(graph, sketch_id, selection, segments=()):
                     name = ellipse_radius_name(index, axis)
                     entry[f'radius_{axis}'] = float(state.radii[name])
                     owners[name] = ellipse_radius_name(len(entities), axis)
+            if pieces == [refs]:
+                entity_ordinals[index] = len(entities)
             entities.append(entry)
-    if not points or any(name not in state.points for name in points):
+    entities.extend(derived)
+    if (not points and not extras) or any(name not in state.points for name in points):
         raise ValueError('Select lines, circles, arcs, ellipses, splines or named sketch points to copy.')
     mapping = {**{name: name for name in points}, **owners}
     lines = {frozenset((a, b)) for entity in entities if entity['type'] == 'line'
              for a, b in zip(entity['points'], entity['points'][1:])}
+    conic_legs = {frozenset(pair) for entity in entities if entity.get('conic')
+                  for pair in zip(entity['points'], entity['points'][1:])}
     arcs = {frozenset(entity['points']) for entity in entities if entity['type'] == 'arc'}
 
     def mapped(ref):
-        return [mapped(item) for item in ref] if isinstance(ref, list) else mapping[ref]
+        if _curve_index_reference(ref):
+            return [ref[0], entity_ordinals[ref[1]]]
+        if isinstance(ref, list):
+            return [mapped(item) for item in ref]
+        return ref if ref == '@fit' else mapping[ref]
 
     def touches(ref):
+        if _curve_index_reference(ref):
+            return ref[1] in entity_ordinals
         return any(touches(item) for item in ref) if isinstance(ref, list) else isinstance(ref, str) and ref in mapping
 
     constraints, omitted = [], 0
@@ -195,7 +267,8 @@ def capture_sketch_selection(graph, sketch_id, selection, segments=()):
         line_indices = range(len(refs)) if kind == 'polygon' else LINE_REFERENCES.get(kind, ())
         arc_indices = ([i for i, ref in enumerate(refs) if isinstance(ref, list)]
                        if kind == 'center_distance' else ARC_REFERENCES.get(kind, ()))
-        if (any(not isinstance(refs[i], list) or frozenset(refs[i]) not in lines for i in line_indices)
+        valid_segments = lines | conic_legs if kind == 'collinear' else lines
+        if (any(not isinstance(refs[i], list) or frozenset(refs[i]) not in valid_segments for i in line_indices)
                 or any(not isinstance(refs[i], list) or frozenset(refs[i]) not in arcs
                        for i in arc_indices)):
             omitted += 1
@@ -203,8 +276,9 @@ def capture_sketch_selection(graph, sketch_id, selection, segments=()):
         entry = deepcopy(original)
         entry['entities'] = refs
         entry.pop('parameter_name', None)  # Do not publish a second downstream variable.
-        if original['kind'] in DIMENSIONS and not original.get('driven'):
+        if (original['kind'] in DIMENSIONS and not original.get('driven')
+                or original['kind'] in ('point_sliding_spline', 'point_sliding_ellipse') and original.get('value') is not None):
             entry['value'] = _finite_copy(original['value'], values)
         constraints.append(entry)
-    return SketchClipboard({name: state.points[name].copy() for name in points},
+    return SketchClipboard({**{name: state.points[name].copy() for name in points}, **extras},
                            tuple(entities), tuple(constraints), omitted)

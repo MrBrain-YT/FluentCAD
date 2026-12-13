@@ -27,7 +27,7 @@ def profile_keys(profiles, entities, tools, normal, linked_edges=(), corner_edge
                 candidates.append((identity, edge, kind))
             has_text = True
             continue
-        if kind == 'line_blend':
+        if kind in ('line_blend', 'curve_blend'):
             for segment, edge in indexed_sketch_edges(tool, normal):
                 candidates.append((sketch_curve_name(entity, segment), edge, kind))
             continue

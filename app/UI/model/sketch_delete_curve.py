@@ -27,6 +27,8 @@ def _native_points(entity):
 
 def native_delete_supported(entity):
     kind = entity['type']
+    if kind in ('line_blend', 'curve_blend'):
+        return True
     if kind == 'circle':
         return isinstance(entity.get('center'), str)
     refs = entity.get('points')
@@ -78,12 +80,12 @@ def plan_curve_deletion(graph, sketch_id, entity_index):
     params = feature.parameters
     entities = params.get('entities', ())
     if type(entity_index) is not int or not 0 <= entity_index < len(entities):
-        raise ValueError('Select a native straight segment, arc, or circle.')
+        raise ValueError('Select a native straight segment, arc, circle, or Blend.')
     entity = entities[entity_index]
     kind = entity['type']
     names = _native_points(entity)
     if not native_delete_supported(entity):
-        raise ValueError('Delete supports named straight segments, circular arcs, and circles; split polylines first.')
+        raise ValueError('Delete supports named straight segments, circular arcs, circles, and Blends; split polylines first.')
     others = [item for i, item in enumerate(entities) if i != entity_index]
     for other in others:
         if other.get('curve') == entity_index or entity_index in other.get('curves', ()):
@@ -149,4 +151,4 @@ def plan_curve_deletion(graph, sketch_id, entity_index):
         raise ValueError('Deleting this curve would move the remaining sketch geometry.')
     if any(item.id != sketch_id and sketch_id in feature_dependencies(item) for item in features):
         _check_dependent_profiles(source, after)
-    return CurveDeletion(candidate, kind, tuple(removed))
+    return CurveDeletion(candidate, 'Blend' if kind in ('line_blend', 'curve_blend') else kind, tuple(removed))

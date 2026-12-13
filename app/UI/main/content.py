@@ -447,13 +447,13 @@ class LayoutManager:
         return (snapshot[1] if snapshot and data is not None and data.hasFormat(MIME)
                 and bytes(data.data(MIME)) == snapshot[0] else None)
 
-    def copy_sketch_geometry(self):
+    def copy_sketch_geometry(self, *, independent_blend=False):
         if not self.action_manager.sketch_editing:
             return False
         from uuid import uuid4
         from UI.model.sketch_clipboard import MIME
         try:
-            payload = self.action_manager.copy_sketch_geometry()
+            payload = self.action_manager.copy_sketch_geometry(independent_blend=independent_blend)
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
             return False
@@ -464,7 +464,7 @@ class LayoutManager:
         data.setData(MIME, token)
         self._sketch_clipboard_snapshot = token, payload
         QtGui.QGuiApplication.clipboard().setMimeData(data)
-        message = 'Sketch geometry copied.'
+        message = 'Blend copied as an independent curve.' if independent_blend else 'Sketch geometry copied.'
         if payload.omitted_constraints:
             message += ' External or unsupported constraints were left behind.'
         self.report_status(message)
@@ -6862,6 +6862,77 @@ class LayoutManager:
             manager.status_callback(str(error))
             return False
 
+    def edit_sketch_conic_rho(self, index, *, drag=False):
+        from UI.model.sketch_conic import conic_rho_source, conic_type, set_conic_rho
+
+        manager = self.action_manager
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        if not manager.sketch_editing or manager.active_tool is not None or manager.sketch_modifier is not None or graph is None:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        try:
+            if drag:
+                manager.start_sketch_conic_rho(index)
+                return True
+            _, _, _, _, expression = conic_rho_source(graph, sketch_id, index)
+            title = 'Conic Rho'
+            entered, ok = self.panel_inputs.getText(
+                self.window, translate(title), translate('Rho between 0 and 1'), text=expression)
+            if not ok or manager.history_edit_graph is not graph or manager.history_edit_id != sketch_id:
+                return False
+            candidate = set_conic_rho(graph, sketch_id, index, entered)
+            if candidate is graph:
+                return False
+            _, _, _, rho, _ = conic_rho_source(candidate, sketch_id, index)
+            prompt = translate('Rho {rho}: {shape}. Keep the previewed curve?').format(
+                rho=f'{rho:.8g}', shape=translate(conic_type(rho)))
+            return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('entity', index),
+                title, prompt, 'Conic Rho updated.')
+        except (ValueError, RuntimeError) as error:
+            manager.status_callback(translate(str(error)))
+            return False
+
+    def change_sketch_blend_continuity(self, index, mode):
+        from UI.model.sketch_curve_blend import set_blend_continuity
+
+        manager = self.action_manager
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        if not manager.sketch_editing or manager.active_tool is not None or manager.sketch_modifier is not None or graph is None:
+            return False
+        try:
+            candidate = set_blend_continuity(graph, sketch_id, index, mode)
+            return self.preview_sketch_spline_refit(graph, sketch_id, candidate, ('entity', index),
+                'Change Blend Continuity…', 'Keep the previewed transition and both source curves?',
+                'Blend continuity updated.')
+        except (ValueError, RuntimeError) as error:
+            manager.status_callback(str(error))
+            return False
+
+    def inspect_sketch_blend(self, index):
+        from UI.model.document_units import LENGTH_UNITS
+        from UI.model.sketch_curve_blend import inspect_blend_continuity
+
+        manager = self.action_manager
+        graph, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        if not manager.sketch_editing or graph is None or sketch_id not in graph.results:
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        try:
+            _, reports = inspect_blend_continuity(graph.results[sketch_id], index)
+            unit = manager.document_units
+            scale = LENGTH_UNITS[unit]
+            lines = [translate('End {end}: gap {gap} {unit}, tangent angle {angle}°, curvature difference {curve}')
+                     .format(end=i, gap=f'{report.gap_mm/scale:.3g}', unit=unit,
+                             angle=f'{report.tangent_angle_deg:.3g}',
+                             curve=(translate('not available') if report.curvature_error_per_mm is None
+                                    else f'{report.curvature_error_per_mm*scale:.3g} 1/{unit}'))
+                     for i, report in enumerate(reports, 1)]
+            QtWidgets.QMessageBox.information(self.window, translate('Blend Continuity'), '\n'.join(lines))
+            return True
+        except (ValueError, RuntimeError) as error:
+            manager.status_callback(str(error))
+            return False
+
     def refine_sketch_control_spline(self, index, *, degree=None):
         from UI.model.sketch_control_refine import refine_control_graph
 
@@ -7062,9 +7133,19 @@ class LayoutManager:
             if entity.get('type') in ('circle', 'arc'):
                 menu.addAction('Radius dimension', lambda: self.edit_sketch_selection('radius'))
                 menu.addAction('Diameter dimension', lambda: self.edit_sketch_selection('diameter'))
+            if entity.get('type') in ('line_blend', 'curve_blend'):
+                index = selection[1]
+                target_mode = 'G2' if entity.get('continuity', 'G1') == 'G1' else 'G1'
+                menu.addAction('Switch to Curvature Blend (G2)…' if target_mode == 'G2' else 'Switch to Tangent Blend (G1)…',
+                               lambda: self.change_sketch_blend_continuity(index, target_mode))
+                menu.addAction('Inspect Blend Continuity', lambda: self.inspect_sketch_blend(index))
+                menu.addAction('Copy Blend as Independent Curve', lambda: self.copy_sketch_geometry(independent_blend=True))
             if entity.get('type') in ('nurbs', 'periodic_nurbs'):
                 if entity.get('conic'):
-                    menu.addAction('Edit Conic Rho', lambda: self.edit_sketch_selection('conic_rho'))
+                    index = selection[1]
+                    menu.addAction('Edit Conic Rho', lambda: self.edit_sketch_conic_rho(index))
+                    if not isinstance(entity['weights'][1], str):
+                        menu.addAction('Drag Rho Handle', lambda: self.edit_sketch_conic_rho(index, drag=True))
                 else:
                     menu.addAction('NURBS weights and knots', lambda: self.edit_sketch_selection('nurbs'))
                     if entity.get('type') == 'nurbs':
@@ -7138,30 +7219,8 @@ class LayoutManager:
                 self.dimension_selected_sketch_entity('distance' if action == 'length' else action, selection[1])
                 return
             elif action == 'conic_rho' and selection[0] == 'entity':
-                from UI.model.expressions import evaluate_expression
-                from UI.model.feature_graph import resolve_parameters
-                from UI.model.sketch_conic import conic_weight_value
-
-                graph = FeatureGraph.from_data(manager.history_edit_graph.to_data())
-                feature = next(item for item in graph.features if item.id == manager.history_edit_id)
-                params = feature.parameters
-                index = selection[1]
-                entity = params['entities'][index]
-                weight = graph.results[feature.id].tools[index].weights[1]
-                value, ok = self.panel_inputs.getText(
-                    self.window, 'Conic Rho', 'Rho between 0 and 1', text=f'{weight / (1 + weight):.10g}')
-                if not ok:
-                    return
-                expression = value.strip().replace(',', '.')
-                rho = evaluate_expression(expression, resolve_parameters(graph.parameters))
-                try:
-                    float(expression)
-                except ValueError:
-                    entity['weights'][1] = conic_weight_value(rho, expression)
-                else:
-                    entity['weights'][1] = conic_weight_value(rho)
-                graph.edit(feature.id, parameters=params)
-                manager.history_edit_graph = graph
+                self.edit_sketch_conic_rho(selection[1])
+                return
             elif action == 'nurbs' and selection[0] == 'entity':
                 from UI.main.scene_sketch_commands import SceneSketchCommands
                 SceneSketchCommands(manager, self.window, self.panel_inputs).edit_nurbs_parameters(selection[1])

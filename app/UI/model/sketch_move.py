@@ -18,8 +18,8 @@ def sketch_selection(params, selection):
     names = dict.fromkeys(ref for kind, ref in selection if kind == 'point')
     for index in indices:
         entity = entities[index]
-        if entity['type'] == 'line_blend':
-            raise ValueError('Move the source lines to reposition their associative Blend.')
+        if entity['type'] in ('line_blend', 'curve_blend'):
+            raise ValueError('Move the source curves to reposition their associative Blend.')
         for name in entity.get('points', [entity['center']] if 'center' in entity else []):
             if not isinstance(name, str):
                 raise ValueError('Select geometry with named sketch points.')

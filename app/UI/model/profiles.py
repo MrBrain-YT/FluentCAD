@@ -33,6 +33,10 @@ def native_sketch_edges(tools, normal, tolerance=1e-6):
             edges.extend(composite_slot_edges(tool.segments, tool.plane, tool.radius))
         elif tool.type == 'spline':
             if len(points) == 4: edges.append(cad.Edge.make_bezier(*points))
+        elif tool.type == 'curve_blend':
+            if len(points) not in (4, 6):
+                raise ValueError('Invalid native control points for Blend.')
+            edges.append(cad.Edge.make_bezier(*points))
         elif tool.type == 'nurbs':
             from UI.model.nurbs import nurbs_edge
             if len(points) >= 3: edges.append(nurbs_edge(points, tool.degree, tool.knots, tool.weights))

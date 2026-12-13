@@ -538,6 +538,33 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
             raise ValueError('Constraint value must be finite.')
         return value
 
+    sliding = [c for c in active if c.kind in ('point_sliding_spline', 'point_sliding_ellipse')]
+    stations = {}
+    periods = []
+    if sliding:
+        from UI.model.sketch_point_curve import initial_station, sliding_position_function
+        if len(sliding) > 128:
+            raise ValueError('A sketch supports up to 128 sliding curve attachments.')
+        seeds = []
+        fixed_positions = {c.entities[0]: c.value for c in active if c.kind == 'fixed'}
+        for c in sliding:
+            if len(c.entities) != 2 or not isinstance(c.entities[0], str) or c.entities[0] not in points:
+                raise ValueError('Choose a named point and a native curve for this attachment.')
+            name, spline = c.entities
+            bias = target(c) if c.value is not None else .5
+            if not 0 <= bias <= 1:
+                raise ValueError('Invalid initial spline attachment station.')
+            evaluate, breaks = sliding_position_function(spline, points.__getitem__, radii.__getitem__)
+            index = len(x0) + len(seeds)
+            stations[id(c)] = index
+            seed = initial_station(evaluate, breaks, fixed_positions.get(name, points[name]), bias)
+            seeds.append(seed)
+            if (spline[0] == 'ellipse' and abs(spline[-1] - spline[-2] - 360.) <= 1e-9
+                    or spline[0] == 'edited_fit' and spline[1].get('fit_closed')):
+                periods.append((index, seed))
+        x0 = np.r_[x0, seeds]
+    radius_end = 2 * len(point_names) + len(radius_names)
+
     def residual(x, selected=active):
         result = []
         def p(name):
@@ -568,6 +595,21 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
             center, radius = arc(entity)
             return p(endpoint), center, radius
         def spline_end(entity, endpoint):
+            if entity and entity[0] == '@fit_edited':
+                from UI.model.sketch_fit_geometry import local_fit_curve
+
+                definition = entity[1]
+                names = definition['points']
+                if definition.get('fit_closed') or endpoint not in (names[0], names[-1]):
+                    raise ValueError('Choose a distinct end of an open fit-point spline.')
+                curve = local_fit_curve([p(name) for name in names], definition)
+                station = curve.x[0 if endpoint == names[0] else -1]
+                point, first, second = curve(station), curve(station, 1), curve(station, 2)
+                speed2 = float(first @ first)
+                if speed2 <= 1e-16 or not np.isfinite(speed2):
+                    raise ValueError('The selected fitted endpoint has no stable direction.')
+                tangent = first / np.sqrt(speed2)
+                return point, tangent, (second - tangent * np.dot(second, tangent)) / speed2
             fitted = bool(entity and entity[0] == '@fit')
             rational = bool(entity and entity[0] == '@nurbs')
             names = entity[4:] if rational else (entity[1:] if fitted else entity)
@@ -719,6 +761,9 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
             elif kind == 'point_on_slot':
                 position, _, _ = contact_slot(e[1], e[2], target(c))
                 result.extend(p(e[0]) - position)
+            elif kind in ('point_sliding_spline', 'point_sliding_ellipse'):
+                evaluate, _ = sliding_position_function(e[1], p, lambda name: x[rmap[name]])
+                result.extend(p(e[0]) - evaluate(x[stations[id(c)]]))
             elif kind == 'point_on_spline':
                 from UI.model.spline_slot import spline_path_contact
                 ref, parameter = e[1], target(c)
@@ -914,6 +959,16 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 result.append(np.dot(radial, tangent))
                 if kind == 'curvature_arc_slot':
                     result.extend(-radial / radius - curvature)
+            elif kind in ('tangent_spline_line', 'curvature_spline_line'):
+                point, tangent, curvature = spline_end(e[0], e[1])
+                target_end = e[3]
+                if target_end not in e[2]:
+                    raise ValueError('The selected contact must be a line endpoint.')
+                axis = direction(e[2])
+                result.extend(point - p(target_end))
+                result.append(cross(tangent, axis))
+                if kind == 'curvature_spline_line':
+                    result.append(cross(axis, curvature))
             elif kind in ('tangent_spline_spline', 'curvature_spline_spline',
                           'tangent_spline_arc', 'curvature_spline_arc',
                           'tangent_spline_slot', 'curvature_spline_slot',
@@ -1003,16 +1058,21 @@ def solve_constraints(points, radii, constraints, parameters=None, tolerance=1e-
                 start = proposed
     if np.max(np.abs(initial_residual)) > tolerance and any(c.kind == 'radial_gap' for c in active):
         proposed = _radial_gap_seed(start, rmap, active, target)
-        if np.all(proposed[2 * len(point_names):] >= 1e-9):
+        if np.all(proposed[2 * len(point_names):radius_end] >= 1e-9):
             regular_error, radial_error = np.abs(residual(start)), np.abs(residual(proposed))
             if np.all(radial_error <= regular_error + tolerance) and np.any(radial_error < regular_error - tolerance):
                 start = proposed
     lower = np.full(len(x0), -np.inf)
-    lower[2 * len(point_names):] = 1e-9
+    lower[2 * len(point_names):radius_end] = 1e-9
+    lower[radius_end:] = 0.
     for c in active:
         if c.kind == 'ellipse_axis_radius':
             lower[rmap[c.entities[0][1]]] = 1e-6 + 1e-12
-    bounds = (lower, np.full(len(x0), np.inf))
+    upper = np.full(len(x0), np.inf)
+    upper[radius_end:] = 1.
+    for index, seed in periods:
+        lower[index], upper[index] = seed - .5, seed + .5
+    bounds = (lower, upper)
     preferred_solution = None
     if np.max(np.abs(initial_residual)) > tolerance:
         preferred_solution = _solve_dimensioned_geometry(residual, x0, start, bounds, active, pmap, rmap, target, tolerance)

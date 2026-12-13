@@ -109,6 +109,10 @@ class BreakLostProjectionTest(unittest.TestCase):
         params = graph.features[-1].parameters
         fallback = params['links'][0]['fallback']
         fallback['edges'][0][0] = 'lost:alias:curve'
+        # This fixture intentionally duplicates a valid identity. Keep its saved
+        # orientation metadata valid; a dangling anchor is a different error.
+        for anchor in fallback.get('endpoint_anchors', []):
+            anchor[0] = 'lost:alias:curve'
         params['detached_links'] = [{'id': 'lost:alias', 'geometry': deepcopy(fallback)}]
         graph.edit(sketch.id, parameters=params)
         self.assertEqual(sum(name == 'derived:lost:alias:curve' for name, _ in

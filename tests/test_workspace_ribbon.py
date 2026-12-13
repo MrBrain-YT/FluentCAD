@@ -250,6 +250,88 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.app.processEvents()
         return owner, manager, palette, sketch.id
 
+    def test_blend_palette_switches_continuity_for_actual_arc_and_fit_spline(self):
+        from unittest.mock import patch
+        import pyvista as pv
+        from test_sketch_curve_blend import scene
+        from UI.model.sketch_curve_blend import inspect_blend_continuity
+
+        owner, viewport, cube, operation, palette = self.sketch_panels()
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+        self.addCleanup(plotter.close)
+        manager = owner.action_manager
+        manager.plotter = plotter
+        manager.sketch_activity_callback = owner.update_tool_state
+        sketch, original, _ = scene()
+        manager.sketch_editing = False
+        manager.start_history_sketch(sketch.id, draft_graph=original)
+        plotter.view_xy()
+        plotter.enable_parallel_projection()
+        plotter.camera.focal_point = (5., 2., 0.)
+        plotter.camera.parallel_scale = 12.
+        plotter.render()
+        viewport.resize(435, 270)
+        cube.move(303, 0)
+        self.app.processEvents()
+        before = original.to_data()
+        self.assertTrue(palette.blend_options.isHidden())
+        owner.command_actions['blend'].trigger()
+        session = manager.sketch_modifier
+        self.assertTrue(palette.blend_options.isVisible())
+        self.assertTrue(operation.isHidden())
+        self.assertEqual(palette.blend_mode.currentData(), 'G1')
+
+        def move_to(index, station):
+            _, _, edge, _ = next(ref for ref in manager.history_segment_actors.values() if ref[:2] == (index, 0))
+            renderer = plotter.renderer
+            renderer.SetWorldPoint(*edge.position_at(station), 1.)
+            renderer.WorldToDisplay()
+            x, y, _ = renderer.GetDisplayPoint()
+            plotter.iren.interactor.SetEventPosition(round(x), round(y))
+            manager._on_hover()
+
+        move_to(0, .86)
+        manager._on_click()
+        self.assertEqual(session.first[1]['end'], 1)
+        manager._on_click()  # Clicking the selected curve again deselects it.
+        self.assertIsNone(session.first)
+        manager._on_click()
+        move_to(1, .2)
+        self.assertEqual(session.target[1]['kind'], 'fit_spline')
+        self.assertEqual(len(session.preview), 3)
+        palette.blend_mode.setCurrentIndex(1)
+        self.assertEqual(session.continuity, 'G2')
+        self.assertEqual(len(session.preview), 3)
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+        manager._on_click()
+        self.assertEqual(len(manager._constraint_changes), 1)
+        state = manager.history_edit_graph.results[sketch.id]
+        self.assertTrue(all(result.curvature_error_per_mm < 1e-8 for result in inspect_blend_continuity(state, 2)[1]))
+        self.assertEqual(session.preview, [])
+        QtTest.QTest.mouseClick(palette.finish_blend, QtCore.Qt.LeftButton)
+        self.assertIsNone(manager.sketch_modifier)
+        self.assertTrue(palette.blend_options.isHidden())
+        self.assertTrue(palette.finish.isVisible())
+
+        manager.set_history_selection([('entity', 2)])
+        pending = QtWidgets.QMenu(owner.window)
+        owner.add_sketch_context_items(pending)
+        by_name = {action.text(): action for action in pending.actions()}
+        self.assertIn('Toggle Curvature Display', by_name)
+        with patch.object(QtWidgets.QMessageBox, 'information') as report:
+            by_name['Inspect Blend Continuity'].trigger()
+        self.assertIn('End 2', report.call_args.args[2])
+        with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.No):
+            by_name['Switch to Tangent Blend (G1)…'].trigger()
+        self.assertEqual(manager.history_edit_graph.results[sketch.id].entities[2]['continuity'], 'G2')
+        with patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.Yes):
+            by_name['Switch to Tangent Blend (G1)…'].trigger()
+        self.assertEqual(manager.history_edit_graph.results[sketch.id].entities[2]['continuity'], 'G1')
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.results[sketch.id].entities[2]['continuity'], 'G2')
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.history_edit_graph.to_data(), before)
+
     def test_control_point_spline_degree_preview_capture_and_cancel(self):
         import numpy as np
         from UI.main.shell_language import ShellLanguage

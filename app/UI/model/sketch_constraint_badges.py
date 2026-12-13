@@ -44,6 +44,8 @@ def _glyph(kind):
     kind = kind.lower()
     if kind == 'fixed_curve':
         return 'fixed'
+    if kind in ('point_sliding_spline', 'point on spline', 'point_sliding_ellipse', 'point on ellipse'):
+        return 'point_on'
     if kind in SYMBOLS:
         return kind
     return next((family for family in ('tangent', 'curvature', 'concentric', 'equal', 'point_on', 'symmetric', 'perpendicular', 'coincident')

@@ -9,6 +9,8 @@ from UI.model.feature_graph import FeatureGraph, sketch_profile_index
 from UI.model.sketch_dimensions import LINEAR
 from UI.model.sketch_projection_curves import sketch_curve_name
 from UI.model.profiles import indexed_sketch_edges
+from UI.model.sketch_break_ellipse import break_ellipse_at_points, ellipse_break_parameter
+from UI.model.sketch_break_spline import SPLINE_BREAK_TYPES, break_spline_at_points, break_spline_segment, spline_break_parameter
 
 
 def _arc_source(sketch, index, segment):
@@ -35,7 +37,8 @@ def _arc_xy(sketch, edge, fraction):
 
 
 BREAK_INTERSECTION_TOLERANCE = 1.e-6
-BREAK_INTERSECTION_TYPES = frozenset((cad.GeomType.LINE, cad.GeomType.CIRCLE))
+BREAK_INTERSECTION_TYPES = frozenset((cad.GeomType.LINE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE,
+                                     cad.GeomType.BEZIER, cad.GeomType.BSPLINE))
 
 
 def break_intersections(sketch, index, segment, edge, boundaries):
@@ -77,6 +80,10 @@ def split_point(sketch, index, segment, target, *, edge=None):
     if not (type(index) is int and 0 <= index < len(sketch.entities)):
         raise ValueError('Choose a native straight segment or arc.')
     entity = sketch.entities[index]
+    if entity['type'] in SPLINE_BREAK_TYPES:
+        return spline_break_parameter(sketch, index, segment, target, edge=edge)[1]
+    if entity['type'] == 'ellipse':
+        return ellipse_break_parameter(sketch, index, segment, target, edge=edge)[1]
     if entity['type'] == 'arc':
         # Hover can reuse the actual picked OCC edge instead of rebuilding it.
         edge = _arc_source(sketch, index, segment) if edge is None else edge
@@ -100,6 +107,44 @@ def split_point(sketch, index, segment, target, *, edge=None):
     return start + direction * (distance / length)
 
 
+def primitive_break_parameter(sketch, index, segment, target, edge=None):
+    """Report the station along the authored segment, even on reversed OCC arcs."""
+    xy = split_point(sketch, index, segment, target, edge=edge)
+    entity = sketch.entities[index]
+    points = sketch.constraint_status.points
+    if entity['type'] == 'arc':
+        edge = _arc_source(sketch, index, segment) if edge is None else edge
+        fraction = _arc_parameter(sketch, edge, xy)
+        if np.linalg.norm(_arc_xy(sketch, edge, 0.) - points[entity['points'][0]]) > 1e-6:
+            fraction = 1. - fraction
+        return fraction, xy
+    a, b = [points[name] for name in entity['points'][segment:segment + 2]]
+    direction = b - a
+    return float(np.dot(xy - a, direction) / np.dot(direction, direction)), xy
+
+
+def break_sketch_at_points(graph, sketch_id, index, targets):
+    """Build the complete candidate before publishing any scene or history change."""
+    before = graph.results[sketch_id]
+    kind = before.entities[index]['type']
+    if kind in SPLINE_BREAK_TYPES:
+        return break_spline_at_points(graph, sketch_id, index, targets)
+    if kind == 'ellipse':
+        return break_ellipse_at_points(graph, sketch_id, index, targets)
+    if len(targets) != 2 or targets[0][0] != targets[1][0]:
+        raise ValueError('Choose two bounding intersections on the same segment.')
+    segment = targets[0][0]
+    stations = sorted((primitive_break_parameter(before, index, segment, xy) for _, xy in targets),
+                      key=lambda hit: hit[0])
+    if np.linalg.norm(stations[1][1] - stations[0][1]) <= 1e-6:
+        raise ValueError('Choose two distinct segment intersections.')
+    intermediate, first = break_sketch_segment(graph, sketch_id, index, segment, stations[0][1])
+    # The first split appends the remainder in authored order. Its first
+    # segment continues from the first split to the old segment end.
+    result, second = break_sketch_segment(intermediate, sketch_id, len(before.entities), 0, stations[1][1])
+    return result, (first, second)
+
+
 def _uses(ref, candidates):
     if isinstance(ref, dict):
         return any(_uses(value, candidates) for value in ref.values())
@@ -108,19 +153,31 @@ def _uses(ref, candidates):
     return ref in candidates or any(_uses(child, candidates) for child in ref)
 
 
+def _verified_area(face):
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    properties = GProp_GProps()
+    error = BRepGProp.SurfaceProperties_s(face.wrapped, properties, 1e-10, False)
+    area = properties.Mass()
+    if not np.isfinite(area) or not np.isfinite(error) or error > 1e-8:
+        raise ValueError('Break could not verify the exact profile area.')
+    return area
+
+
 def _profile_selector_rewrite(before, after, selection, mapping):
     old_index = sketch_profile_index(before, selection)
     if old_index not in mapping:
         previous = before.profiles[old_index]
-        area = previous.area
+        area = _verified_area(previous)
         epsilon = max(1e-8, area * 1e-8)
         matches = []
         for index, face in enumerate(after.profiles):
-            if abs(face.area - area) > epsilon:
+            if abs(_verified_area(face) - area) > epsilon:
                 continue
             common = previous.intersect(face)
             faces = common if isinstance(common, list) else common.faces() if common else ()
-            overlap = sum(item.area for item in faces)
+            overlap = sum(_verified_area(item) for item in faces)
             if abs(overlap - area) <= epsilon:
                 matches.append(index)
         if len(matches) != 1:
@@ -141,6 +198,13 @@ def _profile_selector_rewrite(before, after, selection, mapping):
 def break_sketch_segment(graph, sketch_id, index, segment, target):
     """Return a candidate graph and new shared endpoint without mutating input."""
     before = graph.results[sketch_id]
+    if type(index) is int and 0 <= index < len(before.entities):
+        kind = before.entities[index]['type']
+        if kind in SPLINE_BREAK_TYPES:
+            return break_spline_segment(graph, sketch_id, index, segment, target)
+        if kind == 'ellipse':
+            candidate, (joint,) = break_ellipse_at_points(graph, sketch_id, index, [(segment, target)])
+            return candidate, joint
     point = split_point(before, index, segment, target)
     features = list(graph.features)
     step = next(i for i, feature in enumerate(features) if feature.id == sketch_id)
@@ -206,19 +270,27 @@ def break_sketch_segment(graph, sketch_id, index, segment, target):
     entities[index] = {**entity, 'points': first_points}
     entities.append({**entity, 'points': second_points})
     features[step] = replace(feature, parameters=params)
+    def verify(after):
+        if arc:
+            split_edges = [_arc_source(after, i, 0) for i in (index, len(entities) - 1)]
+            if (any((part.arc_center - edge.arc_center).length > 1e-6 or abs(part.radius - edge.radius) > 1e-6
+                    for part in split_edges) or abs(sum(part.length for part in split_edges) - edge.length) > 1e-6):
+                raise ValueError('Break could not preserve the original circular arc.')
+
+    return _finalize_break(graph, sketch_id, features, step, before, middle, point, verify=verify)
+
+
+def _finalize_break(graph, sketch_id, features, step, before, middle, point, *, removed_points=(), verify=None):
     local = FeatureGraph(features[:step + 1], graph.parameters, previous=graph)
     after = local.results[sketch_id]
     if (any(np.linalg.norm(pos - after.constraint_status.points[name]) > 1e-6
-            for name, pos in before.constraint_status.points.items())
+            for name, pos in before.constraint_status.points.items() if name not in removed_points)
             or any(abs(radius - after.constraint_status.radii[name]) > 1e-6
                    for name, radius in before.constraint_status.radii.items())
             or np.linalg.norm(after.constraint_status.points[middle] - point) > 1e-6):
         raise ValueError('Break would move existing or newly split sketch geometry.')
-    if arc:
-        split_edges = [_arc_source(after, i, 0) for i in (index, len(entities) - 1)]
-        if (any((part.arc_center - edge.arc_center).length > 1e-6 or abs(part.radius - edge.radius) > 1e-6
-                for part in split_edges) or abs(sum(part.length for part in split_edges) - edge.length) > 1e-6):
-            raise ValueError('Break could not preserve the original circular arc.')
+    if verify is not None:
+        verify(after)
     if len(after.profiles) != len(before.profiles):
         raise ValueError('Break would change the number of sketch profiles.')
 

@@ -44,6 +44,16 @@ class SketchConstraintSession:
         order = tuple(dict.fromkeys(pattern))
         return sorted(targets, key=lambda target: order.index(target.kind))
 
+    def _selectable(self, reference, index):
+        if self.mode == 'coincident' and reference[0] in ('spline', 'ellipse'):
+            from UI.model.sketch_point_curve import supports_sliding_spline
+            manager = self.manager
+            sketch = manager.history_edit_graph.results[manager.history_edit_id]
+            entity = self.entities[index]
+            eligible = (not entity.get('curve_spans') if reference[0] == 'ellipse' else supports_sliding_spline(entity))
+            return eligible and not getattr(sketch.tools[index], 'corner_limits', {})
+        return True
+
     def preselect(self, points, actors):
         manager = self.manager
         state = manager.history_edit_graph.results[manager.history_edit_id].constraint_status
@@ -55,7 +65,7 @@ class SketchConstraintSession:
         for actor in actors:
             index, segment, edge, _ = manager.history_segment_actors[actor]
             reference = segment_reference(self.entities, index, segment, splines='spline' in kinds, ellipses='ellipse' in kinds)
-            if reference is not None and reference[0] in kinds:
+            if reference is not None and reference[0] in kinds and self._selectable(reference, index):
                 curves.setdefault(reference, (actor, index, edge))
         handles = {name for _, refs in curves for name in refs}
         selected = [(ConstraintTarget('point', (name,)), None) for name in points
@@ -63,17 +73,17 @@ class SketchConstraintSession:
         for (kind, refs), (actor, index, edge) in curves.items():
             endpoint = None
             if self.mode in ('tangent', 'curvature'):
-                if kind in ('arc', 'spline', 'circle'):
+                if kind in ('arc', 'spline', 'circle', 'line'):
                     self.contact_actors[actor] = kind, refs, index
-                if kind in ('arc', 'spline'):
-                    ends = self._endpoints(kind, index)
+                if kind in ('arc', 'spline', 'line'):
+                    ends = self._endpoints(kind, index, refs)
                     hints = [name for name in ends if name in points]
                     if len(hints) == 1:
                         endpoint = hints[0]
                     else:
                         others = [other for other_actor, _, other in curves.values() if other_actor != actor]
                         endpoint = min(ends, key=lambda name: self._endpoint_distance(state, name, others))
-            selected.append((ConstraintTarget(kind, refs, endpoint), edge))
+            selected.append((ConstraintTarget(kind, refs, endpoint, curve_index=index), edge))
         if not self._matching_patterns([target for target, _ in selected]):
             self.contact_actors.clear()
             manager.status_callback(self.prompt())
@@ -85,7 +95,9 @@ class SketchConstraintSession:
         vertex = cad.Vertex(*self.manager.get_global_pos_in_sketch(state.points[name]))
         return min((vertex.distance_to(edge) for edge in edges), default=0.)
 
-    def _endpoints(self, kind, index):
+    def _endpoints(self, kind, index, refs):
+        if kind == 'line':
+            return refs
         names = self.entities[index]['points']
         return names[0], names[1] if kind == 'arc' else names[-1]
 
@@ -112,7 +124,7 @@ class SketchConstraintSession:
         options = ' or '.join(names[kind] for kind in allowed)
         if self.mode == 'symmetric' and len(self.selected) == 2 and allowed == ('line',):
             options = 'line segment for the symmetry axis'
-        hint = ' Choose arcs and splines near the desired endpoint.' if self.mode in ('tangent', 'curvature') else ''
+        hint = ' Choose curves near the desired endpoint.' if self.mode in ('tangent', 'curvature') else ''
         return f'{self.title}: select a {options}.{hint}'
 
     def clear_preview(self, *, render=True):
@@ -159,7 +171,7 @@ class SketchConstraintSession:
         targets = {}
         for actor, (index, segment, edge, _) in manager.history_segment_actors.items():
             reference = segment_reference(self.entities, index, segment, splines='spline' in allowed, ellipses='ellipse' in allowed)
-            if reference is not None and reference[0] in allowed and reference not in excluded:
+            if reference is not None and reference[0] in allowed and reference not in excluded and self._selectable(reference, index):
                 targets[actor] = reference, index, edge
         picker = manager._pick_actor(targets, tolerance=.006)
         if picker is None:
@@ -168,15 +180,15 @@ class SketchConstraintSession:
         endpoint, angle = None, None
         if self.mode in ('tangent', 'curvature'):
             position = manager.get_local_pos_in_sketch(picker.GetPickPosition())
-            if kind in ('arc', 'spline'):
-                endpoint = min(self._endpoints(kind, index), key=lambda name: np.linalg.norm(state.points[name] - position))
+            if kind in ('arc', 'spline', 'line'):
+                endpoint = min(self._endpoints(kind, index, refs), key=lambda name: np.linalg.norm(state.points[name] - position))
             elif kind == 'circle' and (not self.selected or self.selected[0][0].kind == 'spline'):
                 try:
                     position = manager.get_local_pos_in_sketch(manager._screen_to_sketch_plane())
                 except ValueError:
                     pass
                 angle = self._circle_angle(state, refs, position)
-        return ConstraintTarget(kind, refs, endpoint, angle), edge
+        return ConstraintTarget(kind, refs, endpoint, angle, index), edge
 
     def _at_sketch_origin(self):
         plotter = self.manager.plotter
@@ -198,8 +210,8 @@ class SketchConstraintSession:
         for slot, (target, edge) in enumerate(self.selected):
             if (target.kind, target.refs) != (kind, refs):
                 continue
-            if kind in ('arc', 'spline'):
-                endpoint = min(self._endpoints(kind, index), key=lambda name: np.linalg.norm(state.points[name] - position))
+            if kind in ('arc', 'spline', 'line'):
+                endpoint = min(self._endpoints(kind, index, refs), key=lambda name: np.linalg.norm(state.points[name] - position))
                 self.selected[slot] = ConstraintTarget(kind, refs, endpoint), edge
             elif kind == 'circle' and (not self.has_complete_selection()
                                        or any(item.kind == 'spline' for item, _ in self.selected)):

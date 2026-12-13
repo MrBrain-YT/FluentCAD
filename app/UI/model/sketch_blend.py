@@ -46,16 +46,27 @@ def blend_support_indices(entities, supports):
 
 def add_line_blend(graph, sketch_id, supports):
     from copy import deepcopy
-    from UI.model.feature_graph import FeatureGraph, feature_dependencies
-
     feature = next(item for item in graph.features if item.id == sketch_id)
     params = deepcopy(feature.parameters)
     entities = params['entities']
     blend_support_indices(entities, supports)
-    if any(item['type'] == 'line_blend' and (item['supports'] == supports or item['supports'] == supports[::-1])
-           for item in entities):
+    from UI.model.sketch_curve_blend import line_blend_pairs
+    def pairs(item):
+        if item['type'] == 'line_blend':
+            return item['supports']
+        if item['type'] == 'curve_blend':
+            return line_blend_pairs(item['supports'])
+        return None
+
+    if any(pairs(item) in (supports, supports[::-1]) for item in entities):
         raise ValueError('A Blend already joins those two ends.')
     entities.append({'type': 'line_blend', 'supports': supports})
+    return validate_blend_candidate(graph, sketch_id, params)
+
+
+def validate_blend_candidate(graph, sketch_id, params):
+    from UI.model.feature_graph import FeatureGraph, feature_dependencies
+
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
     candidate.edit(sketch_id, parameters=params)
     if (candidate.blocked.keys() - graph.blocked.keys()
@@ -70,7 +81,7 @@ def add_line_blend(graph, sketch_id, supports):
     return candidate
 
 
-def _graph_has_sketch_line_blend(graph):
+def _graph_has_sketch_line_blend(graph, *, kind='line_blend'):
     if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
         return False
     for feature in graph['features']:
@@ -79,7 +90,7 @@ def _graph_has_sketch_line_blend(graph):
         params = feature.get('parameters')
         if not isinstance(params, dict) or not isinstance(params.get('entities'), list):
             continue
-        if any(isinstance(entity, dict) and entity.get('type') == 'line_blend' for entity in params['entities']):
+        if any(isinstance(entity, dict) and entity.get('type') == kind for entity in params['entities']):
             return True
     return False
 

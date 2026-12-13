@@ -1921,6 +1921,12 @@ class ActionManager():
         self._prepare_named_sketch()
         self.sketch_modifier = SketchFitTangentSession(self, index, end, interior=interior)
 
+    def start_sketch_conic_rho(self, index):
+        from UI.model.sketch_conic_session import SketchConicRhoSession
+        self._prepare_named_sketch()
+        self.sketch_modifier = SketchConicRhoSession(self, index)
+        self.sketch_activity_callback()
+
     def start_sketch_fit_curvature(self, index, station):
         from UI.model.sketch_fit_curvature_session import SketchFitCurvatureSession
         self._prepare_named_sketch()
@@ -2213,7 +2219,7 @@ class ActionManager():
         return (self.sketch_editing and self.scene_selection_enabled()
                 and self.sketch_modifier is None and self.active_tool is None)
 
-    def copy_sketch_geometry(self):
+    def copy_sketch_geometry(self, *, independent_blend=False):
         if not self._sketch_clipboard_available():
             raise ValueError('Finish the active tool before copying sketch geometry.')
         if not self.history_selection_items:
@@ -2221,7 +2227,8 @@ class ActionManager():
         self._prepare_named_sketch()
         from UI.model.sketch_clipboard import capture_sketch_selection
         return capture_sketch_selection(self.history_edit_graph, self.history_edit_id,
-                                        self.history_selection_items, self.history_selected_segments)
+                                        self.history_selection_items, self.history_selected_segments,
+                                        independent_blend=independent_blend)
 
     def paste_sketch_geometry(self, payload, cursor=None):
         if not self._sketch_clipboard_available():
@@ -2296,7 +2303,7 @@ class ActionManager():
         from UI.model.sketch_capture import BUILTIN_LOOPS
         has_constraints = (getattr(tool, 'kind', None) in BUILTIN_LOOPS or getattr(tool, 'placed_precision', None)
                            or getattr(tool, 'point_snaps', None) or getattr(tool, 'arc_start_support', None)
-                           or getattr(tool, 'tangent_lines', None))
+                           or getattr(tool, 'tangent_lines', None) or getattr(tool, 'placed_tangent_supports', None))
         if not has_constraints or (self.parametric_graph is None and self.current_part is not None):
             return
         try:
@@ -2621,7 +2628,7 @@ class ActionManager():
         for entity_index, tool in enumerate(sketch.tools):
             if tool.type == 'text':
                 self.history_text_entities.add(entity_index)
-            editable = entities[entity_index]['type'] != 'line_blend' and (
+            editable = entities[entity_index]['type'] not in ('line_blend', 'curve_blend') and (
                 tool.type in CURVE_TYPES or tool.type in ('line', 'curve', 'circle'))
             for segment, edge in indexed_sketch_edges(tool, self.active_normal):
                 selected = entity_index in selected_entities or (entity_index, segment) in selected_segments
@@ -2645,7 +2652,7 @@ class ActionManager():
                 self.history_edit_actors.append(actor)
                 self.history_entity_actors[actor] = entity_index
                 self.history_segment_actors[actor] = (entity_index, segment, edge, editable)
-            if entities[entity_index]['type'] != 'line_blend' and tool.type in ('spline','fit_spline','nurbs','periodic_nurbs') and len(tool.points) >= 2:
+            if entities[entity_index]['type'] not in ('line_blend', 'curve_blend') and tool.type in ('spline','fit_spline','nurbs','periodic_nurbs') and len(tool.points) >= 2:
                 controls = [np.asarray(point, dtype=float) for point in tool.points]
                 if tool.type == 'periodic_nurbs': controls.append(controls[0])
                 vertices, cells = [], []
@@ -2742,6 +2749,10 @@ class ActionManager():
                     if actor is not None:
                         sources.append(actor)
                 elif isinstance(ref, (list, tuple)) and all(isinstance(part, (str, int)) for part in ref):
+                    if len(ref) == 2 and ref[0] in ('@curve', '@nurbs', '@periodic_nurbs') and type(ref[1]) is int:
+                        sources.extend(actor for actor, entity_index in self.history_entity_actors.items()
+                                       if entity_index == ref[1])
+                        continue
                     curves = reference_actors.get(frozenset(ref), ())
                     sources.extend(curves or (self.history_point_actors[name] for name in ref
                                               if isinstance(name, str) and name in self.history_point_actors))
@@ -2771,7 +2782,9 @@ class ActionManager():
             first = refs[0] if refs else None
             if kind in TANGENCY_SNAPS and len(refs) == 3:
                 first = refs[2]
-            elif kind == 'tangent_arc_arc' and len(refs) == 4:
+            elif kind in ('tangent_arc_arc', 'tangent_spline_arc', 'curvature_arc_arc', 'curvature_spline_arc',
+                              'tangent_spline_spline', 'curvature_spline_spline',
+                              'tangent_spline_line', 'curvature_spline_line') and len(refs) == 4:
                 first = refs[1]
             if state is None or not self.sketch_display['constraints']:
                 continue
@@ -2782,7 +2795,11 @@ class ActionManager():
             if not points:
                 continue
             world = self.get_global_pos_in_sketch(np.mean(points, axis=0))
-            label = 'Tangent' if kind in TANGENCY_SNAPS or kind == 'tangent_arc_arc' else kind
+            label = 'Tangent' if kind in TANGENCY_SNAPS or kind.startswith('tangent_') else kind
+            if kind == 'point_sliding_spline':
+                label = 'Point on Spline'
+            elif kind == 'point_sliding_ellipse':
+                label = 'Point on Ellipse'
             slot_key = tuple(np.round(world, 7))
             slot = badge_slots.get(slot_key, 0)
             badge_slots[slot_key] = slot + 1
@@ -2818,6 +2835,14 @@ class ActionManager():
                 target = 'offset', offset
         self.history_drag_name = target[1] if not extend and target and target[0] in ('point', 'radius') else None
         self.history_drag_start = self.plotter.iren.get_event_position() if self.history_drag_name is not None else None
+        self.history_sliding_projector = None
+        self.history_sliding_graph = None
+        if isinstance(self.history_drag_name, str):
+            from UI.model.sketch_point_curve import curve_drag_projector
+            self.history_sliding_projector = curve_drag_projector(
+                self.history_edit_graph, self.history_edit_id, self.history_drag_name)
+            if self.history_sliding_projector is not None:
+                self.history_sliding_graph = self.history_edit_graph
         hits = [target] if target and target[0] in ('segment', 'entity', 'point', 'link', 'constraint', 'offset') else []
         self._apply_history_selection_hits(hits, extend, toggle=extend and toggle)
 
@@ -2859,6 +2884,11 @@ class ActionManager():
                 original = state.points[name[2]] + np.array([state.radii[circle_radius_name(name[1])], 0.])
             else:
                 original = state.points[name]
+                projector = getattr(self, 'history_sliding_projector', None)
+                if projector is not None:
+                    if self.history_edit_graph is not self.history_sliding_graph:
+                        return
+                    world = self.get_global_pos_in_sketch(projector(self.get_local_pos_in_sketch(world)))
             delta = world - self.get_global_pos_in_sketch(original)
             self.history_point_actors[name].SetPosition(*delta)
             self.plotter.render()
@@ -2884,13 +2914,19 @@ class ActionManager():
         return points[0] + direction * (np.dot(origin-points[0], normal) / denominator)
 
     def _finish_history_drag(self, *args):
-        if getattr(self.sketch_modifier, 'command', None) in ('fit_tangent', 'fit_curvature'):
+        if getattr(self.sketch_modifier, 'command', None) in ('fit_tangent', 'fit_curvature', 'conic_rho'):
             self.sketch_modifier.release()
             return
         name, self.history_drag_name = self.history_drag_name, None
         start, self.history_drag_start = self.history_drag_start, None
+        projector, self.history_sliding_projector = getattr(self, 'history_sliding_projector', None), None
+        source_graph, self.history_sliding_graph = getattr(self, 'history_sliding_graph', None), None
         if name is None or self.history_edit_id is None: return
         try:
+            if projector is not None and self.history_edit_graph is not source_graph:
+                self.history_point_actors[name].SetPosition(0, 0, 0)
+                self.plotter.render()
+                return
             if start is not None and np.linalg.norm(np.asarray(self.plotter.iren.get_event_position()) - np.asarray(start)) < 3:
                 self.history_point_actors[name].SetPosition(0, 0, 0)
                 return
@@ -2902,8 +2938,22 @@ class ActionManager():
                                                             float(np.linalg.norm(position - center)))
                 self.render_history_sketch()
                 self.status_callback('Circle radius updated. Finish the sketch to apply.')
-            else:
+            elif projector is None:
                 self.move_history_point(name, position)
+            else:
+                from UI.model.sketch_drag import move_sketch_point
+                graph, sketch_id = self.history_edit_graph, self.history_edit_id
+                destination = projector(position)
+                if np.linalg.norm(destination - graph.results[sketch_id].constraint_status.points[name]) <= 1e-8:
+                    self.history_point_actors[name].SetPosition(0, 0, 0)
+                    self.plotter.render()
+                    return
+                candidate = move_sketch_point(graph, sketch_id, name, destination)
+                self.record_sketch_constraint_change(candidate)
+                self.history_edit_graph = candidate
+                self.render_history_sketch()
+                self.sketch_activity_callback()
+                self.status_callback('Point moved along the curve.')
         except Exception as exc:
             if name in self.history_point_actors:
                 self.history_point_actors[name].SetPosition(0, 0, 0)
@@ -2952,13 +3002,18 @@ class ActionManager():
             local_constraints = tuple(line_placement_constraints(draft))
             external_constraints = tuple(line_placement_constraints(draft, history=True))
             external_arc_constraints = tuple(arc_placement_constraints(draft, history=True))
+            from UI.model.sketch_conic_snap import conic_placement_constraints
+            local_conic_constraints = tuple(conic_placement_constraints(draft, entities=new['entities']))
+            external_conic_constraints = tuple(conic_placement_constraints(
+                draft, history=True, entities=new['entities'], offset=entity_offset))
             placements = (*local_constraints, *external_constraints)
             snapped_names = {constraint.entities[0] for constraint in placements if constraint.kind in POINT_SNAPS}
             snapped_names.update(constraint.entities[2] for constraint in placements if constraint.kind in TANGENCY_SNAPS)
-            for constraint in (*arc_placement_constraints(draft), *external_arc_constraints):
+            for constraint in (*arc_placement_constraints(draft), *external_arc_constraints,
+                               *local_conic_constraints, *external_conic_constraints):
                 if constraint.kind == 'coincident':
                     snapped_names.add(constraint.entities[0])
-                elif constraint.kind == 'tangent_arc_arc':
+                elif constraint.kind in ('tangent_arc_arc', 'tangent_spline_arc'):
                     snapped_names.add(constraint.entities[1])
             snapped_names.update(aliases.get(name, name) for name in tuple(snapped_names))
             from UI.model.sketch_line_snap import line_point_name
@@ -2977,6 +3032,8 @@ class ActionManager():
                 params['entities'].append(entity)
             for constraint in new['constraints']:
                 constraint = deepcopy(constraint); constraint['entities'] = remap(constraint['entities'])
+                if constraint['kind'] == 'tangent_spline_arc' and constraint['entities'][0][0] == '@nurbs':
+                    constraint['entities'][0][1] += entity_offset
                 params.setdefault('constraints', []).append(constraint)
             def append_external(constraint, existing):
                 refs = [remap(ref) for ref in constraint.entities]
@@ -2992,6 +3049,9 @@ class ActionManager():
             arc_source_refs = {'coincident': (1,), 'tangent_line_arc': (0,), 'tangent_arc_arc': (2, 3)}
             for constraint in external_arc_constraints:
                 append_external(constraint, arc_source_refs[constraint.kind])
+            conic_source_refs = {'coincident': (1,), 'collinear': (0,), 'tangent_spline_arc': (2, 3)}
+            for constraint in external_conic_constraints:
+                append_external(constraint, conic_source_refs[constraint.kind])
             for index, tool in enumerate(draft['sketch_func']):
                 refs = getattr(tool, 'tangent_lines', ())
                 if refs:

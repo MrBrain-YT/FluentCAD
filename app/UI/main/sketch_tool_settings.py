@@ -113,6 +113,14 @@ class SketchToolSettings:
     def start(self, command):
         owner = self.owner
         owner.disable_active_tool()
+        if command == 'blend' and getattr(owner, 'sketch_palette', None) is not None:
+            try:
+                owner.action_manager.start_sketch_blend()
+            except (ValueError, RuntimeError) as error:
+                owner.report_status(str(error))
+                return
+            owner.update_tool_state()
+            return
         if command not in self.panels:
             self.panels[command] = self._build(command)
         panel, start = self.panels[command]

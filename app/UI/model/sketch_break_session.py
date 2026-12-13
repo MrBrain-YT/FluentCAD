@@ -1,10 +1,25 @@
 """Viewport intersection snapping, preview and undoable sketch Break."""
 import numpy as np
 
+from UI.model.sketch_break_ellipse import ellipse_break_parameter, supports_ellipse_break
+from UI.model.sketch_break_spline import spline_break_parameter, supports_spline_break
 from UI.model.sketch_break import (
     BREAK_INTERSECTION_TOLERANCE, BREAK_INTERSECTION_TYPES,
-    break_intersections, break_sketch_segment, split_point,
+    break_intersections, break_sketch_at_points, break_sketch_segment, primitive_break_parameter, split_point,
 )
+
+
+def _station_parameter(sketch, index, segment):
+    entity = sketch.entities[index]
+    kind = entity['type']
+    if kind in ('line', 'arc') and type(segment) is int and 0 <= segment < (
+            len(entity['points']) - 1 if kind == 'line' else 1):
+        return primitive_break_parameter
+    if supports_ellipse_break(sketch, index, segment):
+        return ellipse_break_parameter
+    if supports_spline_break(sketch, index, segment):
+        return spline_break_parameter
+    return None
 
 
 class SketchBreakSession:
@@ -12,8 +27,8 @@ class SketchBreakSession:
 
     def __init__(self, manager):
         self.manager = manager
-        self.preview = None
-        self.target = None
+        self.preview = self.preview_second = None
+        self.target = self.cuts = None
         self.key = None
         self.locked_source = self._locked_key = None
         self._actors = None
@@ -29,7 +44,7 @@ class SketchBreakSession:
             self._locked_key = mapping[self.locked_source][:2]
             message = 'Break: click the selected segment.'
         else:
-            message = 'Break: pick a straight segment or arc.'
+            message = 'Break: pick a straight segment, arc, or open control spline.'
         if self.manager.snap_to_points:
             message += ' Nearby intersections snap exactly.'
         self.manager.status_callback(message)
@@ -37,16 +52,18 @@ class SketchBreakSession:
     def _supported(self, item):
         if item is None:
             return False
-        index, _, _, editable = item
+        index, segment, _, editable = item
         sketch = self.manager.history_edit_graph.results[self.manager.history_edit_id]
-        return editable and index >= 0 and sketch.entities[index]['type'] in ('line', 'arc')
+        return editable and 0 <= index < len(sketch.entities) and _station_parameter(sketch, index, segment) is not None
 
     def clear_preview(self):
-        if self.preview is not None:
-            self.manager.plotter.remove_actor(self.preview, render=False)
-            self.preview = None
+        actors = [actor for actor in (self.preview, self.preview_second) if actor is not None]
+        for actor in actors:
+            self.manager.plotter.remove_actor(actor, render=False)
+        if actors:
             self.manager.plotter.render()
-        self.target = self.key = None
+        self.preview = self.preview_second = None
+        self.target = self.cuts = self.key = None
 
     def close(self):
         self.clear_preview()
@@ -78,8 +95,9 @@ class SketchBreakSession:
             low, high = bounds(actor, edge)
             tolerance = BREAK_INTERSECTION_TOLERANCE
             boundaries = []
-            for candidate, (_, _, boundary, _) in mapping.items():
-                if candidate is actor or not candidate.GetVisibility() or boundary.geom_type not in BREAK_INTERSECTION_TYPES:
+            for candidate, (other_index, _, boundary, _) in mapping.items():
+                if (candidate is actor or not candidate.GetVisibility() or boundary.geom_type not in BREAK_INTERSECTION_TYPES
+                        or other_index == index and _station_parameter(sketch, index, segment) is spline_break_parameter):
                     continue
                 lower, upper = bounds(candidate, boundary)
                 if np.all(lower <= high + tolerance) and np.all(upper >= low - tolerance):
@@ -106,6 +124,24 @@ class SketchBreakSession:
             return None
         return candidates[0][1]
 
+    def _bounding_intersections(self, sketch, index, segment, edge, cursor_on_curve):
+        parameter = _station_parameter(sketch, index, segment)
+        station, _ = parameter(sketch, index, segment, cursor_on_curve, edge=edge)
+        candidates = []
+        for actor, item in self._actors.items():
+            source, token, native, _ = item
+            if source != index or not actor.GetVisibility() or _station_parameter(sketch, source, token) is not parameter:
+                continue
+            if parameter is primitive_break_parameter and token != segment:
+                continue
+            for hit in self._candidate_intersections(actor, item, sketch):
+                t, _ = parameter(sketch, index, token, hit, edge=native)
+                if not any(abs(t - existing[0]) < 1e-8 for existing in candidates):
+                    candidates.append((t, token, hit))
+        left = max((hit for hit in candidates if hit[0] < station - 1e-8), default=None, key=lambda hit: hit[0])
+        right = min((hit for hit in candidates if hit[0] > station + 1e-8), default=None, key=lambda hit: hit[0])
+        return (left[1:], right[1:]) if left is not None and right is not None else None
+
     def hover(self):
         manager = self.manager
         try:
@@ -130,16 +166,32 @@ class SketchBreakSession:
             else:
                 projected = intersection
             self.target = index, segment, projected
-            key = index, segment, tuple(projected), intersection is not None
+            self.cuts = (self._bounding_intersections(sketch, index, segment, edge, projected)
+                         if intersection is None and manager.snap_to_points
+                         else None)
+            key = (index, tuple((token, tuple(point)) for token, point in self.cuts)) if self.cuts else (
+                index, segment, tuple(projected), intersection is not None)
             if key == self.key:
                 return
             self.key = key
             if self.preview is None:
                 self.preview = manager.plotter.add_points(np.zeros((1, 3)), color='#d36821',
                     point_size=13, pickable=False, reset_camera=False, render=False)
-            self.preview.SetPosition(*manager.get_global_pos_in_sketch(projected))
-            manager.status_callback('Break: snapped to the exact intersection. Click to split.' if intersection is not None
-                                    else 'Break: click to split into two connected segments.')
+            if self.cuts is not None:
+                if self.preview_second is None:
+                    self.preview_second = manager.plotter.add_points(np.zeros((1, 3)), color='#d36821',
+                        point_size=13, pickable=False, reset_camera=False, render=False)
+                left, right = self.cuts
+                self.preview.SetPosition(*manager.get_global_pos_in_sketch(left[1]))
+                self.preview_second.SetPosition(*manager.get_global_pos_in_sketch(right[1]))
+                manager.status_callback('Break: click to split at the two nearest bounding intersections.')
+            else:
+                if self.preview_second is not None:
+                    manager.plotter.remove_actor(self.preview_second, render=False)
+                    self.preview_second = None
+                self.preview.SetPosition(*manager.get_global_pos_in_sketch(projected))
+                manager.status_callback('Break: snapped to the exact intersection. Click to split.' if intersection is not None
+                                        else 'Break: click to split into two connected segments.')
             manager.plotter.render()
         except (ValueError, RuntimeError) as exc:
             self.clear_preview()
@@ -153,15 +205,21 @@ class SketchBreakSession:
             return False
         manager = self.manager
         try:
-            candidate, middle = break_sketch_segment(
-                manager.history_edit_graph, manager.history_edit_id, *self.target)
+            if self.cuts is None:
+                candidate, middle = break_sketch_segment(manager.history_edit_graph, manager.history_edit_id, *self.target)
+                selection = [('point', middle)]
+            else:
+                candidate, middles = break_sketch_at_points(manager.history_edit_graph, manager.history_edit_id,
+                                                           self.target[0], self.cuts)
+                selection = [('point', name) for name in middles]
         except (ValueError, RuntimeError) as exc:
             manager.status_callback(str(exc))
             return False
         self.close()
         manager.record_sketch_constraint_change(candidate)
         manager.history_edit_graph = candidate
-        manager.history_selection = ('point', middle)
+        manager.history_selection_items = selection
+        manager.history_selected_segments = []
         manager.render_history_sketch()
         manager.status_callback('Segment split. Continue selecting segments or press Enter to finish.')
         return True

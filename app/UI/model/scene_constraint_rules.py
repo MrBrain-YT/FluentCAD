@@ -17,12 +17,15 @@ _POINT_LINE = ('point', 'line')
 _LINE_PAIR = ('line', 'line')
 _ROUND_PAIRS = (('arc', 'arc'), ('arc', 'circle'), ('circle', 'arc'), ('circle', 'circle'))
 _SMOOTH_PAIRS = _ROUND_PAIRS[:-1] + (('spline', 'spline'), ('spline', 'arc'), ('arc', 'spline'),
-                                   ('spline', 'circle'), ('circle', 'spline'))
+                                   ('spline', 'circle'), ('circle', 'spline'),
+                                   ('spline', 'line'), ('line', 'spline'))
 SELECTIONS = {
     'fixed': (_POINT, ('line',), ('arc',), ('circle',)),
     'horizontal_vertical': (('line',), _TWO_POINTS),
     'coincident': (_TWO_POINTS, _POINT_LINE, ('line', 'point'), ('point', 'circle'), ('circle', 'point'),
-                   ('point', 'arc'), ('arc', 'point'), ('point', 'origin'), ('origin', 'point')),
+                   ('point', 'arc'), ('arc', 'point'), ('point', 'spline'), ('spline', 'point'),
+                   ('point', 'ellipse'), ('ellipse', 'point'),
+                   ('point', 'origin'), ('origin', 'point')),
     'horizontal': (('line',), _TWO_POINTS),
     'vertical': (('line',), _TWO_POINTS),
     'parallel': (_LINE_PAIR,), 'collinear': (_LINE_PAIR,),
@@ -46,6 +49,7 @@ class ConstraintTarget:
     refs: tuple
     endpoint: str | None = None
     angle: float | None = None
+    curve_index: int | None = None
 
 
 def constraint_from_targets(mode, targets, points, radii=None):
@@ -75,6 +79,13 @@ def constraint_from_targets(mode, targets, points, radii=None):
     elif mode == 'coincident' and 'origin' in kinds:
         kind = 'coincident_origin'
         entities = [target.refs[0] for target in targets if target.kind == 'point']
+    elif mode == 'coincident' and any(kind in ('spline', 'ellipse') for kind in kinds):
+        curve = next(target for target in targets if target.kind != 'point')
+        point = next(target.refs[0] for target in targets if target.kind == 'point')
+        if type(curve.curve_index) is not int:
+            raise ValueError('Select a native curve for the sliding attachment.')
+        kind = f'point_sliding_{curve.kind}'
+        entities = [point, ['@curve', curve.curve_index]]
     elif mode == 'perpendicular' and kinds != _LINE_PAIR:
         if kinds[0] != 'line':
             entities.reverse()
@@ -130,8 +141,10 @@ def constraint_from_targets(mode, targets, points, radii=None):
         entities = []
         for target in ordered:
             entities.append(list(target.refs))
-            if target.endpoint is not None:
+            if target.endpoint is not None and (target.kind != 'line' or a.kind == 'spline'):
                 entities.append(target.endpoint)
+        if a.kind == 'spline' and b.kind == 'line' and b.endpoint is None:
+            raise ValueError('Choose the desired end of the line.')
         if a.kind == 'spline' and b.kind == 'circle':
             entry['value'] = b.angle
     return dict(entry, kind=kind, entities=entities)

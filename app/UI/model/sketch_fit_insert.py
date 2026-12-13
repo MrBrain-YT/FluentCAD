@@ -35,6 +35,9 @@ def insertion_source(graph, sketch_id, index, *, inserting=True, allow_interior=
         raise ValueError('Deactivate interior tangent handles before editing the fit points or endpoints.')
     if 'fit_curvatures' in entity and not allow_interior:
         raise ValueError('Remove interior curvature targets before editing the fit points or endpoints.')
+    from UI.model.sketch_curve_blend import blend_source_dependency
+    if inserting and any(blend_source_dependency(entity, other) for other in params['entities']):
+        raise ValueError('Remove the associative Blend before changing its source fit points.')
     sketch = graph.results[sketch_id]
     has_other_boundaries = any(not other.get('construction') for i, other in enumerate(params['entities']) if i != index)
     linked_boundaries = sketch.linked_edges or sketch.detached_edges
@@ -151,6 +154,9 @@ def remove_fit_point(graph, sketch_id, index, name):
     if removable_fit_point_candidates(graph, sketch_id, name) != (index,):
         raise ValueError('Choose an unambiguous interior fit point; at least three must remain.')
     params, entity, curve = insertion_source(graph, sketch_id, index, inserting=False, allow_closed=True)
+    from UI.model.sketch_curve_blend import blend_source_dependency
+    if any(blend_source_dependency(entity, other) for other in params['entities']):
+        raise ValueError('Remove the associative Blend before changing its source fit points.')
     names = entity['points']
     position = names.index(name)
     if (any(_mentions_point(item, name) for i, item in enumerate(params['entities']) if i != index)

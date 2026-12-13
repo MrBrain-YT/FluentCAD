@@ -1,5 +1,5 @@
 """Serializable 2-D geometry for parametric feature sketches."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from types import SimpleNamespace
 import math
@@ -37,6 +37,8 @@ class ParametricSketch:
     inline_spatial_edges: tuple = ()
     inline_spatial_points: tuple = ()
     suppressed_pattern_instances: frozenset = frozenset()
+    blend_projected_edges: dict = field(default_factory=dict)
+    live_blend_projections: frozenset = frozenset()
 
     @cached_property
     def projectable_curves(self):
@@ -273,9 +275,68 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 raise ValueError('Only sketch dimensions can be reference measurements.')
             value = entry.get('value')
             constraint_entities = entry['entities']
-            if fitted_sources and any(fit_curve_dependency(constraint_entities, index, names)
-                                      for index, names in fitted_sources):
+            fit_geometry_relations = ('point_sliding_spline', 'tangent_spline_line', 'curvature_spline_line')
+            if (entry['kind'] not in fit_geometry_relations and fitted_sources
+                    and any(fit_curve_dependency(constraint_entities, index, names) for index, names in fitted_sources)):
                 raise ValueError('This relation does not support this edited fit spline.')
+            if entry['kind'] in ('tangent_spline_line', 'curvature_spline_line'):
+                from UI.model.sketch_point_curve import supports_sliding_spline
+                if len(constraint_entities) != 4:
+                    raise ValueError('Choose one spline endpoint and one line endpoint.')
+                spline_ref, spline_end, line_ref, line_end = constraint_entities
+                def matches_segment(item):
+                    names = item.get('points', ())
+                    return item.get('type') == 'line' and any(
+                        set(line_ref) == set(pair) for pair in zip(names, names[1:]))
+                if (not isinstance(line_ref, list) or len(line_ref) != 2 or not all(isinstance(name, str) for name in line_ref)
+                        or line_end not in line_ref or not any(matches_segment(item) for item in entities)):
+                    raise ValueError('Choose a finite native straight segment and its endpoint.')
+                if isinstance(spline_ref, list) and len(spline_ref) == 2 and spline_ref[0] == '@nurbs':
+                    idx = spline_ref[1]
+                    candidates = [entities[idx]] if type(idx) is int and 0 <= idx < len(entities) else []
+                    candidates = [item for item in candidates if item.get('type') == 'nurbs']
+                elif isinstance(spline_ref, list):
+                    fit = spline_ref and spline_ref[0] == '@fit'
+                    refs = spline_ref[1:] if fit else spline_ref
+                    candidates = [item for item in entities if item.get('type') == ('fit_spline' if fit else 'spline')
+                                  and item.get('points') == refs]
+                else:
+                    candidates = []
+                if (len(candidates) != 1 or not supports_sliding_spline(candidates[0]) or candidates[0].get('fit_closed')
+                        or spline_end not in (candidates[0]['points'][0], candidates[0]['points'][-1])
+                        or entry['kind'] == 'curvature_spline_line' and candidates[0].get('conic')):
+                    raise ValueError('Select an untrimmed native spline endpoint with compatible curvature.')
+                if has_edited_fit_geometry(candidates[0]):
+                    constraint_entities = [['@fit_edited', candidates[0]], spline_end, line_ref, line_end]
+            if entry['kind'] == 'point_sliding_spline':
+                from UI.model.sketch_point_curve import supports_sliding_spline
+                if (len(constraint_entities) != 2 or not isinstance(constraint_entities[0], str)
+                        or constraint_entities[0] not in named_points
+                        or not isinstance(constraint_entities[1], list) or len(constraint_entities[1]) != 2
+                        or constraint_entities[1][0] != '@curve' or type(constraint_entities[1][1]) is not int):
+                    raise ValueError('A sliding attachment needs a named point and a native open spline.')
+                index = constraint_entities[1][1]
+                if (not 0 <= index < len(entities) or not supports_sliding_spline(entities[index])
+                        or constraint_entities[0] in entities[index]['points']):
+                    raise ValueError('Choose a distinct point and an untrimmed native spline.')
+                if has_edited_fit_geometry(entities[index]):
+                    constraint_entities = [constraint_entities[0], ['edited_fit', entities[index]]]
+            if entry['kind'] == 'point_sliding_ellipse':
+                if (len(constraint_entities) != 2 or not isinstance(constraint_entities[0], str)
+                        or constraint_entities[0] not in named_points
+                        or not isinstance(constraint_entities[1], list) or len(constraint_entities[1]) != 2
+                        or constraint_entities[1][0] != '@curve' or type(constraint_entities[1][1]) is not int):
+                    raise ValueError('A sliding attachment needs a named point and a native ellipse.')
+                index = constraint_entities[1][1]
+                if not 0 <= index < len(entities):
+                    raise ValueError('The selected ellipse is missing.')
+                item = entities[index]
+                if (item.get('type') != 'ellipse' or item.get('center') not in named_points
+                        or item.get('curve_spans') or item.get('center') == constraint_entities[0]):
+                    raise ValueError('Choose a distinct point and an untrimmed native ellipse.')
+                bounds = (0., 360.) if item.get('is_closed', True) else (
+                    number(item.get('start_angle', 0.)), number(item.get('end_angle', 360.)))
+                constraint_entities = [constraint_entities[0], [*ellipse_descriptor(index), *bounds]]
             if entry['kind'] in TANGENT_DIMENSIONS:
                 if tangent_sources is None:
                     segments, circles, arcs = set(), set(), set()
@@ -392,6 +453,16 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
         return np.asarray(tuple(plane.from_local_coords((number(value[0]), number(value[1]), 0))), dtype=float)
     tools, axis_segments = [], []
     blend_sources = set()
+    blend_projections, live_blend_projections = {}, set()
+    for geometry in linked_geometry:
+        if geometry.spatial:
+            continue
+        edges = dict(geometry.edges)
+        for name, anchors in geometry.endpoint_anchors:
+            if name in edges:
+                blend_projections[name] = edges[name], anchors
+                if geometry.live:
+                    live_blend_projections.add(name)
     for index, entity in enumerate(entities):
         if not isinstance(entity, dict):
             raise ValueError('Invalid sketch entity.')
@@ -414,6 +485,14 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
             supports = entity.get('supports')
             blend_sources.update(blend_support_indices(entities[:len(tools)], supports))
             tool = SimpleNamespace(type='spline', points=blend_controls(supports, point))
+        elif kind == 'curve_blend':
+            from UI.model.sketch_curve_blend import geometry_for_curve_blend
+
+            source_indices, controls = geometry_for_curve_blend(
+                entities[:index], tools, entity.get('supports'), entity.get('continuity'), point,
+                np.asarray(tuple(plane.z_dir)), projected=blend_projections)
+            blend_sources.update(source for source in source_indices if type(source) is int)
+            tool = SimpleNamespace(type='curve_blend', points=controls)
         elif kind == 'spline':
             values = entity.get('points')
             if not isinstance(values, list) or len(values) != 4:
@@ -629,6 +708,25 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
         corner_edges, corner_sources = rebuild_sketch_corners(corners, plane, entities, tools, normal, number)
         if any(getattr(tools[index], 'corner_limits', {}) for index in blend_sources):
             raise ValueError('A Blend source cannot be trimmed by a sketch corner.')
+        if any(entry['kind'] in ('point_sliding_spline', 'point_sliding_ellipse')
+               and getattr(tools[entry['entities'][1][1]], 'corner_limits', {})
+               for entry in constraints or []):
+            raise ValueError('A sliding spline attachment cannot refer to a trimmed source.')
+        for entry in constraints or ():
+            if entry['kind'] not in ('tangent_spline_line', 'curvature_spline_line'):
+                continue
+            spline_ref, _, line_ref, _ = entry['entities']
+            for i, entity in enumerate(entities):
+                refs = entity.get('points', ())
+                if entity['type'] == 'line':
+                    affected = any(set(pair) == set(line_ref) for pair in zip(refs, refs[1:]))
+                elif spline_ref[0] == '@nurbs':
+                    affected = spline_ref[1] == i
+                else:
+                    affected = entity['type'] in ('spline', 'fit_spline') and refs == (
+                        spline_ref[1:] if spline_ref[0] == '@fit' else spline_ref)
+                if affected and getattr(tools[i], 'corner_limits', {}):
+                    raise ValueError('A spline-to-line relation cannot use a corner-trimmed endpoint.')
     offset_edges = ()
     if offsets is not None:
         from UI.model.sketch_offset import rebuild_sketch_offsets
@@ -662,4 +760,6 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                             spatial_edges, frozenset(off_plane), offset_edges, corner_edges,
                             mirror_edges, mirror_points, mirror_construction,
                             pattern_edges, pattern_points, pattern_construction,
-                            suppressed_pattern_instances=suppressed_pattern_instances)
+                            suppressed_pattern_instances=suppressed_pattern_instances,
+                            blend_projected_edges=blend_projections,
+                            live_blend_projections=frozenset(live_blend_projections))

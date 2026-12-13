@@ -198,8 +198,9 @@ def capture_sketch(sketch, origin, x_axis, y_axis, *, point_aliases=None):
 
     circle_radii = {entity['center']: circle_radius_name(index) for index, entity in enumerate(entities)
                     if entity['type'] == 'circle'}
+    from UI.model.sketch_conic_snap import conic_placement_constraints
     for constraint in (*sketch.get('constraints', []), *line_placement_constraints(sketch),
-                       *arc_placement_constraints(sketch)):
+                       *arc_placement_constraints(sketch), *conic_placement_constraints(sketch, entities=entities)):
         entry = {'kind':constraint.kind, 'entities':serializable(constraint.entities)}
         entry['entities'] = canonical(entry['entities'])
         if constraint.kind == 'coincident' and entry['entities'][0] == entry['entities'][1]:

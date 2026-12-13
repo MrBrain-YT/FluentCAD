@@ -780,6 +780,10 @@ class FeatureGraph:
                         blocked[feature.id] = f'Linked source {min(inactive)} is suppressed or blocked.'
                         continue
                     linked = []
+                    blend_projection_names = {support['edge'] for entity in args.get('entities', ())
+                                              if isinstance(entity, dict) and entity.get('type') == 'curve_blend'
+                                              for support in entity.get('supports', ()) if isinstance(support, dict)
+                                              and support.get('kind') == 'projected' and isinstance(support.get('edge'), str)}
                     for link in links:
                         source_id = link['source_id']
                         if link['operation'] == 'project_surface':
@@ -801,6 +805,9 @@ class FeatureGraph:
                             if source_id not in results:
                                 raise ValueError('The source is missing or suppressed.')
                             geometry = rebuild_sketch_link(link, results[source_id], body_names.get(source_id), source)
+                            expected_ends = {name for name in blend_projection_names if name.startswith(link['id'] + ':')}
+                            if expected_ends - {name for name, _ in geometry.endpoint_anchors}:
+                                raise ValueError('The Blend projection lost its identifiable endpoints.')
                         except (ValueError, RuntimeError) as exc:
                             if 'fallback' not in link:
                                 raise

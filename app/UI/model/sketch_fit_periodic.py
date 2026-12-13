@@ -24,6 +24,9 @@ def toggle_fit_spline_closed(graph, sketch_id, index):
         raise ValueError('Deactivate interior tangent handles before closing this fit spline.')
     if 'fit_curvatures' in entity:
         raise ValueError('Remove interior curvature targets before closing this fit spline.')
+    from UI.model.sketch_curve_blend import blend_source_dependency
+    if any(blend_source_dependency(entity, other) for other in params['entities']):
+        raise ValueError('Remove the associative Blend before opening or closing this fit spline.')
     sketch = graph.results[sketch_id]
     if (entity.get('curve_spans') or getattr(sketch.tools[index], 'corner_limits', {})
             or any(item.id != sketch_id and sketch_id in feature_dependencies(item) for item in graph.features)

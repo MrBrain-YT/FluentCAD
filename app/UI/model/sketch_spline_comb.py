@@ -6,7 +6,7 @@ from UI.model.parametric_sketch import ParametricSketch
 from UI.model.profiles import indexed_sketch_edges
 
 
-SPLINE_COMB_TYPES = frozenset({'spline', 'fit_spline', 'nurbs', 'periodic_nurbs'})
+SPLINE_COMB_TYPES = frozenset({'spline', 'fit_spline', 'nurbs', 'periodic_nurbs', 'line_blend', 'curve_blend'})
 MAX_COMB_SAMPLES = 3000
 
 

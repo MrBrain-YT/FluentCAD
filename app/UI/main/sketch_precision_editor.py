@@ -23,7 +23,8 @@ class SketchSnapHint(QtWidgets.QLabel):
     labels = {'coincident': 'Endpoint', 'midpoint': 'Midpoint',
               'horizontal': 'Horizontal', 'vertical': 'Vertical',
               'parallel': 'Parallel', 'perpendicular': 'Perpendicular',
-              'tangent_line_circle': 'Tangent', 'tangent_line_arc': 'Tangent', 'tangent_arc_arc': 'Tangent'}
+              'tangent_line_circle': 'Tangent', 'tangent_line_arc': 'Tangent', 'tangent_arc_arc': 'Tangent',
+              'tangent_conic_line': 'Tangent'}
 
     def __init__(self, view):
         super().__init__(view)

@@ -10,6 +10,13 @@ def sketch_curve_name(entity, segment):
     kind = entity['type']
     if kind == 'line_blend':
         return json.dumps([kind, sorted(entity['supports']), segment], separators=(',', ':'))
+    if kind == 'curve_blend':
+        from UI.model.sketch_curve_blend import line_blend_pairs, support_keys
+
+        pairs = line_blend_pairs(entity['supports'])
+        if pairs is not None:
+            return json.dumps(['line_blend', sorted(pairs), segment], separators=(',', ':'))
+        return json.dumps([kind, support_keys(entity['supports']), segment], separators=(',', ':'), sort_keys=True)
     refs = entity.get('points', [entity.get('center')])
     identity = [kind, refs[segment:segment + 2]] if kind == 'line' else [kind, refs, segment]
     return json.dumps(identity, separators=(',', ':'), sort_keys=True)

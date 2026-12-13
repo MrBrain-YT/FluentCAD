@@ -27,6 +27,8 @@ class LinkedSketchGeometry:
     edges: tuple
     points: tuple
     spatial: bool = False
+    endpoint_anchors: tuple = ()
+    live: bool = True
 
 
 MAX_SKETCH_LINK_BYTES = 4 * 1024 * 1024
@@ -51,6 +53,9 @@ def freeze_sketch_geometry(geometry, plane):
     snapshot = {'edges': edges, 'points': points}
     if geometry.spatial:
         snapshot['space'] = 'model'
+    if geometry.endpoint_anchors:
+        from UI.model.sketch_projected_endpoints import freeze_endpoint_anchors
+        snapshot['endpoint_anchors'] = freeze_endpoint_anchors(geometry, plane)
     return snapshot
 
 
@@ -93,7 +98,9 @@ def restore_sketch_geometry(snapshot, plane, link_id):
     if not restored and not points:
         raise ValueError('The saved sketch geometry is empty.')
     vertices = tuple(cad.Vector(point) if spatial else plane.from_local_coords((*point, 0)) for point in points)
-    return LinkedSketchGeometry(tuple(restored), vertices, spatial)
+    from UI.model.sketch_projected_endpoints import restore_endpoint_anchors
+    anchors = restore_endpoint_anchors(snapshot.get('endpoint_anchors'), plane, restored, spatial)
+    return LinkedSketchGeometry(tuple(restored), vertices, spatial, endpoint_anchors=anchors, live=False)
 
 
 def validate_sketch_links(links):
@@ -275,7 +282,8 @@ def make_sketch_link(operation, kind, source_id, shape, index, body_names, plane
             member = next(i for i, edge in enumerate(group.edges()) if edge.is_same(selected))
             link['curve_reference'] = make_reference(source_id, group, 'edge', member)
         edges, points = _geometry(link, shape, body_names, plane)
-        return link, _named_geometry(link, edges, points, {})
+        from UI.model.sketch_projected_endpoints import with_projected_endpoints
+        return link, with_projected_endpoints(_named_geometry(link, edges, points, {}), link, shape, plane)
     if kind == 'body':
         owner = body_index_for_face(shape, index)
         name = body_names[owner] if owner is not None and body_names and owner < len(body_names) else None
@@ -333,7 +341,8 @@ def rebuild_sketch_link(link, shape, body_names, plane):
             old_names, new_names = sorted(old_names), sorted(new_names)
         if old_names != new_names or len(previous.get('points', [])) != len(points):
             raise ValueError('The linked geometry changed topology. Choose a replacement source.')
-    return geometry
+    from UI.model.sketch_projected_endpoints import with_projected_endpoints
+    return with_projected_endpoints(geometry, link, shape, plane)
 
 
 def _graph_has_projected_vertex(graph):
