@@ -60,30 +60,41 @@ def eligible_sketch_paths(features, results):
         yield feature.name, path, wire
 
 
-def _path_pattern_stations(wire, quantity, distribution, distance):
+def _path_pattern_stations(wire, quantity, distribution, distance, *, start_fraction=0., symmetric=False):
     if type(quantity) is not int or not 2 <= quantity <= MAX_PATTERN_BODIES:
         raise ValueError('Choose between 2 and 100 total instances, including the original.')
     if not math.isfinite(distance):
         raise ValueError('Pattern distance must be finite.')
+    if not math.isfinite(start_fraction) or not 0. <= start_fraction <= 1. or type(symmetric) is not bool:
+        raise ValueError('Choose a path start point from 0% to 100%.')
+    if symmetric and quantity % 2 == 0:
+        raise ValueError('A symmetric path pattern needs an odd count to keep the original in the center.')
     length = wire.length
+    anchor = length * start_fraction
+    available = min(anchor, length - anchor) * 2. if symmetric else length - anchor
     if distribution == 'full_path':
-        extent = length
+        extent = available
     elif distribution in ('extent', 'spacing'):
         if distance <= 1e-7:
             raise ValueError('Enter a positive pattern distance.')
         extent = distance if distribution == 'extent' else distance * (quantity - 1)
     else:
         raise ValueError('Choose Full path, Extent or Spacing.')
-    if extent > length + 1e-8 * max(length, 1.):
+    if available <= 1.e-7:
+        raise ValueError('The selected start point leaves no usable length for the pattern.')
+    if extent > available + 1e-8 * max(length, 1.):
+        if symmetric:
+            raise ValueError('The symmetric extent would go past an end of the sketch path.')
         raise ValueError('The last instance would go past the end of the sketch path.')
-    origin = wire.position_at(0)
-    travel = [min(length, extent) * slot / (quantity - 1) for slot in range(1, quantity)]
+    origin = wire.position_at(anchor, cad.PositionMode.LENGTH)
+    indices = ([slot for n in range(1, quantity // 2 + 1) for slot in (n, -n)]
+               if symmetric else range(1, quantity))
+    travel = [min(length, max(0., anchor + min(available, extent) * slot / (quantity - 1))) for slot in indices]
     offsets = [wire.position_at(station, cad.PositionMode.LENGTH) - origin for station in travel]
     if any((offset - earlier).length <= 1e-7 for i, offset in enumerate(offsets)
            for earlier in (cad.Vector(0, 0, 0), *offsets[:i])):
         raise ValueError('Two stations land on the same point of the path.')
     return origin, list(zip(travel, offsets))
-
 
 def path_pattern_translations(wire, quantity, distribution, distance):
     _, stations = _path_pattern_stations(wire, quantity, distribution, distance)
@@ -95,13 +106,13 @@ def _rotate_about_normal(vector, axis, angle):
     return vector * cosine + axis.cross(vector) * sine + axis * (axis.dot(vector) * (1. - cosine))
 
 
-def _following_frames(wire, origin, stations):
+def _following_frames(wire, origin, stations, *, anchor=0.):
     """Transport a rigid seed frame along one native line or circular arc."""
     edges = list(wire.edges())
     if len(edges) != 1 or edges[0].geom_type not in (cad.GeomType.LINE, cad.GeomType.CIRCLE):
         raise ValueError('Path Direction currently needs one straight segment or one open circular arc.')
     edge = edges[0]
-    start = wire.tangent_at(0)
+    start = wire.tangent_at(anchor, cad.PositionMode.LENGTH)
     if edge.geom_type == cad.GeomType.LINE:
         return [cad.Pos(*offset) for _, offset in stations]
     circle = BRepAdaptor_Curve(edge.wrapped).Circle()
@@ -119,7 +130,7 @@ def _following_frames(wire, origin, stations):
     for station, offset in stations:
         # Circle arc length gives the continuous signed angle even after
         # crossing 180°, without an arbitrary shortest-turn/twist choice.
-        angle = sign * station / radius
+        angle = sign * (station - anchor) / radius
         expected_radial = (origin + offset - center) / radius
         tangent = wire.tangent_at(station, cad.PositionMode.LENGTH)
         if ((_rotate_about_normal(radial, normal, angle) - expected_radial).length > 1.e-8
@@ -134,10 +145,12 @@ def _following_frames(wire, origin, stations):
     return rotations
 
 
-def path_instance_locations(wire, quantity, distribution, distance, *, follow=False):
-    """Rigid poses of the new instances, leaving the seed at station zero."""
-    origin, stations = _path_pattern_stations(wire, quantity, distribution, distance)
-    return (_following_frames(wire, origin, stations) if follow
+def path_instance_locations(wire, quantity, distribution, distance, *, follow=False, start_fraction=0.,
+                            symmetric=False):
+    """Rigid pose deltas measured from the selected arc-length anchor; the seed stays fixed."""
+    origin, stations = _path_pattern_stations(wire, quantity, distribution, distance,
+                                               start_fraction=start_fraction, symmetric=symmetric)
+    return (_following_frames(wire, origin, stations, anchor=wire.length * start_fraction) if follow
             else [cad.Pos(*offset) for _, offset in stations])
 
 

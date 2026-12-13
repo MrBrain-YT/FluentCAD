@@ -541,6 +541,28 @@ _RU = {
     'Sketch path': 'Траектория эскиза', 'Path length': 'Длина траектории', 'Reverse path': 'Обратное направление',
     'Full path': 'Вся траектория', 'Total count': 'Всего экземпляров', 'Distribution': 'Распределение',
     'Choose one or more bodies to pattern.': 'Выберите одно или несколько тел для массива.',
+
+    'Rectangular pattern': 'Прямоугольный массив', 'Edit Rectangular pattern': 'Изменить прямоугольный массив',
+    'Circular pattern': 'Круговой массив', 'Edit Circular pattern': 'Изменить круговой массив',
+    'Bodies to Pattern': 'Тела для массива', 'pattern bodies': 'тела для массива',
+    '{count} bodies selected': 'Выбрано тел: {count}',
+    '{count} enabled instances · {bodies} new bodies': 'Включено экземпляров: {count} · новых тел: {bodies}',
+    'Start Point': 'Начальная точка', 'Pick Start Point on Path': 'Указать начало на траектории',
+    'Click the path…': 'Щёлкните по траектории…',
+    'Click closer to the visible sketch path.': 'Щёлкните ближе к видимой линии эскиза.',
+    'The selected start point leaves no usable length for the pattern.':
+        'От выбранной начальной точки недостаточно места для массива.',
+    'A symmetric path pattern needs an odd count to keep the original in the center.':
+        'Для симметрии на траектории нужно нечётное число экземпляров.',
+    'The symmetric extent would go past an end of the sketch path.':
+        'Симметричный размах выходит за пределы траектории.',
+    'A symmetric circular pattern needs an odd count to keep the original in the center.':
+        'Для симметричного кругового массива нужно нечётное число экземпляров.',
+    'Full': 'Полный', 'Partial': 'Частичный', 'Symmetric': 'Симметричный',
+    'Reverse direction': 'Обратное направление', 'Total angle (°)': 'Полный угол (°)',
+    'Straight or circular edge': 'Прямое или круговое ребро',
+    'Click closer to a straight or circular edge.': 'Щёлкните ближе к прямому или круговому ребру.',
+    'Show this body in the Browser before selecting it.': 'Сначала покажите это тело в браузере модели.',
     'Choose a named sketch containing one continuous open path.':
         'Выберите именованный эскиз с одной непрерывной разомкнутой траекторией.',
     'Copies keep the original orientation and follow offsets from the start of the sketch path.':

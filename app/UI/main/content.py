@@ -1316,6 +1316,9 @@ class LayoutManager:
             return None if from_preview else lambda: open_sheet_base_flange(self, edit_id=feature.id)
         if feature.kind in PATH_PATTERN_KINDS:
             return None if from_preview else lambda: self.open_path_pattern(editing=feature)
+        if feature.kind in ('rectangular_pattern', 'circular_pattern') and 'body_pattern_options' in feature.parameters:
+            return None if from_preview else lambda: self.open_body_pattern(feature.kind.removesuffix('_pattern'),
+                                                                            editing=feature)
         if feature.kind == 'loft':
             return lambda: self.edit_loft(feature.id)
         if feature.kind == 'pipe':
@@ -2132,6 +2135,8 @@ class LayoutManager:
             return open_sheet_base_flange(self, edit_id=feature.id)
         if feature.kind in PATH_PATTERN_KINDS:
             return self.open_path_pattern(editing=feature)
+        if feature.kind in ('rectangular_pattern', 'circular_pattern') and 'body_pattern_options' in feature.parameters:
+            return self.open_body_pattern(feature.kind.removesuffix('_pattern'), editing=feature)
         if feature.kind == 'ball_joint_center':
             from UI.main.rigid_joint_dialog import edit_ball_joint
             return edit_ball_joint(self, feature.id)
@@ -5260,6 +5265,7 @@ class LayoutManager:
     def show_scene_operation(self, dialog, title):
         """Keep the scene interactive while preventing conflicting model edits."""
         from UI.main.align_edit_dialog import AlignEditDialog
+        from UI.main.body_pattern_dialog import BodyPatternDialog
         from UI.main.face_pattern_dialog import FacePatternDialog
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
         from UI.main.coil_dialog import CoilDialog
@@ -5302,7 +5308,7 @@ class LayoutManager:
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
                                                         JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog,
-                                                        FaceEditDialog, AlignEditDialog, FacePatternDialog))
+                                                        FaceEditDialog, AlignEditDialog, FacePatternDialog, BodyPatternDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -5407,7 +5413,7 @@ class LayoutManager:
                             manager.install_parametric_graph(
                                 dialog.candidate, preserve_camera=True,
                                 component_new_body=dialog.component_occurrence is not None)
-                    elif isinstance(dialog, (AlignEditDialog, FacePatternDialog)):
+                    elif isinstance(dialog, (AlignEditDialog, FacePatternDialog, BodyPatternDialog)):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while reviewing this operation.')
                         if dialog.candidate is not dialog.graph:
@@ -6813,24 +6819,39 @@ class LayoutManager:
             self.report_status(str(exc))
 
     def open_path_pattern(self, *, editing=None):
+        return self.open_body_pattern('path', editing=editing) is not None
+
+    def open_body_pattern(self, layout, *, editing=None):
+        from UI.main.body_pattern_dialog import BodyPatternDialog, TITLES
+
         manager = self.action_manager
-        if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
-            return False
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status('Activate Root and finish the current operation before patterning bodies.')
+            return None
         graph = manager.parametric_graph
         if graph is None or graph.latest_solid_id is None or manager.current_part is None:
-            self.report_status('Create a parametric solid and a named open sketch path first.')
-            return False
-        if editing is not None and not any(item == editing and item.kind in PATH_PATTERN_KINDS
-                                           and item.id in graph.results for item in graph.features):
-            return False
+            self.report_status('Create a parametric solid before starting a body pattern.')
+            return None
+        if editing is not None and (editing.id not in graph.results or editing not in graph.features):
+            return None
         translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        source_id = editing.input_id if editing is not None else graph.latest_solid_id
+        shape = graph.results.get(source_id)
+        names = graph.body_names.get(source_id, ())
+        browser = getattr(self, 'model_browser', None)
+        labels = {}
+        if shape is not None and browser is not None:
+            labels = {names[index]: entry['name'] for index, entry in
+                      browser._resolved_body_labels(list(shape.solids()), names).items()
+                      if index < len(names) and names[index] is not None}
         try:
-            dialog = PathPatternDialog(manager, self.window, editing=editing, translate=translate)
+            dialog = BodyPatternDialog(manager, layout, self.window, editing=editing, body_labels=labels,
+                                       hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
+            self.show_scene_operation(dialog, TITLES[layout])
+            return dialog
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
-            return False
-        self.show_scene_operation(dialog, dialog.windowTitle())
-        return True
+            return None
 
     def open_face_pattern(self, *, editing=None):
         from UI.main.face_pattern_dialog import FacePatternDialog
@@ -8210,6 +8231,9 @@ class LayoutManager:
                 return
             if manager.current_part is None and kind != 'move':
                 QtWidgets.QMessageBox.information(self.window, "Modify", "Create or import a solid body first.")
+                return
+            if kind in ('rectangular', 'circular') and manager.parametric_graph is not None:
+                self.open_body_pattern(kind)
                 return
             translate = getattr(getattr(self, 'shell_language', None), 'text', None)
             dialog = TransformDialog(manager, 'move' if kind == 'align' else kind, self.window,

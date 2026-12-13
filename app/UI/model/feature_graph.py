@@ -20,6 +20,7 @@ from UI.model.solid_operations import build_primitive, build_extrusion, build_re
 from UI.model.move_points import reference_translation
 from UI.model.align_faces import align_datum_dependencies, referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
+from UI.model.body_pattern import build_body_pattern, dependencies as body_pattern_dependencies, uses_instance_slots
 from UI.model.timeline_timing import record_feature_timing
 from UI.model.component_graph import assign_result, validate_component_registry
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
@@ -473,7 +474,7 @@ class FeatureGraph:
                     continue
                 source = results[feature.input_id]
             failed = False
-            extrusion_origins = None
+            extrusion_origins = reviewed_pattern_names = None
             try:
                 args = (construction_parameters(feature) if DISPLAY_EXTENT in feature.parameters
                         else feature.parameters)
@@ -1386,6 +1387,15 @@ class FeatureGraph:
                         plane = mirror_plane(selection, full_source, feature.input_id,
                                              body_names.get(feature.input_id), results)
                     result = mirror_model(source, plane, number(args.get('offset', 0)), bool(args.get('copy', True)))
+                elif uses_instance_slots(feature):
+                    dependency_ids = body_pattern_dependencies(feature.kind, args)
+                    if feature.id in dependency_ids or dependency_ids - seen:
+                        raise ValueError('A pattern layout reference is missing or occurs later in history.')
+                    if dependency_ids & blocked.keys():
+                        blocked[feature.id] = 'A pattern layout reference is suppressed or blocked.'
+                        continue
+                    result, reviewed_pattern_names = build_body_pattern(
+                        feature, full_source, body_names.get(feature.input_id, ()), results, number, count)
                 elif feature.kind in ('path_pattern', 'path_direction_pattern'):
                     from UI.model.path_pattern import PATH_DIRECTION_PATTERN_KIND, build_path_pattern, open_path
                     if source is None:
@@ -1831,8 +1841,9 @@ class FeatureGraph:
                         values[name] = measure_dimension(dimension, result.constraint_status)
                         measurements.setdefault(feature.id, {})[name] = values[name]
                 from UI.model.body_lineage import body_names_for_feature
-                body_names[feature.id] = body_names_for_feature(feature, result, results, body_names, values,
-                                                                extrusion_origins=extrusion_origins)
+                body_names[feature.id] = (reviewed_pattern_names if reviewed_pattern_names is not None else
+                                          body_names_for_feature(feature, result, results, body_names, values,
+                                                                 extrusion_origins=extrusion_origins))
             except Exception as exc:
                 failed = True
                 failure = RebuildError(f'{feature.name}: {exc}', feature.id)

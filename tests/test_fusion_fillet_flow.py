@@ -2199,6 +2199,113 @@ class FusionModifyFlowTest(unittest.TestCase):
             self.assertIs(create.commands[key], self.owner.command_actions[key])
             self.assertNotIn(key, modify.commands)
 
+    def test_rectangular_body_pattern_only_checked_bodies_and_marker_keeps_identity(self):
+        from UI.model.body_pattern import BODY_PATTERN_OPTIONS
+
+        owner, manager = self.owner, self.setup_two_bodies()
+        original_graph = manager.parametric_graph
+        original = manager.current_part
+        original_names = original_graph.body_names[original_graph.latest_solid_id]
+        owner.command_actions['rectangular_pattern'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertEqual(len(dialog.selected_indices()), 2)
+        second = max(range(2), key=lambda i: original.solids()[i].center().X)
+        dialog.body_picker.item(second).setCheckState(QtCore.Qt.Unchecked)
+        first = 1 - second
+        self.assertEqual(dialog.selected_indices(), [first])
+        dialog.count_inputs['x'][0].setValue(3)
+        dialog.inputs['x'].setValue(6.)
+        dialog.canvas_slots.setChecked(True)
+        dialog.flush_preview()
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertEqual(set(dialog.slot_points), {'1,0', '2,0'})
+        self.assertEqual(len(dialog.result_shape.solids()), 4)
+        self.assertIs(manager.current_part, original)
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (10, 0, 100), (10, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 15
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        plotter.renderer.SetWorldPoint(*dialog.slot_points['1,0'], 1.)
+        plotter.renderer.WorldToDisplay()
+        x, y = plotter.renderer.GetDisplayPoint()[:2]
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+        manager._on_click()
+        dialog.flush_preview()
+        self.assertEqual(dialog.slot_list.item(0).checkState(), QtCore.Qt.Unchecked)
+        dialog.accept()
+        result = manager.parametric_graph
+        feature = result.features[-1]
+        self.assertEqual(feature.parameters['body_targets'], [original_names[first]])
+        self.assertEqual(feature.parameters[BODY_PATTERN_OPTIONS]['suppressed_slots'], ['1,0'])
+        slot_name = f'{original_names[first]}/pattern:{feature.id}:2,0'
+        self.assertEqual(result.body_names[feature.id], (*original_names, slot_name))
+        self.assertNotIn('native_body_pattern_preview', plotter.actors)
+        editor = owner.edit_feature_settings(feature)
+        self.assertEqual(editor.selected_indices(), [first])
+        self.assertEqual(editor.slot_list.item(0).checkState(), QtCore.Qt.Unchecked)
+        editor.slot_list.item(0).setCheckState(QtCore.Qt.Checked)
+        editor.accept()
+        self.assertEqual(manager.parametric_graph.body_names[feature.id][-1], slot_name)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.body_names[feature.id], (*original_names, slot_name))
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(manager.parametric_graph.body_names[feature.id][-1], slot_name)
+
+    def test_path_body_pattern_picks_start_percentage_and_signed_slots_in_real_view(self):
+        from UI.model.body_pattern import BODY_PATTERN_OPTIONS
+
+        owner, manager = self.owner, self.owner.action_manager
+        seed = manager.parametric_graph.features[0]
+        plane = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Line guide', 'planar_sketch', {
+            'points': {'a': [0, 8], 'b': [20, 8]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']}],
+        }, plane.id)
+        graph = FeatureGraph([seed, plane, sketch])
+        manager.install_parametric_graph(graph, reset_history=True)
+        owner.command_actions['path_pattern'].trigger()
+        dialog = owner.active_operation_dialog
+        dialog.path_picker.setCurrentIndex(1)
+        dialog.count_inputs['p'][0].setValue(5)
+        dialog.symmetric_path.setChecked(True)
+        dialog.flush_preview()
+        self.assertEqual(dialog.inputs['path_start'].value(), 50.)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        self.assertEqual(dialog.slot_list.count(), 4)
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (10, 0, 100), (10, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 20
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        point = dialog.path_wire.position_at(.25)
+        plotter.renderer.SetWorldPoint(*point, 1.)
+        plotter.renderer.WorldToDisplay()
+        x, y = plotter.renderer.GetDisplayPoint()[:2]
+        dialog.pick_start.click()
+        dialog.flush_preview()
+        self.assertFalse(dialog.ok.isEnabled())
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+        manager._on_click()
+        dialog.flush_preview()
+        self.assertAlmostEqual(dialog.inputs['path_start'].value(), 25., delta=.3)
+        self.assertTrue(dialog.ok.isEnabled(), dialog.message.text())
+        slot = dialog.slot_list.item(1)
+        self.assertEqual(slot.data(QtCore.Qt.UserRole), '-1')
+        slot.setCheckState(QtCore.Qt.Unchecked)
+        dialog.accept()
+        operation = manager.parametric_graph.features[-1]
+        options = operation.parameters[BODY_PATTERN_OPTIONS]
+        self.assertTrue(options['symmetric_path'])
+        self.assertEqual(options['suppressed_slots'], ['-1'])
+        self.assertAlmostEqual(options['path_start_percent'], 25., delta=.3)
+        self.assertEqual(len(manager.current_part.solids()), 4)
+        self.assertTrue(manager.parametric_graph.body_names[operation.id][-1].endswith(':-2'))
+
     def test_pattern_faces_selects_local_blind_hole_preview_suppression_and_timeline_edit(self):
         from UI.model.geometry_references import make_reference
 
@@ -2886,16 +2993,18 @@ class FusionModifyFlowTest(unittest.TestCase):
         edge = original.edges()[edge_index]
         owner.command_actions['circular_pattern'].trigger()
         dialog = owner.active_operation_dialog
-        c = dialog.controls
-        self.assertEqual(c['axis'].currentData(), 'Z')
-        self.assertEqual(dialog.scope.currentData(), 'selected')
-        c['count'].setValue(2)
-        c['angle'].setValue(180)
-        c['axis'].setCurrentIndex(c['axis'].findData('edge'))
+        axis = dialog.axis_choices['c']
+        self.assertEqual(axis.currentData(), 'Z')
+        self.assertEqual(dialog.selected_indices(), [moving])
+        dialog.count_inputs['c'][0].setValue(2)
+        dialog.circular_direction.setCurrentIndex(dialog.circular_direction.findData('partial'))
+        dialog.inputs['angle'].setValue(180)
+        axis.setCurrentIndex(axis.findData('edge'))
+        dialog.flush_preview()
         ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
-        self.assertTrue(dialog.picking_geometry)
+        self.assertEqual(dialog.pick_role, 'c')
         self.assertFalse(ok.isEnabled())
-        self.assertFalse(dialog.circular_form.isRowVisible(c['pX']))
+        self.assertFalse(dialog.form.isRowVisible(dialog.inputs['center_x']))
         plotter = manager.plotter
         camera = plotter.camera
         camera.position, camera.focal_point, camera.up = (10, 0, 100), (10, 0, 0), (0, 1, 0)
@@ -2916,10 +3025,11 @@ class FusionModifyFlowTest(unittest.TestCase):
         plotter.iren.interactor.SetEventPosition(*cursor)
         self.assertEqual(manager._edge_at_cursor(straight_only=True), edge_index)
         manager._on_click()
+        dialog.flush_preview()
         self.assertTrue(ok.isEnabled())
         self.assertIs(manager.current_part, original)
         self.assertEqual(sorted(round(body.center().X, 6) for body in dialog.result_shape.solids()), [0., 20., 37.])
-        anchor, direction = dialog.circular_axis_handle_frame()
+        anchor, direction = dialog.operation_handle_frame('pattern')
         self.assertAlmostEqual(anchor[0], 18.5)
         self.assertAlmostEqual(abs(direction[1]), 1.)
         dialog.accept()
@@ -2948,11 +3058,11 @@ class FusionModifyFlowTest(unittest.TestCase):
         manager.install_parametric_graph(FeatureGraph([*graph.features, datum]), reset_history=True)
         owner.command_actions['circular_pattern'].trigger()
         dialog = owner.active_operation_dialog
-        c = dialog.controls
-        mode = c['axis']
-        c['count'].setValue(2)
-        c['angle'].setValue(180.)
-        c['pX'].setValue(6.)
+        mode = dialog.axis_choices['c']
+        dialog.count_inputs['c'][0].setValue(2)
+        dialog.circular_direction.setCurrentIndex(dialog.circular_direction.findData('partial'))
+        dialog.inputs['angle'].setValue(180.)
+        dialog.inputs['center_x'].setValue(6.)
         dialog.flush_preview()
         self.assertEqual(sorted(round(body.center().X, 6) for body in dialog.result_shape.solids()), [-8., 0., 12., 20.])
         mode.setCurrentIndex(next(i for i in range(mode.count()) if isinstance(mode.itemData(i), dict)))
@@ -2985,19 +3095,20 @@ class FusionModifyFlowTest(unittest.TestCase):
         edge = original.edges()[edge_idx]
         owner.command_actions['rectangular_pattern'].trigger()
         dialog = owner.active_operation_dialog
-        c = dialog.controls
-        self.assertEqual(dialog.scope.currentData(), 'selected')
-        self.assertEqual([c['axis' + key].currentData() for key in 'XY'], ['X', 'Y'])
+        axes = dialog.axis_choices
+        self.assertEqual(dialog.selected_indices(), [body_index_for_face(original, manager.selected_face_id)])
+        self.assertEqual([axes[key].currentData() for key in 'xy'], ['X', 'Y'])
 
         def centers(shape):
             return sorted(tuple(round(value, 6) for value in body.center()) for body in shape.solids())
 
-        c['dx'].setValue(4)
+        dialog.inputs['x'].setValue(4)
         dialog.flush_preview()
         self.assertEqual(centers(dialog.result_shape), [(0., 0., 0.), (4., 0., 0.), (20., 0., 0.)])
-        c['axisX'].setCurrentIndex(c['axisX'].findData('edge'))
+        axes['x'].setCurrentIndex(axes['x'].findData('edge'))
         ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
-        self.assertTrue(dialog.picking_geometry)
+        dialog.flush_preview()
+        self.assertEqual(dialog.pick_role, 'x')
         self.assertFalse(ok.isEnabled())
         plotter = manager.plotter
         camera = plotter.camera
@@ -3018,18 +3129,19 @@ class FusionModifyFlowTest(unittest.TestCase):
         plotter.iren.interactor.SetEventPosition(*cursor)
         self.assertEqual(manager._edge_at_cursor(straight_only=True), edge_idx)
         manager._on_click()
+        dialog.flush_preview()
         self.assertTrue(ok.isEnabled())
-        direction, _ = dialog.rectangular_directions()
+        _, direction = dialog.operation_handle_frame('X')
         step = round(4. * direction[1], 6)
         self.assertEqual(abs(step), 4.)
-        c['ny'].setValue(2)
+        dialog.count_inputs['y'][0].setValue(2)
         dialog.flush_preview()
         self.assertFalse(ok.isEnabled())
         self.assertIn('parallel', dialog.message.text())
-        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        self.assertNotIn('native_body_pattern_preview', manager.plotter.actors)
         self.assertTrue(manager.plotter.actors['main_part'].GetVisibility())
-        c['axisY'].setCurrentIndex(next(i for i in range(c['axisY'].count()) if isinstance(c['axisY'].itemData(i), dict)))
-        c['dy'].setValue(5)
+        axes['y'].setCurrentIndex(next(i for i in range(axes['y'].count()) if isinstance(axes['y'].itemData(i), dict)))
+        dialog.inputs['y'].setValue(5)
         dialog.flush_preview()
         self.assertTrue(ok.isEnabled())
         expected = sorted([(0., 0., 0.), (0., step, 0.), (3., 0., 4.), (3., step, 4.), (20., 0., 0.)])
@@ -3056,22 +3168,20 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertEqual(centers(manager.current_part), expected)
 
     def test_rectangular_pattern_extent_and_symmetric_world_spacing_and_history(self):
-        from UI.main.extrude_handle import create_operation_handles
-
         owner, manager = self.owner, self.setup_two_bodies()
         manager.selected_face_id = next(i for i, face in enumerate(manager.current_part.faces()) if face.center().X < -4.)
-        with patch('UI.main.extrude_dialog.create_operation_handles', create_operation_handles):
-            owner.command_actions['rectangular_pattern'].trigger()
+        owner.command_actions['rectangular_pattern'].trigger()
         dialog = owner.active_operation_dialog
-        c = dialog.controls
-        c['nx'].setValue(4)
-        c['ny'].setValue(2)
-        c['dx'].setValue(4.)
-        c['dy'].setValue(7.)
-        c['distribution_x'].setCurrentIndex(c['distribution_x'].findData('extent'))
-        self.assertAlmostEqual(c['dx'].value(), 12.)
-        self.assertEqual(dialog.rectangular_form.labelForField(c['dx']).text(), 'Extent X')
-        c['dx'].setValue(18.)
+        c = dialog.inputs
+        dialog.count_inputs['x'][0].setValue(4)
+        dialog.count_inputs['y'][0].setValue(2)
+        c['x'].setValue(4.)
+        c['y'].setValue(7.)
+        dialog.modes['x'].setCurrentIndex(dialog.modes['x'].findData('extent'))
+        self.assertAlmostEqual(c['x'].value(), 12.)
+        dialog.flush_preview()
+        self.assertEqual(dialog.form.labelForField(c['x']).text(), 'Extent X')
+        c['x'].setValue(18.)
 
         def centers(shape):
             return sorted(tuple(round(value, 6) for value in body.center()) for body in shape.solids())
@@ -3086,8 +3196,8 @@ class FusionModifyFlowTest(unittest.TestCase):
         ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
         self.assertFalse(ok.isEnabled())
         self.assertIn('odd count', dialog.message.text())
-        self.assertNotIn('extrude_preview', manager.plotter.actors)
-        c['nx'].setValue(5)
+        self.assertNotIn('native_body_pattern_preview', manager.plotter.actors)
+        dialog.count_inputs['x'][0].setValue(5)
         dialog.flush_preview()
         self.assertTrue(ok.isEnabled())
         self.assertEqual(centers(dialog.result_shape), expected([-9., -4.5, 0., 4.5, 9.]))
@@ -3101,7 +3211,7 @@ class FusionModifyFlowTest(unittest.TestCase):
         with patch('UI.main.extrude_handle.projected_axis_delta', return_value=3.):
             handle.drag()
         handle.end_drag()
-        self.assertAlmostEqual(c['dx'].value(), 24.)
+        self.assertAlmostEqual(c['x'].value(), 24.)
         self.assertEqual(centers(dialog.result_shape), expected([-12., -6., 0., 6., 12.]))
         dialog.accept()
         result = manager.parametric_graph
@@ -3117,7 +3227,7 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertTrue(any(name.endswith(f'/pattern:{feature.id}:-2,1') for name in names))
         owner.edit_feature_settings(feature)
         editor = owner.active_operation_dialog
-        editor.fields['extent_x',][0].setText('36')
+        editor.inputs['x'].setValue(36.)
         editor.accept()
         self.assertEqual(centers(manager.current_part), expected([-18., -9., 0., 9., 18.]))
         self.assertEqual(manager.parametric_graph.body_names[feature.id], names)
@@ -3153,15 +3263,15 @@ class FusionModifyFlowTest(unittest.TestCase):
         self.assertFalse(ok.isEnabled())  # Body selection was deliberately empty.
         self.assertIsNotNone(dialog.path_actor)
         dialog.body_picker.item(index).setCheckState(QtCore.Qt.Checked)
-        dialog.distribution.setCurrentIndex(dialog.distribution.findData('spacing'))
-        dialog.distance.setValue(10.)
+        dialog.path_distribution.setCurrentIndex(dialog.path_distribution.findData('spacing'))
+        dialog.inputs['distance'].setValue(10.)
         dialog.flush_preview()
         self.assertFalse(ok.isEnabled())
         self.assertIn('past the end', dialog.message.text())
-        dialog.distance.setValue(7.8)
+        dialog.inputs['distance'].setValue(7.8)
         dialog.flush_preview()
         self.assertTrue(ok.isEnabled())
-        dialog.distribution.setCurrentIndex(dialog.distribution.findData('full_path'))
+        dialog.path_distribution.setCurrentIndex(dialog.path_distribution.findData('full_path'))
         dialog.flush_preview()
         self.assertTrue(ok.isEnabled())
         self.assertIs(manager.current_part, part)
@@ -3399,12 +3509,12 @@ class FusionModifyFlowTest(unittest.TestCase):
 
         owner.command_actions['circular_pattern'].trigger()
         dialog = owner.active_operation_dialog
-        controls = dialog.controls
-        mode = controls['axis']
+        mode = dialog.axis_choices['c']
         mode.setCurrentIndex(next(i for i in range(mode.count()) if isinstance(mode.itemData(i), dict)
                                   and mode.itemData(i)['feature_id'] == axis.id))
-        controls['count'].setValue(2)
-        controls['angle'].setValue(180.)
+        dialog.count_inputs['c'][0].setValue(2)
+        dialog.circular_direction.setCurrentIndex(dialog.circular_direction.findData('partial'))
+        dialog.inputs['angle'].setValue(180.)
         dialog.accept()
         result = manager.parametric_graph
         pattern = result.features[-1]

@@ -44,6 +44,7 @@ from UI.model.sketch_fit_interior import has_interior_fit_tangent_manifest
 from UI.model.sketch_fit_curvature import has_fit_curvature_manifest
 from UI.model.sketch_fit_periodic import has_periodic_fit_spline_manifest
 from UI.model.path_pattern import PATH_DIRECTION_PATTERN_KIND
+from UI.model.body_pattern import BODY_PATTERN_KINDS, BODY_PATTERN_OPTIONS
 from UI.model.canvas_image import CanvasImage, has_canvas_placement_manifest
 from UI.model.construction_geometry import has_v43_construction_manifest
 from UI.model.thin_tangent_chain import has_v44_thin_chain_manifest
@@ -193,6 +194,17 @@ def _uses_v47_hole_options(manifest):
                 return True
             if row.get('kind') == 'thread' and {'thread_standard', 'thread_reverse_start'}.intersection(args):
                 return True
+    return False
+
+
+def _uses_v53_body_pattern(manifest):
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for row in graph['features']:
+            if isinstance(row, dict) and row.get('kind') in BODY_PATTERN_KINDS:
+                if isinstance(args := row.get('parameters'), dict) and BODY_PATTERN_OPTIONS in args:
+                    return True
     return False
 
 
@@ -479,6 +491,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 51
     if has_component_manifest(manifest, ('face_pattern',)):
         manifest['version'] = 52
+    if _uses_v53_body_pattern(manifest):
+        manifest['version'] = 53
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -654,10 +668,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 53)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 54)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 52) != has_component_manifest(manifest, ('face_pattern',)):
+            if (version == 53) != _uses_v53_body_pattern(manifest):
+                raise ValueError('Invalid independent body pattern slot data version in snapshot.')
+            if version < 53 and (version == 52) != has_component_manifest(manifest, ('face_pattern',)):
                 raise ValueError('Invalid native Face Pattern data version in snapshot.')
             if version < 52 and (version == 51) != _uses_v51_align(manifest):
                 raise ValueError('Invalid spatial Align data version in snapshot.')
