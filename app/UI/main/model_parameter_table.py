@@ -3,6 +3,8 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import FeatureGraph
+from UI.model.inline_parameters import (InlineField, inline_definition, prepare_inline_parameters,
+                                       reserved_reference_names)
 from UI.model.model_parameter_fields import apply_model_parameter_edits, model_parameter_fields
 
 
@@ -33,6 +35,9 @@ class ModelParameterTable(QtWidgets.QWidget):
         note = QtWidgets.QLabel('Values use current sketch measurements. OK rebuilds the model with all edits.')
         note.setWordWrap(True)
         layout.addWidget(note)
+        assignment = QtWidgets.QLabel('Enter name = expression to create a document parameter when you click OK.')
+        assignment.setWordWrap(True)
+        layout.addWidget(assignment)
 
     def populate(self, parameters):
         if self.rows:
@@ -90,7 +95,10 @@ class ModelParameterTable(QtWidgets.QWidget):
                 expression_item = self.table.item(row, 3)
                 if expression_item.flags() & QtCore.Qt.ItemIsEditable:
                     try:
-                        number = evaluate_expression(expression_item.text(), values, expected=field.dimension)
+                        text = expression_item.text()
+                        if definition := inline_definition(text):
+                            _, text = definition
+                        number = evaluate_expression(text, values, expected=field.dimension)
                         value = f'{number:.8g}'
                     except ValueError:
                         pass
@@ -109,6 +117,17 @@ class ModelParameterTable(QtWidgets.QWidget):
         edits = self.edits()
         if not edits:
             return None
+        definitions = []
+        for identity, field in self.rows:
+            key = (identity, field.key, field.index)
+            if (text := edits.get(key)) is not None and (definition := inline_definition(text)):
+                definitions.append(InlineField(text, field.dimension))
+                edits[key] = definition[0]
+        if definitions:
+            # Definitions are global. Neither current nor suppressed reference
+            # sketch measurements can be shadowed or used in their formulas.
+            parameters = prepare_inline_parameters(
+                parameters, definitions, reserved_names=reserved_reference_names(self.graph)).parameters
         features = apply_model_parameter_edits(self.graph.features, edits)
         candidate = FeatureGraph(features, parameters, previous=self.graph)
         regressions = set(candidate.blocked) - set(self.graph.blocked)

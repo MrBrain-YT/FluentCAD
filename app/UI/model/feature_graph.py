@@ -359,8 +359,8 @@ class FeatureGraph:
             setattr(prefix, name, {key: value for key, value in getattr(self, name).items() if key in ids})
         return prefix
 
-    def inserting(self, step, features):
-        """Return a rebuilt graph with new, explicitly linked steps at a boundary."""
+    def inserting(self, step, features, *, parameters=None):
+        """Return a candidate with new explicitly linked steps and optional parameter edits."""
         if type(step) is not int or not 0 <= step <= len(self._features):
             raise ValueError('Invalid history marker position.')
         additions = tuple(features)
@@ -376,7 +376,8 @@ class FeatureGraph:
             available.add(item.id)
             ids.add(item.id)
         return FeatureGraph((*self._features[:step], *additions, *self._features[step:]),
-                            self._parameters, previous=self)
+                            self._parameters if parameters is None else self._parameters.with_expressions(parameters),
+                            previous=self)
 
     def replacing(self, feature):
         return FeatureGraph([feature if saved.id == feature.id else saved for saved in self._features],

@@ -152,3 +152,88 @@ class ComponentActivationTest(unittest.TestCase):
             manager.commit_component_primitive(self.initial, self.occurrence, 'box', [10] * 3, [0] * 3)
         self.assertIs(manager.parametric_graph, self.initial)
         self.assertFalse(manager.graph_undo)
+
+    def test_native_primitive_formula_preview_cancel_then_owned_commit(self):
+        manager = self.manager
+        manager.document_units = 'in'
+        self.choose(self.browser.object_rows[('component', self.occurrence)], 'Activate Component')
+
+        def open_draft():
+            self.assertTrue(self.owner.open_primitive_command('box'))
+            dialog = self.owner.active_operation_dialog
+            dialog.position[0].setValue(80)
+            dialog.show()
+            self.app.processEvents()
+            width, depth = dialog.inline_fields[:2]
+            QtTest.QTest.mouseClick(width.toggle, QtCore.Qt.LeftButton)
+            QtTest.QTest.keyClicks(width.expression, 'plate_width = 1 in')
+            QtTest.QTest.mouseClick(depth.toggle, QtCore.Qt.LeftButton)
+            QtTest.QTest.keyClicks(depth.expression, 'plate_width / 2')
+            dialog.flush_preview()
+            self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+            self.assertAlmostEqual(dialog.result_shape.volume - self.initial.latest_solid.volume, 25.4 * 12.7 * 10)
+            self.assertIs(manager.parametric_graph, self.initial)
+            self.assertNotIn('plate_width', manager.parametric_graph.parameters)
+            self.assertFalse(manager.graph_undo)
+            return dialog
+
+        dialog = open_draft()
+        QtTest.QTest.mouseClick(dialog.buttons.button(QtWidgets.QDialogButtonBox.Cancel), QtCore.Qt.LeftButton)
+        self.assertIs(manager.parametric_graph, self.initial)
+        self.assertNotIn('extrude_preview', manager.plotter.actors)
+        self.assertFalse(manager.graph_undo)
+
+        dialog = open_draft()
+        with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+            QtTest.QTest.mouseClick(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok), QtCore.Qt.LeftButton)
+            warning.assert_not_called()
+        committed = manager.parametric_graph
+        self.assertIsNot(committed, self.initial)
+        primitive, assignment = committed.features[-2:]
+        self.assertEqual(primitive.parameters['dimensions'], ['plate_width', 'plate_width / 2', 10.])
+        self.assertEqual(committed.parameters['plate_width'], '1 in')
+        self.assertEqual(committed.parameters.annotations['plate_width'], {'favorite': True})
+        self.assertEqual(assignment.kind, 'component_assign')
+        owned = f'body:{primitive.id}'
+        self.assertEqual(component_projection(committed)[1], {owned: self.definition})
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertNotIn('plate_width', manager.parametric_graph.parameters)
+        self.assertEqual(len(manager.current_part.solids()), 1)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), committed.to_data())
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'inline-primitive.fcad'
+            save_snapshot(path, manager.current_part, [], [], feature_graph=manager.parametric_graph,
+                          units=manager.document_units)
+            reopened = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertEqual(reopened.to_data(), committed.to_data())
+        reopened.set_parameters({'plate_width': '20 mm'})
+        self.assertAlmostEqual(reopened.latest_solid.volume - self.initial.latest_solid.volume, 2000)
+        self.assertEqual(component_projection(reopened)[1], {owned: self.definition})
+
+    def test_invalid_inline_formula_clears_preview_and_refuses_stale_model(self):
+        self.assertTrue(self.owner.open_primitive_command('box'))
+        dialog = self.owner.active_operation_dialog
+        width, depth = dialog.inline_fields[:2]
+        width.toggle.setChecked(True)
+        width.expression.setText('dimension = 3 mm')
+        depth.toggle.setChecked(True)
+        depth.expression.setText('dimension = 4 mm')
+        dialog.flush_preview()
+        self.assertIn('already in use', dialog.message.text())
+        self.assertIsNone(dialog.result_shape)
+        self.assertNotIn('extrude_preview', self.manager.plotter.actors)
+        self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        depth.expression.setText('dimension')
+        dialog.flush_preview()
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+        # Simulate a changed active context before committing the prepared input.
+        self.manager.active_component_occurrence = self.occurrence
+        dialog.accept()
+        self.assertIn('modeling context changed', dialog.message.text())
+        self.assertIsNone(dialog.primitive_candidate)
+        self.assertIs(self.manager.parametric_graph, self.initial)
+        self.assertFalse(self.manager.graph_undo)
+        dialog.reject()

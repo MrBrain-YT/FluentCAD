@@ -1509,6 +1509,9 @@ class PrimitiveDialog(ExtrudeDialog):
         self.kind = kind
         self.graph = manager.parametric_graph if parametric else None
         self.component_occurrence = manager.active_component_occurrence if parametric else None
+        self.primitive_candidate = None
+        self.inline_fields = []
+        self._inline_plan = None
         self.result_shape = None
         self.handle = None
         self.setWindowTitle(kind.capitalize())
@@ -1532,12 +1535,12 @@ class PrimitiveDialog(ExtrudeDialog):
             control = self.number(default, 0., 1000000.)
             control.set_length_unit(unit)
             self.dimensions.append(control)
-            form.addRow(label, control)
+            self._add_primitive_field(form, label, control, unit)
         for label in ('Center X', 'Center Y', 'Center Z'):
             control = self.number(0., -1000000., 1000000.)
             control.set_length_unit(unit)
             self.position.append(control)
-            form.addRow(label, control)
+            self._add_primitive_field(form, label, control, unit)
         self.operation = QtWidgets.QComboBox()
         options = [('New body', 'new_body')]
         if not parametric:
@@ -1566,14 +1569,74 @@ class PrimitiveDialog(ExtrudeDialog):
         except (AttributeError, RuntimeError, ValueError):
             self.handle = None
 
+    def _add_primitive_field(self, form, label, control, unit):
+        if self.graph is None:
+            form.addRow(label, control)
+            return
+        from UI.main.inline_dimension_field import InlineDimensionField
+
+        control.variables = self.graph.values_for()
+        inline = InlineDimensionField(control, label, unit, self.request_preview)
+        self.inline_fields.append(inline)
+        form.addRow(label, inline)
+
+    def _prepare_inline_primitive(self):
+        from UI.model.inline_parameters import prepare_inline_parameters, reserved_reference_names
+
+        # Do not involve the parameter machinery when numeric fields are unchanged.
+        if not any(field.toggle.isChecked() or field.number.stored_expression() for field in self.inline_fields):
+            return None
+        parameters = self.graph.parameters
+        measurements = {name: value for name, value in self.graph.values_for().items() if name not in parameters}
+        return prepare_inline_parameters(parameters, [field.input() for field in self.inline_fields],
+                                         scoped_values=measurements, reserved_names=reserved_reference_names(self.graph))
+
     def primitive_parameters(self):
         return ([control.value() for control in self.dimensions], [control.value() for control in self.position])
 
     def build_shape(self):
-        return self.manager.build_primitive(self.kind, *self.primitive_parameters(), self.operation.currentData())
+        self._inline_plan = None
+        plan = self._prepare_inline_primitive()
+        boundary = len(self.dimensions)
+        arguments = self.primitive_parameters() if plan is None else (plan.values[:boundary], plan.values[boundary:])
+        shape = self.manager.build_primitive(self.kind, *arguments, self.operation.currentData())
+        self._inline_plan = plan
+        return shape
+
+    def accept(self):
+        if self.graph is None:
+            return super().accept()
+        for control in self.dimensions + self.position:
+            if control.isEnabled():
+                if not control.hasAcceptableInput():
+                    control.setFocus()
+                    return
+                displayed = control.prefix() + control.textFromValue(control.value()) + control.suffix()
+                if control.lineEdit().text() != displayed:
+                    control.interpretText()
+        if not self.flush_preview():
+            self.update_preview()
+        if self.result_shape is None:
+            return
+        try:
+            if (self.manager.parametric_graph is not self.graph
+                    or self.manager.current_part is not self.graph.latest_solid
+                    or self.manager.active_component_occurrence != self.component_occurrence):
+                raise ValueError('The modeling context changed. Open the primitive command again.')
+            if (plan := self._inline_plan) is not None:
+                from UI.model.component_graph import build_component_primitive
+
+                boundary = len(self.dimensions)
+                self.primitive_candidate = build_component_primitive(
+                    self.graph, self.component_occurrence, self.kind,
+                    list(plan.arguments[:boundary]), list(plan.arguments[boundary:]), parameters=plan.parameters)
+        except (ValueError, RuntimeError) as exc:
+            self.message.setText(str(exc))
+            return
+        QtWidgets.QDialog.accept(self)
 
     def update_preview(self, *args):
-        self._update_common_preview()
+        self._update_common_preview(discard_stale=True)
         self._finish_preview()
 
 

@@ -175,7 +175,7 @@ def active_component_creation(graph, occurrence):
     return matches[0] if len(matches) == 1 else None
 
 
-def build_component_primitive(graph, occurrence, kind, dimensions, position):
+def build_component_primitive(graph, occurrence, kind, dimensions, position, *, parameters=None):
     """Create a parametric primitive and optional assignment as one candidate."""
     from UI.model.feature_graph import Feature
 
@@ -186,7 +186,7 @@ def build_component_primitive(graph, occurrence, kind, dimensions, position):
         'type': kind, 'dimensions': dimensions, 'position': position, 'operation': 'new_body',
     }, graph.latest_solid_id)
     step = len(graph.features)
-    candidate = graph.inserting(step, (primitive,))
+    candidate = graph.inserting(step, (primitive,), parameters=parameters)
     if destination is None:
         return candidate
     # New body lineage must resolve exactly once; no geometry or index guesses.

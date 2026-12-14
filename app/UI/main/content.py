@@ -5574,8 +5574,17 @@ class LayoutManager:
                                      if isinstance(dialog, SweepDialog) and dialog.feature is not None else dialog.candidate)
                         manager.install_parametric_graph(candidate)
                     elif isinstance(dialog, PrimitiveDialog) and dialog.graph is not None:
-                        manager.commit_component_primitive(dialog.graph, dialog.component_occurrence,
-                                                           dialog.kind, *dialog.primitive_parameters())
+                        if dialog.primitive_candidate is None:
+                            manager.commit_component_primitive(dialog.graph, dialog.component_occurrence,
+                                                               dialog.kind, *dialog.primitive_parameters())
+                        else:
+                            if (manager.parametric_graph is not dialog.graph
+                                    or manager.current_part is not dialog.graph.latest_solid
+                                    or manager.active_component_occurrence != dialog.component_occurrence):
+                                raise ValueError('The modeling context changed. Open the primitive command again.')
+                            manager.install_parametric_graph(dialog.primitive_candidate,
+                                                             preserve_camera=manager.current_part is not None,
+                                                             component_new_body=True)
                     elif manager.parametric_graph is not None and type(dialog) is ExtrudeDialog:
                         manager.commit_parametric_extrusion(*dialog.extrusion_arguments(), **dialog.feature_options())
                     elif manager.parametric_graph is not None and isinstance(dialog, RevolveDialog):

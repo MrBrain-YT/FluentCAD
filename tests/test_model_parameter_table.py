@@ -150,3 +150,40 @@ class ModelParameterTableTest(unittest.TestCase):
                 self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 58)
             reopened = load_snapshot(path, include_feature_graph=True)
             self.assertEqual(reopened[-1].parameters, {'width': '1 / 2'})
+
+    def test_inline_definition_updates_real_argument_and_marks_favorite_only_on_accept(self):
+        owner, manager, original = self.fixture()
+        errors = []
+
+        def edit():
+            dialog = self.app.activeModalWidget()
+            try:
+                dialog.tabs.setCurrentWidget(dialog.model_parameters)
+                table = dialog.model_parameters.table
+                table.item(0, 3).setText('width = 1 in')
+                dialog.accept()
+                self.assertIn('already in use', dialog.message.text())
+                self.assertIs(manager.parametric_graph, original)
+                table.item(0, 3).setText('panel_width = 1 in')
+                self.assertEqual(table.item(0, 4).text(), '25.4')
+                self.assertNotIn('panel_width', original.parameters)
+                dialog.accept()
+                self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
+            except Exception as exc:
+                errors.append(exc)
+                dialog.reject()
+
+        QtCore.QTimer.singleShot(0, edit)
+        owner.edit_graph_parameters()
+        if errors:
+            raise errors[0]
+        candidate = manager.parametric_graph
+        self.assertEqual(candidate.parameters['panel_width'], '1 in')
+        self.assertEqual(candidate.parameters.annotations['panel_width'], {'favorite': True})
+        self.assertEqual(candidate.feature_step('base').parameters['dimensions'][0], 'panel_width')
+        self.assertAlmostEqual(candidate.results['base'].volume, 25.4 * 6)
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), original.to_data())
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), candidate.to_data())
