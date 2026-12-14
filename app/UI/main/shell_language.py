@@ -797,6 +797,8 @@ _RU = {
     'Preview placement offset XYZ: ({position}) {unit}': 'Смещение предпросмотра XYZ: ({position}) {unit}',
     'Enter offsets along the root axes. Preview does not change the saved model.':
         'Введи смещения вдоль осей сборки. Предпросмотр не меняет сохранённую модель.',
+    'Drag an arrow or plane in the view, or enter XYZ offsets. Capture to save the position.':
+        'Потяни стрелку или плоскость в 3D-виде либо введи смещения XYZ. Затем зафиксируй положение.',
     'Show the component in the current model to preview its position.':
         'Покажи компонент в текущей модели для предпросмотра положения.',
     'Duplicate as New Component…': 'Дублировать как новый компонент…',

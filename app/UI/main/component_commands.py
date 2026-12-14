@@ -98,6 +98,12 @@ class TranslateComponentDialog(QtWidgets.QDialog):
         from UI.model.document_units import LENGTH_UNITS
         self.setObjectName('translateComponentPosition')
         self.preview = preview
+        self.handles = None
+        self.candidate = None
+        self.result_shape = None
+        self.prepare_candidate = None
+        self._redraw = QtCore.QTimer(self, singleShot=True, interval=16)
+        self._redraw.timeout.connect(self.refresh)
         self.tr_text = translate
         self.factor = LENGTH_UNITS[units]
         self.units, self.origin = units, world_origin
@@ -108,7 +114,7 @@ class TranslateComponentDialog(QtWidgets.QDialog):
             position=position, unit=units))
         label.setTextFormat(QtCore.Qt.PlainText)
         layout.addWidget(label)
-        help_text = QtWidgets.QLabel(translate(
+        self.help_text = help_text = QtWidgets.QLabel(translate(
             'Enter offsets along the root axes. Preview does not change the saved model.'))
         help_text.setWordWrap(True)
         layout.addWidget(help_text)
@@ -138,19 +144,41 @@ class TranslateComponentDialog(QtWidgets.QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         for field in self.fields:
-            field.valueChanged.connect(self.refresh)
+            field.valueChanged.connect(self.request_preview)
         self.refresh()
         layout.addWidget(self.buttons)
 
     def offsets(self):
         return tuple(field.value() * self.factor for field in self.fields)
 
+    def mount_handles(self):
+        from UI.main.component_position_preview import ComponentPositionHandles
+
+        if not self.preview.current() or self.preview.source is None or not self.preview.source.GetVisibility():
+            return
+        self.handles = ComponentPositionHandles(self)
+        self.help_text.setText(self.tr_text(
+            'Drag an arrow or plane in the view, or enter XYZ offsets. Capture to save the position.'))
+        self.refresh()
+
+    def request_preview(self, *_):
+        if self.handles is None:
+            self.refresh()
+        else:
+            self.capture.setEnabled(False)
+            if not self._redraw.isActive():
+                self._redraw.start()
+
+    def finish_move_drag(self):
+        self._redraw.stop()
+        self.refresh()
+
     def refresh(self):
         offset = self.offsets()
         moving = any(abs(value) > 1.e-8 for value in offset)
         self.revert.setEnabled(moving)
         try:
-            available = self.preview.update(offset)
+            available = self.preview.update(offset, render=self.handles is None)
         except (ValueError, RuntimeError) as exc:
             self.preview.restore()
             self.preview_position.setText(str(exc))
@@ -165,21 +193,39 @@ class TranslateComponentDialog(QtWidgets.QDialog):
                 self.preview_position.setText(self.tr_text('Preview placement offset XYZ: ({position}) {unit}').format(
                     position=position, unit=self.units))
         self.capture.setEnabled(available and moving)
+        if self.handles is not None and available:
+            self.handles.sync()
 
     def revert_position(self):
+        self._redraw.stop()
         for field in self.fields:
             with QtCore.QSignalBlocker(field):
                 field.setValue(0.)
         self.refresh()
 
     def accept(self):
-        self.refresh()
+        for field in self.fields:
+            field.interpretText()
+        self.finish_move_drag()
         if self.capture.isEnabled():
+            if self.prepare_candidate is not None:
+                try:
+                    self.candidate = self.prepare_candidate(self.offsets())
+                except (ValueError, RuntimeError) as exc:
+                    self.preview_position.setText(str(exc))
+                    return
+                self.result_shape = self.candidate.latest_solid
             super().accept()
 
     def done(self, result):
-        self.preview.restore()
-        super().done(result)
+        self._redraw.stop()
+        try:
+            if self.handles is not None:
+                self.handles.close()
+        finally:
+            self.handles = None
+            self.preview.restore()
+            super().done(result)
 
 
 def translate_component(owner, occurrence):
@@ -212,6 +258,26 @@ def translate_component(owner, occurrence):
     tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
     dialog = TranslateComponentDialog(records[creation_id].definition.name, manager.document_units,
                                       origin, owner.window, preview=preview, translate=tr)
+
+    def candidate_for(offsets):
+        if not preview.current():
+            raise ValueError('The model changed. Reopen Translate Component.')
+        source, args = prepare_placement(graph, creation_id, offsets)
+        feature = Feature.create('Capture Position', PLACEMENT_KIND, args, source)
+        candidate = graph.inserting(len(graph.features), (feature,))
+        if feature.id not in candidate.results:
+            raise ValueError(candidate.blocked.get(feature.id, 'The component placement is unavailable.'))
+        return candidate
+
+    if getattr(owner, 'operation_content', None) is not None:
+        dialog.prepare_candidate = candidate_for
+        owner.show_scene_operation(dialog, dialog.windowTitle())
+        try:
+            dialog.mount_handles()
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(str(exc))
+        return True
+
     try:
         accepted = dialog.exec() == QtWidgets.QDialog.Accepted
         offsets = dialog.offsets()
@@ -221,11 +287,7 @@ def translate_component(owner, occurrence):
     if not accepted or not preview.current():
         return False
     try:
-        source, args = prepare_placement(graph, creation_id, offsets)
-        feature = Feature.create('Capture Position', PLACEMENT_KIND, args, source)
-        candidate = graph.inserting(len(graph.features), (feature,))
-        if feature.id not in candidate.results:
-            raise ValueError(candidate.blocked.get(feature.id, 'The component placement is unavailable.'))
+        candidate = candidate_for(offsets)
         manager.install_parametric_graph(candidate, preserve_camera=True)
         owner.report_status(f'Translated {records[creation_id].definition.name} along root axes.')
     except (ValueError, RuntimeError) as exc:

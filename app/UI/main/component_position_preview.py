@@ -1,6 +1,7 @@
 """Transient display-only placement for the independent component command."""
 
 import build123d as cad
+import numpy as np
 
 from UI.main.joint_symbols import JOINT_SYMBOL_PREFIX
 from UI.main.move_display_preview import MoveDisplayPreview, display_location_matrix
@@ -31,7 +32,7 @@ class ComponentPositionPreview:
                 and not getattr(self.plotter, '_closed', False)
                 and self.plotter.actors.get('main_part') is self.source)
 
-    def update(self, offset):
+    def update(self, offset, *, render=True):
         if not self.current():
             self.restore()
             return False
@@ -52,7 +53,8 @@ class ComponentPositionPreview:
             self.restore()
             return False
         self.offset = offset
-        self.plotter.render()
+        if render:
+            self.plotter.render()
         return True
 
     def restore(self):
@@ -73,3 +75,46 @@ class ComponentPositionPreview:
             if active:
                 self.plotter.render()
         self.offset, self.symbols = None, ()
+
+
+class _WorldOffsetField:
+    """Keep drag values and increment snapping in millimeters."""
+
+    def __init__(self, field, millimeters_per_unit):
+        self.field = field
+        self.factor = millimeters_per_unit
+
+    def value(self):
+        return self.field.value() * self.factor
+
+    def setValue(self, millimeters):
+        self.field.setValue(millimeters / self.factor)
+
+
+class ComponentPositionHandles:
+    """Use the native world-axis/plane manipulator with this narrower command."""
+
+    def __init__(self, dialog):
+        from UI.main.extrude_handle import MoveAxisHandles
+
+        self.dialog = dialog
+        self.manager = dialog.preview.manager
+        self.controls = {'d'+axis: _WorldOffsetField(field, dialog.factor)
+                         for axis, field in zip('XYZ', dialog.fields, strict=True)}
+        solids = dialog.preview.part.solids()
+        bounds = [solids[index].bounding_box() for index in dialog.preview.indices]
+        self._pivot = np.asarray([(min(tuple(box.min)[i] for box in bounds) + max(tuple(box.max)[i] for box in bounds)) / 2
+                                  for i in range(3)])
+        self.native = MoveAxisHandles(self)
+
+    def move_handle_center(self):
+        return self._pivot + np.asarray(self.dialog.offsets())
+
+    def finish_move_drag(self):
+        self.dialog.finish_move_drag()
+
+    def sync(self):
+        self.native.sync()
+
+    def close(self):
+        self.native.close()

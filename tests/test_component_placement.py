@@ -16,13 +16,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import numpy as np
 from PIL import Image
 import pyvista as pv
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtTest, QtWidgets
 from vtkmodules.vtkRenderingCore import vtkCellPicker
 
 from UI.main.component_commands import TranslateComponentDialog
 from UI.main.component_position_preview import ComponentPositionPreview
 from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
+from UI.main.view_controls import cube_navigation_allowed
 from UI.model.ActionManager import ActionManager
 from UI.model.body_visibility import solid_body_reference
 from UI.model.component_graph import new_component_parameters
@@ -237,6 +238,108 @@ class ComponentPlacementTest(unittest.TestCase):
         self.assertIs(manager.parametric_graph, newer)
         self.assertTrue(scene.actors['main_part'].GetVisibility())
         self.assertFalse(any(name.startswith('fluent_component_position_') for name in scene.actors))
+
+    def test_embedded_component_move_uses_native_axis_and_plane_drags_in_inches(self):
+        class View(QtWidgets.QWidget):
+            def __getattr__(self, name):
+                return getattr(self.__dict__.get('native'), name)
+
+            def render(self):
+                self.native.render()
+
+        scene = View()
+        scene.resize(640, 500)
+        ratio = scene.devicePixelRatioF()
+        scene.native = pv.Plotter(off_screen=True, window_size=(round(640 * ratio), round(500 * ratio)))
+        self.addCleanup(scene.native.close)
+        self.addCleanup(scene.close)
+        scene.show()
+        self.app.processEvents()
+        manager = ActionManager(scene)
+        graph, component, _ = fixture()
+        manager.install_parametric_graph(graph, reset_history=True)
+        manager.document_units = 'in'
+        # One pointer increment equals .1 inch in the fields.
+        manager.move_increments = {'enabled': True, 'distance_mm': 2.54, 'angle_deg': 5.}
+        scene.native.camera_position = [(0., 0., 150.), (0., 0., 0.), (0., 1., 0.)]
+        scene.camera.SetParallelProjection(True)
+        scene.camera.SetParallelScale(47.)
+        scene.native.show(auto_close=False)
+
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.action_manager = manager
+        owner.tool_tabs = QtWidgets.QTabWidget(owner.window)
+        owner.operation_panel = QtWidgets.QWidget(owner.window)
+        owner.window.setCentralWidget(owner.operation_panel)
+        owner.operation_content = QtWidgets.QWidget(owner.operation_panel)
+        QtWidgets.QVBoxLayout(owner.operation_panel).addWidget(owner.operation_content)
+        QtWidgets.QVBoxLayout(owner.operation_content)
+        def show_panel(dialog):
+            dialog.setParent(owner.operation_content, QtCore.Qt.Widget)
+            owner.operation_content.layout().addWidget(dialog)
+            owner.window.show()
+            dialog.show()
+        owner.show_operation_panel = show_panel
+        owner.update_tool_state = Mock()
+        owner.report_status = Mock()
+        owner.shortcuts = []
+        occurrence = graph.results[component.id].occurrence.identity
+        with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+            self.assertTrue(owner.run_browser_command('translate_component:' + occurrence))
+            dialog = owner.active_operation_dialog
+            self.assertFalse(dialog.isWindow())
+            self.assertTrue(manager.interaction_locked)
+            self.assertTrue(cube_navigation_allowed(owner))
+            self.assertFalse(dialog.capture.isEnabled())
+            handle = dialog.handles.native
+            hit = handle.hit_filter
+
+            def ui(point):
+                x, y = hit.project(point)
+                return QtCore.QPoint(round(x / ratio), round(scene.height() - y / ratio))
+
+            def drag(key, start, delta):
+                QtTest.QTest.mousePress(scene, QtCore.Qt.LeftButton, pos=ui(start))
+                self.assertEqual(hit.active, key)
+                QtTest.QTest.mouseMove(scene, ui(start + delta))
+                QtTest.QTest.mouseRelease(scene, QtCore.Qt.LeftButton, pos=ui(start + delta))
+                self.assertIsNone(hit.active)
+
+            drag('X', np.mean(hit.segments['X'], axis=0), np.asarray([5.08, 0., 0.]))
+            self.assertAlmostEqual(dialog.fields[0].value(), .2)
+            self.assertEqual(dialog.fields[1].value(), 0.)
+            moving_actor = dialog.preview.display.actors['moving']
+            drag('XY', hit.quads['XY'].mean(axis=0), np.asarray([2.54, 5.08, 0.]))
+            self.assertAlmostEqual(dialog.fields[0].value(), .3)
+            self.assertAlmostEqual(dialog.fields[1].value(), .2)
+            self.assertEqual(dialog.fields[2].value(), 0.)
+            self.assertIs(dialog.preview.display.actors['moving'], moving_actor)
+            self.assertIs(manager.parametric_graph, graph)
+            self.assertFalse(manager.graph_undo)
+            dialog.capture.click()
+            warning.assert_not_called()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertFalse(manager.interaction_locked)
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertNotIn('move_axis_X', getattr(scene, '_fluent_arrow_actors', {}))
+        new = manager.current_part.solids()
+        old = graph.latest_solid.solids()
+        for index in (0, 2):
+            np.testing.assert_allclose(tuple(new[index].center() - old[index].center()), (7.62, 5.08, 0.), atol=1.e-8)
+        self.assertTrue(new[1].is_same(old[1]))
+        captured = manager.parametric_graph
+        self.assertTrue(owner.run_browser_command('translate_component:' + occurrence))
+        dialog = owner.active_operation_dialog
+        dialog.fields[2].setValue(.25)
+        dialog.finish_move_drag()
+        self.assertTrue(dialog.capture.isEnabled())
+        QtTest.QTest.keyClick(dialog, QtCore.Qt.Key_Escape)
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertIs(manager.parametric_graph, captured)
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(scene.actors['main_part'].GetVisibility())
 
     def test_stale_pose_ownership_history_and_unsupported_ancestry(self):
         graph, component, ownership = fixture()

@@ -5481,6 +5481,7 @@ class LayoutManager:
         from UI.main.ordered_feature_pattern_dialog import OrderedFeaturePatternDialog
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
         from UI.main.coil_dialog import CoilDialog
+        from UI.main.component_commands import TranslateComponentDialog
         from UI.main.face_edit_dialog import FaceEditDialog
         from UI.main.joint_origin_commands import JointOriginDirectionDialog
         from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
@@ -5576,6 +5577,10 @@ class LayoutManager:
                         if manager.parametric_graph is not history.original_graph:
                             raise ValueError('The model changed while editing the operation.')
                         manager.install_parametric_graph(history.rebuild_with(dialog))
+                    elif isinstance(dialog, TranslateComponentDialog):
+                        if not dialog.preview.current():
+                            raise ValueError('The model changed. Reopen Translate Component.')
+                        manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
                     elif isinstance(dialog, BaseFeatureDialog):
                         if (manager.parametric_graph is not dialog.original_graph
                                 or manager.current_part is not dialog.original_solid

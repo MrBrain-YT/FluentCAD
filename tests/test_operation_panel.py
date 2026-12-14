@@ -1846,7 +1846,8 @@ class OperationPanelTest(unittest.TestCase):
         viewport.renderer = renderer
         handle = SimpleNamespace(plotter=viewport, start_drag=Mock(), drag=Mock(), end_drag=Mock())
         hit = ArrowHitFilter(handle)
-        hit.segments['primary'] = ((20, 100, 0), (180, 100, 0))
+        ratio = viewport.devicePixelRatioF()
+        hit.segments['primary'] = ((20 * ratio, 100 * ratio, 0), (180 * ratio, 100 * ratio, 0))
         QtTest.QTest.mousePress(viewport, QtCore.Qt.LeftButton, pos=QtCore.QPoint(80, 100))
         QtTest.QTest.mouseMove(viewport, QtCore.QPoint(100, 100))
         QtTest.QTest.mouseRelease(viewport, QtCore.Qt.LeftButton, pos=QtCore.QPoint(100, 100))
