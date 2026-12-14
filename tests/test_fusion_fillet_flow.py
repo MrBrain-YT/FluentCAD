@@ -2193,7 +2193,8 @@ class FusionModifyFlowTest(unittest.TestCase):
         create = groups['toolbar/solid/create']
         modify = groups['toolbar/solid/modify']
         family = next(action.menu() for action in create.menu.actions() if action.text() == 'Pattern')
-        keys = ['rectangular_pattern', 'circular_pattern', 'path_pattern', 'face_pattern', 'feature_pattern']
+        keys = ['rectangular_pattern', 'circular_pattern', 'path_pattern', 'face_pattern',
+                'feature_pattern', 'construction_pattern']
         self.assertEqual([action.property('toolKey') for action in family.actions()], keys)
         for key in keys:
             self.assertIs(create.commands[key], self.owner.command_actions[key])

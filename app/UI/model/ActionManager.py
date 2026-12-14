@@ -3700,9 +3700,9 @@ class ActionManager():
             joint = isinstance(geometry, JointOrigin)
             user_frame = isinstance(geometry, cad_core.Plane) and (
                 self.parametric_graph.construction_method(feature_id) == 'user_coordinate_system')
-            if joint:
-                # Keep intent even when owner/topology changes temporarily
-                # prevent attaching a true live frame.
+            if joint or (self.parametric_graph is not None and
+                         self.parametric_graph.construction_method(feature_id) == 'construction_pattern_instance'):
+                # Preserve visibility intent while the recorded datum is unavailable.
                 self.visible_datum_planes.add(feature_id)
             mesh = self.project_plane_mesh(('datum', feature_id))
             if mesh is not None:

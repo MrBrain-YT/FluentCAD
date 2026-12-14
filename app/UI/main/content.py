@@ -1235,6 +1235,9 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == 'construction_pattern' or feature.parameters.get('method') == 'construction_pattern_instance':
+            saved = graph.feature_step(feature.input_id) if feature.kind != 'construction_pattern' else feature
+            return None if from_preview or saved is None else lambda: self.open_construction_pattern(editing=saved)
         if feature.kind == 'face_pattern':
             return None if from_preview else lambda: self.open_face_pattern(editing=feature)
         if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
@@ -1826,7 +1829,10 @@ class LayoutManager:
         if combine_action is not None:
             combine_action.setEnabled(feature.id in graph.results)
         split_face_action = menu.addAction('Edit Split Face') if feature.kind == 'split_face' else None
-        pattern_action = menu.addAction('Edit Feature Pattern') if feature.kind == 'feature_pattern' else None
+        is_construction_pattern = (feature.kind == 'construction_pattern'
+                                   or feature.parameters.get('method') == 'construction_pattern_instance')
+        pattern_action = (menu.addAction('Edit Construction Pattern') if is_construction_pattern
+                          else menu.addAction('Edit Feature Pattern') if feature.kind == 'feature_pattern' else None)
         thread_action = menu.addAction('Edit Thread') if SolidDetailDialog.can_edit_thread(graph, feature) else None
         if split_face_action is not None:
             split_face_action.setEnabled(SplitFaceDialog.can_edit(graph, feature))
@@ -1839,7 +1845,7 @@ class LayoutManager:
                            if feature.kind in reselect_text and not {'profile_faces', 'curves'}.intersection(feature.parameters) else None)
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = (menu.addAction('Edit parameters (JSON)')
-                       if feature.kind != 'rigid_joint_as_built' else None)
+                       if feature.kind != 'rigid_joint_as_built' and not is_construction_pattern else None)
         rename_action = menu.addAction('Rename')
         selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
                     if not item.isHidden()}
@@ -1966,7 +1972,12 @@ class LayoutManager:
                 self.edit_thread(feature.id)
                 return
             if pattern_action is not None and chosen == pattern_action:
-                self.open_feature_pattern(feature=feature)
+                if is_construction_pattern:
+                    current = graph.feature_step(feature.input_id) if feature.kind != 'construction_pattern' else feature
+                    if current is not None:
+                        self.open_construction_pattern(editing=current)
+                else:
+                    self.open_feature_pattern(feature=feature)
                 return
             if repair_action is not None and chosen == repair_action:
                 self.open_reference_repair(feature)
@@ -2113,6 +2124,9 @@ class LayoutManager:
                                      translate=getattr(getattr(self, 'shell_language', None), 'text', None))
             self.show_scene_operation(dialog, dialog.windowTitle())
             return dialog
+        if feature.kind == 'construction_pattern' or feature.parameters.get('method') == 'construction_pattern_instance':
+            saved = manager.parametric_graph.feature_step(feature.input_id) if feature.kind != 'construction_pattern' else feature
+            return self.open_construction_pattern(editing=saved) if saved is not None else None
         if feature.kind == 'face_pattern':
             return self.open_face_pattern(editing=feature)
         if feature.kind == 'feature_pattern':
@@ -5268,6 +5282,7 @@ class LayoutManager:
         """Keep the scene interactive while preventing conflicting model edits."""
         from UI.main.align_edit_dialog import AlignEditDialog
         from UI.main.body_pattern_dialog import BodyPatternDialog
+        from UI.main.construction_pattern_dialog import ConstructionPatternDialog
         from UI.main.face_pattern_dialog import FacePatternDialog
         from UI.main.ordered_feature_pattern_dialog import OrderedFeaturePatternDialog
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
@@ -5311,7 +5326,8 @@ class LayoutManager:
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
                                                         JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog,
-                                                        FaceEditDialog, AlignEditDialog, FacePatternDialog, BodyPatternDialog, OrderedFeaturePatternDialog))
+                                                        FaceEditDialog, AlignEditDialog, FacePatternDialog, BodyPatternDialog,
+                                                        OrderedFeaturePatternDialog, ConstructionPatternDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -5377,6 +5393,15 @@ class LayoutManager:
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while reorienting the Joint Origin.')
                         manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+                    elif isinstance(dialog, ConstructionPatternDialog):
+                        if manager.parametric_graph is not dialog.graph:
+                            raise ValueError('The model changed while editing the construction pattern.')
+                        if dialog.candidate is not dialog.graph:
+                            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+                            for identity in dialog.visible_new_instances():
+                                manager.set_datum_plane_visible(identity, True)
+                            manager.timeline_callback()
+                            manager.plotter.render()
                     elif isinstance(dialog, PlaneAlongPathDialog):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while editing the construction datum.')
@@ -6856,6 +6881,24 @@ class LayoutManager:
             self.report_status(str(exc))
             return None
 
+    def open_construction_pattern(self, *, editing=None):
+        from UI.main.construction_pattern_dialog import ConstructionPatternDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status('Activate Root and finish the active operation before patterning construction objects.')
+            return None
+        try:
+            translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+            selection = [identity for kind, identity in manager.project_selection.keys() if kind == 'datum']
+            dialog = ConstructionPatternDialog(manager, self.window, editing=editing, selection=selection,
+                                               translate=translate)
+            self.show_scene_operation(dialog, 'Construction Pattern')
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return None
+
     def open_face_pattern(self, *, editing=None):
         from UI.main.face_pattern_dialog import FacePatternDialog
 
@@ -8218,6 +8261,7 @@ class LayoutManager:
             ("path_pattern", "Pattern on Path", self.open_path_pattern),
             ("face_pattern", "Pattern Selected Faces", self.open_face_pattern),
             ("feature_pattern", "Pattern Features", self.open_feature_pattern),
+            ("construction_pattern", "Construction Pattern", self.open_construction_pattern),
         ]
         pattern_keys = tuple(command[0] for command in pattern_commands)
         self.ribbon_group(top_layout, 'create', "Create", [

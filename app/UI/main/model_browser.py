@@ -1457,6 +1457,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 folder.setExpanded(bodies_expanded is not False)
                 body_folders[identity] = folder
             row.setExpanded(expanded)
+        construction = groups['Construction planes']
+        pattern_open = {key: child.isExpanded() for i in range(construction.childCount())
+                        if (child := construction.child(i)) is not None
+                        and isinstance(key := child.data(0, QtCore.Qt.UserRole + 12), str)}
+        pattern_rows = {}
         for name in ('Origin', 'Bodies', 'Sketches', 'Construction planes', 'Joint Origins'):
             item = groups[name]
             previously_empty = not item.childCount()
@@ -1534,13 +1539,26 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         item.setToolTip(0, mode)
                     else:
                         item.setToolTip(0, 'Joint origin is suppressed or no longer attached to its original body and occurrence.')
+                elif feature.kind == 'construction_pattern':
+                    row = self._add_item(groups['Construction planes'], feature.name, 'folder')
+                    row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
+                    row.setExpanded(pattern_open.get(feature.id, True))
+                    row.setData(0, QtCore.Qt.UserRole + 12, feature.id)
+                    pattern_rows[feature.id] = row
                 elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
                     icon = {'datum_plane': 'plane', 'datum_axis': 'line', 'datum_point': 'point'}[feature.kind]
-                    item = self._add_item(groups['Construction planes'], feature.name, icon)
+                    group = groups['Construction planes']
+                    is_pattern_child = feature.parameters.get('method') == 'construction_pattern_instance'
+                    if is_pattern_child:
+                        group = pattern_rows.get(feature.input_id, group)
+                    item = self._add_item(group, feature.name, icon)
                     self._register_object(item, ('datum', feature.id))
                     if feature.id in graph.results:
                         item.setData(0, QtCore.Qt.UserRole, ('datum', feature.id))
                         item.setCheckState(0, QtCore.Qt.Checked if feature.id in manager.visible_datum_planes else QtCore.Qt.Unchecked)
+                    elif is_pattern_child:
+                        item.setForeground(0, self.palette().color(QtGui.QPalette.PlaceholderText))
+                        item.setToolTip(0, self._translate(graph.blocked.get(feature.id, 'Unavailable')))
         else:
             for index, (identity, sketch) in enumerate(manager.sketchs_data.items(), 1):
                 if ('legacy_sketch', identity) in manager.removed_project_objects:

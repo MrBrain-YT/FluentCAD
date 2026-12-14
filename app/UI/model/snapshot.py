@@ -197,6 +197,22 @@ def _uses_v47_hole_options(manifest):
     return False
 
 
+def _uses_v55_construction_pattern(manifest):
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for row in graph['features']:
+            if not isinstance(row, dict):
+                continue
+            if row.get('kind') == 'construction_pattern':
+                return True
+            if (row.get('kind') in ('datum_plane', 'datum_axis', 'datum_point')
+                    and isinstance(args := row.get('parameters'), dict)
+                    and args.get('method') == 'construction_pattern_instance'):
+                return True
+    return False
+
+
 def _uses_v54_feature_pattern(manifest):
     for graph in _snapshot_graph_records(manifest):
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
@@ -506,6 +522,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 53
     if _uses_v54_feature_pattern(manifest):
         manifest['version'] = 54
+    if _uses_v55_construction_pattern(manifest):
+        manifest['version'] = 55
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -681,10 +699,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 55)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 56)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 54) != _uses_v54_feature_pattern(manifest):
+            if (version == 55) != _uses_v55_construction_pattern(manifest):
+                raise ValueError('Invalid Construction Pattern data version in snapshot.')
+            if version < 55 and (version == 54) != _uses_v54_feature_pattern(manifest):
                 raise ValueError('Invalid ordered Feature Pattern data version in snapshot.')
             if version < 54 and (version == 53) != _uses_v53_body_pattern(manifest):
                 raise ValueError('Invalid independent body pattern slot data version in snapshot.')

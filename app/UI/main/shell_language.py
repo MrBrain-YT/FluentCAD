@@ -6,6 +6,31 @@ from UI.main.ribbon_group import RibbonCommandMenu, RibbonGroup
 
 
 _RU = {
+    'Construction Pattern': 'Массив вспомогательной геометрии',
+    'Edit Construction Pattern': 'Редактировать массив вспомогательной геометрии',
+    'Downstream steps blocked by unavailable copies: {count}.':
+        'Недоступные копии заблокируют последующие операции: {count}.',
+    'Construction objects': 'Вспомогательные объекты',
+    'Layout': 'Расположение', 'Pick edge': 'Указать ребро', 'Selected edge': 'Выбранное ребро',
+    'Every pattern seed must be a live construction plane, axis or point.':
+        'Выберите действующие вспомогательные плоскости, оси или точки.',
+    'Choose one or more distinct construction objects.':
+        'Выберите один или несколько вспомогательных объектов.',
+    'Pattern directions must use edges from the same timeline state.':
+        'Выберите рёбра направлений из одного состояния истории.',
+
+    'Create a construction plane, axis or point first.': 'Сначала создайте вспомогательную плоскость, ось или точку.',
+    'Create an available construction plane, axis or point first.':
+        'Нужна хотя бы одна доступная вспомогательная плоскость, ось или точка.',
+    'Follow the tangent of one straight sketch segment or circular arc.':
+        'Ориентировать по касательной к прямому отрезку или круговой дуге эскиза.',
+    'This construction instance is suppressed or no longer in the layout.':
+        'Эта вспомогательная копия отключена или больше не входит в массив.',
+    'A construction pattern source is suppressed or blocked.':
+        'Исходный объект массива отключён или недоступен.',
+    'Activate Root and finish the active operation before patterning construction objects.':
+        'Активируйте корневой компонент и завершите текущую операцию перед созданием массива.',
+
     'File': 'Файл', 'Design': 'Модель', 'Solid': 'Тела', 'Sketch': 'Эскиз', 'Create': 'Создание',
     'Surface': 'Поверхность', 'Mesh': 'Сетка', 'Sheet Metal': 'Листовой металл',
     'Plastic': 'Пластик', 'Manage': 'Управление', 'Utilities': 'Инструменты',

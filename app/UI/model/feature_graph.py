@@ -228,6 +228,10 @@ def feature_dependencies(feature):
             dependencies.update(ordered_dependencies(args['ordered_pattern']))
         else:
             dependencies.update((args.get('seed_id'), args.get('before_id')))
+    if feature.kind == 'construction_pattern':
+        from UI.model.construction_pattern import dependencies as construction_pattern_dependencies
+
+        dependencies.update(construction_pattern_dependencies(args))
     if feature.kind == 'face_pattern':
         from UI.model.native_face_pattern import face_pattern_dependencies
 
@@ -803,6 +807,25 @@ class FeatureGraph:
                         if source is not None:
                             raise ValueError('Frozen body cannot have an input.')
                         result = decode_body(args['brep'])
+                elif feature.kind == 'construction_pattern':
+                    from UI.model.construction_pattern import plan
+                    if feature.input_id is not None:
+                        raise ValueError('A construction pattern must not have a solid input.')
+                    deps = feature_dependencies(feature)
+                    if feature.id in deps or deps - seen:
+                        raise ValueError('A construction pattern source is missing or comes later in the timeline.')
+                    if deps - results.keys():
+                        blocked[feature.id] = 'A construction pattern source is suppressed or blocked.'
+                        continue
+                    kinds = {item.id: item.kind for item in features[:index] if item.id in deps}
+                    result = plan(args, kinds, results, body_names, number, count)
+                elif (feature.kind in ('datum_plane', 'datum_axis', 'datum_point')
+                      and args.get('method') == 'construction_pattern_instance'):
+                    from UI.model.construction_pattern import instance
+                    result = instance(feature, args, source)
+                    if result is None:
+                        blocked[feature.id] = 'This construction instance is suppressed or no longer in the layout.'
+                        continue
                 elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point') and 'method' in args:
                     from UI.model.construction_geometry import build_construction
                     references = args.get('references', ())
