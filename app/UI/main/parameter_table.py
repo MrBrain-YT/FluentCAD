@@ -4,8 +4,11 @@ import re
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.model_parameter_table import ModelParameterTable
+from UI.main.parameter_csv_dialog import ParameterCsvSelectionDialog
 from UI.model.expressions import expression_dependencies
 from UI.model.feature_graph import resolve_parameters
+from UI.model.inline_parameters import reserved_reference_names
+from UI.model.parameter_csv import encode_parameter_csv, read_parameter_csv
 from UI.model.parameter_annotations import ParameterExpressions
 
 
@@ -73,9 +76,18 @@ class ParametersDialog(QtWidgets.QDialog):
         row.addWidget(add)
         row.addWidget(remove)
         row.addStretch()
+        self.import_button = QtWidgets.QPushButton('Import CSV…')
+        self.export_button = QtWidgets.QPushButton('Export CSV…')
+        self.import_button.setAutoDefault(False)
+        self.export_button.setAutoDefault(False)
+        self.import_button.clicked.connect(self.import_csv)
+        self.export_button.clicked.connect(self.export_csv)
+        row.addWidget(self.import_button)
+        row.addWidget(self.export_button)
         user_layout.addLayout(row)
         self.message = QtWidgets.QLabel()
         self.message.setProperty('role', 'error')
+        self.message.setTextFormat(QtCore.Qt.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -98,6 +110,59 @@ class ParametersDialog(QtWidgets.QDialog):
     def _tab_changed(self, index):
         if self.tabs.widget(index) is self.model_parameters:
             self.model_parameters.populate(getattr(self, '_resolved', {}) if self.parameters is not None else {})
+
+    def import_csv(self):
+        self.refresh()
+        if self.parameters is None:
+            return
+        filename, _ = QtWidgets.QFileDialog.getOpenFileName(self, 'Import User Parameters', '', 'CSV (*.csv)')
+        if not filename:
+            return
+        try:
+            rows = read_parameter_csv(filename)
+        except (OSError, ValueError) as exc:
+            self.message.setText(str(exc))
+            return
+        review = ParameterCsvSelectionDialog(
+            self, self.parameters, rows, reserved_names=reserved_reference_names(self.graph))
+        if review.exec() != QtWidgets.QDialog.Accepted:
+            return
+        candidate = review.candidate
+        annotations = candidate.annotations
+        for name, expression in candidate.items():
+            if name not in self.parameters:
+                info = annotations.get(name, {})
+                self.insert(name, str(expression), comment=info.get('comment', ''),
+                            favorite=info.get('favorite', False))
+        self.search.clear()
+        self.refresh()
+
+    def export_csv(self):
+        self.refresh()
+        if not self.parameters:
+            return
+        try:
+            data = encode_parameter_csv(self.parameters)
+        except (ValueError, RecursionError) as exc:
+            self.message.setText(str(exc))
+            return
+        filename, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, 'Export User Parameters', 'user-parameters.csv', 'CSV (*.csv)')
+        if not filename:
+            return
+        file = QtCore.QSaveFile(filename)
+        file.setDirectWriteFallback(False)
+        if not file.open(QtCore.QIODevice.WriteOnly):
+            self.message.setText(file.errorString())
+            return
+        if file.write(data) != len(data):
+            self.message.setText(file.errorString())
+            file.cancelWriting()
+            return
+        if not file.commit():
+            self.message.setText(file.errorString())
+            return
+        self.message.setText('User parameters exported.')
 
     def add_parameter(self):
         self.search.clear()
@@ -253,6 +318,8 @@ class ParametersDialog(QtWidgets.QDialog):
         self.message.setText(error)
         self.setProperty('parametersValid', self.parameters is not None)
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.parameters is not None)
+        self.import_button.setEnabled(self.parameters is not None)
+        self.export_button.setEnabled(bool(self.parameters))
 
     def accept(self):
         self.refresh()

@@ -83,6 +83,23 @@ def model_expression(expression):
     return bool(_dependencies(tree.body, literals) or literals)
 
 
+def has_mixed_implicit_addends(expression):
+    """Conservative check for noncanonical CSV units on mixed additive formulas."""
+    tree, literals = _compile(expression)
+
+    def bare(node):
+        if isinstance(node, ast.Constant):
+            return type(node.value) in (int, float)
+        if isinstance(node, ast.UnaryOp):
+            return bare(node.operand)
+        if isinstance(node, ast.BinOp):
+            return bare(node.left) and bare(node.right)
+        return False
+
+    return any(isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub))
+               and bare(node.left) != bare(node.right) for node in ast.walk(tree))
+
+
 def uses_quantity_syntax(expression):
     """Recognize a valid expression using syntax an arithmetic-only reader cannot load."""
     if (not isinstance(expression, str) or not 0 < len(expression) <= 256
