@@ -741,10 +741,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 ('Choose Saved Revision…', 'choose_revision'), ('Replace External Component…', 'replace'),
                 ('Break Link…', 'break_link'), ('Edit in Place…', 'edit_in_place'),
                 ('Edit External Position…', 'position'),
+                ('Create Assembly Context Point…', 'create_context'),
+                ('Refresh Assembly Context…', 'refresh_context'),
             ):
                 action = menu.addAction(self._translate(caption))
                 action.setEnabled(self.visibility_editable() and active is None and
-                                  (action_id not in ('replace', 'edit_in_place') or terminal))
+                                  (action_id not in ('replace', 'edit_in_place', 'create_context', 'refresh_context') or terminal))
                 action.triggered.connect(lambda _checked=False, cmd=action_id: self.command_requested.emit(
                     f'external_component:{cmd}:{role[0]}'))
 
@@ -1697,6 +1699,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         group = pattern_rows.get(feature.input_id, group)
                     item = self._add_item(group, feature.name, icon)
                     self._register_object(item, ('datum', feature.id))
+                    if feature.parameters.get('method') == 'assembly_context_point':
+                        item.setToolTip(0, self._translate(
+                            'Cached assembly reference point. Refresh it from the original assembly occurrence.'))
                     if feature.id in graph.results:
                         item.setData(0, QtCore.Qt.UserRole, ('datum', feature.id))
                         item.setCheckState(0, QtCore.Qt.Checked if feature.id in manager.visible_datum_planes else QtCore.Qt.Unchecked)

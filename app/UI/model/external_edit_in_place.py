@@ -72,7 +72,7 @@ class ExternalEdit:
                 updated.body_names[step.id] != self.graph.body_names[step.id] or
                 updated.body_material(0) != self.graph.body_material(0)):
             raise ValueError('The dimension edit did not preserve the source body identity and material.')
-        candidate_data = _repack(self.source_data, self.graph, updated)
+        candidate_data = repack_editable_snapshot(self.source_data, self.graph, updated)
         revision = revision_from_graph(self.path.name, candidate_data, updated)
         candidate = prepare_external_update(self.parent_graph, self.key, revision)
         before = self.parent_graph.latest_solid.solids()
@@ -114,7 +114,7 @@ def _root_primitive(graph):
     return fields, tuple(dims)
 
 
-def _validate_snapshot(data, *, validate_history=True):
+def validate_editable_snapshot(data, *, validate_history=True):
     with _snapshot_archive(BytesIO(data)) as (manifest, _, archive):
         if (set(manifest) - _KNOWN_FIELDS or manifest.get('has_current', True) is not True
                 or not isinstance(manifest.get('feature_graph'), dict)
@@ -137,20 +137,22 @@ def _validate_snapshot(data, *, validate_history=True):
         history = validate_graph_history(manifest.get('graph_history'))
         if history['redo'] or len(history['undo']) >= MAX_GRAPH_HISTORY:
             raise ValueError('The source has pending redo steps or its undo history is full.')
-    fields, dimensions = _root_primitive(graph)
-    if not current.is_valid or len(current.solids()) != 1:
-        raise ValueError('The source snapshot does not contain one valid current solid.')
-    recorded, replayed = current.solids()[0], graph.latest_solid.solids()[0]
-    recorded_box, replayed_box = recorded.bounding_box(), replayed.bounding_box()
-    if (not math.isclose(recorded.volume, replayed.volume, rel_tol=1.e-8, abs_tol=1.e-12)
-            or (recorded.center() - replayed.center()).length > 1.e-7
-            or any((a - b).length > 1.e-7 for a, b in ((recorded_box.min, replayed_box.min),
-                                                      (recorded_box.max, replayed_box.max)))):
+    if current is None or not current.is_valid or graph.latest_solid is None:
+        raise ValueError('The source snapshot does not contain a valid current solid.')
+    stored, rebuilt = current.solids(), graph.latest_solid.solids()
+    if not stored or len(stored) != len(rebuilt):
         raise ValueError('The source geometry does not agree with its Timeline.')
-    return graph, fields, dimensions, units
+    for recorded, replayed in zip(stored, rebuilt, strict=True):
+        recorded_box, replayed_box = recorded.bounding_box(), replayed.bounding_box()
+        if (not math.isclose(recorded.volume, replayed.volume, rel_tol=1.e-8, abs_tol=1.e-12)
+                or (recorded.center() - replayed.center()).length > 1.e-7
+                or any((a - b).length > 1.e-7 for a, b in ((recorded_box.min, replayed_box.min),
+                                                          (recorded_box.max, replayed_box.max)))):
+            raise ValueError('The source geometry does not agree with its Timeline.')
+    return graph, units
 
 
-def begin_external_edit(parent_graph, key, selected, assembly_path=None):
+def read_pinned_source(parent_graph, key, selected, assembly_path=None):
     saved = _active_external(parent_graph, key)
     if parent_graph.latest_solid_id != key or parent_graph.features[-1].id != key:
         raise ValueError('Edit in Place requires the last active external step with no later Timeline steps.')
@@ -164,14 +166,22 @@ def begin_external_edit(parent_graph, key, selected, assembly_path=None):
     digest = sha256(data).hexdigest()
     if digest != saved.parameters['revision']:
         raise SourceChanged('Choose the exact pinned source revision or update the assembly first.')
-    graph, fields, dimensions, units = _validate_snapshot(data)
+    graph, units = validate_editable_snapshot(data)
     revision = revision_from_graph(path.name, data, graph)
     require_same_source(saved, revision)
+    return path, stamp, digest, graph, units, data
+
+
+def begin_external_edit(parent_graph, key, selected, assembly_path=None):
+    path, stamp, digest, graph, units, data = read_pinned_source(parent_graph, key, selected, assembly_path)
+    fields, dimensions = _root_primitive(graph)
     return ExternalEdit(path, stamp, digest, parent_graph, key, graph, fields, dimensions, units, data)
 
 
-def _repack(data, graph, updated):
+def repack_editable_snapshot(data, graph, updated, *, version=None):
     with _snapshot_archive(BytesIO(data)) as (manifest, read, archive):
+        if version is not None:
+            manifest['version'] = version
         manifest['feature_graph'] = updated.to_data()
         history = manifest.get('graph_history') or {'undo': [], 'redo': []}
         manifest['graph_history'] = {'undo': [*history['undo'], graph.to_data()], 'redo': []}
@@ -187,7 +197,7 @@ def _repack(data, graph, updated):
                 result.writestr(name, value)
     packed = output.getvalue()
     # Reparse exact bytes before these are offered for disk write.
-    validated, _, _, _ = _validate_snapshot(packed, validate_history=False)
+    validated, _ = validate_editable_snapshot(packed, validate_history=False)
     if validated.to_data() != updated.to_data():
         raise ValueError('The staged source does not round-trip as the reviewed graph.')
     return packed

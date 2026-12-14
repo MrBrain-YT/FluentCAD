@@ -256,6 +256,9 @@ def external_command(owner, occurrence, command):
         if command == 'edit_in_place':
             from UI.main.external_edit_in_place import edit_in_place
             return edit_in_place(owner, saved, context, prior)
+        if command in ('create_context', 'refresh_context'):
+            from UI.main.assembly_context import review_assembly_context
+            return review_assembly_context(owner, saved, context, prior, refresh=command == 'refresh_context')
         if command == 'position':
             dialog = ExternalPositionDialog(args['basename'], manager.document_units, args['offset'], args['angles'],
                                             owner.window, editing=True, translate=tr)

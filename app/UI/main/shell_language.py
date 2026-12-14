@@ -1785,6 +1785,28 @@ _RU = {
     'The new source revision would invalidate a derived body or downstream Timeline step.': 'Новая редакция нарушит производное тело или зависимую операцию в истории.',
     'Breaking the Derive link could not preserve current geometry and Timeline.': 'Не удалось разорвать связь, сохранив геометрию и историю.',
     'Edit in Place…': 'Редактировать на месте…',
+    'Create Assembly Context Point…': 'Создать точку контекста сборки…',
+    'Create Assembly Context Point': 'Создать точку контекста сборки',
+    'Refresh Assembly Context…': 'Обновить контекст сборки…',
+    'Refresh Assembly Context': 'Обновить контекст сборки',
+    'Choose the Exact Pinned Source for Assembly Context': 'Выберите закреплённую версию источника для контекста сборки',
+    'Point in source coordinates: {point} {units}': 'Точка в координатах источника: {point} {units}',
+    'Cached assembly reference point. Refresh it from the original assembly occurrence.':
+        'Сохранённая опорная точка сборки. Обновляется через исходный экземпляр компонента.',
+    'The assembly context point is already up to date.': 'Точка контекста сборки уже актуальна.',
+    'Create a root construction point before inserting the external component.':
+        'Создайте вспомогательную точку в корне сборки до вставки внешнего компонента.',
+    'This source has a context for a different assembly occurrence.':
+        'Этот файл уже связан с другим экземпляром компонента.',
+    'This source already has a context point. Use Refresh Assembly Context.':
+        'В файле уже есть точка контекста. Используйте «Обновить контекст сборки».',
+    'This source does not contain an assembly context point.': 'В файле нет точки контекста сборки.',
+    'The original assembly reference point is missing or unsupported.':
+        'Исходная опорная точка сборки отсутствует или не поддерживается.',
+    'Unsuppress the assembly context point in the source before refreshing it.':
+        'Перед обновлением восстановите точку контекста в истории исходного файла.',
+    'Saved the assembly context point and updated the pinned source revision.':
+        'Точка контекста сохранена, версия источника в сборке обновлена.',
     'Edit External Component in Place': 'Редактировать внешний компонент в сборке',
     'Choose the Exact Pinned Source for Edit in Place': 'Выбрать сохранённую в сборке редакцию исходника',
     'Save changes to this source file: {path}': 'Изменения будут записаны в исходный файл: {path}',

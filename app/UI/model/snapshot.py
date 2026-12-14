@@ -136,6 +136,20 @@ def _snapshot_graph_records(manifest):
     return graphs
 
 
+def _uses_assembly_context(manifest):
+    from UI.model.assembly_context import CONTEXT_POINT_METHOD
+
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for row in graph['features']:
+            if (isinstance(row, dict) and row.get('kind') == 'datum_point'
+                    and isinstance(args := row.get('parameters'), dict)
+                    and args.get('method') == CONTEXT_POINT_METHOD):
+                return True
+    return False
+
+
 def _uses_v49_modify(manifest):
     for graph in _snapshot_graph_records(manifest):
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
@@ -636,6 +650,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 67
     if has_component_manifest(manifest, (DERIVE_SKETCH_KIND,)):
         manifest['version'] = 68
+    if _uses_assembly_context(manifest):
+        manifest['version'] = 69
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -811,10 +827,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 69)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 70)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 68) != has_component_manifest(manifest, (DERIVE_SKETCH_KIND,)):
+            if (version == 69) != _uses_assembly_context(manifest):
+                raise ValueError('Invalid assembly context version in snapshot.')
+            if version < 69 and (version == 68) != has_component_manifest(manifest, (DERIVE_SKETCH_KIND,)):
                 raise ValueError('Invalid derived sketch version in snapshot.')
             if version < 68 and (version == 67) != has_component_manifest(manifest, DERIVED_KINDS):
                 raise ValueError('Invalid derived solid version in snapshot.')

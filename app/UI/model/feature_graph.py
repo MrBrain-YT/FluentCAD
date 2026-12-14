@@ -999,6 +999,9 @@ class FeatureGraph:
                     if result is None:
                         blocked[feature.id] = 'This construction instance is suppressed or no longer in the layout.'
                         continue
+                elif feature.kind == 'datum_point' and args.get('method') == 'assembly_context_point':
+                    from UI.model.assembly_context import replay_context_point
+                    result = replay_context_point(feature)
                 elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point') and 'method' in args:
                     from UI.model.construction_geometry import build_construction
                     references = args.get('references', ())
