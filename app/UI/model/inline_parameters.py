@@ -12,6 +12,7 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.expressions import evaluate_expression, model_expression
 from UI.model.feature_graph import resolve_parameters
 from UI.model.parameter_annotations import ParameterExpressions
+from UI.model.model_dimension_links import ALIASES, sketch_reference_names
 
 
 _PARAMETER_NAME = re.compile(r'[A-Za-z][A-Za-z_0-9]{0,63}\Z')
@@ -51,10 +52,10 @@ def inline_definition(text):
 
 def reserved_reference_names(graph):
     """Include suppressed sketches so an inline definition cannot shadow them later."""
-    return {constraint['parameter_name'] for step in graph.features
-            if step.kind == 'planar_sketch'
-            for constraint in step.parameters.get('constraints', ())
-            if isinstance(constraint, dict) and isinstance(constraint.get('parameter_name'), str)}
+    features = graph.features
+    return sketch_reference_names(features) | {
+        name for step in features for name in step.parameters.get(ALIASES, {}).values()
+    }
 
 
 def prepare_inline_parameters(parameters, fields, *, scoped_values=None, reserved_names=()):

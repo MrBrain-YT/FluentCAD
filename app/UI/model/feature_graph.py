@@ -15,6 +15,8 @@ import build123d as cad
 
 from UI.model.expressions import evaluate_expression, evaluate_quantity, expression_dependencies
 from UI.model.parameter_annotations import ParameterExpressions
+from UI.model.model_dimension_links import (ALIASES, BINDINGS, alias_sources, checked_bindings,
+                                            dependency_ids as dimension_dependency_ids, dimension_quantity)
 from UI.model.text_user_parameters import split_user_parameters
 from UI.model.body_material import edit_body_materials, material_for_body, validate_body_materials
 from UI.model.solid_operations import build_primitive, build_extrusion, build_revolution
@@ -175,7 +177,7 @@ def resolve_parameters(expressions, *, quantities=False):
 def feature_dependencies(feature):
     """Explicit CAD-feature references used by graph edits and preflight checks."""
     args = feature.parameters
-    dependencies = {feature.input_id}
+    dependencies = {feature.input_id} | dimension_dependency_ids(feature)
     if isinstance(base := args.get('base_id'), str):
         dependencies.add(base)
     for field, id_key in (('links', 'source_id'), ('sections', 'sketch_id'),
@@ -347,6 +349,15 @@ class FeatureGraph:
             values.update(self.measurements.get(feature.id, {}))
         return values
 
+    def model_dimensions_for(self, feature_id=None):
+        """Expose typed linked dimensions only to editors that persist dependencies."""
+        values = {}
+        for feature in self._features:
+            if feature.id == feature_id:
+                break
+            values.update(self.model_dimension_values.get(feature.id, {}))
+        return values
+
     def text_parameters(self):
         """Return literal document strings, separate from numeric values_for()."""
         return split_user_parameters(self._parameters)[1]
@@ -362,7 +373,7 @@ class FeatureGraph:
         prefix = copy(self)
         prefix._features = self._features[:index]
         ids = {feature.id for feature in prefix._features}
-        for name in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched'):
+        for name in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched', 'model_dimension_values'):
             setattr(prefix, name, {key: value for key, value in getattr(self, name).items() if key in ids})
         return prefix
 
@@ -407,7 +418,7 @@ class FeatureGraph:
         candidate = copy(self)
         candidate._features = tuple(replace(feature, parameters=params) if item is feature else item
                                     for item in self._features)
-        for key in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched'):
+        for key in ('results', 'body_names', 'blocked', 'link_issues', 'measurements', 'reviewed_touched', 'model_dimension_values'):
             setattr(candidate, key, getattr(self, key).copy())
         return candidate
 
@@ -445,7 +456,23 @@ class FeatureGraph:
         quantities = _resolve_parameter_quantities(parameters)
         _, text_parameters = split_user_parameters(parameters)
         values = {name: float(quantity.value) for name, quantity in quantities.items()}
-        typed_scope = ChainMap(quantities, values)
+        if any(ALIASES in step.parameters or BINDINGS in step.parameters for step in features):
+            catalog = alias_sources(features, parameters)
+            earlier = set()
+            bindings_by_id = {}
+            for step in features:
+                try:
+                    bindings_by_id[step.id] = checked_bindings(step, catalog, earlier)
+                except ValueError as exc:
+                    raise RebuildError(f'{step.name}: {exc}', step.id) from exc
+                earlier.add(step.id)
+        else:
+            catalog, bindings_by_id = {}, {}
+        exports_by_id = {}
+        for alias, (owner, _signature, field) in catalog.items():
+            exports_by_id.setdefault(owner, {})[alias] = field
+        model_dimension_values, bound_quantities = {}, {}
+        typed_scope = ChainMap(bound_quantities, quantities, values)
         results, blocked, seen = {}, {}, set()
         body_names, link_issues, measurements, reviewed_touched = {}, {}, {}, {}
         start = 0
@@ -472,7 +499,8 @@ class FeatureGraph:
                 for source, target in ((previous.results, results), (previous.blocked, blocked),
                                        (previous.body_names, body_names), (previous.link_issues, link_issues),
                                        (previous.measurements, measurements),
-                                       (previous.reviewed_touched, reviewed_touched)):
+                                       (previous.reviewed_touched, reviewed_touched),
+                                       (previous.model_dimension_values, model_dimension_values)):
                     if key in source:
                         target[key] = source[key]
                 values.update(measurements.get(key, {}))
@@ -499,6 +527,15 @@ class FeatureGraph:
                 blocked[feature.id] = 'Suppressed'
                 record_feature_timing(timings, feature, started, 'suppressed')
                 continue
+            bound_quantities.clear()
+            for alias, owner in bindings_by_id.get(feature.id, {}).items():
+                if alias not in model_dimension_values.get(owner, {}):
+                    blocked[feature.id] = f'Model dimension {alias} is suppressed or blocked.'
+                    break
+                bound_quantities[alias] = model_dimension_values[owner][alias]
+            if feature.id in blocked:
+                record_feature_timing(timings, feature, started, 'blocked')
+                continue
             source = None
             if feature.input_id:
                 if feature.input_id == feature.id or feature.input_id not in seen:
@@ -513,6 +550,8 @@ class FeatureGraph:
             try:
                 args = (construction_parameters(feature) if DISPLAY_EXTENT in feature.parameters
                         else feature.parameters)
+                if ALIASES in args or BINDINGS in args:
+                    args = {key: value for key, value in args.items() if key not in (ALIASES, BINDINGS)}
                 full_source, body_index = source, None
                 if 'body_face' in args:
                     if feature.kind not in ('move', 'scale', 'mirror', 'rectangular_pattern', 'circular_pattern', 'offset', 'shell', 'hole'):
@@ -1966,6 +2005,10 @@ class FeatureGraph:
                 body_names[feature.id] = (reviewed_pattern_names if reviewed_pattern_names is not None else
                                           body_names_for_feature(feature, result, results, body_names, values,
                                                                  extrusion_origins=extrusion_origins))
+                if feature.id in exports_by_id:
+                    model_dimension_values[feature.id] = {
+                        alias: dimension_quantity(field, typed_scope)
+                        for alias, field in exports_by_id[feature.id].items()}
             except Exception as exc:
                 failed = True
                 failure = RebuildError(f'{feature.name}: {exc}', feature.id)
@@ -1976,24 +2019,26 @@ class FeatureGraph:
                     status = 'failed' if failed else 'blocked' if feature.id in blocked else 'computed'
                     record_feature_timing(timings, feature, started, status)
             results[feature.id] = result
-        return results, blocked, body_names, link_issues, measurements, reviewed_touched
+        return results, blocked, body_names, link_issues, measurements, reviewed_touched, model_dimension_values
 
     def rebuild(self, *, previous=None):
         features = self.features
         (self.results, self.blocked, self.body_names, self.link_issues,
-         self.measurements, self.reviewed_touched) = self._build(features, self.parameters, previous)
+         self.measurements, self.reviewed_touched, self.model_dimension_values) = self._build(features, self.parameters, previous)
         self._features = features
         return self.results
 
     def _commit(self, features, parameters):
         features = tuple(deepcopy(features))
         parameters = self._parameters.with_expressions(parameters)
-        results, blocked, body_names, link_issues, measurements, reviewed_touched = self._build(features, parameters, self)
+        (results, blocked, body_names, link_issues, measurements,
+         reviewed_touched, model_dimension_values) = self._build(features, parameters, self)
         self._features, self._parameters = features, parameters
         self.results, self.blocked, self.body_names = results, blocked, body_names
         self.link_issues = link_issues
         self.measurements = measurements
         self.reviewed_touched = reviewed_touched
+        self.model_dimension_values = model_dimension_values
 
     def to_data(self):
         data = {'version': 1, 'parameters': deepcopy(dict(self._parameters)),

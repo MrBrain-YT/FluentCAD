@@ -178,6 +178,7 @@ def active_component_creation(graph, occurrence):
 def build_component_primitive(graph, occurrence, kind, dimensions, position, *, parameters=None):
     """Create a parametric primitive and optional assignment as one candidate."""
     from UI.model.feature_graph import Feature
+    from UI.model.model_dimension_links import bind_edited_fields
 
     destination = active_component_creation(graph, occurrence)
     if occurrence is not None and destination is None:
@@ -185,7 +186,11 @@ def build_component_primitive(graph, occurrence, kind, dimensions, position, *, 
     primitive = Feature.create(kind.capitalize(), 'primitive', {
         'type': kind, 'dimensions': dimensions, 'position': position, 'operation': 'new_body',
     }, graph.latest_solid_id)
-    step = len(graph.features)
+    features = graph.features
+    step = len(features)
+    primitive = bind_edited_fields((*features, primitive),
+                                   graph.parameters if parameters is None else parameters,
+                                   {primitive.id})[-1]
     candidate = graph.inserting(step, (primitive,), parameters=parameters)
     if destination is None:
         return candidate

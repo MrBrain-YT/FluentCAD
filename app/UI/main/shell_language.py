@@ -1684,6 +1684,11 @@ _RU = {
     'Select bodies in the canvas or Browser. Ctrl-click to add or remove a body, or drag a swatch onto a body.':
         'Выберите тела на холсте или в дереве. Ctrl+щелчок меняет выделение. Цвет можно перетащить на тело.',
     'Change Parameters': 'Параметры модели', 'Add parameter': 'Добавить параметр', 'Remove selected': 'Удалить выбранное',
+    'Model Parameters': 'Размеры операций', 'Model name': 'Имя размера',
+    'Assign model name': 'Присвоить имя размера',
+    'Use a model name such as d0 / 2 in supported later rows. Use name = expression for a separate document parameter.':
+        'Используйте имя размера, например d0 / 2, в поддерживаемой последующей операции. '
+        'Запись name = expression создаёт отдельный параметр документа.',
     'Add Text Parameter…': 'Добавить текстовый параметр…', 'Edit Text Parameter': 'Изменить текстовый параметр',
     'Literal text:': 'Текст:', 'Double-click to edit literal text.': 'Дважды щёлкните, чтобы изменить текст.',
     "3D Printing": "3D-печать",

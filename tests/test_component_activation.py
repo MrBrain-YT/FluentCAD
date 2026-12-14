@@ -213,6 +213,39 @@ class ComponentActivationTest(unittest.TestCase):
         self.assertAlmostEqual(reopened.latest_solid.volume - self.initial.latest_solid.volume, 2000)
         self.assertEqual(component_projection(reopened)[1], {owned: self.definition})
 
+    def test_native_primitive_formula_links_existing_model_dimension(self):
+        from UI.model.model_dimension_links import BINDINGS, add_aliases
+
+        manager = self.manager
+        source = next(step for step in self.initial.features if step.kind == 'primitive')
+        features = add_aliases(self.initial.features, self.initial.parameters,
+                               {(source.id, 'dimensions:0')})
+        graph = FeatureGraph(features, self.initial.parameters, previous=self.initial)
+        manager.install_parametric_graph(graph, record=False)
+        self.assertTrue(self.owner.activate_component_context(self.occurrence))
+        self.assertTrue(self.owner.open_primitive_command('box'))
+        dialog = self.owner.active_operation_dialog
+        dialog.position[0].setValue(80)
+        width = dialog.inline_fields[0]
+        width.toggle.setChecked(True)
+        width.expression.setText('d0 / 2')
+        dialog.flush_preview()
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        expected = graph.model_dimensions_for()['d0'].value / 2 * 100.
+        self.assertAlmostEqual(dialog.result_shape.volume - graph.latest_solid.volume, expected)
+        self.assertIs(manager.parametric_graph, graph)
+        with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+            QtTest.QTest.mouseClick(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok), QtCore.Qt.LeftButton)
+            warning.assert_not_called()
+        candidate = manager.parametric_graph
+        primitive, assignment = candidate.features[-2:]
+        self.assertEqual(primitive.parameters[BINDINGS]['d0'][0], source.id)
+        self.assertEqual(assignment.kind, 'component_assign')
+        self.assertAlmostEqual(candidate.latest_solid.volume - graph.latest_solid.volume, expected)
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
     def test_invalid_inline_formula_clears_preview_and_refuses_stale_model(self):
         self.assertTrue(self.owner.open_primitive_command('box'))
         dialog = self.owner.active_operation_dialog

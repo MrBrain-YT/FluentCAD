@@ -1509,6 +1509,7 @@ class PrimitiveDialog(ExtrudeDialog):
         self.kind = kind
         self.graph = manager.parametric_graph if parametric else None
         self.component_occurrence = manager.active_component_occurrence if parametric else None
+        self.model_dimension_scope = self.graph.model_dimensions_for() if self.graph is not None else {}
         self.primitive_candidate = None
         self.inline_fields = []
         self._inline_plan = None
@@ -1549,6 +1550,14 @@ class PrimitiveDialog(ExtrudeDialog):
             self.operation.addItem(label, key)
         form.addRow('Operation', self.operation)
         layout.addLayout(form)
+        if self.model_dimension_scope:
+            names = sorted(self.model_dimension_scope, key=lambda name: int(name[1:]))
+            hint = QtWidgets.QLabel('Available model dimensions: ' + ', '.join(names[:8])
+                                   + ('…' if len(names) > 8 else ''))
+            hint.setTextFormat(QtCore.Qt.PlainText)
+            hint.setWordWrap(True)
+            hint.setToolTip(', '.join(names))
+            layout.addWidget(hint)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.message.setProperty('role', 'error')
@@ -1575,7 +1584,7 @@ class PrimitiveDialog(ExtrudeDialog):
             return
         from UI.main.inline_dimension_field import InlineDimensionField
 
-        control.variables = self.graph.values_for()
+        control.variables = self.graph.values_for() | self.model_dimension_scope
         inline = InlineDimensionField(control, label, unit, self.request_preview)
         self.inline_fields.append(inline)
         form.addRow(label, inline)
@@ -1589,7 +1598,8 @@ class PrimitiveDialog(ExtrudeDialog):
         parameters = self.graph.parameters
         measurements = {name: value for name, value in self.graph.values_for().items() if name not in parameters}
         return prepare_inline_parameters(parameters, [field.input() for field in self.inline_fields],
-                                         scoped_values=measurements, reserved_names=reserved_reference_names(self.graph))
+                                         scoped_values=measurements | self.model_dimension_scope,
+                                         reserved_names=reserved_reference_names(self.graph))
 
     def primitive_parameters(self):
         return ([control.value() for control in self.dimensions], [control.value() for control in self.position])

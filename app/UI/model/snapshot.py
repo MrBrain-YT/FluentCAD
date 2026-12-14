@@ -197,6 +197,16 @@ def _uses_v47_hole_options(manifest):
     return False
 
 
+def _uses_v60_model_dimension_links(manifest):
+    from UI.model.model_dimension_links import ALIASES, BINDINGS
+
+    return any(isinstance(row, dict) and isinstance(args := row.get('parameters'), dict)
+               and (ALIASES in args or BINDINGS in args)
+               for graph in _snapshot_graph_records(manifest)
+               if isinstance(graph, dict) and isinstance(graph.get('features'), list)
+               for row in graph['features'])
+
+
 def _uses_v59_text_user_parameters(manifest):
     return any(isinstance(graph, dict) and isinstance(parameters := graph.get('parameters'), dict)
                and any(isinstance(value, dict) for value in parameters.values())
@@ -596,6 +606,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 58
     if _uses_v59_text_user_parameters(manifest):
         manifest['version'] = 59
+    if _uses_v60_model_dimension_links(manifest):
+        manifest['version'] = 60
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -771,10 +783,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 60)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 61)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 59) != _uses_v59_text_user_parameters(manifest):
+            if (version == 60) != _uses_v60_model_dimension_links(manifest):
+                raise ValueError('Invalid model dimension link version in snapshot.')
+            if version < 60 and (version == 59) != _uses_v59_text_user_parameters(manifest):
                 raise ValueError('Invalid text user parameter version in snapshot.')
             if version < 59 and (version == 58) != _uses_v58_quantity_expressions(manifest):
                 raise ValueError('Invalid quantity expression version in snapshot.')
