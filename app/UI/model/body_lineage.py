@@ -104,6 +104,12 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
                 or any(not before.is_same(after) for before, after in zip(inputs[:-1], output[:-1]))):
             raise ValueError('Edge Flange did not preserve the sheet body identity.')
         return tuple(input_names)
+    if feature.kind == 'base_feature':
+        from UI.model.base_feature import saved_base_feature_names
+
+        if any(not old.is_same(new) for old, new in zip(inputs, output)):
+            raise ValueError('A Base Feature cannot replace its upstream bodies.')
+        return saved_base_feature_names(feature, input_names, len(inputs), len(output))
     if feature.kind == 'frozen_body' and feature.parameters.get('imported_project') is True:
         # This operation appends the stored solids without rebuilding or
         # reordering the parent's bodies, even when two bodies overlap.

@@ -860,6 +860,10 @@ class FeatureGraph:
                             or not isinstance(args['name'], str) or type(args['visible']) is not bool):
                         raise ValueError('Invalid construction plane deletion.')
                     continue
+                elif feature.kind == 'base_feature':
+                    from UI.model.base_feature import build_base_feature
+
+                    result = build_base_feature(args, source)
                 elif feature.kind == 'frozen_body':
                     from UI.model.legacy_conversion import decode_body
                     if args.get('imported_project') is True:

@@ -116,6 +116,18 @@ class ModelDimensionLinksTest(unittest.TestCase):
         self.assertTrue({BOX, first.id, second.id}.issubset(feature_dependencies(graph.feature_step(operation.id))))
         self.assertEqual(sorted(round(body.volume) for body in graph.results[operation.id].solids()), [20, 40])
 
+    def test_direct_conversion_reports_boundary_dimension_consumers_before_freezing(self):
+        from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direct_model
+
+        graph = linked()
+        plan = analyze_direct_model_cut(graph, BOX)
+        self.assertFalse(plan.can_convert)
+        self.assertEqual([(item.owner_id, item.required_ids) for item in plan.blockers], [(TARGET, (BOX,))])
+        with self.assertRaisesRegex(ValueError, TARGET):
+            convert_to_direct_model(graph, BOX)
+        latent = graph.with_suppression([TARGET], True)
+        self.assertFalse(analyze_direct_model_cut(latent, BOX).can_convert)
+
     def test_snapshot_roundtrips_and_version_covers_history(self):
         graph = linked()
         with tempfile.TemporaryDirectory() as directory:

@@ -1684,6 +1684,23 @@ _RU = {
     'Select bodies in the canvas or Browser. Ctrl-click to add or remove a body, or drag a swatch onto a body.':
         'Выберите тела на холсте или в дереве. Ctrl+щелчок меняет выделение. Цвет можно перетащить на тело.',
     'Change Parameters': 'Параметры модели', 'Add parameter': 'Добавить параметр', 'Remove selected': 'Удалить выбранное',
+    'Base Feature': 'Базовая операция',
+    'Create Base Feature': 'Создать базовую операцию',
+    'Edit Base Feature': 'Редактировать базовую операцию',
+    'Finish Base Feature': 'Завершить базовую операцию',
+    'Bodies in Base Feature': 'Тела базовой операции',
+    'Work on bodies in this Base Feature only. Finish adds one Timeline step.':
+        'Изменяются только тела этой базовой операции. Завершение сохраняет один шаг в истории.',
+    'Add Body': 'Добавить тело', 'Remove Body': 'Удалить тело',
+    'Rename Body': 'Переименовать тело',
+    'Apply Move / Copy': 'Переместить или скопировать',
+    'Rotate around body center': 'Вращать вокруг центра тела',
+    'Tool body': 'Тело-инструмент', 'Keep tool body': 'Оставить тело-инструмент',
+    'Apply Combine': 'Применить булеву операцию',
+    'Convert the current model to parametric history before creating a Base Feature.':
+        'Перед созданием базовой операции переведите текущую модель в параметрический режим.',
+    'The modeling context changed. Open the Base Feature again.':
+        'Контекст моделирования изменился. Заново откройте базовую операцию.',
     'Model Parameters': 'Размеры операций', 'Model name': 'Имя размера',
     'Assign model name': 'Присвоить имя размера',
     'Use a model name such as d0 / 2 in supported later rows. Use name = expression for a separate document parameter.':

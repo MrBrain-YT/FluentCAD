@@ -11,6 +11,7 @@ from UI.model.joint_origin import JOINT_ORIGIN_KINDS
 from UI.model.surface_body import SURFACE_KINDS
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.legacy_conversion import encode_body
+from UI.model.model_dimension_links import dependency_ids as dimension_dependency_ids
 
 
 @dataclass(frozen=True)
@@ -59,11 +60,14 @@ def analyze_direct_model_cut(graph, boundary_id):
 
     removed = tuple(features[:boundary_index])
     retained = tuple(features[boundary_index + 1:])
-    prefix_order = {item.id: index for index, item in enumerate(removed)}
-    removed_ids = set(prefix_order)
+    prefix_order = {item.id: index for index, item in enumerate((*removed, boundary))}
+    removed_ids = {item.id for item in removed}
     blockers = []
     for item in retained:
         incoming = removed_ids.intersection(feature_dependencies(item))
+        # A frozen result keeps the boundary ID but not its authored numeric fields.
+        if boundary.id in dimension_dependency_ids(item):
+            incoming.add(boundary.id)
         if incoming:
             blockers.append(DirectModelBlocker(item.id, item.name,
                                                 tuple(sorted(incoming, key=prefix_order.__getitem__))))

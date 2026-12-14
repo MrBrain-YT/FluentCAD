@@ -1052,7 +1052,7 @@ class LayoutManager:
         if graph is not None:
             icons = {'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
                      'delete_body': 'delete_body', 'remove_construction_plane': 'plane',
-                     'frozen_body': 'direct_model', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
+                     'frozen_body': 'direct_model', 'base_feature': 'direct_model', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
             failed_graph, failed_id, failure = getattr(self, 'compute_failure', (None, None, ''))
             if failed_graph is not graph:
                 self.compute_failure = (None, None, '')
@@ -1720,6 +1720,30 @@ class LayoutManager:
         self.show_scene_operation(dialog, 'Create solid')
         return True
 
+    def open_base_feature(self, *, editing=None):
+        from UI.main.base_feature_dialog import BaseFeatureDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed():
+            return False
+        if manager.active_component_occurrence is not None:
+            self.report_status(self._component_context_notice())
+            return False
+        graph = manager.parametric_graph
+        if editing is not None and (graph is None or graph.feature_step(editing.id) != editing
+                                    or editing.id not in graph.results):
+            self.report_status('Choose an active Base Feature.')
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        try:
+            dialog = BaseFeatureDialog(manager, self.window, editing=editing,
+                                       hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
+        self.show_scene_operation(dialog, dialog.windowTitle())
+        return True
+
     def _direct_model_allowed(self):
         manager = self.action_manager
         panel = getattr(self, 'panel_inputs', None)
@@ -1805,7 +1829,8 @@ class LayoutManager:
                       'cylindrical_joint_axis': 'Drive Cylindrical Joint…',
                       'pin_slot_joint_orthogonal': 'Drive Pin-Slot Joint…',
                       'ball_joint_center': 'Drive Ball Joint…',
-                      'planar_joint_face': 'Drive Planar Joint…'}.get(feature.kind, 'Edit Feature')
+                      'planar_joint_face': 'Drive Planar Joint…',
+                      'base_feature': 'Edit Base Feature'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
@@ -1868,7 +1893,8 @@ class LayoutManager:
                            if feature.kind in reselect_text and not {'profile_faces', 'curves'}.intersection(feature.parameters) else None)
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = (menu.addAction('Edit parameters (JSON)')
-                       if feature.kind != 'rigid_joint_as_built' and not (is_construction_pattern or is_native_mirror) else None)
+                       if feature.kind not in ('rigid_joint_as_built', 'base_feature')
+                       and not (is_construction_pattern or is_native_mirror) else None)
         rename_action = menu.addAction('Rename')
         selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
                     if not item.isHidden()}
@@ -2146,6 +2172,8 @@ class LayoutManager:
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
+        if feature.kind == 'base_feature':
+            return self.open_base_feature(editing=feature)
         if feature.kind == 'move' and 'align_origin' in feature.parameters:
             from UI.main.align_edit_dialog import AlignEditDialog
             dialog = AlignEditDialog(manager, feature, self.window,
@@ -5375,6 +5403,7 @@ class LayoutManager:
     def show_scene_operation(self, dialog, title):
         """Keep the scene interactive while preventing conflicting model edits."""
         from UI.main.align_edit_dialog import AlignEditDialog
+        from UI.main.base_feature_dialog import BaseFeatureDialog
         from UI.main.body_pattern_dialog import BodyPatternDialog
         from UI.main.construction_pattern_dialog import ConstructionPatternDialog
         from UI.main.entity_mirror_dialog import EntityMirrorDialog
@@ -5478,6 +5507,17 @@ class LayoutManager:
                         if manager.parametric_graph is not history.original_graph:
                             raise ValueError('The model changed while editing the operation.')
                         manager.install_parametric_graph(history.rebuild_with(dialog))
+                    elif isinstance(dialog, BaseFeatureDialog):
+                        if (manager.parametric_graph is not dialog.original_graph
+                                or manager.current_part is not dialog.original_solid
+                                or manager.active_component_occurrence is not None):
+                            raise ValueError('The modeling context changed. Open the Base Feature again.')
+                        if dialog.candidate is not dialog.graph:
+                            manager.install_parametric_graph(dialog.candidate, allow_empty=True,
+                                                             preserve_camera=dialog.original_solid is not None)
+                            if dialog.original_graph is None:
+                                # The first Base Feature starts an empty, undoable parametric history.
+                                manager.graph_undo.append(dialog.graph.to_data())
                     elif isinstance(dialog, ScrewBossDialog):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while editing the screw boss.')
@@ -8438,6 +8478,7 @@ class LayoutManager:
         self.ribbon_group(top_layout, 'create', "Create", [
             ("sketch", "Create sketch", self.open_sketch_command),
             ("new_component", "New Component…", self.new_component),
+            ("base_feature", "Create Base Feature", self.open_base_feature),
             ("extrude", "Extrude", extrude),
             ("revolve", "Revolve", revolve),
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),

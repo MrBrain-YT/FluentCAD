@@ -608,6 +608,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 59
     if _uses_v60_model_dimension_links(manifest):
         manifest['version'] = 60
+    if has_component_manifest(manifest, ('base_feature',)):
+        manifest['version'] = 61
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -783,10 +785,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 61)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 62)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 60) != _uses_v60_model_dimension_links(manifest):
+            if (version == 61) != has_component_manifest(manifest, ('base_feature',)):
+                raise ValueError('Invalid Base Feature version in snapshot.')
+            if version < 61 and (version == 60) != _uses_v60_model_dimension_links(manifest):
                 raise ValueError('Invalid model dimension link version in snapshot.')
             if version < 60 and (version == 59) != _uses_v59_text_user_parameters(manifest):
                 raise ValueError('Invalid text user parameter version in snapshot.')
