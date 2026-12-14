@@ -6,6 +6,26 @@ from UI.main.ribbon_group import RibbonCommandMenu, RibbonGroup
 
 
 _RU = {
+    'Emboss': 'Рельеф', 'Deboss': 'Углубление', 'Edit Emboss': 'Редактировать рельеф',
+    'Effect': 'Эффект', 'Sketch Profiles': 'Профили эскиза', 'Support faces': 'Опорные грани',
+    'Flip Normal': 'Развернуть нормаль', 'Horizontal Distance': 'Горизонтальное смещение',
+    'Vertical Distance': 'Вертикальное смещение', 'Rotation Angle': 'Угол поворота',
+    'Profile {number} · {area:.3g} mm²': 'Профиль {number} · {area:.3g} мм²',
+    'Connect adjacent coplanar faces or cylindrical faces of the same radius and axis.':
+        'Включить соседние грани на одной плоскости или цилиндре с общей осью и радиусом.',
+    'Choose a visible planar or cylindrical face.': 'Выберите видимую плоскую или цилиндрическую грань.',
+    'Create a parametric body and a closed sketch profile before using Emboss.':
+        'Сначала создайте параметрическое тело и замкнутый профиль эскиза.',
+    'Create a closed sketch profile before using Emboss.': 'Сначала создайте замкнутый профиль эскиза.',
+    'Choose one or more closed sketch profiles.': 'Выберите один или несколько замкнутых профилей эскиза.',
+    'Activate Root and finish the active operation before using Emboss.':
+        'Активируйте корневой компонент и завершите текущую команду.',
+    'The entire profile, including holes, must fit on the reviewed support.':
+        'Весь профиль с отверстиями должен помещаться на выбранных гранях.',
+    'The recess would break through the selected body.': 'Углубление прорежет выбранное тело насквозь.',
+    'The relief would touch another profile or an unrelated body.':
+        'Рельеф заденет другой профиль или соседнее тело.',
+
     'Mirror selected objects': 'Отразить выбранные объекты',
     'Edit Mirror': 'Редактировать отражение',
     'Operations to Mirror': 'Операции для отражения',

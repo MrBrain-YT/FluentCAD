@@ -15,7 +15,7 @@ from UI.main.parametric_sketch_dialog import ParametricSketchDialog
 from UI.main.panel_inputs import PanelInputs
 from UI.main.operation_panel import OperationPanel
 from UI.main.sketch_tool_settings import SketchToolSettings
-from UI.main.ribbon_group import RibbonGroup, highlight_ribbon_control
+from UI.main.ribbon_group import RibbonGroup, highlight_ribbon_control, migrate_ribbon_command_pin
 from UI.main.ribbon_group import CONSTRAINT_RIBBON_HELP
 from UI.model.modeling_orientation import (DEFAULT_MODELING_ORIENTATION, standard_axes,
                                             validate_cube_front, validate_modeling_orientation, view_isometric)
@@ -1242,6 +1242,8 @@ class LayoutManager:
         if feature.kind == 'construction_pattern' or feature.parameters.get('method') == 'construction_pattern_instance':
             saved = graph.feature_step(feature.input_id) if feature.kind != 'construction_pattern' else feature
             return None if from_preview or saved is None else lambda: self.open_construction_pattern(editing=saved)
+        if feature.kind == 'emboss' and 'native_emboss' in feature.parameters:
+            return None if from_preview else lambda: self.open_native_emboss(editing=feature)
         if feature.kind == 'face_pattern':
             return None if from_preview else lambda: self.open_face_pattern(editing=feature)
         if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
@@ -2145,6 +2147,8 @@ class LayoutManager:
         if feature.kind == 'construction_pattern' or feature.parameters.get('method') == 'construction_pattern_instance':
             saved = manager.parametric_graph.feature_step(feature.input_id) if feature.kind != 'construction_pattern' else feature
             return self.open_construction_pattern(editing=saved) if saved is not None else None
+        if feature.kind == 'emboss' and 'native_emboss' in feature.parameters:
+            return self.open_native_emboss(editing=feature)
         if feature.kind == 'face_pattern':
             return self.open_face_pattern(editing=feature)
         if feature.kind == 'feature_pattern':
@@ -5302,6 +5306,7 @@ class LayoutManager:
         from UI.main.body_pattern_dialog import BodyPatternDialog
         from UI.main.construction_pattern_dialog import ConstructionPatternDialog
         from UI.main.entity_mirror_dialog import EntityMirrorDialog
+        from UI.main.native_emboss_dialog import NativeEmbossDialog
         from UI.main.face_pattern_dialog import FacePatternDialog
         from UI.main.ordered_feature_pattern_dialog import OrderedFeaturePatternDialog
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
@@ -5346,7 +5351,8 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
                                                         JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog,
                                                         FaceEditDialog, AlignEditDialog, FacePatternDialog, BodyPatternDialog,
-                                                        OrderedFeaturePatternDialog, ConstructionPatternDialog, EntityMirrorDialog))
+                                                        OrderedFeaturePatternDialog, ConstructionPatternDialog, EntityMirrorDialog,
+                                                        NativeEmbossDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -5412,6 +5418,11 @@ class LayoutManager:
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while reorienting the Joint Origin.')
                         manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+                    elif isinstance(dialog, NativeEmbossDialog):
+                        if manager.parametric_graph is not dialog.graph:
+                            raise ValueError('The model changed while editing Emboss.')
+                        if dialog.candidate is not dialog.graph:
+                            manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
                     elif isinstance(dialog, (ConstructionPatternDialog, EntityMirrorDialog)):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while editing the selected objects.')
@@ -6900,6 +6911,23 @@ class LayoutManager:
             self.report_status(str(exc))
             return None
 
+    def open_native_emboss(self, *, editing=None):
+        from UI.main.native_emboss_dialog import NativeEmbossDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status('Activate Root and finish the active operation before using Emboss.')
+            return None
+        try:
+            translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+            dialog = NativeEmbossDialog(manager, self.window, editing=editing,
+                                       hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
+            self.show_scene_operation(dialog, 'Emboss')
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return None
+
     def open_entity_mirror(self, *, editing=None):
         from UI.main.entity_mirror_dialog import EntityMirrorDialog
 
@@ -8305,6 +8333,8 @@ class LayoutManager:
             ("construction_pattern", "Construction Pattern", self.open_construction_pattern),
         ]
         pattern_keys = tuple(command[0] for command in pattern_commands)
+        migrate_ribbon_command_pin(getattr(self, 'settings', None), 'emboss', 'toolbar/solid/modify',
+                                   'toolbar/solid/create', ('sketch', 'extrude', 'revolve', 'sweep', 'loft', 'hole'))
         self.ribbon_group(top_layout, 'create', "Create", [
             ("sketch", "Create sketch", self.open_sketch_command),
             ("new_component", "New Component…", self.new_component),
@@ -8316,6 +8346,7 @@ class LayoutManager:
             ("coil", "Coil", self.open_coil),
             ("boundary_fill", "Boundary Fill", self.open_boundary_fill),
             ("hole", "Hole", lambda: solid_feature("hole")),
+            ("emboss", "Emboss", self.open_native_emboss),
             ("box", "Box", lambda: self.open_primitive_command("box")),
             ("cylinder", "Cylinder", lambda: self.open_primitive_command("cylinder")),
             ("sphere", "Sphere", lambda: self.open_primitive_command("sphere")),
@@ -8443,7 +8474,6 @@ class LayoutManager:
             ("chamfer_all", "Chamfer all edges", lambda: solid_feature("chamfer")),
             ("offset_solid", "Offset solid", lambda: solid_feature("offset")),
             ("thread", "Thread", lambda: solid_detail('thread')),
-            ("emboss", "Emboss", lambda: solid_detail('emboss')),
             ("rib", "Rib", lambda: self.open_reinforcement('rib')),
             ("web", "Web", lambda: self.open_reinforcement('web')),
             ("delete_body", "Delete selected body", delete_selected_body),

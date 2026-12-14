@@ -232,6 +232,10 @@ def feature_dependencies(feature):
         from UI.model.construction_pattern import dependencies as construction_pattern_dependencies
 
         dependencies.update(construction_pattern_dependencies(args))
+    if feature.kind == 'emboss' and 'native_emboss' in args:
+        from UI.model.native_emboss import dependencies as emboss_dependencies
+
+        dependencies.update(emboss_dependencies(args['native_emboss']))
     if feature.kind in ('construction_mirror', 'material_mirror'):
         from UI.model.entity_mirror import construction_dependencies, material_dependencies
 
@@ -1879,6 +1883,23 @@ class FeatureGraph:
                         blocked[feature.id] = 'The pattern seed or its baseline is suppressed or blocked.'
                         continue
                     result = pattern_feature(source, results[seed], results.get(before), args, number, count)
+                elif feature.kind == 'emboss' and 'native_emboss' in args:
+                    from UI.model.native_emboss import rebuild_emboss
+
+                    if set(args) != {'native_emboss'} or source is None or feature.input_id != FeatureGraph._solid_id(
+                            features, results, index):
+                        raise ValueError('Native Emboss must use the active body state at this Timeline position.')
+                    deps = feature_dependencies(feature)
+                    if feature.id in deps or deps - seen:
+                        raise ValueError('The emboss profile or support is missing or comes later in the timeline.')
+                    if deps - results.keys():
+                        blocked[feature.id] = 'An emboss profile or support is suppressed or blocked.'
+                        continue
+                    reviewed_pattern_names = body_names[feature.input_id]
+                    embossed = rebuild_emboss(source, feature.input_id, args['native_emboss'], results,
+                                               reviewed_pattern_names, number)
+                    result = embossed.shape
+                    reviewed_touched[feature.id] = (embossed.target,)
                 elif feature.kind in ('press_pull', 'draft', 'thread', 'emboss', 'rib', 'web'):
                     from UI.model.solid_details import rebuild_detail
                     dependencies = {ref[0] for ref in args.get('curves', ())}

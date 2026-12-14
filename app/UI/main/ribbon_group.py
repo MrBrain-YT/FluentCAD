@@ -4,6 +4,25 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from UI.main.ribbon_help import show_ribbon_help
 
 
+def migrate_ribbon_command_pin(settings, command, source, destination, defaults):
+    """Transfer one explicitly pinned command once when moving it between menus."""
+    marker = f'{destination}_moved_{command}_pin_v1'
+    if settings is None or settings.contains(marker):
+        return
+    old = settings.value(source, [])
+    old = [old] if isinstance(old, str) else old
+    if not isinstance(old, (tuple, list)) or command not in old:
+        return
+    new = settings.value(destination, list(defaults))
+    new = [new] if isinstance(new, str) else new
+    if not isinstance(new, (tuple, list)):
+        new = list(defaults)
+    settings.setValue(destination, list(dict.fromkeys([*new, command])))
+    settings.setValue(source, [key for key in old if key != command])
+    settings.setValue(marker, True)
+    settings.sync()
+
+
 SHORT_TITLES = {
     'sketch': 'Sketch', 'move': 'Move / Copy', 'clear_selection': 'Clear',
     'inspect': 'Measure', 'plane': 'Plane', 'shell': 'Shell', 'fillet_all': 'Fillet',

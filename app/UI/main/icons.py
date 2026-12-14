@@ -137,6 +137,11 @@ def _solid(g, key):
         g.oval(16, 17, 12, 8, fill=MID)
         g.oval(16, 14, 6, 3, fill=LIGHT)
         g.arc(4, 10, 24, 11, 180, 180)
+    elif key == 'emboss':
+        g.polygon((4, 17), (17, 10), (28, 15), (15, 23), fill=LIGHT)
+        g.polygon((4, 17), (15, 23), (28, 15), (28, 20), (15, 28), (4, 22), fill=MID)
+        g.oval(16, 16, 5.2, 2.8, fill=TEAL)
+        g.arrow((17, 12), (17, 4), ACCENT)
     elif key == 'extrude':
         g.cube(14, 8, 10, 9)
         g.arrow((25, 15), (25, 3))
@@ -837,7 +842,7 @@ def _utility(g, key):
 
 SOLID = set('box cylinder sphere cone torus extrude revolve sweep pipe coil loft combine split_body split_face '
             'fillet fillet_all fillet_selected chamfer chamfer_all chamfer_selected shell offset_solid '
-            'shell_sharp shell_rounded hole hole_point_flat hole_point_angle press_pull offset_face delete_body frozen_body view_menu projection'.split())
+            'shell_sharp shell_rounded hole hole_point_flat hole_point_angle press_pull offset_face emboss delete_body frozen_body view_menu projection'.split())
 SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_rectangle circle circle_center_diameter '
              'circle_2point circle_3point circle_tangent_2 circle_tangent_3 curve center_arc tangent_arc ellipse '
              'ellipse_arc spline fit_spline control_point_spline nurbs periodic_nurbs conic point polygon circumscribed_polygon edge_polygon '
