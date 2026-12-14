@@ -1,5 +1,6 @@
 """Project tree and visibility controls."""
 from copy import deepcopy
+from html import escape
 
 from PySide6 import QtCore, QtGui, QtWidgets
 from build123d import GeomType
@@ -535,6 +536,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             repair.setEnabled(self.visibility_editable())
             repair.triggered.connect(lambda: self.command_requested.emit(f'mesh_repair_copy:{mesh[1]}'))
             return menu
+        if item is self.groups['Bodies']:
+            from UI.main.components_from_bodies import can_create_components
+
+            menu = QtWidgets.QMenu(self)
+            action = menu.addAction(tool_icon('new_component'), self._translate('Create Components from Bodies'))
+            action.setEnabled(self.visibility_editable() and can_create_components(self.manager, self, all_root=True))
+            action.triggered.connect(lambda: self.command_requested.emit('components_from_root_bodies'))
+            return menu
         key = item.data(0, self.OBJECT_ROLE) if item is not None else None
         if key is None or self.manager is None:
             return None
@@ -589,6 +598,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 command('Reorient X from Edge…', 'joint_origin_direction', available=direction_editable)
                 command('Create Construction Plane…', 'joint_origin_plane', 'plane', available)
         if kind == 'body':
+            from UI.main.components_from_bodies import can_create_components
+
+            command(self._translate('Create Components from Bodies'), 'create_components_from_bodies',
+                    'new_component', can_create_components(self.manager, self, key))
             command('Appearance…', 'appearance', 'appearance')
             if component_projection(graph)[0]:
                 command('Move to Component…', 'move_to_component', 'folder')
@@ -1467,6 +1480,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._apply_component_swatch(row)
             self._register_object(row, ('component', identity))
             self._translate_component_row(row)
+            hints = [f"{self._translate('Part Number')}: {definition.part_number}"] if definition.part_number else []
+            if definition.description:
+                hints.append(definition.description)
+            if hints:
+                row.setToolTip(0, '<qt>' + '<br>'.join(escape(value).replace('\n', '<br>') for value in hints) + '</qt>')
             expanded, bodies_expanded = expansion.get(identity, (True, True))
             if members.get(identity):
                 folder = self._add_item(row, self._translate('Bodies'), 'folder')

@@ -52,7 +52,7 @@ def duplicate_as_new(graph, occurrence_id, name, offset):
     if (len(vector) != 3 or any(type(value) not in (float, int) or not -_MAX_OFFSET <= value <= _MAX_OFFSET for value in vector)
             or not any(abs(value) > 1.e-8 for value in vector)):
         raise ValueError('Enter a finite, non-zero world XYZ offset.')
-    _, source = source_component_bodies(graph, occurrence_id)
+    record, source = source_component_bodies(graph, occurrence_id)
     copies = []
     for original in source:
         # build123d copy.copy shares TShape, intentionally useful for linked
@@ -76,7 +76,8 @@ def duplicate_as_new(graph, occurrence_id, name, offset):
     append = Feature.create('Paste New: exact bodies', 'frozen_body',
                             {'brep': payload, 'imported_project': True}, graph.latest_solid_id)
     create = Feature.create(f'New Component: {name.strip()}', 'component_create',
-                            new_component_parameters(name.strip()))
+                            new_component_parameters(name.strip(), part_number=record.definition.part_number,
+                                                     description=record.definition.description))
     copied_ids = [f'body:{append.id}:{index + 1}' for index in range(len(copies))]
     transfer = Feature.create('Paste New: ownership', 'component_assign',
                               {'body_ids': copied_ids, 'destination': create.id}, append.id)

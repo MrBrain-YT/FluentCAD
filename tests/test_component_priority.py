@@ -395,10 +395,13 @@ class ComponentPriorityTest(unittest.TestCase):
         def run_and_read(action):
             dialogs = []
             def read():
+                from UI.main.component_properties import ComponentPropertiesDialog
+
                 popup = self.app.activeModalWidget()
-                if isinstance(popup, QtWidgets.QMessageBox):
-                    dialogs.append((popup.windowTitle(), popup.text()))
-                    popup.accept()
+                if isinstance(popup, ComponentPropertiesDialog):
+                    details = '\n'.join(label.text() for label in popup.findChildren(QtWidgets.QLabel))
+                    dialogs.append((popup.windowTitle(), details))
+                    popup.reject()
             QtCore.QTimer.singleShot(40, read)
             action.trigger()
             self.assertEqual(len(dialogs), 1)

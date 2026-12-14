@@ -1,6 +1,7 @@
 """Manage → Parts List, a read-only BOM with optional CSV export."""
 
 import csv
+from html import escape
 from io import StringIO
 from pathlib import Path
 
@@ -17,9 +18,14 @@ def _csv_name(name):
 def export_parts_list(path, rows):
     stream = StringIO(newline='')
     writer = csv.writer(stream)
-    writer.writerow(('Component', 'Definition ID', 'Quantity', 'Confirmed solid bodies', 'Unresolved references'))
+    rows = tuple(rows)
+    has_properties = any(row.part_number or row.description for row in rows)
+    header = ('Component', 'Definition ID', 'Quantity', 'Confirmed solid bodies', 'Unresolved references')
+    writer.writerow((*header, 'Part Number', 'Description') if has_properties else header)
     for row in rows:
-        writer.writerow((_csv_name(row.name), row.definition_id, row.quantity, row.solid_bodies, row.unresolved))
+        values = (_csv_name(row.name), row.definition_id, row.quantity, row.solid_bodies, row.unresolved)
+        writer.writerow((*values, _csv_name(row.part_number), _csv_name(row.description))
+                        if has_properties else values)
     data = stream.getvalue().encode('utf-8-sig')
     file = QtCore.QSaveFile(str(path))
     if not file.open(QtCore.QIODevice.OpenModeFlag.WriteOnly):
@@ -32,11 +38,12 @@ def export_parts_list(path, rows):
 
 
 class PartsListDialog(QtWidgets.QDialog):
-    def __init__(self, parts, parent=None):
+    def __init__(self, parts, parent=None, *, translate=None):
         super().__init__(parent)
         self.parts = parts
-        self.setWindowTitle('Parts List')
-        self.resize(690, 350)
+        tr = translate or (lambda value: value)
+        self.setWindowTitle(tr('Parts List'))
+        self.resize(850, 390)
         layout = QtWidgets.QVBoxLayout(self)
         summary = (f'{sum(row.quantity for row in parts.rows)} component occurrences · '
                    f'{parts.root_bodies} root solids not in the list')
@@ -48,15 +55,18 @@ class PartsListDialog(QtWidgets.QDialog):
         title.setWordWrap(True)
         layout.addWidget(title)
 
-        self.table = QtWidgets.QTableWidget(len(parts.rows), 4, self)
-        self.table.setHorizontalHeaderLabels(('Component', 'Quantity', 'Solid bodies', 'Unresolved references'))
+        self.table = QtWidgets.QTableWidget(len(parts.rows), 6, self)
+        self.table.setHorizontalHeaderLabels(tuple(map(tr, ('Component', 'Quantity', 'Solid bodies',
+                                                            'Unresolved references', 'Part Number', 'Description'))))
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.verticalHeader().hide()
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        for column in range(1, 4):
+        for column in range(1, 5):
             header.setSectionResizeMode(column, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.table.setWordWrap(False)
         for idx, row in enumerate(parts.rows):
             item = QtWidgets.QTableWidgetItem(row.name)
             item.setToolTip(row.definition_id)
@@ -64,6 +74,10 @@ class PartsListDialog(QtWidgets.QDialog):
             for column, value in enumerate((row.quantity, row.solid_bodies, row.unresolved), 1):
                 cell = QtWidgets.QTableWidgetItem(str(value))
                 cell.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(idx, column, cell)
+            for column, value in ((4, row.part_number), (5, row.description)):
+                cell = QtWidgets.QTableWidgetItem(value.replace('\n', ' · '))
+                cell.setToolTip('<qt>' + escape(value).replace('\n', '<br>') + '</qt>' if value else '')
                 self.table.setItem(idx, column, cell)
         layout.addWidget(self.table)
 
@@ -116,4 +130,5 @@ def show_parts_list(owner):
     except ValueError as exc:
         QtWidgets.QMessageBox.warning(owner.window, 'Parts List', str(exc))
         return
-    PartsListDialog(parts, owner.window).exec()
+    translate = getattr(getattr(owner, 'shell_language', None), 'text', None)
+    PartsListDialog(parts, owner.window, translate=translate).exec()

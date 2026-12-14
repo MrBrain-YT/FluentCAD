@@ -1684,6 +1684,19 @@ _RU = {
     'Select bodies in the canvas or Browser. Ctrl-click to add or remove a body, or drag a swatch onto a body.':
         'Выберите тела на холсте или в дереве. Ctrl+щелчок меняет выделение. Цвет можно перетащить на тело.',
     'Change Parameters': 'Параметры модели', 'Add parameter': 'Добавить параметр', 'Remove selected': 'Удалить выбранное',
+    'Create Components from Bodies': 'Создать компоненты из тел',
+    'Create Components': 'Создать компоненты',
+    'One component per root body. Geometry stays in place and existing Timeline operations are kept.':
+        'Для каждого корневого тела создаётся свой компонент. Геометрия и история построения сохраняются.',
+    'Component name': 'Имя компонента', 'Part Number': 'Обозначение',
+    'Description': 'Описание', 'Component properties saved.': 'Свойства компонента сохранены.',
+    'Body measurements are unavailable for this component.': 'Не удалось измерить тела этого компонента.',
+    'Activate Root to edit component properties.': 'Активируйте корень, чтобы изменить свойства компонента.',
+    'Created components without moving their bodies.': 'Компоненты созданы; тела остались на месте.',
+    'Activate Root and select parametric solid bodies first.':
+        'Активируйте корень и выберите тела параметрической модели.',
+    'Enter a component name of at most 80 printable characters.':
+        'Введите имя компонента длиной не более 80 символов.',
     'Base Feature': 'Базовая операция',
     'Create Base Feature': 'Создать базовую операцию',
     'Edit Base Feature': 'Редактировать базовую операцию',

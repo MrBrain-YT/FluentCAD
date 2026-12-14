@@ -6500,6 +6500,8 @@ class LayoutManager:
             return self.open_offset_surface(edit_id=command.split(':', 1)[1])
         if command == 'new_component':
             return self.new_component()
+        if command == 'components_from_root_bodies':
+            return self.create_components_from_bodies(all_root=True)
         if command.startswith('mesh_properties:'):
             return self.show_mesh_properties(command.split(':', 1)[1])
         if command.startswith('mesh_repair_copy:'):
@@ -6763,6 +6765,10 @@ class LayoutManager:
         from UI.main.component_commands import move_bodies_to_component
         return move_bodies_to_component(self, key)
 
+    def create_components_from_bodies(self, key=None, *, all_root=False):
+        from UI.main.components_from_bodies import open_components_from_bodies
+        return open_components_from_bodies(self, key, all_root=all_root)
+
     def run_browser_object_command(self, command, key):
         manager = self.action_manager
         browser = self.model_browser
@@ -6773,6 +6779,8 @@ class LayoutManager:
         if (item is None or manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
                 or manager.selecting_sketch_plane or manager.profile_selection_callback is not None):
             return
+        if command == 'create_components_from_bodies' and key[0] == 'body':
+            return self.create_components_from_bodies(key)
         if command == 'move_to_component' and key[0] == 'body':
             self.transfer_component_bodies(key)
             return
@@ -8263,29 +8271,9 @@ class LayoutManager:
         return self._show_properties(translate('Body Properties'), fields)
 
     def show_component_properties(self, occurrence_id):
-        from UI.model.measurement import measure_component
+        from UI.main.component_properties import open_component_properties
 
-        if not self._direct_model_allowed():
-            return False
-        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        try:
-            data = measure_component(self.action_manager, occurrence_id)
-        except ValueError as exc:
-            self.report_status(translate(str(exc)))
-            return False
-        unit = self.action_manager.document_units
-        scale = LENGTH_UNITS[unit]
-        fields = [data['name'], f"{translate('Solid bodies')}: {data['count']}"]
-        if data['count']:
-            fields.append(f"{translate('Total solid volume')}: {data['volume'] / scale**3:.4f} {unit}³")
-            fields.append(translate('Separate solid volumes are added; overlaps are counted for each body.'))
-            if data['mass'] is not None:
-                fields.append(f"{translate('Mass')}: {data['mass']:.6g} kg")
-            else:
-                fields.append(translate('Mass is unavailable until every body has a physical material.'))
-        else:
-            fields.append(translate('This component has no assigned solid bodies.'))
-        return self._show_properties(translate('Component Properties'), fields)
+        return open_component_properties(self, occurrence_id)
 
     def _show_properties(self, title, fields):
         popup = QtWidgets.QMessageBox(self.window)

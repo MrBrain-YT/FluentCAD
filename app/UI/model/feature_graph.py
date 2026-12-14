@@ -25,7 +25,7 @@ from UI.model.align_faces import align_datum_dependencies, referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.body_pattern import build_body_pattern, dependencies as body_pattern_dependencies, uses_instance_slots
 from UI.model.timeline_timing import record_feature_timing
-from UI.model.component_graph import assign_result, validate_component_registry
+from UI.model.component_graph import assign_result, same_component_geometry, validate_component_registry
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
 from UI.model.component_placement import PLACEMENT_KIND, build_component_translation, placement_dependencies
 from UI.model.rigid_joint import (ASSEMBLY_JOINT_KINDS, build_rigid_joint, dependencies as rigid_dependencies,
@@ -489,7 +489,8 @@ class FeatureGraph:
         if previous is not None and parameters == previous._parameters:
             new_ids = all_ids - {feature.id for feature in previous._features}
             for new, old in zip(features, previous._features):
-                if not same_construction_geometry(new, old):
+                component_metadata = same_component_geometry(new, old) and new != old
+                if not component_metadata and not same_construction_geometry(new, old):
                     break
                 if new.kind == 'planar_sketch' and new_ids and any(
                         link['source_id'] in new_ids for link in new.parameters.get('links', [])):
@@ -503,6 +504,8 @@ class FeatureGraph:
                                        (previous.model_dimension_values, model_dimension_values)):
                     if key in source:
                         target[key] = source[key]
+                if component_metadata and key in results:
+                    results[key] = component_registry[key]
                 values.update(measurements.get(key, {}))
                 start += 1
         def number(value, expected=None):

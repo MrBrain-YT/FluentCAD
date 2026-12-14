@@ -1,7 +1,7 @@
 """Persistent component ownership and occurrence identities in the feature graph."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from uuid import uuid4
 
@@ -20,6 +20,10 @@ MOTION_JOINT_KINDS = frozenset((REVOLUTE_JOINT_KIND, SLIDER_JOINT_KIND, CYLINDRI
 ASSEMBLY_JOINT_KINDS = MOTION_JOINT_KINDS | {RIGID_JOINT_KIND, AS_BUILT_JOINT_KIND, RIGID_GROUP_KIND}
 COMPONENT_KINDS = frozenset({'component_create', 'component_assign'})
 _MAX_COMPONENTS = 128
+MAX_PART_NUMBER = 80
+MAX_DESCRIPTION = 1024
+COMPONENT_PROPERTIES = frozenset({'part_number', 'description'})
+_CREATION_KEYS = frozenset({'name', 'definition_id', 'occurrence_id'})
 _ID = re.compile(r'[0-9a-f]{32}', re.ASCII)
 _IDENTITY_POSE = (1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.)
 
@@ -28,6 +32,8 @@ _IDENTITY_POSE = (1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.)
 class ComponentDefinition:
     identity: str
     name: str
+    part_number: str = ''
+    description: str = ''
 
 
 @dataclass(frozen=True)
@@ -50,20 +56,47 @@ class ComponentAssignment:
     definition_id: str | None
 
 
-def new_component_parameters(name):
-    return {'name': name, 'definition_id': uuid4().hex, 'occurrence_id': uuid4().hex}
+def component_property_values(part_number='', description=''):
+    if (not isinstance(part_number, str) or len(part_number) > MAX_PART_NUMBER
+            or any(not char.isprintable() for char in part_number)):
+        raise ValueError('Part Number must be one line of at most 80 printable characters.')
+    if not isinstance(description, str):
+        raise ValueError('Description must be text of at most 1024 printable characters.')
+    description = description.replace('\r\n', '\n').replace('\r', '\n')
+    if len(description) > MAX_DESCRIPTION or any(not char.isprintable() and char != '\n' for char in description):
+        raise ValueError('Description must be text of at most 1024 printable characters.')
+    return part_number.strip(), description.strip()
+
+
+def _property_arguments(part_number='', description=''):
+    values = component_property_values(part_number, description)
+    return {key: value for key, value in zip(('part_number', 'description'), values, strict=True) if value}
+
+
+def new_component_parameters(name, *, part_number='', description=''):
+    return {'name': name, 'definition_id': uuid4().hex, 'occurrence_id': uuid4().hex,
+            **_property_arguments(part_number, description)}
+
+
+def same_component_geometry(new, old):
+    """Property-only changes may reuse the OCC geometry of the stable prefix."""
+    return (new.kind == old.kind == 'component_create'
+            and (new.id, new.name, new.input_id, new.suppressed) ==
+                (old.id, old.name, old.input_id, old.suppressed)
+            and all(new.parameters.get(key) == old.parameters.get(key) for key in _CREATION_KEYS))
 
 
 def _creation(feature):
     args = feature.parameters
-    if (feature.input_id is not None or set(args) != {'name', 'definition_id', 'occurrence_id'}
+    if (feature.input_id is not None or not _CREATION_KEYS <= args.keys() <= _CREATION_KEYS | COMPONENT_PROPERTIES
             or not isinstance(args['name'], str) or not 1 <= len(args['name'].strip()) <= 80
             or not args['name'].strip().isprintable()
             or any(not isinstance(args[key], str) or _ID.fullmatch(args[key]) is None
                    for key in ('definition_id', 'occurrence_id'))
             or args['definition_id'] == args['occurrence_id']):
         raise ValueError('Invalid component definition or occurrence.')
-    definition = ComponentDefinition(args['definition_id'], args['name'].strip())
+    part_number, description = component_property_values(args.get('part_number', ''), args.get('description', ''))
+    definition = ComponentDefinition(args['definition_id'], args['name'].strip(), part_number, description)
     return ComponentCreation(definition, ComponentOccurrence(args['occurrence_id'], definition.identity))
 
 
@@ -135,6 +168,76 @@ def component_projection(graph, end=None):
                 else:
                     owner_by_body[identity] = result.definition_id
     return creations, owner_by_body
+
+
+def edit_component_properties(graph, occurrence_id, part_number, description):
+    creations, _ = component_projection(graph)
+    selected = next((key for key, item in creations.items() if item.occurrence.identity == occurrence_id), None)
+    if selected is None:
+        raise ValueError('Choose an active component.')
+    saved = graph.feature_step(selected)
+    properties = _property_arguments(part_number, description)
+    candidate_args = {key: value for key, value in saved.parameters.items() if key not in COMPONENT_PROPERTIES}
+    candidate_args.update(properties)
+    if candidate_args == saved.parameters:
+        return graph
+    candidate = graph.replacing(replace(saved, parameters=candidate_args))
+    if candidate.latest_solid is not graph.latest_solid:
+        raise ValueError('Component properties must not change solid geometry.')
+    return candidate
+
+
+def root_body_sources(graph, indices):
+    """Resolve browser positions to unique canonical unowned bodies, without shape guesses."""
+    solids = tuple(graph.latest_solid.solids()) if graph is not None and graph.latest_solid is not None else ()
+    if not solids:
+        raise ValueError('Select one or more root solid bodies.')
+    indices = tuple(indices)
+    if (not indices or len(indices) > _MAX_COMPONENTS or
+            any(type(index) is not int or not 0 <= index < len(solids) for index in indices) or
+            len(set(indices)) != len(indices)):
+        raise ValueError('Select distinct root solid bodies.')
+    names = graph.body_names.get(graph.latest_solid_id, ())
+    _, owners = component_projection(graph)
+    counts = Counter(names)
+    if len(names) != len(solids) or any(not names[index] or counts[names[index]] != 1 for index in indices):
+        raise ValueError('Every selected body must have a unique parametric identity.')
+    if any(names[index] in owners for index in indices):
+        raise ValueError('Create Components from Bodies currently supports root bodies only.')
+    return tuple((index, names[index]) for index in indices)
+
+
+def create_components_from_bodies(graph, selected):
+    """For each reviewed (browser index, display name) create one root component."""
+    from UI.model.feature_graph import Feature
+
+    selected = tuple(selected)
+    sources = root_body_sources(graph, (index for index, _ in selected))
+    creations, owners = component_projection(graph)
+    if len(creations) + len(sources) > _MAX_COMPONENTS:
+        raise ValueError('A document can contain at most 128 components.')
+    additions, component_ids = [], []
+    for (_, identity), (_, name) in zip(sources, selected, strict=True):
+        if not isinstance(name, str):
+            raise ValueError('Enter a component name of at most 80 printable characters.')
+        name = name.strip()
+        create = Feature.create(f'New Component: {name}', 'component_create', new_component_parameters(name))
+        assign = Feature.create('Move body into new component', 'component_assign',
+                                {'body_ids': [identity], 'destination': create.id}, graph.latest_solid_id)
+        additions.extend((create, assign))
+        component_ids.append(create.id)
+    amended = graph.inserting(len(graph.features), additions)
+    if amended.latest_solid is not graph.latest_solid or amended.latest_solid_id != graph.latest_solid_id:
+        raise ValueError('Creating components from bodies must not change geometry.')
+    records, reviewed = component_projection(amended)
+    expected = dict(owners)
+    for (_, identity), owner in zip(sources, component_ids, strict=True):
+        if owner not in records:
+            raise ValueError('The new component could not be resolved.')
+        expected[identity] = records[owner].definition.identity
+    if expected != reviewed or any(step.id not in amended.results for step in additions):
+        raise ValueError('Could not verify ownership for all selected bodies.')
+    return amended, tuple(component_ids)
 
 
 def has_component_features(graph_data, kinds=('component_create', 'component_assign')):

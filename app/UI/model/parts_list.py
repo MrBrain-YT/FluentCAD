@@ -13,6 +13,8 @@ class PartRow:
     quantity: int
     solid_bodies: int
     unresolved: int
+    part_number: str = ''
+    description: str = ''
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,9 @@ def assembly_parts_list(graph, legacy_shape=None):
         if owner in active and (counts[name] != 1 or len(active[owner]) != 1):
             missing[owner] += 1
 
-    rows = (PartRow(next(iter(occurrences.values())).name, definition_id, len(occurrences),
-                    bodies[definition_id], missing[definition_id])
-            for definition_id, occurrences in active.items())
+    rows = []
+    for definition_id, occurrences in active.items():
+        definition = next(iter(occurrences.values()))
+        rows.append(PartRow(definition.name, definition_id, len(occurrences), bodies[definition_id],
+                            missing[definition_id], definition.part_number, definition.description))
     return PartsList(tuple(sorted(rows, key=lambda row: (row.name.casefold(), row.definition_id))), root, unknown)
