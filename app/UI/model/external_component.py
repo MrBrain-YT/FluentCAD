@@ -103,9 +103,11 @@ def revision_from_bytes(basename, data):
 
 
 def revision_from_graph(basename, data, graph):
+    from UI.model.derive_solid import DERIVED_KINDS
     from UI.model.legacy_conversion import encode_body
 
-    if any(step.kind in (EXTERNAL_KIND, DETACHED_KIND, LINKED_KIND, 'component_create', 'component_assign') for step in graph.features):
+    if any(step.kind in (EXTERNAL_KIND, DETACHED_KIND, LINKED_KIND, *DERIVED_KINDS,
+                          'component_create', 'component_assign') for step in graph.features):
         raise ValueError('The first external component workflow accepts only simple source designs with root solids.')
     if any(step.id in graph.blocked and not step.suppressed for step in graph.features):
         raise ValueError('Resolve blocked operations in the source design, then save it.')

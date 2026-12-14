@@ -17,6 +17,7 @@ from UI.main.operation_panel import OperationPanel
 from UI.main.sketch_tool_settings import SketchToolSettings
 from UI.main.ribbon_group import RibbonGroup, highlight_ribbon_control, migrate_ribbon_command_pin
 from UI.main.ribbon_group import CONSTRAINT_RIBBON_HELP
+from UI.model.derive_solid import DERIVED_KINDS, DERIVE_KIND
 from UI.model.modeling_orientation import (DEFAULT_MODELING_ORIENTATION, standard_axes,
                                             validate_cube_front, validate_modeling_orientation, view_isometric)
 from UI.main.navigation_cube import NavigationCube
@@ -1845,7 +1846,8 @@ class LayoutManager:
                       'planar_joint_face': 'Drive Planar Joint…',
                       'base_feature': 'Edit Base Feature',
                       'local_component_instance': 'Edit Linked Position…',
-                      'external_component_reference': 'Edit External Position…'}.get(feature.kind, 'Edit Feature')
+                      'external_component_reference': 'Edit External Position…',
+                      DERIVE_KIND: 'Update Derived Bodies from File…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
@@ -1908,7 +1910,7 @@ class LayoutManager:
                            if feature.kind in reselect_text and not {'profile_faces', 'curves'}.intersection(feature.parameters) else None)
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = (menu.addAction('Edit parameters (JSON)')
-                       if feature.kind not in ('rigid_joint_as_built', 'base_feature')
+                       if feature.kind not in ('rigid_joint_as_built', 'base_feature', *DERIVED_KINDS)
                        and not (is_construction_pattern or is_native_mirror) else None)
         rename_action = menu.addAction('Rename')
         selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
@@ -1949,7 +1951,11 @@ class LayoutManager:
             primary_edit.setIcon(tool_icon(feature.kind))
         if extra_settings is not None:
             extra_settings.setText('Edit Feature Settings…')
-        edits = [action for action in (primary_edit, animate_joint, edit_profile) if action is not None]
+        detach_derive = None
+        if feature.kind == DERIVE_KIND and feature.id in graph.results:
+            detach_derive = menu.addAction(tool_icon('break_link'), 'Break Derive Link…')
+            detach_derive.setEnabled(self._direct_model_allowed())
+        edits = [action for action in (primary_edit, detach_derive, animate_joint, edit_profile) if action is not None]
         groups = [[action for action in (selection_set, create_group) if action is not None],
                   edits + [rename_action], [delete],
                   [export_dxf_action] if export_dxf_action is not None else [],
@@ -1990,6 +1996,8 @@ class LayoutManager:
             if chosen in suppression_actions:
                 self.apply_timeline_suppression(graph, selected, suppression_actions[chosen])
                 return
+            if detach_derive is not None and chosen == detach_derive:
+                return self.run_browser_command(f'derive:detach:{feature.id}')
             if feature_action is not None and chosen == feature_action:
                 self.edit_feature_settings(feature)
                 return
@@ -2179,11 +2187,13 @@ class LayoutManager:
         return (feature.id in self.action_manager.parametric_graph.results
                 and feature.kind not in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
-                                         'frozen_body', 'local_component_from_external', 'delete_body', 'remove_objects', 'remove_selected_root_body', 'remove_construction_plane', 'rigid_joint_as_built',
+                                         'frozen_body', 'derived_solid_local', 'local_component_from_external', 'delete_body', 'remove_objects', 'remove_selected_root_body', 'remove_construction_plane', 'rigid_joint_as_built',
                                          RESTORE_OUTER_TRIM_KIND, SPLIT_TRIM_SURFACE_KIND, UNSTITCH_SURFACE_KIND,
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.kind == DERIVE_KIND:
+            return self.run_browser_command(f'derive:update:{feature.id}')
         if feature.kind == 'external_component_reference':
             from UI.main.external_component_commands import external_command
             return external_command(self, feature.parameters['occurrence'], 'position')
@@ -6442,6 +6452,16 @@ class LayoutManager:
             return self.activate_component_context(None)
         if command.startswith('activate_component:'):
             return self.activate_component_context(command.removeprefix('activate_component:'))
+        if command == 'derive_to_new':
+            from UI.main.derive_commands import derive_to_new_design
+            return derive_to_new_design(self)
+        if command == 'insert_derive':
+            from UI.main.derive_commands import insert_derive
+            return insert_derive(self)
+        if command.startswith('derive:'):
+            from UI.main.derive_commands import derive_command
+            _, operation, key = command.split(':', 2)
+            return derive_command(self, key, operation)
         if command == 'insert_external_component':
             from UI.main.external_component_commands import insert_external_component
             return insert_external_component(self)
@@ -8810,6 +8830,7 @@ class LayoutManager:
             ("new", "New Project", lambda: self.documents.new()),
             ("save", "Save model", save_model_snapshot),
             ("save_as", "Save model as…", lambda: self.documents.save(save_as=True)),
+            ("derive_to_new", "Derive to New Design…", lambda: self.run_browser_command('derive_to_new')),
             ("open", "Open model", open_model_snapshot),
             ("recovery_save", "Save Recovery Snapshot", lambda: self.recovery.save_now()),
             ("recover", "Recover model", lambda: open_model_snapshot(recover=True)),
@@ -8891,6 +8912,7 @@ class LayoutManager:
 
         self.ribbon_group(top_layout, 'insert', "Insert", [
             ("external_component", "Insert External Component…", lambda: self.run_browser_command('insert_external_component')),
+            ("derive_solid", "Insert Derive…", lambda: self.run_browser_command('insert_derive')),
             ("import", "Import STEP as new body", import_step),
             ("insert_canvas", "Insert Canvas…", lambda: self.canvas_images.insert()),
             ("insert_mesh", "Insert Mesh", self.open_mesh_import),

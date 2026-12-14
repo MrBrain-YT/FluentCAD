@@ -557,7 +557,13 @@ def _constraint(g, key):
 
 
 def _link(g, key):
-    if key in ('relink', 'break_link', 'manage_lost_projections', 'external_component'):
+    if key in ('derive_solid', 'derive_to_new'):
+        g.cube(4, 10, 10, 12)
+        g.cube(17, 10, 10, 12)
+        g.line((12, 9), (21, 9), color=TEAL, width=2.2)
+        g.line((18, 6), (21, 9), color=TEAL, width=2.2)
+        g.line((18, 12), (21, 9), color=TEAL, width=2.2)
+    elif key in ('relink', 'break_link', 'manage_lost_projections', 'external_component'):
         g.rect(4, 11, 11, 9, color=INK, radius=4)
         g.rect(17, 11, 11, 9, color=TEAL, radius=4)
         if key == 'manage_lost_projections':
@@ -849,7 +855,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
 MODIFY = set('trim extend break blend offset offset_copy move move_linear move_rotation move_between_points move_absolute_position align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern construction_pattern entity_mirror construction_mirror material_mirror'.split())
 LINK = set('project project_face project_silhouette project_curve project_vertex project_surface include include_curve '
-           'intersect intersect_face intersect_edge relink break_link manage_lost_projections external_component'.split())
+           'intersect intersect_face intersect_edge relink break_link manage_lost_projections external_component derive_solid derive_to_new'.split())
 
 
 def _draw(g, key):

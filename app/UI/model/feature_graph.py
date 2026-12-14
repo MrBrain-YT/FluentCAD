@@ -27,6 +27,7 @@ from UI.model.body_pattern import build_body_pattern, dependencies as body_patte
 from UI.model.timeline_timing import record_feature_timing
 from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_KINDS, assign_result, same_component_geometry, validate_component_registry
 from UI.model.external_component import build_external_component, external_material, same_component_placement_geometry
+from UI.model.derive_solid import DERIVED_KINDS, build_derived_solid, derive_arguments, derived_material, same_derived_geometry
 from UI.model.linked_occurrence import build_linked_instance, guard_linked_assignment, guard_linked_geometry
 from UI.model.remove_objects import build_removal, removal_arguments, stops_solid_history
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
@@ -345,7 +346,8 @@ class FeatureGraph:
         indices = tuple(indices)
         names = self.body_names.get(self.latest_solid_id, ())
         if any(type(index) is int and 0 <= index < len(names) and
-               external_material(self._features, self.results, names[index])[0] for index in indices):
+               (external_material(self._features, self.results, names[index])[0] or
+                derived_material(self._features, self.results, names[index])[0]) for index in indices):
             raise ValueError('Edit the external source design, then update its reference.')
         if all(type(index) is int for index in indices) and len(set(indices)) == len(indices):
             indices = tuple(dict.fromkeys(self._material_source_index(index) for index in indices))
@@ -359,6 +361,9 @@ class FeatureGraph:
         if type(index) is int and 0 <= index < len(names):
             external, material = external_material(self._features, self.results, names[index])
             if external:
+                return material
+            derived, material = derived_material(self._features, self.results, names[index])
+            if derived:
                 return material
         return material_for_body(self._body_materials or {}, names, self._material_source_index(index))
 
@@ -511,6 +516,11 @@ class FeatureGraph:
         from UI.model.construction_display import DISPLAY_EXTENT, construction_parameters, datum_display_mode, same_construction_geometry
 
         for feature in features:
+            if feature.kind in DERIVED_KINDS:
+                try:
+                    derive_arguments(feature)
+                except ValueError as exc:
+                    raise RebuildError(str(exc), feature.id) from exc
             if feature.kind in REMOVE_KINDS:
                 try:
                     removal_arguments(feature)
@@ -527,7 +537,8 @@ class FeatureGraph:
             for new, old in zip(features, previous._features):
                 component_metadata = same_component_geometry(new, old) and new != old
                 if (not component_metadata and not same_construction_geometry(new, old)
-                        and not same_component_placement_geometry(new, old)):
+                        and not same_component_placement_geometry(new, old)
+                        and not same_derived_geometry(new, old)):
                     break
                 if new.kind == 'planar_sketch' and new_ids and any(
                         link['source_id'] in new_ids for link in new.parameters.get('links', [])):
@@ -884,6 +895,12 @@ class FeatureGraph:
                     base = results.get(base_id)
                     result = (combine_solid(tool, 'new_body', base) if target is None
                               else cut_thickened_surface(tool, base, body_names.get(base_id, ()), target))
+                elif feature.kind in DERIVED_KINDS:
+                    result, reviewed_pattern_names, issue = build_derived_solid(
+                        feature, features[:index], results, body_names)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
                 elif feature.kind in (EXTERNAL_KIND, DETACHED_KIND):
                     result, reviewed_pattern_names, issue = build_external_component(
                         feature, features[:index], results, body_names)

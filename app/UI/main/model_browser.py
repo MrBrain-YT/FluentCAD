@@ -15,6 +15,7 @@ from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, bind_legacy_body_app
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, component_projection
+from UI.model.derive_solid import derived_label
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
@@ -351,6 +352,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     COMPONENT_ROLE = QtCore.Qt.UserRole + 30
     COMPONENT_NAME_ROLE = QtCore.Qt.UserRole + 31
     COMPONENT_SWATCH_ROLE = QtCore.Qt.UserRole + 32
+    DERIVE_SOURCE_ROLE = QtCore.Qt.UserRole + 33
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -609,6 +611,16 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 command('Move to Component…', 'move_to_component', 'folder')
             command('Physical Material…', 'physical_material', 'physical_material', graph is not None)
             command('Body Properties', 'body_properties', 'inspect_body')
+            if graph is not None:
+                ids = self._current_body_ids()
+                linked = derived_label(graph, ids[key[1]]) if 0 <= key[1] < len(ids) else None
+                if linked and linked[2]:
+                    for label, op, icon in (('Update Derived Bodies from File…', 'update', 'derive_solid'),
+                                            ('Break Derive Link…', 'detach', 'break_link')):
+                        action = menu.addAction(tool_icon(icon), self._translate(label))
+                        action.setEnabled(editable and self.manager.active_component_occurrence is None)
+                        action.triggered.connect(lambda _checked=False, op=op, step=linked[1]:
+                                                 self.command_requested.emit(f'derive:{op}:{step}'))
         if item.data(0, QtCore.Qt.CheckStateRole) is not None:
             shown = item.checkState(0) == QtCore.Qt.Checked
             menu.addSeparator()
@@ -1601,11 +1613,18 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             elif old_mask != self._component_hidden_bodies:
                 self._apply_body_visibility()
             bodies = list(manager.current_part.solids())
-            ids = self._current_body_ids() if self.body_labels else ()
+            ids = self._current_body_ids() if self.body_labels or graph is not None else ()
             labels = self._resolved_body_labels(bodies, ids) if self.body_labels else {}
             for index, _ in enumerate(bodies):
                 parent = body_folders.get(by_body.get(index), groups['Bodies'])
-                item = self._add_item(parent, labels.get(index, {}).get('name', f'Body {index + 1}'), 'box')
+                derived = derived_label(graph, ids[index]) if graph is not None and index < len(ids) else None
+                title = labels.get(index, {}).get('name', derived[0] if derived else f'Body {index + 1}')
+                item = self._add_item(parent, title, 'derive_solid' if derived and derived[2] else 'box')
+                if derived and derived[2]:
+                    args = graph.feature_step(derived[1]).parameters
+                    hint = self._translate('Derive source: {name} · pinned {revision}').format(
+                        name=args['basename'], revision=args['revision'][:12])
+                    item.setData(0, self.DERIVE_SOURCE_ROLE, hint)
                 self._register_object(item, ('body', index))
                 self._set_appearance_row(item, self._rendered_body_colors.get(index), self._rendered_body_opacities.get(index))
                 item.setData(0, QtCore.Qt.UserRole, ('body', index))
@@ -2090,8 +2109,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                          else 'Component visibility does not change the visibility settings of its bodies.'))
 
     def _sync_body_gate_hint(self, item, index):
-        item.setToolTip(0, self._translate('Hidden by its component. This eye controls the individual body setting.')
-                        if index in self._component_hidden_bodies else '')
+        derive = item.data(0, self.DERIVE_SOURCE_ROLE)
+        hidden = (self._translate('Hidden by its component. This eye controls the individual body setting.')
+                  if index in self._component_hidden_bodies else '')
+        item.setToolTip(0, '<qt>' + '<br>'.join(escape(hint) for hint in (derive, hidden) if hint) + '</qt>'
+                        if derive else hidden)
 
     def _set_component_visibility(self, item, visible):
         identity = item.data(0, self.COMPONENT_ROLE)[0]
