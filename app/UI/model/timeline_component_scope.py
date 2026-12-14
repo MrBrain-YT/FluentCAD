@@ -7,7 +7,7 @@ from functools import lru_cache
 from hashlib import blake2s
 
 from UI.model.component_graph import (
-    ASSEMBLY_JOINT_KINDS, ComponentAssignment, ComponentCreation,
+    ASSEMBLY_JOINT_KINDS, REMOVE_KIND, ComponentAssignment, ComponentCreation,
 )
 from UI.model.component_placement import PLACEMENT_KIND
 
@@ -173,8 +173,14 @@ def timeline_components(graph, features=None):
             previous_birth, birth_other = set(), set()
             continue
 
+        removal = feature.parameters if feature.kind == REMOVE_KIND else None
+        removed_occurrence = removal['occurrence'] if removal is not None else None
+        if removal is not None and not removal['body_ids']:
+            scopes[key] = Affiliation((removed_occurrence,), False, context)
+            previous_birth, birth_other = set(), set()
+            continue
         after = _body_state(result, graph.body_names.get(key, ()))
-        if after is None and feature.kind != 'delete_body':
+        if after is None and feature.kind not in ('delete_body', REMOVE_KIND):
             from UI.model.joint_origin import JointOrigin
             if isinstance(result, JointOrigin):
                 attached = (result.occurrence, result.opposite_occurrence) if result.opposite else (result.occurrence,)
@@ -194,6 +200,11 @@ def timeline_components(graph, features=None):
         tracked = {owners.get(identity) for identity in changed}
         participants, unknown = _joint_participants(feature, results, names, creation_ids)
         tracked.update(participants)
+        if removal is not None:
+            if removed_occurrence is not None:
+                tracked.add(removed_occurrence)
+            for identity in removal['body_ids']:
+                owners.pop(identity, None)
         if feature.kind == PLACEMENT_KIND and feature.parameters.get('occurrence') in names:
             tracked.add(feature.parameters['occurrence'])
         complete = not (prior_ambiguous or next_ambiguous or unknown)

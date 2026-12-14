@@ -1685,6 +1685,11 @@ _RU = {
         'Выберите тела на холсте или в дереве. Ctrl+щелчок меняет выделение. Цвет можно перетащить на тело.',
     'Change Parameters': 'Параметры модели', 'Add parameter': 'Добавить параметр', 'Remove selected': 'Удалить выбранное',
     'Create Components from Bodies': 'Создать компоненты из тел',
+    'Remove selected bodies': 'Убрать выбранные тела',
+    'Remove Component': 'Убрать компонент',
+    'Remove Bodies': 'Убрать тела',
+    'Remove Body': 'Убрать тело',
+    'Remove': 'Убрать',
     'Create Components': 'Создать компоненты',
     'One component per root body. Geometry stays in place and existing Timeline operations are kept.':
         'Для каждого корневого тела создаётся свой компонент. Геометрия и история построения сохраняются.',

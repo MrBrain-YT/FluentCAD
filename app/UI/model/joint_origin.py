@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import build123d as cad
 
-from UI.model.component_graph import ASSEMBLY_JOINT_KINDS, component_projection
+from UI.model.component_graph import ASSEMBLY_JOINT_KINDS, REMOVE_KIND, component_projection
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.joint_between_faces import between_face_frame
 from UI.model.joint_center_basis import local_x_seed, validate_body_x
@@ -35,7 +35,7 @@ _JOINT_FRAME_KEYS = JOINT_ADJUSTMENT_KEYS | {JOINT_DIRECTION}
 _KEEP = object()
 MAX_JOINT_OFFSET_MM = 1.e6
 ZERO_OFFSET = (0., 0., 0.)
-_INPUT_PARENT = {'primitive', 'frozen_body', 'move', 'component_translate', *ASSEMBLY_JOINT_KINDS}
+_INPUT_PARENT = {'primitive', 'frozen_body', 'move', 'component_translate', REMOVE_KIND, *ASSEMBLY_JOINT_KINDS}
 _PROFILE_PARENT = {'extrude', 'revolve', 'sweep', 'loft'}
 
 

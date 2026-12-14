@@ -18,6 +18,7 @@ BALL_JOINT_KIND = 'ball_joint_center'
 MOTION_JOINT_KINDS = frozenset((REVOLUTE_JOINT_KIND, SLIDER_JOINT_KIND, CYLINDRICAL_JOINT_KIND,
                                PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, BALL_JOINT_KIND))
 ASSEMBLY_JOINT_KINDS = MOTION_JOINT_KINDS | {RIGID_JOINT_KIND, AS_BUILT_JOINT_KIND, RIGID_GROUP_KIND}
+REMOVE_KIND = 'remove_objects'
 COMPONENT_KINDS = frozenset({'component_create', 'component_assign'})
 _MAX_COMPONENTS = 128
 MAX_PART_NUMBER = 80
@@ -132,13 +133,16 @@ def assignment_ids(feature):
     return tuple(ids), destination
 
 
-def assign_result(feature, body_names, results, seen):
+def assign_result(feature, body_names, results, seen, prefix=()):
     ids, destination = assignment_ids(feature)
     if destination is not None:
         if destination == feature.id or destination not in seen:
             raise ValueError('The destination component is missing or occurs later in the timeline.')
         if destination not in results:
             return None, 'The destination component is suppressed.'
+        if any(item.kind == REMOVE_KIND and item.id in results and item.parameters['component'] == destination
+               for item in prefix):
+            return None, 'The destination component was removed.'
         component = results[destination]
         if not isinstance(component, ComponentCreation):
             raise ValueError('The destination is not a component.')
@@ -161,6 +165,10 @@ def component_projection(graph, end=None):
         result = graph.results.get(feature.id)
         if isinstance(result, ComponentCreation):
             creations[feature.id] = result
+        elif feature.kind == REMOVE_KIND and feature.id in graph.results:
+            creations.pop(feature.parameters['component'], None)
+            for identity in feature.parameters['body_ids']:
+                owner_by_body.pop(identity, None)
         elif isinstance(result, ComponentAssignment):
             for identity in result.body_ids:
                 if result.definition_id is None:
@@ -187,7 +195,7 @@ def edit_component_properties(graph, occurrence_id, part_number, description):
     return candidate
 
 
-def root_body_sources(graph, indices):
+def root_body_sources(graph, indices, *, action='Create Components from Bodies'):
     """Resolve browser positions to unique canonical unowned bodies, without shape guesses."""
     solids = tuple(graph.latest_solid.solids()) if graph is not None and graph.latest_solid is not None else ()
     if not solids:
@@ -203,7 +211,7 @@ def root_body_sources(graph, indices):
     if len(names) != len(solids) or any(not names[index] or counts[names[index]] != 1 for index in indices):
         raise ValueError('Every selected body must have a unique parametric identity.')
     if any(names[index] in owners for index in indices):
-        raise ValueError('Create Components from Bodies currently supports root bodies only.')
+        raise ValueError(f'{action} currently supports root bodies only.')
     return tuple((index, names[index]) for index in indices)
 
 
@@ -260,11 +268,14 @@ def has_component_manifest(manifest, kinds=('component_create', 'component_assig
 
 
 def same_model_after_component_edit(previous, data):
+    def geometry_entry(entry):
+        return (entry['kind'] not in COMPONENT_KINDS and
+                (entry['kind'] != REMOVE_KIND or bool(entry['parameters']['body_ids'])))
+
     before = previous['features']
     after = data['features']
     return (before != after and previous['parameters'] == data['parameters']
-            and [entry for entry in before if entry['kind'] not in COMPONENT_KINDS]
-            == [entry for entry in after if entry['kind'] not in COMPONENT_KINDS])
+            and list(filter(geometry_entry, before)) == list(filter(geometry_entry, after)))
 
 
 COMPONENT_CONTEXT_UNSUPPORTED = 'Activate Root to use this command. Inside an active component, use primitives or Extrude New Body.'

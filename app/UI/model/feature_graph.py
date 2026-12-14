@@ -25,7 +25,8 @@ from UI.model.align_faces import align_datum_dependencies, referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.body_pattern import build_body_pattern, dependencies as body_pattern_dependencies, uses_instance_slots
 from UI.model.timeline_timing import record_feature_timing
-from UI.model.component_graph import assign_result, same_component_geometry, validate_component_registry
+from UI.model.component_graph import REMOVE_KIND, assign_result, same_component_geometry, validate_component_registry
+from UI.model.remove_objects import build_removal, removal_arguments, stops_solid_history
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
 from UI.model.component_placement import PLACEMENT_KIND, build_component_translation, placement_dependencies
 from UI.model.rigid_joint import (ASSEMBLY_JOINT_KINDS, build_rigid_joint, dependencies as rigid_dependencies,
@@ -268,6 +269,8 @@ def feature_dependencies(feature):
         dependencies.update(point for point in points if isinstance(point, str))
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
+    if feature.kind == REMOVE_KIND and isinstance(component := args.get('component'), str):
+        dependencies.add(component)
     if feature.kind == PLACEMENT_KIND:
         dependencies.update(placement_dependencies(args))
     if feature.kind in ASSEMBLY_JOINT_KINDS:
@@ -435,7 +438,7 @@ class FeatureGraph:
             result = results.get(feature.id)
             if hasattr(result, 'solids') and result.solids():
                 return feature.id
-            if feature.kind == 'delete_body' and feature.id in results:
+            if feature.id in results and stops_solid_history(feature):
                 break
         return None
 
@@ -480,6 +483,11 @@ class FeatureGraph:
         from UI.model.construction_display import DISPLAY_EXTENT, construction_parameters, datum_display_mode, same_construction_geometry
 
         for feature in features:
+            if feature.kind == REMOVE_KIND:
+                try:
+                    removal_arguments(feature)
+                except ValueError as exc:
+                    raise RebuildError(str(exc), feature.id) from exc
             if DISPLAY_EXTENT in feature.parameters:
                 try:
                     datum_display_mode(feature)
@@ -567,7 +575,7 @@ class FeatureGraph:
                 if feature.kind == 'component_create':
                     result = component_registry[feature.id]
                 elif feature.kind == 'component_assign':
-                    result, issue = assign_result(feature, body_names, results, seen)
+                    result, issue = assign_result(feature, body_names, results, seen, features[:index])
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
@@ -844,6 +852,11 @@ class FeatureGraph:
                     base = results.get(base_id)
                     result = (combine_solid(tool, 'new_body', base) if target is None
                               else cut_thickened_surface(tool, base, body_names.get(base_id, ()), target))
+                elif feature.kind == REMOVE_KIND:
+                    result, reviewed_pattern_names, issue = build_removal(feature, features[:index], results, body_names)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
                 elif feature.kind == 'delete_body':
                     bodies = list(source.solids()) if hasattr(source, 'solids') else []
                     if set(args) == {'body_id'} and isinstance(args['body_id'], str):

@@ -624,7 +624,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 command('Find in Timeline', 'timeline')
         if kind != 'origin':
             menu.addSeparator()
-            command('Delete…', 'delete', 'delete_body')
+            if kind == 'body' and graph is not None:
+                from UI.main.remove_objects import can_remove_bodies
+                command(self._translate('Remove'), 'remove_from_model', 'delete_body',
+                        can_remove_bodies(self.manager, self, key))
+            else:
+                command('Delete…', 'delete', 'delete_body')
         return menu
 
     def _add_opacity_menu(self, menu, key, editable):
@@ -683,6 +688,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         properties = menu.addAction(tool_icon('inspect_body'), self._translate('Component Properties'))
         properties.setEnabled(self.visibility_editable())
         properties.triggered.connect(lambda: self.command_requested.emit('component_properties:' + role[0]))
+        remove = menu.addAction(tool_icon('delete_body'), self._translate('Remove'))
+        remove.setEnabled(self.visibility_editable() and active is None)
+        remove.triggered.connect(lambda: self.command_requested.emit('remove_component:' + role[0]))
         return menu
 
     def _section_menu(self, item):

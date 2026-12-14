@@ -249,8 +249,9 @@ class OperationPanelTest(unittest.TestCase):
         manager.parametric_graph.edit(target.id, parameters={'origin': [0, 0, 8]})
         self.assertAlmostEqual(manager.parametric_graph.results[move.id].volume / original.latest_solid.volume, 8 / 6)
 
-    def test_browser_deletes_one_body_and_restores_an_empty_project_from_history(self):
+    def test_remove_one_body_and_restores_an_empty_project_from_history(self):
         import pyvista as pv
+        from UI.main.remove_objects import remove_from_model
         from UI.main.timeline_preview import TimelinePreview
         from UI.model.feature_graph import Feature, FeatureGraph
         from UI.model.snapshot import load_snapshot, save_snapshot
@@ -262,18 +263,17 @@ class OperationPanelTest(unittest.TestCase):
         self.addCleanup(plotter.close)
         owner = LayoutManager.__new__(LayoutManager)
         owner.action_manager = manager = ActionManager(plotter)
-        owner.confirm_browser_deletion = Mock(return_value=True)
         manager.install_parametric_graph(pattern)
         index = next(i for i, body in enumerate(manager.current_part.solids()) if body.center().X > 2.)
-        owner.delete_browser_object(('body', index), 'Copy', True)
-        owner.confirm_browser_deletion.assert_called_once_with('Copy', ['Copy'],
-            'These steps create or use the body. They will stay in the timeline.')
+        self.assertTrue(remove_from_model(owner, indices=[index]))
+        self.assertEqual(manager.parametric_graph.features[:-1], pattern.features)
+        self.assertEqual(manager.parametric_graph.features[-1].kind, 'remove_objects')
         self.assertEqual(len(manager.current_part.solids()), 1)
         self.assertAlmostEqual(manager.current_part.center().X, 0.)
         self.assertTrue(manager.undo_solid())
         self.assertEqual(manager.parametric_graph.to_data(), pattern.to_data())
         self.assertTrue(manager.redo_solid())
-        owner.delete_browser_object(('body', 0), 'Box', True)
+        self.assertTrue(remove_from_model(owner, indices=[0]))
         self.assertIsNone(manager.current_part)
         self.assertIsNone(manager.parametric_graph.latest_solid)
         preview = TimelinePreview(manager)

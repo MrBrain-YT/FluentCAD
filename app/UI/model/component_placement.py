@@ -1,15 +1,17 @@
 """Exact root-frame translation of one independent component occurrence."""
 
 from collections import Counter
+from types import SimpleNamespace
 from math import isfinite
 
-from UI.model.component_graph import ComponentAssignment, ComponentCreation
+from UI.model.component_graph import REMOVE_KIND, ComponentAssignment, ComponentCreation, component_projection
+from UI.model.remove_objects import stops_solid_history
 from UI.model.transforms import move_copy_bodies
 
 
 PLACEMENT_KIND = 'component_translate'
 _MAX_OFFSET = 1_000_000
-_INPUT_PARENT = frozenset({'primitive', 'frozen_body', 'move', PLACEMENT_KIND})
+_INPUT_PARENT = frozenset({'primitive', 'frozen_body', 'move', REMOVE_KIND, PLACEMENT_KIND})
 _PROFILE_PARENT = frozenset({'extrude', 'revolve', 'loft', 'sweep'})
 
 
@@ -48,7 +50,7 @@ def _preceding_solid(features, results):
         if feature.id in results:
             if _solid(results[feature.id]):
                 return feature.id
-            if feature.kind == 'delete_body':
+            if stops_solid_history(feature):
                 break
     return None
 
@@ -111,7 +113,7 @@ def prepare_placement(graph, creation_id, translation):
     features, source = graph.features, graph.latest_solid_id
     if source is None:
         raise ValueError('The component has no active solid aggregate.')
-    creation = _component(graph.results, creation_id)
+    creation = _component(component_projection(graph)[0], creation_id)
     members = _members(features, graph.results, creation.definition.identity, graph.body_names.get(source, ()))
     occurrence = creation.occurrence.identity
     previous, _ = placement_pose(features, graph.results, source, occurrence)
@@ -129,7 +131,8 @@ def build_component_translation(feature, prefix, results, body_names, seen):
     original = results[source]
     names = body_names.get(source, ())
     try:
-        creation = _component(results, creation_id)
+        active, _ = component_projection(SimpleNamespace(features=prefix, results=results))
+        creation = _component(active, creation_id)
         if creation.occurrence.identity != occurrence:
             raise ValueError('The destination occurrence changed.')
         if _members(prefix, results, creation.definition.identity, names) != recorded:

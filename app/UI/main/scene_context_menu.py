@@ -211,6 +211,8 @@ def build_scene_context_menu(owner, position):
         command('seed_boundary')
     if kind == 'component':
         add('Component Properties', lambda: owner.show_component_properties(target[1]), 'inspect_body')
+        add('Remove', lambda: owner.run_browser_command('remove_component:' + target[1]), 'delete_body',
+            enabled=manager.active_component_occurrence is None)
     keys = manager.project_selection.keys() if kind is not None else set()
     body_keys = {key for key in keys if key[0] == 'body'}
     if len(body_keys) == 1:
@@ -219,11 +221,19 @@ def build_scene_context_menu(owner, position):
         add('Zoom to body', lambda: owner.zoom_to_project_body(body[1]), 'view_menu')
         add('Find in Timeline', lambda: owner.find_body_feature(body[1]), 'timeline_first')
         add('Rename body', lambda: owner.run_browser_object_command('rename', body), 'box')
+        command('inspect_body')
+    if body_keys and manager.parametric_graph is not None:
+        from UI.main.remove_objects import can_remove_indices, remove_from_model
+        indices = tuple(sorted(index for _, index in body_keys))
+        available = can_remove_indices(manager, indices)
+        remove = lambda: remove_from_model(owner, indices=indices)
+        add('Remove', remove, 'delete_body', enabled=available)
+        add('Remove', remove, 'delete_body', wheel=(primary, NORTH_WEST), enabled=available)
+    elif len(body_keys) == 1:
         delete = lambda: owner.run_browser_object_command('delete', body)
         add('Delete body…', delete, 'delete_body')
         add('Delete', delete, 'delete_body', wheel=(primary, NORTH_WEST))
-        command('inspect_body')
-    if len(body_keys) != 1:
+    else:
         add('Delete', None, 'delete_body', wheel=(primary, NORTH_WEST), enabled=False)
     if body_keys:
         add('Appearance…', lambda: owner.open_appearance(body_keys), 'appearance')

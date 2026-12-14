@@ -1051,7 +1051,7 @@ class LayoutManager:
         self._timeline_component_names = None
         if graph is not None:
             icons = {'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
-                     'delete_body': 'delete_body', 'remove_construction_plane': 'plane',
+                     'delete_body': 'delete_body', 'remove_objects': 'delete_body', 'remove_construction_plane': 'plane',
                      'frozen_body': 'direct_model', 'base_feature': 'direct_model', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
             failed_graph, failed_id, failure = getattr(self, 'compute_failure', (None, None, ''))
             if failed_graph is not graph:
@@ -2164,7 +2164,7 @@ class LayoutManager:
         return (feature.id in self.action_manager.parametric_graph.results
                 and feature.kind not in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
-                                         'frozen_body', 'delete_body', 'remove_construction_plane', 'rigid_joint_as_built',
+                                         'frozen_body', 'delete_body', 'remove_objects', 'remove_construction_plane', 'rigid_joint_as_built',
                                          RESTORE_OUTER_TRIM_KIND, SPLIT_TRIM_SURFACE_KIND, UNSTITCH_SURFACE_KIND,
                                          UNTRIM_KIND, PATCH_KIND))
 
@@ -6423,6 +6423,9 @@ class LayoutManager:
         if command.startswith('duplicate_component:'):
             from UI.main.component_commands import duplicate_component
             return duplicate_component(self, command.removeprefix('duplicate_component:'))
+        if command.startswith('remove_component:'):
+            from UI.main.remove_objects import remove_from_model
+            return remove_from_model(self, occurrence=command.removeprefix('remove_component:'))
         if command.startswith('translate_component:'):
             from UI.main.component_commands import translate_component
             return translate_component(self, command.removeprefix('translate_component:'))
@@ -6781,6 +6784,9 @@ class LayoutManager:
             return
         if command == 'create_components_from_bodies' and key[0] == 'body':
             return self.create_components_from_bodies(key)
+        if command == 'remove_from_model' and key[0] == 'body':
+            from UI.main.remove_objects import remove_from_model
+            return remove_from_model(self, key=key)
         if command == 'move_to_component' and key[0] == 'body':
             self.transfer_component_bodies(key)
             return
@@ -6883,16 +6889,14 @@ class LayoutManager:
         manager = self.action_manager
         graph = manager.parametric_graph
         kind, identity = key
-        deletion = None
+        if kind == 'body' and graph is not None:
+            self.report_status('Use Remove to keep the earlier operations in the Timeline.')
+            return
         dependents = []
         if kind in ('sketch', 'datum'):
             removed = graph.deletion_order(identity)
             dependents = [feature.name for feature in removed if feature.id != identity]
             explanation = 'These dependent steps will also be deleted.'
-        elif kind == 'body' and graph is not None:
-            deletion, related = graph.body_deletion(identity)
-            dependents = [feature.name for feature in graph.features if feature.id in related]
-            explanation = 'These steps create or use the body. They will stay in the timeline.'
         else:
             explanation = ''
         if not self.confirm_browser_deletion(name, dependents, explanation):
@@ -6900,10 +6904,7 @@ class LayoutManager:
         if kind in ('sketch', 'datum'):
             manager.install_parametric_graph(graph.without_features(removed), allow_empty=True)
         elif kind == 'body':
-            if deletion is not None:
-                manager.install_parametric_graph(FeatureGraph([*graph.features, deletion], graph.parameters), allow_empty=True)
-            else:
-                manager.delete_snapshot_body(identity)
+            manager.delete_snapshot_body(identity)
         elif kind in ('construction', 'legacy_sketch'):
             manager.delete_auxiliary_project_object(key, visible)
 
@@ -8562,6 +8563,13 @@ class LayoutManager:
         }
 
         def delete_selected_body():
+            manager = self.action_manager
+            if manager.parametric_graph is not None:
+                from UI.main.remove_objects import remove_from_model
+                indices = tuple(index for kind, index in manager.project_selection.keys() if kind == 'body')
+                if not indices and (index := manager.selected_body_index()) is not None:
+                    indices = (index,)
+                return remove_from_model(self, indices=indices)
             if not self.require_snapshot_mode():
                 return
             manager = self.action_manager
@@ -8605,7 +8613,7 @@ class LayoutManager:
             ("thread", "Thread", lambda: solid_detail('thread')),
             ("rib", "Rib", lambda: self.open_reinforcement('rib')),
             ("web", "Web", lambda: self.open_reinforcement('web')),
-            ("delete_body", "Delete selected body", delete_selected_body),
+            ("delete_body", "Remove selected bodies", delete_selected_body),
         ], {"move", "press_pull", "fillet_selected", "chamfer_selected", "shell", "combine"})
 
         self.ribbon_group(top_layout, 'assemble', "Assemble", [
