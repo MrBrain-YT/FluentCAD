@@ -6,6 +6,24 @@ from UI.main.ribbon_group import RibbonCommandMenu, RibbonGroup
 
 
 _RU = {
+    'Mirror selected objects': 'Отразить выбранные объекты',
+    'Edit Mirror': 'Редактировать отражение',
+    'Operations to Mirror': 'Операции для отражения',
+    'Faces to Mirror': 'Грани для отражения',
+    'Bodies to Mirror': 'Тела для отражения',
+    'New Body': 'Новое тело', 'Join': 'Объединить', 'Mirror Plane': 'Плоскость отражения',
+    'Plane Offset': 'Смещение плоскости',
+    'Choose a planar face, construction plane or origin plane.':
+        'Выберите плоскую грань, вспомогательную плоскость или плоскость начала координат.',
+    'A mirror seed or plane is suppressed or blocked.':
+        'Исходный объект или плоскость отражения отключены либо недоступны.',
+    'The source is no longer selected in the construction mirror.':
+        'Исходный объект больше не выбран для отражения.',
+    'Activate Root and finish the active operation before using Mirror.':
+        'Активируйте корневой компонент и завершите текущую команду перед отражением.',
+    'Create a parametric solid or construction object before using Mirror.':
+        'Сначала создайте параметрическое тело или вспомогательный объект.',
+
     'Construction Pattern': 'Массив вспомогательной геометрии',
     'Edit Construction Pattern': 'Редактировать массив вспомогательной геометрии',
     'Downstream steps blocked by unavailable copies: {count}.':

@@ -3701,7 +3701,8 @@ class ActionManager():
             user_frame = isinstance(geometry, cad_core.Plane) and (
                 self.parametric_graph.construction_method(feature_id) == 'user_coordinate_system')
             if joint or (self.parametric_graph is not None and
-                         self.parametric_graph.construction_method(feature_id) == 'construction_pattern_instance'):
+                         self.parametric_graph.construction_method(feature_id) in
+                         ('construction_pattern_instance', 'construction_mirror_instance')):
                 # Preserve visibility intent while the recorded datum is unavailable.
                 self.visible_datum_planes.add(feature_id)
             mesh = self.project_plane_mesh(('datum', feature_id))

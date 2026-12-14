@@ -212,7 +212,7 @@ def _touching(first, second):
     return first.distance_to(second) <= _GAP or _volume(_boolean(BRepAlgoAPI_Common, first, second)) > 1.e-8
 
 
-def apply_face_pattern(shape, seed, copies):
+def apply_face_pattern(shape, seed, copies, *, transform=None):
     """Apply the same reviewed delta at every enabled slot, or apply none."""
     if not copies or len(copies) * len(seed.material) > MAX_FACE_INSTANCES:
         raise ValueError(f'Use at most {MAX_FACE_INSTANCES} copied local regions.')
@@ -225,12 +225,13 @@ def apply_face_pattern(shape, seed, copies):
     volume_delta = 0.
     for slot, placement in copies:
         for original, supports in zip(seed.material, seed.supports, strict=True):
-            copy = original.moved(placement)
+            copy = original.moved(placement) if transform is None else transform(original, placement)
             if any(_touching(copy, item) for item in prior_regions):
                 raise ValueError(f'Instance {slot} overlaps or touches another patterned region.')
             if any(_touching(copy, body) for body in neighbors):
                 raise ValueError(f'Instance {slot} would touch a different body.')
-            if not all(stock_faces.covers(face.moved(placement)) for face in supports):
+            if not all(stock_faces.covers(face.moved(placement) if transform is None else transform(face, placement))
+                       for face in supports):
                 raise ValueError(f'Instance {slot} does not have the same complete support on the body.')
             overlap = _volume(_boolean(BRepAlgoAPI_Common, stock, copy))
             if seed.operation == 'cut':

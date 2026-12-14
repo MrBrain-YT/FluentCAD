@@ -101,7 +101,10 @@ def _records(spec):
     if (spec.get('mode') not in ('identical', 'adjust') or not isinstance(spec.get('target'), str)
             or not spec['target'] or len(spec['target']) > 4096):
         raise ValueError('Choose a named target body and a valid calculation mode.')
-    records = spec.get('steps')
+    return validate_material_records(spec.get('steps'))
+
+
+def validate_material_records(records):
     if not isinstance(records, list) or not 1 <= len(records) <= MAX_STEPS:
         raise ValueError(f'Choose one to {MAX_STEPS} different Timeline operations.')
     if any(not isinstance(item, dict) or set(item) != {'step_id', 'before_id', 'material', 'regions'}
@@ -150,7 +153,7 @@ def ordered_slots(spec, shape, source_id, names, results, number, count, *, edit
     return slots, disabled
 
 
-def apply_ordered_changes(shape, owner, changes, slots, *, adjusted=None):
+def apply_ordered_changes(shape, owner, changes, slots, *, adjusted=None, transform=None, support_check=None):
     """Apply each disjoint instance's verified union/cut sequence to one exact solid."""
     bodies = list(shape.solids())
     if not 0 <= owner < len(bodies):
@@ -165,7 +168,8 @@ def apply_ordered_changes(shape, owner, changes, slots, *, adjusted=None):
         for change in changes:
             try:
                 copies = adjusted.cutter(location, stock) if adjusted else tuple(
-                    region.moved(location) for region in change.regions)
+                    region.moved(location) if transform is None else transform(region, location)
+                    for region in change.regions)
             except ValueError as exc:
                 raise ValueError(f'Instance {slot}, {change.step_name}: {exc}') from exc
             for copy in copies:
@@ -173,6 +177,8 @@ def apply_ordered_changes(shape, owner, changes, slots, *, adjusted=None):
                     raise ValueError(f'Instance {slot} overlaps the original or another pattern instance.')
                 if any(_touching(copy, body) for body in neighbors):
                     raise ValueError(f'Instance {slot} touches an unrelated body.')
+            if support_check is not None:
+                support_check(change, location, stock)
             current.extend(copies)
             tool = copies[0] if len(copies) == 1 else cad.Part(copies)
             amount = sum(copy.volume for copy in copies)

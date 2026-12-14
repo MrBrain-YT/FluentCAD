@@ -1235,6 +1235,10 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if (feature.kind in ('construction_mirror', 'material_mirror')
+                or feature.parameters.get('method') == 'construction_mirror_instance'):
+            saved = graph.feature_step(feature.input_id) if feature.kind.startswith('datum_') else feature
+            return None if from_preview or saved is None else lambda: self.open_entity_mirror(editing=saved)
         if feature.kind == 'construction_pattern' or feature.parameters.get('method') == 'construction_pattern_instance':
             saved = graph.feature_step(feature.input_id) if feature.kind != 'construction_pattern' else feature
             return None if from_preview or saved is None else lambda: self.open_construction_pattern(editing=saved)
@@ -1831,9 +1835,14 @@ class LayoutManager:
         split_face_action = menu.addAction('Edit Split Face') if feature.kind == 'split_face' else None
         is_construction_pattern = (feature.kind == 'construction_pattern'
                                    or feature.parameters.get('method') == 'construction_pattern_instance')
+        is_native_mirror = (feature.kind in ('construction_mirror', 'material_mirror')
+                            or feature.parameters.get('method') == 'construction_mirror_instance')
+        mirror_action = menu.addAction('Edit Mirror') if is_native_mirror else None
         pattern_action = (menu.addAction('Edit Construction Pattern') if is_construction_pattern
                           else menu.addAction('Edit Feature Pattern') if feature.kind == 'feature_pattern' else None)
         thread_action = menu.addAction('Edit Thread') if SolidDetailDialog.can_edit_thread(graph, feature) else None
+        if mirror_action is not None:
+            mirror_action.setEnabled(self._direct_model_allowed())
         if split_face_action is not None:
             split_face_action.setEnabled(SplitFaceDialog.can_edit(graph, feature))
         relink_action = menu.addAction('Relink sketch geometry…') if feature.parameters.get('links') else None
@@ -1845,7 +1854,7 @@ class LayoutManager:
                            if feature.kind in reselect_text and not {'profile_faces', 'curves'}.intersection(feature.parameters) else None)
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = (menu.addAction('Edit parameters (JSON)')
-                       if feature.kind != 'rigid_joint_as_built' and not is_construction_pattern else None)
+                       if feature.kind != 'rigid_joint_as_built' and not (is_construction_pattern or is_native_mirror) else None)
         rename_action = menu.addAction('Rename')
         selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
                     if not item.isHidden()}
@@ -1875,7 +1884,7 @@ class LayoutManager:
         shape = self.timeline_feature_shape(feature, graph)
         find_window = menu.addAction(tool_icon('fit'), 'Find in Window') if shape is not None else None
         specialized = next((action for action in (operation_action, loft_action, split_face_action,
-                                                   combine_action, thread_action, pattern_action, sketch_action)
+                                                   combine_action, thread_action, pattern_action, mirror_action, sketch_action)
                             if action is not None), None)
         primary_edit = specialized or feature_action
         extra_settings = feature_action if specialized is not None else None
@@ -1970,6 +1979,11 @@ class LayoutManager:
                 return
             if thread_action is not None and chosen == thread_action:
                 self.edit_thread(feature.id)
+                return
+            if mirror_action is not None and chosen == mirror_action:
+                saved = graph.feature_step(feature.input_id) if feature.kind.startswith('datum_') else feature
+                if saved and saved.id in graph.results:
+                    self.open_entity_mirror(editing=saved)
                 return
             if pattern_action is not None and chosen == pattern_action:
                 if is_construction_pattern:
@@ -2124,6 +2138,10 @@ class LayoutManager:
                                      translate=getattr(getattr(self, 'shell_language', None), 'text', None))
             self.show_scene_operation(dialog, dialog.windowTitle())
             return dialog
+        if (feature.kind in ('construction_mirror', 'material_mirror')
+                or feature.parameters.get('method') == 'construction_mirror_instance'):
+            saved = manager.parametric_graph.feature_step(feature.input_id) if feature.kind.startswith('datum_') else feature
+            return self.open_entity_mirror(editing=saved) if saved is not None else None
         if feature.kind == 'construction_pattern' or feature.parameters.get('method') == 'construction_pattern_instance':
             saved = manager.parametric_graph.feature_step(feature.input_id) if feature.kind != 'construction_pattern' else feature
             return self.open_construction_pattern(editing=saved) if saved is not None else None
@@ -5283,6 +5301,7 @@ class LayoutManager:
         from UI.main.align_edit_dialog import AlignEditDialog
         from UI.main.body_pattern_dialog import BodyPatternDialog
         from UI.main.construction_pattern_dialog import ConstructionPatternDialog
+        from UI.main.entity_mirror_dialog import EntityMirrorDialog
         from UI.main.face_pattern_dialog import FacePatternDialog
         from UI.main.ordered_feature_pattern_dialog import OrderedFeaturePatternDialog
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
@@ -5327,7 +5346,7 @@ class LayoutManager:
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
                                                         JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog,
                                                         FaceEditDialog, AlignEditDialog, FacePatternDialog, BodyPatternDialog,
-                                                        OrderedFeaturePatternDialog, ConstructionPatternDialog))
+                                                        OrderedFeaturePatternDialog, ConstructionPatternDialog, EntityMirrorDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -5393,9 +5412,9 @@ class LayoutManager:
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while reorienting the Joint Origin.')
                         manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
-                    elif isinstance(dialog, ConstructionPatternDialog):
+                    elif isinstance(dialog, (ConstructionPatternDialog, EntityMirrorDialog)):
                         if manager.parametric_graph is not dialog.graph:
-                            raise ValueError('The model changed while editing the construction pattern.')
+                            raise ValueError('The model changed while editing the selected objects.')
                         if dialog.candidate is not dialog.graph:
                             manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
                             for identity in dialog.visible_new_instances():
@@ -6876,6 +6895,28 @@ class LayoutManager:
             dialog = BodyPatternDialog(manager, layout, self.window, editing=editing, body_labels=labels,
                                        hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
             self.show_scene_operation(dialog, TITLES[layout])
+            return dialog
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return None
+
+    def open_entity_mirror(self, *, editing=None):
+        from UI.main.entity_mirror_dialog import EntityMirrorDialog
+
+        manager = self.action_manager
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status('Activate Root and finish the active operation before using Mirror.')
+            return None
+        try:
+            translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+            selection = [identity for kind, identity in manager.project_selection.keys() if kind in ('datum', 'body')]
+            timeline = getattr(self, 'timeline_widget', None)
+            if timeline is not None:
+                selection.extend(item.data(QtCore.Qt.UserRole) for item in timeline.selectedItems()
+                                 if isinstance(item.data(QtCore.Qt.UserRole), str))
+            dialog = EntityMirrorDialog(manager, self.window, editing=editing, selection=selection,
+                                       hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate)
+            self.show_scene_operation(dialog, 'Mirror selected objects')
             return dialog
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
@@ -8397,6 +8438,7 @@ class LayoutManager:
             ("appearance", "Appearance", lambda: self.open_appearance()),
             ("physical_material", "Physical Material", lambda: self.open_physical_material()),
             ("mirror", "Mirror bodies", lambda: transform_model("mirror")),
+            ("entity_mirror", "Mirror selected objects", self.open_entity_mirror),
             ("fillet_all", "Fillet all edges", lambda: solid_feature("fillet")),
             ("chamfer_all", "Chamfer all edges", lambda: solid_feature("chamfer")),
             ("offset_solid", "Offset solid", lambda: solid_feature("offset")),

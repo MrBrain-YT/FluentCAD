@@ -1539,7 +1539,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         item.setToolTip(0, mode)
                     else:
                         item.setToolTip(0, 'Joint origin is suppressed or no longer attached to its original body and occurrence.')
-                elif feature.kind == 'construction_pattern':
+                elif feature.kind in ('construction_pattern', 'construction_mirror'):
                     row = self._add_item(groups['Construction planes'], feature.name, 'folder')
                     row.setFlags(row.flags() & ~QtCore.Qt.ItemIsSelectable)
                     row.setExpanded(pattern_open.get(feature.id, True))
@@ -1548,7 +1548,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 elif feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
                     icon = {'datum_plane': 'plane', 'datum_axis': 'line', 'datum_point': 'point'}[feature.kind]
                     group = groups['Construction planes']
-                    is_pattern_child = feature.parameters.get('method') == 'construction_pattern_instance'
+                    is_pattern_child = feature.parameters.get('method') in (
+                        'construction_pattern_instance', 'construction_mirror_instance')
                     if is_pattern_child:
                         group = pattern_rows.get(feature.input_id, group)
                     item = self._add_item(group, feature.name, icon)

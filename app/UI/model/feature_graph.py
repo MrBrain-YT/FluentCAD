@@ -232,6 +232,11 @@ def feature_dependencies(feature):
         from UI.model.construction_pattern import dependencies as construction_pattern_dependencies
 
         dependencies.update(construction_pattern_dependencies(args))
+    if feature.kind in ('construction_mirror', 'material_mirror'):
+        from UI.model.entity_mirror import construction_dependencies, material_dependencies
+
+        dependencies.update((construction_dependencies if feature.kind == 'construction_mirror'
+                             else material_dependencies)(args))
     if feature.kind == 'face_pattern':
         from UI.model.native_face_pattern import face_pattern_dependencies
 
@@ -807,6 +812,25 @@ class FeatureGraph:
                         if source is not None:
                             raise ValueError('Frozen body cannot have an input.')
                         result = decode_body(args['brep'])
+                elif feature.kind == 'construction_mirror':
+                    from UI.model.entity_mirror import build_construction_mirror
+                    if feature.input_id is not None:
+                        raise ValueError('A construction mirror cannot have a solid input.')
+                    deps = feature_dependencies(feature)
+                    if feature.id in deps or deps - seen:
+                        raise ValueError('A mirror seed or plane is missing or comes later in the timeline.')
+                    if deps - results.keys():
+                        blocked[feature.id] = 'A mirror seed or plane is suppressed or blocked.'
+                        continue
+                    kinds = {item.id: item.kind for item in features[:index] if item.id in deps}
+                    result = build_construction_mirror(args, kinds, results, body_names, number)
+                elif (feature.kind in ('datum_plane', 'datum_axis', 'datum_point')
+                      and args.get('method') == 'construction_mirror_instance'):
+                    from UI.model.entity_mirror import rebuild_mirror_child
+                    result = rebuild_mirror_child(feature, args, source)
+                    if result is None:
+                        blocked[feature.id] = 'The source is no longer selected in the construction mirror.'
+                        continue
                 elif feature.kind == 'construction_pattern':
                     from UI.model.construction_pattern import plan
                     if feature.input_id is not None:
@@ -1799,6 +1823,20 @@ class FeatureGraph:
                 elif feature.kind == 'offset':
                     if source is None: raise ValueError('Offset requires an input feature.')
                     result = offset_solid(source, number(args['distance']))
+                elif feature.kind == 'material_mirror':
+                    from UI.model.entity_mirror import apply_material_mirror
+
+                    if source is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Mirror must use the active body state at this Timeline position.')
+                    deps = feature_dependencies(feature)
+                    if feature.id in deps or deps - seen:
+                        raise ValueError('A reviewed face, operation, baseline or mirror plane is missing or comes later.')
+                    if deps - results.keys():
+                        blocked[feature.id] = 'A mirror seed or plane is suppressed or blocked.'
+                        continue
+                    result, reviewed_pattern_names, touched = apply_material_mirror(
+                        feature.id, source, feature.input_id, args, features[:index], results, body_names, number)
+                    reviewed_touched[feature.id] = touched
                 elif feature.kind == 'face_pattern':
                     from UI.model.native_face_pattern import face_pattern_dependencies, rebuild_face_pattern
 
