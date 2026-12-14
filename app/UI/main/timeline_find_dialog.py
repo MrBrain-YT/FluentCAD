@@ -12,14 +12,16 @@ class TimelineSearchRow:
     kind: str
     state: str
     detail: str = ''
+    components: tuple = ()
+    filtered: bool = False
 
     def matches(self, query, localized_state=''):
         searchable = (f'{self.number} {self.name} {self.kind.replace("_", " ")} '
-                      f'{self.state} {localized_state} {self.detail}').casefold()
+                      f'{self.state} {localized_state} {self.detail} {" ".join(self.components)}').casefold()
         return all(token in searchable for token in query.casefold().split())
 
 
-def timeline_search_rows(graph):
+def timeline_search_rows(graph, component_scope=None, filtered=()):
     rows = []
     for index, feature in enumerate(graph.features, 1):
         detail = graph.blocked.get(feature.id, '')
@@ -27,7 +29,11 @@ def timeline_search_rows(graph):
         state = ('Suppressed' if feature.suppressed else 'Blocked' if detail else 'Link warning' if links else 'Active')
         if links and not detail:
             detail = '; '.join(str(value) for value in links.values())
-        rows.append(TimelineSearchRow(index, feature.id, feature.name, feature.kind, state, detail))
+        components = ()
+        if component_scope is not None and (scope := component_scope.affiliations.get(feature.id)) is not None:
+            components = tuple(component_scope.names[key] for key in scope.occurrences if key in component_scope.names)
+        rows.append(TimelineSearchRow(index, feature.id, feature.name, feature.kind, state, detail,
+                                      components, feature.id in filtered))
     return rows
 
 
@@ -43,12 +49,20 @@ class TimelineFindDialog(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
         self.search = QtWidgets.QLineEdit()
         self.search.setAccessibleName(self._text('Find Feature in Timeline'))
-        self.search.setPlaceholderText(self._text('Search by name, operation or step number'))
+        placeholder = ('Search by name, operation, component or step number'
+                       if any(row.components for row in self.rows) else 'Search by name, operation or step number')
+        self.search.setPlaceholderText(self._text(placeholder))
         self.search.setClearButtonEnabled(True)
         self.search.installEventFilter(self)
         layout.addWidget(self.search)
         self.problems = QtWidgets.QCheckBox(self._text('Problems only'))
-        layout.addWidget(self.problems)
+        filters = QtWidgets.QHBoxLayout()
+        filters.addWidget(self.problems)
+        self.only_visible = QtWidgets.QCheckBox(self._text('Exclude filtered components'))
+        self.only_visible.setVisible(any(row.filtered for row in self.rows))
+        filters.addWidget(self.only_visible)
+        filters.addStretch()
+        layout.addLayout(filters)
         self.results = QtWidgets.QListWidget()
         self.results.setAccessibleName(self._text('Matching timeline features'))
         self.results.setAlternatingRowColors(True)
@@ -65,6 +79,7 @@ class TimelineFindDialog(QtWidgets.QDialog):
         layout.addWidget(buttons)
         self.search.textChanged.connect(self.refresh)
         self.problems.toggled.connect(self.refresh)
+        self.only_visible.toggled.connect(self.refresh)
         self.refresh()
         self.search.setFocus()
 
@@ -75,13 +90,19 @@ class TimelineFindDialog(QtWidgets.QDialog):
         self.results.clear()
         selected = None
         for row in self.rows:
-            if ((not row.matches(query, self._text(row.state)))
-                    or self.problems.isChecked() and row.state not in ('Blocked', 'Link warning')):
+            if (not row.matches(query, self._text(row.state))
+                    or self.problems.isChecked() and row.state not in ('Blocked', 'Link warning')
+                    or self.only_visible.isChecked() and row.filtered):
                 continue
             label = f'{row.number}. {row.name}   ·   {self._text(row.state)}'
+            if row.components:
+                label += '   ·   ' + ', '.join(dict.fromkeys(row.components))
             item = QtWidgets.QListWidgetItem(label)
             item.setData(QtCore.Qt.UserRole, row.identity)
-            item.setToolTip(row.detail or row.kind.replace('_', ' '))
+            tooltip = row.detail or row.kind.replace('_', ' ')
+            if row.filtered:
+                tooltip += '\n' + self._text('Hidden by the active component filter. Show in Timeline will reveal this step.')
+            item.setToolTip(tooltip)
             self.results.addItem(item)
             if identity == row.identity:
                 selected = item

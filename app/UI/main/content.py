@@ -42,8 +42,8 @@ from UI.main.chamfer_dialog import ChamferDialog
 from UI.main.feature_editor import FeatureEditor
 from UI.main.shell_dialog import ShellDialog
 from UI.main.draft_dialog import DraftDialog
-from UI.main.timeline_widget import (ERROR_ROLE, GROUP_ROLE, GROUP_STATUS_ROLE, INACTIVE_ROLE, START_ROLE,
-                                     WARNING_ROLE, TimelineList, TimelineScrollRail, timeline_control_icon)
+from UI.main.timeline_widget import (ERROR_ROLE, FILTER_HIDDEN_ROLE, GROUP_ROLE, GROUP_STATUS_ROLE, INACTIVE_ROLE,
+                                     START_ROLE, WARNING_ROLE, TimelineList, TimelineScrollRail, timeline_control_icon)
 from UI.main.document_tabs import DocumentTabBar, Documents
 from UI.main.project_data_panel import ProjectDataPanel
 from UI.main.preferences import PreferencesDialog, preference_values
@@ -1044,6 +1044,11 @@ class LayoutManager:
         start.setData(START_ROLE, True)
         start.setToolTip('Start of history')
         self.timeline_widget.addItem(start)
+        self._timeline_revealed = None
+        self._timeline_scope_graph = graph
+        self._timeline_component_index = None
+        self._timeline_features = entries = graph.features if graph is not None else ()
+        self._timeline_component_names = None
         if graph is not None:
             icons = {'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
                      'delete_body': 'delete_body', 'remove_construction_plane': 'plane',
@@ -1052,7 +1057,7 @@ class LayoutManager:
             if failed_graph is not graph:
                 self.compute_failure = (None, None, '')
                 failed_id = None
-            for index, feature in enumerate(graph.features):
+            for index, feature in enumerate(entries):
                 key = (feature.parameters.get('type', 'box') if feature.kind == 'primitive'
                        else icons.get(feature.kind, feature.kind))
                 item = QtWidgets.QListWidgetItem(tool_icon(key), feature.name)
@@ -1080,6 +1085,9 @@ class LayoutManager:
             self.timeline_widget.blockSignals(False)
             self.update_timeline_controls()
             return
+        for option in (getattr(self, 'timeline_filter_action', None), getattr(self, 'timeline_swatches_action', None)):
+            if option is not None:
+                option.setEnabled(False)
         for index, entry in enumerate(timeline.entries):
             title = entry['title']
             key = title.casefold().split(maxsplit=1)[0] if title.strip() else 'feature'
@@ -1682,7 +1690,11 @@ class LayoutManager:
             self.report_status(translate('The active component is no longer available.'))
             return False
         manager.active_component_occurrence = occurrence
+        self._timeline_revealed = None
         self.model_browser.refresh(manager)
+        if hasattr(self, 'timeline_widget'):
+            self.apply_timeline_groups()
+            self.update_timeline_controls()
         if record is None:
             self.report_status(translate('Root modeling context is active.'))
         else:
@@ -2262,7 +2274,8 @@ class LayoutManager:
     def reorder_timeline(self, original, target):
         manager = self.action_manager
         graph = manager.parametric_graph
-        if graph is None or manager.interaction_locked or manager.sketch_editing or self.timeline_preview is not None:
+        if (graph is None or manager.interaction_locked or manager.sketch_editing or self.timeline_preview is not None
+                or self.timeline_component_filter_active()):
             return
         feature = graph.features[original - 1]
         candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
@@ -2274,39 +2287,93 @@ class LayoutManager:
             if not self.offer_reference_repair(exc):
                 self.report_status(str(exc))
 
+    def reorder_timeline_range(self, first, last, boundary):
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if (graph is None or not self._direct_model_allowed() or self.timeline_component_filter_active()
+                or not 1 <= first <= last <= self.timeline_widget.count() - 1):
+            return False
+        try:
+            candidate = graph.reordered_range(first - 1, last - 1, boundary - 1)
+            if candidate is graph:
+                return False
+            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+            count = last - first + 1
+            landing = boundary - count if boundary > last else boundary
+            with QtCore.QSignalBlocker(self.timeline_widget):
+                self.timeline_widget.clearSelection()
+                self.timeline_widget.setCurrentRow(landing, QtCore.QItemSelectionModel.NoUpdate)
+                for row in range(landing, landing + count):
+                    item = self.timeline_widget.item(row)
+                    if item is not None and not item.isHidden():
+                        item.setSelected(True)
+            self.timeline_widget.scrollToItem(self.timeline_widget.item(landing))
+            self.update_timeline_controls()
+            return True
+        except ValueError as exc:
+            self.report_status(str(exc))
+            return False
+
+    def timeline_component_records(self, graph):
+        from UI.model.component_graph import ComponentCreation
+
+        if getattr(self, '_timeline_scope_graph', None) is not graph or not hasattr(self, '_timeline_features'):
+            self._timeline_scope_graph = graph
+            self._timeline_features = graph.features if graph is not None else ()
+            self._timeline_component_names = None
+            self._timeline_component_index = None
+        if getattr(self, '_timeline_component_names', None) is None:
+            results = graph.results if graph is not None else {}
+            self._timeline_component_names = {
+                creation.occurrence.identity: creation.definition.name for creation in results.values()
+                if isinstance(creation, ComponentCreation)}
+        return self._timeline_component_names
+
+    def timeline_component_scope(self, graph):
+        from UI.model.timeline_component_scope import timeline_components
+
+        self.timeline_component_records(graph)
+        if self._timeline_component_index is None:
+            self._timeline_component_index = timeline_components(graph, self._timeline_features)
+        return self._timeline_component_index
+
+    def timeline_component_filter_active(self):
+        toggle = getattr(self, 'timeline_filter_action', None)
+        if toggle is None or not toggle.isChecked():
+            return False
+        manager = self.action_manager
+        return getattr(manager, 'active_component_occurrence', None) in self.timeline_component_records(manager.parametric_graph)
+
+    def change_timeline_component_display(self):
+        self._timeline_revealed = None
+        self.apply_timeline_groups()
+        self.update_timeline_controls()
+        settings = getattr(self, 'settings', None)
+        if settings is not None:
+            settings.setValue('timeline/hide_inactive_components', self.timeline_filter_action.isChecked())
+            settings.setValue('timeline/component_swatches', self.timeline_swatches_action.isChecked())
+
     def apply_timeline_groups(self):
-        labels = {key: group for group in getattr(self, 'timeline_groups', ()) for key in group['features']}
-        graph = self.action_manager.parametric_graph
-        suppressed = {feature.id: feature.suppressed for feature in graph.features} if graph is not None else {}
-        states = {}
-        for group in getattr(self, 'timeline_groups', ()):
-            visible_members = [suppressed[key] for key in group['features'] if key in suppressed]
-            states[id(group)] = ('suppressed' if visible_members and all(visible_members)
-                                 else 'mixed' if any(visible_members) else 'active')
-        seen = set()
-        for row in range(1, self.timeline_widget.count()):
-            item = self.timeline_widget.item(row)
-            feature_id = item.data(QtCore.Qt.UserRole)
-            if not isinstance(feature_id, str):
-                continue
-            name = item.data(QtCore.Qt.UserRole + 1)
-            group = labels.get(feature_id)
-            item.setData(GROUP_ROLE, None)
-            item.setData(GROUP_STATUS_ROLE, None)
-            if group is None:
-                item.setText(name)
-                item.setHidden(False)
-                continue
-            key = id(group)
-            first = key not in seen
-            seen.add(key)
-            item.setHidden(group['collapsed'] and not first)
-            if first:
-                item.setData(GROUP_ROLE, 'collapsed' if group['collapsed'] else 'expanded')
-                item.setData(GROUP_STATUS_ROLE, states[key])
-                item.setText(group['name'] if group['collapsed'] else f'{group["name"]} / {name}')
-            else:
-                item.setText(name)
+        from UI.main.timeline_presentation import apply_timeline_view
+        from UI.model.timeline_component_scope import TimelineComponents
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        names = self.timeline_component_records(graph)
+        filter_enabled = self.timeline_component_filter_active()
+        if (option := getattr(self, 'timeline_filter_action', None)) is not None:
+            option.setEnabled(bool(names))
+        swatches = bool((option := getattr(self, 'timeline_swatches_action', None)) is not None and option.isChecked())
+        if option is not None:
+            option.setEnabled(bool(names))
+        scope = self.timeline_component_scope(graph) if filter_enabled or swatches else TimelineComponents({}, names, {})
+        if (browser := getattr(self, 'model_browser', None)) is not None and hasattr(browser, 'set_component_swatches'):
+            browser.set_component_swatches(swatches)
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        apply_timeline_view(self.timeline_widget, self._timeline_features, getattr(self, 'timeline_groups', ()),
+                            scope, active=getattr(manager, 'active_component_occurrence', None),
+                            filter_inactive=filter_enabled, swatches=swatches,
+                            revealed=getattr(self, '_timeline_revealed', None), translate=translate)
 
     def collapsed_timeline_group_menu(self, row, position):
         timeline = self.timeline_widget
@@ -2322,9 +2389,7 @@ class LayoutManager:
             menu.addAction('Rename Group…', lambda: self.rename_timeline_group(group))
             menu.addAction('Ungroup', lambda: self.remove_timeline_group(group))
         menu.addSeparator()
-        boundary = row
-        while boundary + 1 < timeline.count() and timeline.item(boundary + 1).isHidden():
-            boundary += 1
+        boundary = timeline.group_boundary(row)
         mark = menu.addAction('Roll History Marker Here')
         suppression = {}
         if self.timeline_preview is None and graph is not None:
@@ -2342,7 +2407,7 @@ class LayoutManager:
 
     def timeline_group_selection(self, feature_id):
         timeline = self.timeline_widget
-        rows = sorted(timeline.row(item) for item in timeline.selectedItems())
+        rows = sorted(timeline.row(item) for item in timeline.selectedItems() if not item.isHidden())
         if len(rows) < 2 or rows[0] < 1 or rows[-1] - rows[0] + 1 != len(rows):
             return []
         ids = [timeline.item(row).data(QtCore.Qt.UserRole) for row in rows]
@@ -2540,7 +2605,11 @@ class LayoutManager:
         if graph is None or self.action_manager.interaction_locked:
             return False
         language = getattr(getattr(self, 'shell_language', None), 'text', None)
-        dialog = TimelineFindDialog(timeline_search_rows(graph), self.window, translate=language)
+        scope = self.timeline_component_scope(graph)
+        widget = self.timeline_widget
+        filtered = {item.data(QtCore.Qt.UserRole) for row in range(1, widget.count())
+                    if (item := widget.item(row)).data(FILTER_HIDDEN_ROLE)}
+        dialog = TimelineFindDialog(timeline_search_rows(graph, scope, filtered), self.window, translate=language)
         if dialog.exec() != QtWidgets.QDialog.Accepted or graph is not self.action_manager.parametric_graph:
             return False
         return self.reveal_timeline_feature(dialog.feature_id)
@@ -2567,6 +2636,9 @@ class LayoutManager:
             item = widget.item(row)
             if item.data(QtCore.Qt.UserRole) != feature_id:
                 continue
+            if item.data(FILTER_HIDDEN_ROLE):
+                self._timeline_revealed = feature_id
+                self.apply_timeline_groups()
             if item.isHidden():
                 group = next((entry for entry in getattr(self, 'timeline_groups', ())
                               if feature_id in entry['features']), None)
@@ -5990,8 +6062,10 @@ class LayoutManager:
         self.timeline_widget = TimelineList()
         self.timeline_widget.can_reorder = lambda: (self.action_manager.parametric_graph is not None
                                                     and not self.action_manager.interaction_locked
-                                                    and not self.action_manager.sketch_editing and self.timeline_preview is None)
+                                                    and not self.action_manager.sketch_editing and self.timeline_preview is None
+                                                    and not self.timeline_component_filter_active())
         self.timeline_widget.move_requested.connect(self.reorder_timeline)
+        self.timeline_widget.range_move_requested.connect(self.reorder_timeline_range)
         self.timeline_widget.can_move_marker = self.can_move_history_marker
         self.timeline_widget.marker_requested.connect(self.move_history_marker)
         self.timeline_widget.group_toggle_requested.connect(self.toggle_timeline_group_at)
@@ -6033,6 +6107,21 @@ class LayoutManager:
         self.history_preview_action.setToolTip('Show the selected timeline step. Esc returns to the current model.')
         self.history_preview_action.toggled.connect(self.toggle_history_preview)
         self.history_marker_action = menu.addAction('Scroll to history marker', self.scroll_to_history_marker)
+        language = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        self.timeline_filter_action = menu.addAction(language('Hide all inactive features'))
+        self.timeline_filter_action.setObjectName('timelineHideInactiveComponents')
+        self.timeline_filter_action.setToolTip(language('Keep the active component, shared steps and unresolved history visible.'))
+        self.timeline_swatches_action = menu.addAction(language('Component Color Swatch'))
+        self.timeline_swatches_action.setObjectName('timelineComponentSwatches')
+        self.timeline_swatches_action.setToolTip(language('Show the same component colors in the Browser and Timeline.'))
+        settings = getattr(self, 'settings', None)
+        for action, key in ((self.timeline_filter_action, 'timeline/hide_inactive_components'),
+                            (self.timeline_swatches_action, 'timeline/component_swatches')):
+            action.setCheckable(True)
+            action.setEnabled(False)
+            if settings is not None:
+                action.setChecked(settings.value(key, False, type=bool) is True)
+            action.toggled.connect(self.change_timeline_component_display)
         self.history_insert_sketch_menu = self.add_insert_sketch_menu(menu)
         self.history_insert_move_action = self.add_insert_move_action(menu)
         self.history_insert_fillet_action = self.add_insert_fillet_action(menu)
@@ -6125,7 +6214,9 @@ class LayoutManager:
             return
         last = self.timeline_widget.count() - 1
         position = self.timeline_widget.marker_row
-        row = 0 if step == 'first' else last if step == 'last' else position + step
+        row = (0 if step == 'first' else last if step == 'last'
+               else self.timeline_widget.next_filtered_position(position, step)
+               if self.timeline_component_filter_active() else position + step)
         row = min(last, max(0, row))
         if self.action_manager.parametric_graph is not None and (self.timeline_preview is None or step == 'last'):
             self.move_history_marker(row)

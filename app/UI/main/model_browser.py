@@ -269,7 +269,7 @@ class VisibilityDelegate(QtWidgets.QStyledItemDelegate):
             painter.setPen(QtGui.QPen(color, 1, QtCore.Qt.DashLine))
             painter.drawRect(option.rect.adjusted(1, 1, -2, -2))
             painter.restore()
-        color_value = index.data(ModelBrowser.APPEARANCE_ROLE)
+        color_value = index.data(ModelBrowser.COMPONENT_SWATCH_ROLE) or index.data(ModelBrowser.APPEARANCE_ROLE)
         if color_value:
             item = QtWidgets.QStyleOptionViewItem(option)
             self.initStyleOption(item, index)
@@ -348,6 +348,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     SKETCH_ANNOTATION_ROLE = QtCore.Qt.UserRole + 8
     COMPONENT_ROLE = QtCore.Qt.UserRole + 30
     COMPONENT_NAME_ROLE = QtCore.Qt.UserRole + 31
+    COMPONENT_SWATCH_ROLE = QtCore.Qt.UserRole + 32
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -393,6 +394,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.groups['Analysis'].setHidden(True)
         self.document.setExpanded(True)
         self.manager = None
+        self.component_swatches_enabled = False
         self.object_rows = {}
         self.sketch_annotation_rows = {}
         self._annotation_feature = None
@@ -1424,6 +1426,20 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         group = self.groups['Components']
         return (group.child(index) for index in range(group.childCount()))
 
+    def set_component_swatches(self, enabled):
+        self.component_swatches_enabled = bool(enabled)
+        with QtCore.QSignalBlocker(self):
+            for row in self.component_rows():
+                self._apply_component_swatch(row)
+        self.viewport().update()
+
+    def _apply_component_swatch(self, item):
+        from UI.model.timeline_component_scope import component_color
+
+        occurrence, _definition = item.data(0, self.COMPONENT_ROLE)
+        item.setData(0, self.COMPONENT_SWATCH_ROLE, component_color(occurrence)
+                     if self.component_swatches_enabled else None)
+
     def _component_expansion(self):
         return {row.data(0, self.COMPONENT_ROLE)[0]:
                 (row.isExpanded(), row.child(0).isExpanded() if row.childCount() else None)
@@ -1448,6 +1464,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             row = self._add_item(components_group, definition.name, 'folder')
             row.setData(0, self.COMPONENT_ROLE, (identity, definition.identity))
             row.setData(0, self.COMPONENT_NAME_ROLE, definition.name)
+            self._apply_component_swatch(row)
             self._register_object(row, ('component', identity))
             self._translate_component_row(row)
             expanded, bodies_expanded = expansion.get(identity, (True, True))

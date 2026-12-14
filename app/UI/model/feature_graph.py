@@ -1975,6 +1975,7 @@ class FeatureGraph:
         self.results, self.blocked, self.body_names = results, blocked, body_names
         self.link_issues = link_issues
         self.measurements = measurements
+        self.reviewed_touched = reviewed_touched
 
     def to_data(self):
         data = {'version': 1, 'parameters': deepcopy(dict(self._parameters)),
@@ -2112,6 +2113,32 @@ class FeatureGraph:
         item = (source.faces() if kind == 'face' else source.edges())[index]
         body = source.solids()[names.index(name)]
         return any(candidate.is_same(item) for candidate in (body.faces() if kind == 'face' else body.edges()))
+
+    def reordered_range(self, first, last, boundary):
+        """Move a contiguous range in one rebuild, relative to a canonical pre-move gap."""
+        features = self._features
+        if (any(type(value) is not int for value in (first, last, boundary))
+                or not 0 <= first <= last < len(features) or not 0 <= boundary <= len(features)):
+            raise ValueError('Invalid Timeline feature range or position.')
+        if first <= boundary <= last + 1:
+            return self
+        affected = features[min(first, boundary):max(last + 1, boundary)]
+        if any(step.kind in ('component_assign', PLACEMENT_KIND, *ASSEMBLY_JOINT_KINDS) for step in affected):
+            raise ValueError('Cannot move a group across a component assignment, placement or joint.')
+        segment = features[first:last + 1]
+        remainder = (*features[:first], *features[last + 1:])
+        landing = boundary - len(segment) if boundary > last else boundary
+        reordered = (*remainder[:landing], *segment, *remainder[landing:])
+        old_indices = {step.id: index for index, step in enumerate(features)}
+        new_indices = {step.id: index for index, step in enumerate(reordered)}
+        labels = {step.id: step.name for step in features}
+        for step in affected:
+            for dependency in sorted(feature_dependencies(step)):
+                if dependency not in old_indices or old_indices[dependency] >= old_indices[step.id]:
+                    continue  # don't relabel an already unresolved legacy relationship
+                if new_indices[dependency] >= new_indices[step.id]:
+                    raise ValueError(f'“{step.name}” must remain after its source “{labels[dependency]}”.')
+        return FeatureGraph(reordered, self._parameters, previous=self)
 
     def reorder(self, feature_id, position):
         features = list(self.features)

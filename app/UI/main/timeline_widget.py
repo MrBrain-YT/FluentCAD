@@ -11,6 +11,12 @@ INACTIVE_ROLE = QtCore.Qt.UserRole + 4
 ERROR_ROLE = QtCore.Qt.UserRole + 5
 START_ROLE = QtCore.Qt.UserRole + 6
 GROUP_STATUS_ROLE = QtCore.Qt.UserRole + 7
+COMPONENT_SWATCH_ROLE = QtCore.Qt.UserRole + 8
+FILTER_HIDDEN_ROLE = QtCore.Qt.UserRole + 9
+GROUP_BOUNDARY_ROLE = QtCore.Qt.UserRole + 10
+GROUP_ALERT_ROLE = QtCore.Qt.UserRole + 11
+TIMELINE_BASE_TOOLTIP_ROLE = QtCore.Qt.UserRole + 12
+GROUP_RANGE_ROLE = QtCore.Qt.UserRole + 13
 
 
 @lru_cache(maxsize=32)
@@ -157,8 +163,23 @@ class FeatureIconDelegate(QtWidgets.QStyledItemDelegate):
                 painter.setPen(text)
                 painter.setBrush(text if active else QtCore.Qt.NoBrush)
                 painter.drawRect(x + offset - 1, option.rect.top() + 6, 2, 7)
-        failed = index.data(ERROR_ROLE)
-        if failed or index.data(WARNING_ROLE):
+        swatches = index.data(COMPONENT_SWATCH_ROLE)
+        if swatches:
+            palette = swatches[:5]
+            total = min(18., len(palette) * 5.)
+            width = total / len(palette)
+            left = option.rect.center().x() - total * .5
+            painter.setPen(QtCore.Qt.NoPen)
+            for segment, value in enumerate(palette):
+                color = QtGui.QColor(value)
+                if muted or index.data(INACTIVE_ROLE):
+                    color.setAlpha(126)
+                painter.setBrush(color)
+                painter.drawRoundedRect(QtCore.QRectF(left + segment * width, option.rect.bottom() - 13,
+                                                       max(1., width - .65), 2.8), .7, .7)
+        group_alert = index.data(GROUP_ALERT_ROLE)
+        failed = index.data(ERROR_ROLE) or group_alert == 'error'
+        if failed or index.data(WARNING_ROLE) or group_alert == 'warning':
             painter.setPen(QtCore.Qt.NoPen)
             painter.setBrush(QtGui.QColor('#cc4747' if failed else '#c47712'))
             painter.drawEllipse(QtCore.QPoint(option.rect.right() - 4, option.rect.top() + 4), 3, 3)
@@ -167,9 +188,11 @@ class FeatureIconDelegate(QtWidgets.QStyledItemDelegate):
 
 class TimelineList(QtWidgets.QListWidget):
     move_requested = QtCore.Signal(int, int)
+    range_move_requested = QtCore.Signal(int, int, int)
     marker_requested = QtCore.Signal(int)
     group_toggle_requested = QtCore.Signal(int)
     MIME = 'application/x-fluentcad-timeline-row'
+    RANGE_MIME = 'application/x-fluentcad-timeline-range'
 
     def __init__(self):
         super().__init__()
@@ -218,16 +241,36 @@ class TimelineList(QtWidgets.QListWidget):
             color.setAlpha(100)
         return color
 
+    def group_boundary(self, row):
+        item = self.item(row)
+        if item is None or item.data(GROUP_ROLE) != 'collapsed':
+            return row
+        boundary = item.data(GROUP_BOUNDARY_ROLE)
+        if type(boundary) is int and row <= boundary < self.count():
+            return boundary
+        # Older tests and externally constructed lists can omit the role.
+        # A filter-hidden neighbor is not part of this collapsed group.
+        while row + 1 < self.count() and self.item(row + 1).isHidden() and not self.item(row + 1).data(FILTER_HIDDEN_ROLE):
+            row += 1
+        return row
+
+    def next_filtered_position(self, row, step):
+        if not self.count() or not step:
+            return row
+        last = self.count() - 1
+        target = min(last, max(0, row + step))
+        direction = 1 if step > 0 else -1
+        while 0 < target < last and self.item(target).data(FILTER_HIDDEN_ROLE):
+            target += direction
+        return target
+
     def _marker_target(self, point):
         item = self.itemAt(point)
         if item is not None:
             row = self.row(item)
             if point.x() < self.visualItemRect(item).center().x():
                 return max(0, row - 1)
-            if item.data(GROUP_ROLE) == 'collapsed':
-                while row + 1 < self.count() and self.item(row + 1).isHidden():
-                    row += 1
-            return row
+            return self.group_boundary(row)
         if self.count() and point.x() < (self._marker_x(0) or 0):
             return 0
         return self.count() - 1
@@ -387,12 +430,34 @@ class TimelineList(QtWidgets.QListWidget):
             return
         super().mouseReleaseEvent(event)
 
-    def startDrag(self, supported_actions):
+    def selected_drag_range(self):
+        item = self.currentItem()
         row = self.currentRow()
-        if row <= 0 or not self.can_reorder():
+        if row <= 0 or item is None or item.isHidden():
+            return None
+        rows = sorted(self.row(entry) for entry in self.selectedItems() if not entry.isHidden())
+        if row not in rows:
+            rows = [row]
+        if len(rows) > 1:
+            if rows[0] <= 0 or len(rows) != rows[-1] - rows[0] + 1 or any(
+                    self.item(index).data(GROUP_ROLE) == 'collapsed' for index in rows):
+                return None
+            return rows[0], rows[-1]
+        if item.data(GROUP_ROLE) == 'collapsed':
+            end = item.data(GROUP_RANGE_ROLE)
+            return (row, end) if type(end) is int and end >= row else None
+        return row, row
+
+    def startDrag(self, supported_actions):
+        chosen = self.selected_drag_range()
+        if chosen is None or not self.can_reorder():
             return
+        first, last = chosen
         data = QtCore.QMimeData()
-        data.setData(self.MIME, str(row).encode('ascii'))
+        if first == last:
+            data.setData(self.MIME, str(first).encode('ascii'))
+        else:
+            data.setData(self.RANGE_MIME, f'{first}:{last}'.encode('ascii'))
         drag = QtGui.QDrag(self)
         drag.setMimeData(data)
         icon = self.currentItem().icon()
@@ -402,7 +467,8 @@ class TimelineList(QtWidgets.QListWidget):
         self.indicator.hide()
 
     def dragEnterEvent(self, event):
-        if event.source() is self and event.mimeData().hasFormat(self.MIME) and self.can_reorder():
+        if (event.source() is self and self.can_reorder()
+                and (event.mimeData().hasFormat(self.MIME) or event.mimeData().hasFormat(self.RANGE_MIME))):
             event.acceptProposedAction()
 
     def _boundary(self, point):
@@ -415,7 +481,7 @@ class TimelineList(QtWidgets.QListWidget):
             row = self.row(item)
             bounds = self.visualItemRect(item)
             if row == 0 or point.x() >= bounds.center().x():
-                row += 1
+                row = self.group_boundary(row) + 1
                 x = bounds.right()
             else:
                 x = bounds.left()
@@ -435,11 +501,24 @@ class TimelineList(QtWidgets.QListWidget):
 
     def dropEvent(self, event):
         self.indicator.hide()
-        if event.source() is not self or not self.can_reorder() or not event.mimeData().hasFormat(self.MIME):
+        if event.source() is not self or not self.can_reorder():
             return
-        old = int(bytes(event.mimeData().data(self.MIME)))
         boundary, _ = self._boundary(event.position().toPoint())
-        new = max(1, min(self.count() - 1, boundary - int(boundary > old)))
-        if 0 < old < self.count() and old != new:
-            self.move_requested.emit(old, new)
-        event.acceptProposedAction()
+        if event.mimeData().hasFormat(self.RANGE_MIME):
+            try:
+                first, last = map(int, bytes(event.mimeData().data(self.RANGE_MIME)).decode('ascii').split(':'))
+            except (UnicodeError, ValueError):
+                return
+            if (0 < first < last < self.count() and
+                    1 <= boundary <= self.count() and not first <= boundary <= last + 1):
+                self.range_move_requested.emit(first, last, boundary)
+                event.acceptProposedAction()
+        elif event.mimeData().hasFormat(self.MIME):
+            try:
+                old = int(bytes(event.mimeData().data(self.MIME)))
+            except ValueError:
+                return
+            new = max(1, min(self.count() - 1, boundary - int(boundary > old)))
+            if 0 < old < self.count() and old != new:
+                self.move_requested.emit(old, new)
+                event.acceptProposedAction()

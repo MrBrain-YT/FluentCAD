@@ -6,6 +6,20 @@ from UI.main.ribbon_group import RibbonCommandMenu, RibbonGroup
 
 
 _RU = {
+    'Hide all inactive features': 'Скрыть операции неактивных компонентов',
+    'Component Color Swatch': 'Цветные метки компонентов',
+    'Keep the active component, shared steps and unresolved history visible.':
+        'Показывать активный компонент, общие и неразрешённые операции.',
+    'Show the same component colors in the Browser and Timeline.':
+        'Показывать одинаковые метки компонентов в дереве и на Timeline.',
+    'Components: {names}': 'Компоненты: {names}',
+    'This group contains steps that need attention.': 'В группе есть шаги, требующие внимания.',
+    'Search by name, operation, component or step number': 'Поиск по названию, команде, компоненту или номеру',
+    'Exclude filtered components': 'Исключить скрытые компоненты',
+    'Hidden by the active component filter. Show in Timeline will reveal this step.':
+        'Шаг скрыт фильтром активного компонента. Его можно показать на Timeline.',
+
+
     'Emboss': 'Рельеф', 'Deboss': 'Углубление', 'Edit Emboss': 'Редактировать рельеф',
     'Effect': 'Эффект', 'Sketch Profiles': 'Профили эскиза', 'Support faces': 'Опорные грани',
     'Flip Normal': 'Развернуть нормаль', 'Horizontal Distance': 'Горизонтальное смещение',
