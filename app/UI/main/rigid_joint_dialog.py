@@ -443,8 +443,11 @@ class RigidJointDialog(QtWidgets.QDialog):
             self.candidate, self.preview_feature = graph, feature
             self.confirm.setEnabled(True)
             self.preview.setEnabled(self.manager is not None and not self.as_built)
-            self.message.setText('Ready. Both components stay exactly where they are.' if self.as_built
-                                 else 'Ready. The pose will be recalculated when either origin is edited.')
+            from UI.model.motion_link import active_endpoint_link
+            linked = active_endpoint_link(graph, feature.id) if self.editing and (self.revolute or self.slider) else None
+            self.message.setText('Ready. Both components stay exactly where they are.' if self.as_built else
+                                 'Ready. Both linked joint positions will update together.' if linked else
+                                 'Ready. The pose will be recalculated when either origin is edited.')
             if self.preview.isChecked() and self.preview.isEnabled():
                 self._show_preview()
         except (ValueError, RuntimeError) as exc:
@@ -472,7 +475,11 @@ class RigidJointDialog(QtWidgets.QDialog):
 
         try:
             graph = self.candidate
-            members = self.preview_feature.parameters['members']
+            members = set(self.preview_feature.parameters['members'])
+            from UI.model.motion_link import active_endpoint_link
+            if (self.revolute or self.slider) and (link := active_endpoint_link(graph, self.preview_feature.id)):
+                other = link.slider if self.revolute else link.revolute
+                members.update(graph.feature_step(other).parameters['members'])
             names = graph.body_names[graph.latest_solid_id]
             bodies = [cad.Solid(TopoDS.Solid_s(BRepBuilderAPI_Copy(body.wrapped, True, False).Shape()))
                       for body, name in zip(graph.latest_solid.solids(), names, strict=True) if name in members]

@@ -15,6 +15,8 @@ from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, live_joint_fr
 from UI.model.transforms import move_copy_bodies, place_bodies, place_body_groups
 
 _MAX_INDEPENDENT_JOINTS = 16
+SCALAR_MOTION_KINDS = frozenset((REVOLUTE_JOINT_KIND, SLIDER_JOINT_KIND))
+MOTION_LINK_KIND = 'motion_link_scalar_pair'
 MAX_RIGID_GROUP_MOVERS = 8
 _GROUP_EXCLUSIVE = 'A Rigid Group cannot share a Timeline with any other assembly joint or group.'
 JOINT_TARGET_OFFSET = 'target_offset'
@@ -91,24 +93,38 @@ def dependencies(args):
 
 def validate_history(features):
     """The supported assembly block remains terminal for solids and ownership."""
-    count, movers, active, group_seen = 0, 0, False, False
+    count, active, group_seen, link_seen = 0, False, False, False
+    movers = []
     permitted = {'datum_plane', 'datum_axis', 'datum_point', 'planar_sketch', 'rectangle_sketch',
                  'spatial_sketch', *JOINT_ORIGIN_KINDS}
     for feature in features:
         if feature.kind in ASSEMBLY_JOINT_KINDS:
             count += 1
+            if link_seen:
+                return feature.id, 'Assembly joints must precede the Motion Link.'
             group_seen = group_seen or feature.kind == RIGID_GROUP_KIND
             if group_seen and count > 1:
                 return feature.id, _GROUP_EXCLUSIVE
-            movers += feature.kind in MOTION_JOINT_KINDS
-            if movers > 1:
-                return feature.id, 'Only one movable joint is supported per assembly.'
+            if feature.kind in MOTION_JOINT_KINDS:
+                if movers and (len(movers) != 1 or not {movers[0].kind, feature.kind} == SCALAR_MOTION_KINDS
+                               or _joint_origin_ids(movers[0]) & _joint_origin_ids(feature)):
+                    return feature.id, 'Only one movable joint is supported except for a disjoint Revolute and Slider pair.'
+                movers.append(feature)
             if count > _MAX_INDEPENDENT_JOINTS:
                 return feature.id, 'An assembly can contain at most 16 independent joints.'
             active = active or not feature.suppressed
+        elif feature.kind == MOTION_LINK_KIND:
+            if link_seen or len(movers) != 2:
+                return feature.id, 'Motion Link requires exactly one preceding Revolute and Slider pair.'
+            link_seen = True
         elif active and not feature.suppressed and feature.kind not in permitted:
             return feature.id, 'Suppress or remove active assembly joints before adding later solid or ownership operations.'
     return None
+
+
+def _joint_origin_ids(feature):
+    return {value for value in (feature.parameters.get('moving'), feature.parameters.get('stationary'))
+            if isinstance(value, str)}
 
 
 def _assembly_source(base, prefix, results, pairs):
@@ -662,7 +678,7 @@ def prepare_rigid_joint(graph, moving, stationary, *, mode='aligned', offset=_ZE
 def prepare_revolute_joint(graph, moving, stationary, *, angle=0., limits=None):
     limits = validate_revolute_limits(limits)
     angle = _limited_revolute_angle(angle, limits)
-    require_movable_slot(graph.features, REVOLUTE_JOINT_KIND)
+    require_movable_slot(graph.features, REVOLUTE_JOINT_KIND, (moving, stationary))
     base, args = _prepare_pair(graph, moving, stationary, 'revolute')
     args[REVOLUTE_DRIVE_ANGLE] = angle
     if limits:
@@ -670,20 +686,22 @@ def prepare_revolute_joint(graph, moving, stationary, *, angle=0., limits=None):
     return base, args
 
 
-def require_movable_slot(features, requested):
+def require_movable_slot(features, requested, endpoints=()):
     if any(feature.kind == requested for feature in features):
         label = {REVOLUTE_JOINT_KIND: 'revolute', SLIDER_JOINT_KIND: 'slider',
                  CYLINDRICAL_JOINT_KIND: 'cylindrical', PIN_SLOT_JOINT_KIND: 'Pin-Slot',
                  PLANAR_JOINT_KIND: 'planar', BALL_JOINT_KIND: 'ball'}[requested]
         raise ValueError(f'Only one {label} joint is supported per assembly.')
-    if any(feature.kind in MOTION_JOINT_KINDS for feature in features):
-        raise ValueError('Only one movable joint is supported per assembly.')
+    movers = [feature for feature in features if feature.kind in MOTION_JOINT_KINDS]
+    if movers and (len(movers) != 1 or {requested, movers[0].kind} != SCALAR_MOTION_KINDS
+                   or set(endpoints) & _joint_origin_ids(movers[0])):
+        raise ValueError('Only one movable joint is supported except for a disjoint Revolute and Slider pair.')
 
 
 def prepare_slider_joint(graph, moving, stationary, *, distance=0., limits=None):
     limits = validate_slider_limits(limits)
     distance = _limited_slider_distance(distance, limits)
-    require_movable_slot(graph.features, SLIDER_JOINT_KIND)
+    require_movable_slot(graph.features, SLIDER_JOINT_KIND, (moving, stationary))
     base, args = _prepare_pair(graph, moving, stationary, 'slider')
     if limits:
         args[SLIDER_LIMITS] = limits
@@ -770,7 +788,11 @@ def drive_revolute_joint(graph, identity, angle, *, limits=_KEEP_MOTION_LIMITS):
         raise ValueError('Select one active revolute joint in the Timeline.')
     args = dict(feature.parameters)
     limits = validate_revolute_limits(args.get(REVOLUTE_LIMITS) if limits is _KEEP_MOTION_LIMITS else limits)
-    args[REVOLUTE_DRIVE_ANGLE] = _limited_revolute_angle(angle, limits)
+    adjusted = _limited_revolute_angle(angle, limits)
+    from UI.model.motion_link import active_endpoint_link
+    if active_endpoint_link(graph, identity) is not None and abs(angle - adjusted) > 1.e-10:
+        raise ValueError('Set signed Revolute motion limits before driving a linked angle beyond the wrapped range.')
+    args[REVOLUTE_DRIVE_ANGLE] = adjusted
     if limits:
         args[REVOLUTE_LIMITS] = limits
     else:
@@ -827,7 +849,12 @@ def drive_planar_joint(graph, identity, xy, angle, *, limits=_KEEP_MOTION_LIMITS
 def _replace_joint_pose(graph, feature, args):
     if args == feature.parameters:
         return graph
-    candidate = graph.replacing(replace(feature, parameters=args))
+    from UI.model.motion_link import linked_changes
+
+    changed = {feature.id: replace(feature, parameters=args)}
+    if feature.kind in SCALAR_MOTION_KINDS:
+        changed.update(linked_changes(graph, feature, args))
+    candidate = graph.replacing_many(changed)
     if feature.id not in candidate.results:
         raise ValueError(candidate.blocked.get(feature.id, 'The joint pose could not be solved.'))
     for entry in candidate.features:

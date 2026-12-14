@@ -19,6 +19,7 @@ from UI.model.derive_solid import derived_label
 from UI.model.derive_sketch import DERIVE_SKETCH_KIND
 from UI.main.joint_symbols import JointSymbols
 from UI.model.component_graph import MOTION_JOINT_KINDS, RIGID_JOINT_KIND
+from UI.model.rigid_joint import MOTION_LINK_KIND
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
@@ -149,8 +150,9 @@ class ModelBrowserPanel(QtWidgets.QFrame):
             for group in self.tree.groups.values():
                 if not group.isHidden():
                     group.setExpanded(expanded)
-            if not self.tree.joint_group.isHidden():
-                self.tree.joint_group.setExpanded(expanded)
+            for branch in (self.tree.joint_group, self.tree.motion_link_group):
+                if not branch.isHidden():
+                    branch.setExpanded(expanded)
             for row in self.tree.component_rows():
                 if not row.isHidden() and row.childCount():
                     row.setExpanded(expanded)
@@ -403,6 +405,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.joint_group = self._add_item(self.groups['Relationships'], 'Joints', 'folder')
         self.joint_group.setFlags(self.joint_group.flags() & ~QtCore.Qt.ItemIsSelectable)
         self.joint_group.setExpanded(True)
+        self.motion_link_group = self._add_item(self.groups['Relationships'], 'Motion Links', 'folder')
+        self.motion_link_group.setFlags(self.motion_link_group.flags() & ~QtCore.Qt.ItemIsSelectable)
+        self.motion_link_group.setExpanded(True)
         self.groups['Relationships'].setHidden(True)
         self.joint_symbols = JointSymbols()
         self._section_rows = {}
@@ -457,6 +462,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 group.setToolTip(0, translate(name))
             self.joint_group.setText(0, translate('Joints'))
             self.joint_group.setToolTip(0, translate('Joints'))
+            self.motion_link_group.setText(0, translate('Motion Links'))
+            self.motion_link_group.setToolTip(0, translate('Motion Links'))
             for row in self.component_rows():
                 self._translate_component_row(row)
                 if row.childCount():
@@ -576,6 +583,18 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             action.setEnabled(editable and available)
             action.triggered.connect(lambda: self.object_command_requested.emit(name, key))
             return action
+
+        if kind == 'motion_link':
+            feature = graph.feature_step(key[1]) if graph is not None else None
+            if feature is None:
+                menu.deleteLater()
+                return None
+            root = getattr(self.manager, 'active_component_occurrence', None) is None
+            command(self._translate('Show in Timeline'), 'motion_link_timeline')
+            command(self._translate('Edit Motion Link…'), 'motion_link_edit', available=root)
+            command(self._translate('Unsuppress Motion Link' if feature.suppressed else 'Suppress Motion Link'),
+                    'motion_link_suppress', available=root)
+            return menu
 
         if kind == 'joint':
             row = self.joint_symbols.rows.get(key[1])
@@ -1108,7 +1127,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             manager.project_selection.changed = self.sync_scene_selection
         self.manager = manager
         old_mask = self._component_hidden_bodies
-        joint_rows = tuple(key for key in self.selected_object_keys() if key[0] == 'joint')
+        joint_rows = tuple(key for key in self.selected_object_keys() if key[0] in ('joint', 'motion_link'))
         with QtCore.QSignalBlocker(self):
             self._refresh_geometry(manager)
         if old_mask != self._component_hidden_bodies:
@@ -1338,18 +1357,22 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             section = label + ' ' + group.text(0)
             any_visible = not words or all(word in section.casefold() for word in words)
             if label == 'Relationships':
-                branch = section + ' Joints ' + self.joint_group.text(0)
-                visible = False
-                for index in range(self.joint_group.childCount()):
-                    item = self.joint_group.child(index)
-                    match = all(word in (branch + ' ' + item.text(0)).casefold() for word in words)
-                    item.setHidden(not match)
-                    visible |= match
-                self.joint_group.setHidden(not visible)
-                group.setHidden(not visible)
-                if words and visible:
+                any_branch = False
+                for folder in (self.joint_group, self.motion_link_group):
+                    branch = section + ' ' + folder.text(0)
+                    visible = False
+                    for index in range(folder.childCount()):
+                        item = folder.child(index)
+                        match = all(word in (branch + ' ' + item.text(0)).casefold() for word in words)
+                        item.setHidden(not match)
+                        visible |= match
+                    folder.setHidden(not visible)
+                    any_branch |= visible
+                    if words and visible:
+                        folder.setExpanded(True)
+                group.setHidden(not any_branch)
+                if words and any_branch:
                     group.setExpanded(True)
-                    self.joint_group.setExpanded(True)
                 continue
             for index in range(group.childCount()):
                 item = group.child(index)
@@ -1412,9 +1435,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if any(kind == 'constraint' for kind, _ in self.manager.history_selection_items):
                 self.manager.set_history_selection([])
         if (keys or not self.selectedItems()) and self.manager is not None:
-            self.manager.project_selection.select([key for key in keys if key[0] != 'joint'])
+            self.manager.project_selection.select([key for key in keys if key[0] not in ('joint', 'motion_link')])
             visibility = self.manager.object_visibility
-            gated = [key for key in keys if key[0] == 'joint' or not visibility.visible(OBJECT_CATEGORIES.get(key[0]))]
+            gated = [key for key in keys if key[0] in ('joint', 'motion_link') or not visibility.visible(OBJECT_CATEGORIES.get(key[0]))]
             self.sync_scene_selection(preserve=gated)
             self._highlight_joint(next((key[1] for key in keys if key[0] == 'joint'), None))
 
@@ -1803,9 +1826,29 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 text = self._translate('Suppressed joint') if entry.state == 'suppressed' else (
                     self._translate(entry.error) if entry.error else self._translate('Joint is unavailable'))
             item.setToolTip(0, '<qt>' + escape(text) + '</qt>')
+        self.motion_link_group.takeChildren()
+        graph = manager.parametric_graph
+        for step in (graph.steps_of_kind(MOTION_LINK_KIND) if graph is not None else ()):
+            row = self._add_item(self.motion_link_group, self._translate(step.name), 'motion_link_scalar_pair')
+            self._register_object(row, ('motion_link', step.id))
+            if step.suppressed or step.id not in graph.results:
+                row.setForeground(0, self.palette().color(QtGui.QPalette.PlaceholderText))
+                hint = self._translate('Suppressed Motion Link' if step.suppressed else graph.blocked.get(step.id, ''))
+            else:
+                link = graph.results[step.id]
+                first = graph.feature_name(link.revolute)
+                second = graph.feature_name(link.slider)
+                from UI.model.document_units import LENGTH_UNITS
+                units = getattr(manager, 'document_units', 'mm')
+                length = link.angle_unit * link.pitch / LENGTH_UNITS[units]
+                hint = self._translate('{first} ↔ {second}: +{angle}° → {length} {units}').format(
+                    first=first, second=second, angle=f'{link.angle_unit:.8g}', length=f'{length:+.8g}', units=units)
+            row.setToolTip(0, '<qt>' + escape(hint) + '</qt>')
         has_rows = bool(self.joint_symbols.rows)
-        self.groups['Relationships'].setHidden(not has_rows)
+        has_links = bool(self.motion_link_group.childCount())
+        self.groups['Relationships'].setHidden(not (has_rows or has_links))
         self.joint_group.setHidden(not has_rows)
+        self.motion_link_group.setHidden(not has_links)
         if was_empty and has_rows and not self.query:
             self.groups['Relationships'].setExpanded(True)
             self.joint_group.setExpanded(True)

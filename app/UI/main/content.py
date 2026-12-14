@@ -1850,6 +1850,7 @@ class LayoutManager:
                       'pin_slot_joint_orthogonal': 'Drive Pin-Slot Joint…',
                       'ball_joint_center': 'Drive Ball Joint…',
                       'planar_joint_face': 'Drive Planar Joint…',
+                      'motion_link_scalar_pair': 'Edit Motion Link…',
                       'base_feature': 'Edit Base Feature',
                       'local_component_instance': 'Edit Linked Position…',
                       'external_component_reference': 'Edit External Position…',
@@ -1917,7 +1918,7 @@ class LayoutManager:
                            if feature.kind in reselect_text and not {'profile_faces', 'curves'}.intersection(feature.parameters) else None)
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = (menu.addAction('Edit parameters (JSON)')
-                       if feature.kind not in ('rigid_joint_as_built', 'base_feature', *DERIVED_KINDS, DERIVE_SKETCH_KIND)
+                       if feature.kind not in ('rigid_joint_as_built', 'motion_link_scalar_pair', 'base_feature', *DERIVED_KINDS, DERIVE_SKETCH_KIND)
                        and not (is_construction_pattern or is_native_mirror) else None)
         rename_action = menu.addAction('Rename')
         selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
@@ -2136,7 +2137,7 @@ class LayoutManager:
 
     def timeline_browser_key(self, feature, graph):
         rows = getattr(getattr(self, 'model_browser', None), 'object_rows', {})
-        for key in (('joint', feature.id), ('sketch', feature.id), ('datum', feature.id)):
+        for key in (('motion_link', feature.id), ('joint', feature.id), ('sketch', feature.id), ('datum', feature.id)):
             if key in rows:
                 return key
         names = graph.body_names.get(graph.latest_solid_id, ())
@@ -2201,6 +2202,8 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.kind == 'motion_link_scalar_pair':
+            return self.open_motion_link(feature.id)
         if feature.kind == DERIVE_SKETCH_KIND:
             return self.run_browser_command(f'derive_sketch:update:{feature.id}')
         if feature.kind == DERIVE_KIND:
@@ -4797,6 +4800,10 @@ class LayoutManager:
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self.window, 'Import Sketch DXF', str(exc))
 
+    def open_motion_link(self, identity=None):
+        from UI.main.motion_link_dialog import open_motion_link
+        return open_motion_link(self, identity)
+
     def create_rigid_group(self):
         from UI.main.rigid_group_dialog import create_rigid_group
         return create_rigid_group(self)
@@ -6869,6 +6876,25 @@ class LayoutManager:
         if (item is None or manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
                 or manager.selecting_sketch_plane or manager.profile_selection_callback is not None):
             return
+        if key[0] == 'motion_link':
+            if not self._direct_model_allowed() or (graph := manager.parametric_graph) is None:
+                return False
+            feature = graph.feature_step(key[1])
+            if feature is None or feature.kind != 'motion_link_scalar_pair':
+                return False
+            if command == 'motion_link_timeline':
+                return self.reveal_timeline_feature(feature.id)
+            if manager.active_component_occurrence is not None:
+                return False
+            if command == 'motion_link_edit':
+                return self.open_motion_link(feature.id)
+            if command == 'motion_link_suppress':
+                try:
+                    return self.apply_timeline_suppression(graph, {feature.id}, not feature.suppressed)
+                except (ValueError, RuntimeError) as exc:
+                    self.report_status(str(exc))
+                    return False
+            return False
         if key[0] == 'joint':
             from UI.main.joint_relationship_commands import run_joint_relationship_command
             return run_joint_relationship_command(self, command, key[1])
@@ -8724,6 +8750,7 @@ class LayoutManager:
             ("planar_joint_face", "Planar Joint…", self.create_planar_joint),
             ("ball_joint_center", "Ball Joint…", self.create_ball_joint),
             ("rigid_group_native", "Rigid Group…", self.create_rigid_group),
+            ("motion_link_scalar_pair", "Motion Link…", self.open_motion_link),
         ], {"rigid_joint_aligned", "rigid_joint_as_built"})
 
         self.ribbon_group(top_layout, 'configure', "Configure", [

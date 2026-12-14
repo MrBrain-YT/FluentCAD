@@ -426,6 +426,9 @@ def _read_shape(data):
 
 
 def _joint_frame_capabilities(manifest):
+    from UI.model.motion_link import read_motion_link
+    from UI.model.rigid_joint import MOTION_LINK_KIND
+
     graphs = [manifest.get('feature_graph')]
     history = manifest.get('graph_history')
     if isinstance(history, dict):
@@ -441,6 +444,8 @@ def _joint_frame_capabilities(manifest):
             continue
         joint_count = 0
         for feature in graph['features']:
+            if isinstance(feature, dict) and feature.get('kind') == MOTION_LINK_KIND:
+                read_motion_link(feature.get('parameters'))
             if isinstance(feature, dict) and feature.get('kind') == REVOLUTE_JOINT_KIND:
                 revolute_arguments(feature.get('parameters'))
             if isinstance(feature, dict) and feature.get('kind') == SLIDER_JOINT_KIND:
@@ -670,6 +675,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 70
     if _uses_joint_symbols(manifest):
         manifest['version'] = 71
+    if _uses_scalar_motion_links(manifest):
+        manifest['version'] = 72
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -764,6 +771,18 @@ def validate_sketch_draft(draft, *, previous=None):
     return graph, feature.id, draft['is_new']
 
 
+def _uses_scalar_motion_links(manifest):
+    from UI.model.rigid_joint import MOTION_LINK_KIND, SCALAR_MOTION_KINDS
+
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        kinds = [row.get('kind') for row in graph['features'] if isinstance(row, dict)]
+        if MOTION_LINK_KIND in kinds or sum(kind in SCALAR_MOTION_KINDS for kind in kinds if isinstance(kind, str)) > 1:
+            return True
+    return False
+
+
 def _uses_joint_symbols(manifest):
     visibility = manifest.get('visibility')
     return isinstance(visibility, dict) and 'visible_joint_symbols' in visibility
@@ -851,12 +870,14 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 72)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 73)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 71) != _uses_joint_symbols(manifest):
+            if (version == 72) != _uses_scalar_motion_links(manifest):
+                raise ValueError('Invalid Motion Link or dual scalar joint version in snapshot.')
+            if version < 72 and (version == 71) != _uses_joint_symbols(manifest):
                 raise ValueError('Invalid joint visibility version in snapshot.')
-            if version == 71 and not validate_visibility(manifest['visibility']).get('visible_joint_symbols'):
+            if _uses_joint_symbols(manifest) and not validate_visibility(manifest['visibility']).get('visible_joint_symbols'):
                 raise ValueError('The joint visibility list must not be empty.')
             if version < 71 and (version == 70) != _uses_extended_joint_limits(manifest):
                 raise ValueError('Invalid independent joint motion limits version in snapshot.')

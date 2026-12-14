@@ -34,7 +34,7 @@ from UI.model.linked_occurrence import build_linked_instance, guard_linked_assig
 from UI.model.remove_objects import build_removal, removal_arguments, stops_solid_history
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
 from UI.model.component_placement import PLACEMENT_KIND, build_component_translation, placement_dependencies
-from UI.model.rigid_joint import (ASSEMBLY_JOINT_KINDS, build_rigid_joint, dependencies as rigid_dependencies,
+from UI.model.rigid_joint import (ASSEMBLY_JOINT_KINDS, MOTION_LINK_KIND, build_rigid_joint, dependencies as rigid_dependencies,
                                   validate_history as validate_rigid_history)
 from UI.model.geometry_references import resolve_reference
 from UI.model.body_visibility import describe_body, resolve_body_targets, resolve_body_reference, resolve_solid_body_reference
@@ -280,6 +280,8 @@ def feature_dependencies(feature):
         dependencies.update(placement_dependencies(args))
     if feature.kind in ASSEMBLY_JOINT_KINDS:
         dependencies.update(rigid_dependencies(args))
+    if feature.kind == MOTION_LINK_KIND:
+        dependencies.update(value for value in (args.get('revolute'), args.get('slider')) if isinstance(value, str))
     if feature.kind in ('datum_plane', 'datum_axis', 'datum_point'):
         dependencies.update(ref.get('feature_id') for ref in args.get('references', ()))
     if (feature.kind == 'datum_plane' and args.get('method') == JOINT_PLANE_METHOD
@@ -303,6 +305,9 @@ class FeatureGraph:
     @property
     def features(self):
         return deepcopy(self._features)
+
+    def steps_of_kind(self, kind):
+        return deepcopy(tuple(feature for feature in self._features if feature.kind == kind))
 
     def feature_name(self, feature_id):
         return next((feature.name for feature in self._features if feature.id == feature_id), None)
@@ -436,6 +441,13 @@ class FeatureGraph:
 
     def replacing(self, feature):
         return FeatureGraph([feature if saved.id == feature.id else saved for saved in self._features],
+                            self._parameters, previous=self)
+
+    def replacing_many(self, replacements):
+        if (not replacements or replacements.keys() - {saved.id for saved in self._features}
+                or any(not isinstance(value, Feature) or value.id != key for key, value in replacements.items())):
+            raise ValueError('All replacements must preserve an existing feature identity.')
+        return FeatureGraph([replacements.get(saved.id, saved) for saved in self._features],
                             self._parameters, previous=self)
 
     def with_dimension_placement(self, feature_id, index, placement):
@@ -637,6 +649,12 @@ class FeatureGraph:
                         continue
                 elif feature.kind in ASSEMBLY_JOINT_KINDS:
                     result, issue = build_rigid_joint(feature, features[:index], results, body_names, seen)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
+                elif feature.kind == MOTION_LINK_KIND:
+                    from UI.model.motion_link import evaluate_motion_link
+                    result, issue = evaluate_motion_link(feature, features[:index], results)
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue

@@ -569,6 +569,14 @@ def _link(g, key):
         g.line((12, 9), (21, 9), color=TEAL, width=2.2)
         g.line((18, 6), (21, 9), color=TEAL, width=2.2)
         g.line((18, 12), (21, 9), color=TEAL, width=2.2)
+    elif key == 'motion_link_scalar_pair':
+        g.oval(9, 15, 5, 5, fill=LIGHT)
+        g.line((9, 15), (9, 10), color=VIOLET, width=2.)
+        g.line((9, 15), (13, 17), color=VIOLET, width=2.)
+        g.rect(19, 11, 9, 8, fill=LIGHT)
+        g.line((15, 22), (28, 22), color=TEAL, width=2.2)
+        g.head((24, 22), (28, 22), TEAL)
+        g.line((14, 14), (19, 14), color=INK, width=2.2)
     elif key in ('relink', 'break_link', 'manage_lost_projections', 'external_component'):
         g.rect(4, 11, 11, 9, color=INK, radius=4)
         g.rect(17, 11, 11, 9, color=TEAL, radius=4)
@@ -861,7 +869,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
 MODIFY = set('trim extend break blend offset offset_copy move move_linear move_rotation move_between_points move_absolute_position align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern construction_pattern entity_mirror construction_mirror material_mirror'.split())
 LINK = set('project project_face project_silhouette project_curve project_vertex project_surface include include_curve '
-           'intersect intersect_face intersect_edge relink break_link manage_lost_projections external_component derive_solid derive_to_new derive_sketch'.split())
+           'intersect intersect_face intersect_edge relink break_link manage_lost_projections external_component derive_solid derive_to_new derive_sketch motion_link_scalar_pair'.split())
 
 
 def _draw(g, key):
