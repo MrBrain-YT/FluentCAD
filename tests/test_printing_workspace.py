@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 from threading import Event
+from time import monotonic
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -83,13 +84,16 @@ class PrintingWorkspaceTest(unittest.TestCase):
         path.chmod(0o755)
         return path.resolve()
 
-    def wait(self, ready):
-        for _ in range(120):
+    def wait(self, ready, *, timeout=2.4, diagnostic=None):
+        deadline = monotonic() + timeout
+        while True:
             self.app.processEvents()
             if ready():
                 return
+            if monotonic() >= deadline:
+                break
             QtTest.QTest.qWait(20)
-        self.fail('Background printing operation did not complete')
+        self.fail(diagnostic() if diagnostic else 'Background printing operation did not complete')
 
     def enter(self):
         owner = self.owner
@@ -391,18 +395,32 @@ class PrintingWorkspaceTest(unittest.TestCase):
         save_snapshot(colored, body, [], [],
                       view={'body_appearances': [{'body': describe_body(body), 'color': '#198e91'}]})
         self.owner.settings.setValue('printing/transfer_mode', 'color')
-        printing.send_paths([colored])
+        self.assertTrue(printing.send_paths([colored]))
+        self.assertEqual(printing.pending_paths, (colored,))
         self.owner.settings.setValue('printing/transfer_mode', 'step')
         self.installed['orca'] = [('v2.3', self.exe)]
         printing.refresh_environment()
-        self.wait(lambda: bool(printing.last_exports))
-        self.assertEqual(printing.last_exports[0].suffix, '.3mf')
+        self.wait(lambda: printing.scan.pending is None, timeout=10,
+                  diagnostic=lambda: 'Slicer discovery did not finish')
+        self.assertEqual(printing.selected_executable(), str(self.exe), printing.result.text())
+        self.assertFalse(printing.pending_paths, printing.result.text())
+        # Native STEP and mesh writers run on the export worker. Wait for
+        # completion, not just for success, so export errors surface directly.
+        self.wait(lambda: printing.export.pending is None, timeout=10,
+                  diagnostic=lambda: f'Queued color export did not finish: {printing.result.text()}')
+        self.assertFalse(printing.failed_paths, printing.result.text())
+        color_file, = printing.last_exports
+        self.assertEqual(color_file.suffix, '.3mf')
+        self.assertTrue(color_file.is_file())
         plain = self.directory / 'Dropped with STEP selected.fcad'
         plain.write_bytes(colored.read_bytes())
-        printing.send_paths([plain])
-        self.wait(lambda: printing.export.pending is None)
-        self.assertEqual(printing.last_exports[0].suffix, '.stp')
-        self.assertEqual(len(tuple(printing.last_exports[0].parent.iterdir())), 1)
+        self.assertTrue(printing.send_paths([plain]))
+        self.wait(lambda: printing.export.pending is None, timeout=10,
+                  diagnostic=lambda: f'STEP export did not finish: {printing.result.text()}')
+        self.assertFalse(printing.failed_paths, printing.result.text())
+        step_file, = printing.last_exports
+        self.assertEqual(step_file.suffix, '.stp')
+        self.assertEqual(tuple(step_file.parent.iterdir()), (step_file,))
 
     def test_valid_project_still_sends_if_a_batch_contains_a_broken_file(self):
         self.installed['orca'] = [('v2.3', self.exe)]
