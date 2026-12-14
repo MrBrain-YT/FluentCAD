@@ -20,6 +20,7 @@ from PySide6 import QtCore, QtWidgets
 from vtkmodules.vtkRenderingCore import vtkCellPicker
 
 from UI.main.component_commands import TranslateComponentDialog
+from UI.main.component_position_preview import ComponentPositionPreview
 from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
 from UI.model.ActionManager import ActionManager
@@ -78,6 +79,9 @@ class ComponentPlacementTest(unittest.TestCase):
         manager.timeline_callback = lambda: browser.refresh(manager)
         browser.refresh(manager)
         original = list(baseline.latest_solid.solids())
+        initial_source = scene.actors['main_part']
+        initial_clip = scene.camera.GetClippingRange()
+        undo_count = len(manager.graph_undo)
         names = baseline.body_names[baseline.latest_solid_id]
         translation = (5, 23, 3)
         errors = []
@@ -86,8 +90,30 @@ class ComponentPlacementTest(unittest.TestCase):
             dialog = self.app.activeModalWidget()
             try:
                 self.assertIsInstance(dialog, TranslateComponentDialog)
+                self.assertEqual(dialog.capture.text(), 'Capture Position')
+                self.assertFalse(dialog.capture.isEnabled())
+                dialog.fields[0].setValue(12)
+                first_actor = dialog.preview.display.actors['moving']
+                first_mesh = first_actor.GetMapper().GetInput()
+                self.assertFalse(first_actor.GetPickable())
+                self.assertFalse(initial_source.GetVisibility())
+                dialog.fields[1].setValue(9)
+                self.assertIs(first_actor, dialog.preview.display.actors['moving'])
+                self.assertIs(first_mesh, first_actor.GetMapper().GetInput())
+                np.testing.assert_allclose(first_actor.GetMatrix().MultiplyPoint((0., 0., 0., 1.))[:3],
+                                           (12., 9., 0.), atol=1.e-8)
+                self.assertIs(manager.parametric_graph, baseline)
+                self.assertIs(manager.current_part, baseline.latest_solid)
+                self.assertEqual(len(manager.graph_undo), undo_count)
+                dialog.revert.click()
+                self.assertEqual(dialog.offsets(), (0., 0., 0.))
+                self.assertFalse(dialog.capture.isEnabled())
+                self.assertTrue(initial_source.GetVisibility())
+                self.assertEqual(scene.camera.GetClippingRange(), initial_clip)
+                self.assertFalse(any(name.startswith('fluent_component_position_') for name in scene.actors))
                 for field, value in zip(dialog.fields, translation, strict=True):
                     field.setValue(value)
+                self.assertIn('5, 23, 3', dialog.preview_position.text())
                 dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
             except Exception as exc:
                 errors.append(exc)
@@ -103,6 +129,7 @@ class ComponentPlacementTest(unittest.TestCase):
                 raise errors[0]
             warning.assert_not_called()
         moved = manager.parametric_graph
+        self.assertEqual(moved.features[-1].name, 'Capture Position')
         self.assertNotEqual(moved.latest_solid_id, baseline.latest_solid_id)
         self.assertEqual(moved.body_names[moved.latest_solid_id], names)
         result = list(manager.current_part.solids())
@@ -146,6 +173,70 @@ class ComponentPlacementTest(unittest.TestCase):
         self.assertTrue(manager.redo_solid())
         self.assertEqual([tuple(body.center()) for body in manager.current_part.solids()],
                          [tuple(body.center()) for body in result])
+
+    def test_modal_preview_cancel_in_inches_preserves_existing_captured_pose(self):
+        baseline, component, _ = fixture()
+        captured, _ = placed(baseline, component, (25.4, 0., 0.))
+        scene = pv.Plotter(off_screen=True)
+        self.addCleanup(scene.close)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        manager = owner.action_manager = ActionManager(scene)
+        manager.install_parametric_graph(captured, reset_history=True)
+        manager.document_units = 'in'
+        source_actor = scene.actors['main_part']
+        old_clip = scene.camera.GetClippingRange()
+        old_data = captured.to_data()
+        occurrence = captured.results[component.id].occurrence.identity
+        seen = []
+
+        def place_and_cancel(dialog):
+            dialog.fields[1].setValue(.5)
+            self.assertEqual(dialog.offsets(), (0., 12.7, 0.))
+            self.assertEqual(dialog.preview_position.text(), 'Preview placement offset XYZ: (1, 0.5, 0) in')
+            self.assertFalse(source_actor.GetVisibility())
+            self.assertTrue(dialog.capture.isEnabled())
+            self.assertIs(manager.current_part, captured.latest_solid)
+            seen.append(True)
+            dialog.reject()
+            return QtWidgets.QDialog.Rejected
+
+        with patch.object(TranslateComponentDialog, 'exec', place_and_cancel):
+            self.assertFalse(owner.run_browser_command('translate_component:' + occurrence))
+        self.assertEqual(seen, [True])
+        self.assertTrue(source_actor.GetVisibility())
+        self.assertEqual(scene.camera.GetClippingRange(), old_clip)
+        self.assertFalse(any(name.startswith('fluent_component_position_') for name in scene.actors))
+        self.assertEqual(captured.to_data(), old_data)
+        self.assertFalse(manager.graph_undo or manager.graph_redo)
+
+    def test_preview_cannot_capture_hidden_or_stale_target(self):
+        baseline, component, _ = fixture()
+        newer, _ = placed(baseline, component, (0., 4., 0.))
+        scene = pv.Plotter(off_screen=True)
+        self.addCleanup(scene.close)
+        manager = ActionManager(scene)
+        manager.install_parametric_graph(baseline, reset_history=True)
+        original = scene.actors['main_part']
+        original.SetVisibility(False)
+        preview = ComponentPositionPreview(manager, baseline, (0, 2))
+        dialog = TranslateComponentDialog('Fixture', 'mm', (0., 0., 0.), preview=preview)
+        self.addCleanup(dialog.deleteLater)
+        dialog.fields[0].setValue(10.)
+        self.assertFalse(dialog.capture.isEnabled())
+        self.assertIn('Show the component', dialog.preview_position.text())
+        self.assertFalse(original.GetVisibility())
+        original.SetVisibility(True)
+        dialog.refresh()
+        self.assertTrue(dialog.capture.isEnabled())
+        manager.install_parametric_graph(newer, preserve_camera=True)
+        dialog.accept()
+        self.assertFalse(dialog.capture.isEnabled())
+        self.assertNotEqual(dialog.result(), QtWidgets.QDialog.Accepted)
+        self.assertIs(manager.parametric_graph, newer)
+        self.assertTrue(scene.actors['main_part'].GetVisibility())
+        self.assertFalse(any(name.startswith('fluent_component_position_') for name in scene.actors))
 
     def test_stale_pose_ownership_history_and_unsupported_ancestry(self):
         graph, component, ownership = fixture()

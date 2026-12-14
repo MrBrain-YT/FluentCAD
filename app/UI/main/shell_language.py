@@ -790,6 +790,15 @@ _RU = {
     'Hidden by its component. This eye controls the individual body setting.':
         'Тело скрыто компонентом. Значок глаза управляет видимостью самого тела.',
     'Translate Component…': 'Переместить компонент…',
+    'Translate Component': 'Переместить компонент',
+    'Capture Position': 'Зафиксировать положение',
+    'Revert Position': 'Вернуть положение',
+    'Saved placement offset XYZ: ({position}) {unit}': 'Сохранённое смещение XYZ: ({position}) {unit}',
+    'Preview placement offset XYZ: ({position}) {unit}': 'Смещение предпросмотра XYZ: ({position}) {unit}',
+    'Enter offsets along the root axes. Preview does not change the saved model.':
+        'Введи смещения вдоль осей сборки. Предпросмотр не меняет сохранённую модель.',
+    'Show the component in the current model to preview its position.':
+        'Покажи компонент в текущей модели для предпросмотра положения.',
     'Duplicate as New Component…': 'Дублировать как новый компонент…',
     'Appearance tab': 'Оформление', 'Navigation tab': 'Навигация', 'Graphics tab': 'Графика',
     'Modeling tab': 'Моделирование', 'Files tab': 'Файлы',

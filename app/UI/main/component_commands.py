@@ -93,17 +93,23 @@ def move_bodies_to_component(owner, key=None):
 
 
 class TranslateComponentDialog(QtWidgets.QDialog):
-    def __init__(self, name, units, world_origin, parent=None):
+    def __init__(self, name, units, world_origin, parent=None, *, preview, translate=lambda text: text):
         super().__init__(parent)
         from UI.model.document_units import LENGTH_UNITS
+        self.setObjectName('translateComponentPosition')
+        self.preview = preview
+        self.tr_text = translate
         self.factor = LENGTH_UNITS[units]
-        self.setWindowTitle('Translate Component')
+        self.units, self.origin = units, world_origin
+        self.setWindowTitle(translate('Translate Component'))
         layout = QtWidgets.QVBoxLayout(self)
         position = ', '.join(f'{value / self.factor:.8g}' for value in world_origin)
-        label = QtWidgets.QLabel(f'{name}\nCurrent root XYZ: ({position}) {units}')
+        label = QtWidgets.QLabel(name + '\n' + translate('Saved placement offset XYZ: ({position}) {unit}').format(
+            position=position, unit=units))
         label.setTextFormat(QtCore.Qt.PlainText)
         layout.addWidget(label)
-        help_text = QtWidgets.QLabel('Enter relative offsets along the root axes. Only owned solid bodies move.')
+        help_text = QtWidgets.QLabel(translate(
+            'Enter offsets along the root axes. Preview does not change the saved model.'))
         help_text.setWordWrap(True)
         layout.addWidget(help_text)
         form = QtWidgets.QFormLayout()
@@ -114,10 +120,21 @@ class TranslateComponentDialog(QtWidgets.QDialog):
             field.setRange(-1e6 / self.factor, 1e6 / self.factor)
             field.setSuffix(' ' + units)
             field.setSingleStep(1)
+            field.setKeyboardTracking(False)
+            field.setObjectName('componentPosition' + axis)
             form.addRow(axis, field)
             self.fields.append(field)
         layout.addLayout(form)
+        self.preview_position = QtWidgets.QLabel()
+        self.preview_position.setObjectName('componentPositionPreview')
+        self.preview_position.setTextFormat(QtCore.Qt.PlainText)
+        self.preview_position.setWordWrap(True)
+        layout.addWidget(self.preview_position)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.capture = self.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        self.capture.setText(translate('Capture Position'))
+        self.revert = self.buttons.addButton(translate('Revert Position'), QtWidgets.QDialogButtonBox.ResetRole)
+        self.revert.clicked.connect(self.revert_position)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         for field in self.fields:
@@ -129,16 +146,53 @@ class TranslateComponentDialog(QtWidgets.QDialog):
         return tuple(field.value() * self.factor for field in self.fields)
 
     def refresh(self):
-        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(any(abs(value) > 1.e-8 for value in self.offsets()))
+        offset = self.offsets()
+        moving = any(abs(value) > 1.e-8 for value in offset)
+        self.revert.setEnabled(moving)
+        try:
+            available = self.preview.update(offset)
+        except (ValueError, RuntimeError) as exc:
+            self.preview.restore()
+            self.preview_position.setText(str(exc))
+            available = False
+        else:
+            if not available:
+                self.preview_position.setText(self.tr_text(
+                    'Show the component in the current model to preview its position.'))
+            else:
+                position = ', '.join(f'{(value + delta) / self.factor:.8g}'
+                                     for value, delta in zip(self.origin, offset, strict=True))
+                self.preview_position.setText(self.tr_text('Preview placement offset XYZ: ({position}) {unit}').format(
+                    position=position, unit=self.units))
+        self.capture.setEnabled(available and moving)
+
+    def revert_position(self):
+        for field in self.fields:
+            with QtCore.QSignalBlocker(field):
+                field.setValue(0.)
+        self.refresh()
+
+    def accept(self):
+        self.refresh()
+        if self.capture.isEnabled():
+            super().accept()
+
+    def done(self, result):
+        self.preview.restore()
+        super().done(result)
 
 
 def translate_component(owner, occurrence):
     from UI.model.component_placement import PLACEMENT_KIND, placement_pose, prepare_placement
+    from UI.main.component_position_preview import ComponentPositionPreview
 
     if not owner._direct_model_allowed():
         owner.report_status('Finish the active operation before translating a component.')
         return False
     manager = owner.action_manager
+    if manager.active_component_occurrence is not None:
+        owner.report_status('Activate the root to translate an independent component.')
+        return False
     graph = manager.parametric_graph
     if graph is None or manager.current_part is None or manager.current_part is not graph.latest_solid:
         owner.report_status('Open an active solid component first.')
@@ -148,18 +202,27 @@ def translate_component(owner, occurrence):
     if creation_id is None:
         return False
     try:
-        source, _ = prepare_placement(graph, creation_id, (1., 0., 0.))
+        source, prepared = prepare_placement(graph, creation_id, (1., 0., 0.))
         _, origin = placement_pose(graph.features, graph.results, source, occurrence)
     except ValueError as exc:
         owner.report_status(str(exc))
         return False
+    indices = tuple(index for index, name in enumerate(graph.body_names[source]) if name in prepared['members'])
+    preview = ComponentPositionPreview(manager, graph, indices)
+    tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
     dialog = TranslateComponentDialog(records[creation_id].definition.name, manager.document_units,
-                                      origin, owner.window)
-    if dialog.exec() != QtWidgets.QDialog.Accepted or manager.parametric_graph is not graph:
+                                      origin, owner.window, preview=preview, translate=tr)
+    try:
+        accepted = dialog.exec() == QtWidgets.QDialog.Accepted
+        offsets = dialog.offsets()
+    finally:
+        preview.restore()
+        dialog.deleteLater()
+    if not accepted or not preview.current():
         return False
     try:
-        source, args = prepare_placement(graph, creation_id, dialog.offsets())
-        feature = Feature.create('Translate Component', PLACEMENT_KIND, args, source)
+        source, args = prepare_placement(graph, creation_id, offsets)
+        feature = Feature.create('Capture Position', PLACEMENT_KIND, args, source)
         candidate = graph.inserting(len(graph.features), (feature,))
         if feature.id not in candidate.results:
             raise ValueError(candidate.blocked.get(feature.id, 'The component placement is unavailable.'))
