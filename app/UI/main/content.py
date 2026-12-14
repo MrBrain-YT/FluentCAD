@@ -2205,6 +2205,9 @@ class LayoutManager:
         self.show_scene_operation(dialog, dialog.windowTitle())
 
     def can_edit_feature(self, feature):
+        if feature.kind == 'component_position_set':
+            from UI.main.component_position_set import position_set_is_editable
+            return position_set_is_editable(self.action_manager.parametric_graph, feature)
         return (feature.id in self.action_manager.parametric_graph.results
                 and feature.kind not in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
@@ -2213,6 +2216,9 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.kind == 'component_position_set':
+            from UI.main.component_position_set import position_components
+            return position_components(self, editing=feature)
         if feature.kind == 'motion_link_scalar_pair':
             return self.open_motion_link(feature.id)
         if feature.kind == DERIVE_SKETCH_KIND:
@@ -5482,6 +5488,7 @@ class LayoutManager:
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
         from UI.main.coil_dialog import CoilDialog
         from UI.main.component_commands import TranslateComponentDialog
+        from UI.main.component_position_set import PositionSetDialog
         from UI.main.face_edit_dialog import FaceEditDialog
         from UI.main.joint_origin_commands import JointOriginDirectionDialog
         from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
@@ -5577,6 +5584,10 @@ class LayoutManager:
                         if manager.parametric_graph is not history.original_graph:
                             raise ValueError('The model changed while editing the operation.')
                         manager.install_parametric_graph(history.rebuild_with(dialog))
+                    elif isinstance(dialog, PositionSetDialog):
+                        if not dialog.preview.available():
+                            raise ValueError('The model changed. Reopen the position set.')
+                        manager.install_parametric_graph(dialog.candidate, preserve_camera=True)
                     elif isinstance(dialog, TranslateComponentDialog):
                         if not dialog.preview.current():
                             raise ValueError('The model changed. Reopen Translate Component.')
@@ -6556,6 +6567,9 @@ class LayoutManager:
         if command.startswith('remove_component:'):
             from UI.main.remove_objects import remove_from_model
             return remove_from_model(self, occurrence=command.removeprefix('remove_component:'))
+        if command.startswith('position_components:'):
+            from UI.main.component_position_set import position_components
+            return position_components(self, tuple(command.split(':')[1:]))
         if command.startswith('translate_component:'):
             from UI.main.component_commands import translate_component
             return translate_component(self, command.removeprefix('translate_component:'))

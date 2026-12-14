@@ -4,6 +4,7 @@ from math import isfinite
 
 import build123d as cad
 
+from UI.model.component_placement import COMPONENT_PLACEMENT_KINDS
 from UI.model.component_graph import ASSEMBLY_JOINT_KINDS
 from UI.model.body_lineage import body_names_for_feature
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies, geometry_references, resolve_parameters
@@ -46,7 +47,7 @@ def insert_timeline_move(graph, step, translation):
     features = graph.features
     if type(step) is not int or not 0 < step < len(features):
         raise ValueError('Choose a rolled-back marker before the end of the Timeline.')
-    if any(feature.kind in ('component_translate', *ASSEMBLY_JOINT_KINDS) for feature in features[step:]):
+    if any(feature.kind in (*COMPONENT_PLACEMENT_KINDS, *ASSEMBLY_JOINT_KINDS) for feature in features[step:]):
         raise ValueError('Cannot insert a solid operation before a component placement or rigid joint.')
     translation = tuple(float(value) for value in translation)
     if len(translation) != 3 or not all(isfinite(value) for value in translation):

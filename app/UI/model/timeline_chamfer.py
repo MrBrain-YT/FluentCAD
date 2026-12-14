@@ -4,6 +4,7 @@ from math import isfinite
 
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer
 
+from UI.model.component_placement import COMPONENT_PLACEMENT_KINDS
 from UI.model.chamfer_operations import chamfer_reference_faces
 from UI.model.component_graph import ASSEMBLY_JOINT_KINDS
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies, geometry_references
@@ -63,7 +64,7 @@ def insert_timeline_chamfer(graph, step, edge, distance):
     if type(edge) is not int or not 0 <= edge < len(edges) or edge not in chamfer_reference_faces(source):
         raise ValueError('Choose one straight edge between two planar faces on the historical body.')
     later = features[step:]
-    if any(entry.kind in ('component_translate', *ASSEMBLY_JOINT_KINDS) for entry in later):
+    if any(entry.kind in (*COMPONENT_PLACEMENT_KINDS, *ASSEMBLY_JOINT_KINDS) for entry in later):
         raise ValueError('Cannot insert a chamfer before a component placement or assembly joint.')
     original_graph = {entry.id: entry for entry in features}
     for entry in later:

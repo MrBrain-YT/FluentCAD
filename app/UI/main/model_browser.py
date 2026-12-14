@@ -15,6 +15,7 @@ from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, bind_legacy_body_app
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, component_projection
+from UI.model.component_placement import MAX_POSITION_COMPONENTS, prepare_position_set
 from UI.model.derive_solid import derived_label
 from UI.model.derive_sketch import DERIVE_SKETCH_KIND
 from UI.main.joint_symbols import JointSymbols
@@ -744,6 +745,27 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             finally:
                 menu.deleteLater()
 
+    def _add_position_set_action(self, menu, item, graph, editable):
+        # Ctrl-select only occurrence rows. Mixing in a body or folder must
+        # not silently position a different selection than the user reviewed.
+        selected = self.selectedItems()
+        if item not in selected or not 2 <= len(selected) <= MAX_POSITION_COMPONENTS:
+            return
+        roles = [row.data(0, self.COMPONENT_ROLE) for row in selected]
+        if not all(roles):
+            return
+        occurrences = tuple(role[0] for role in roles)
+        action = menu.addAction(self._translate('Position Selected Components…'),
+                                lambda: self.command_requested.emit('position_components:' + ':'.join(occurrences)))
+        if editable and graph is not None:
+            try:
+                plan = prepare_position_set(graph, occurrences)
+                editable = not any(self.hidden_bodies.intersection(member.indices) for member in plan.members)
+            except ValueError as exc:
+                action.setToolTip(self._translate(str(exc)))
+                editable = False
+        action.setEnabled(editable and graph is not None)
+
     def _component_placement_menu(self, item):
         graph = self.manager.parametric_graph if self.manager is not None else None
         records, _ = component_projection(graph)
@@ -778,6 +800,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         action = menu.addAction(self._translate('Translate Component…'),
                                 lambda: self.command_requested.emit('translate_component:' + role[0]))
         editable_bodies = self.visibility_editable() and item.childCount() > 0 and active is None
+        self._add_position_set_action(menu, item, graph, editable_bodies)
         action.setEnabled(editable_bodies and not shared and not external and not detached)
         if linked:
             edit = menu.addAction(self._translate('Edit Linked Position…'),

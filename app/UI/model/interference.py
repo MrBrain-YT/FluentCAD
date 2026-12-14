@@ -170,9 +170,11 @@ class InterferenceProbe:
                 return InterferenceResult(bodies, 0., contact_area_mm2=sum(face.area for face in faces), faces=faces)
         return None
 
-    def checks(self) -> Iterator[PairCheck]:
+    def checks(self, *, pair_filter=None) -> Iterator[PairCheck]:
         for first, second in _sweep(self._bounded, self.tolerance):
             key = first.target.identity, second.target.identity
+            if pair_filter is not None and not pair_filter(*key):
+                continue
             try:
                 yield PairCheck(key, self._check(first, second))
             except (ValueError, RuntimeError, Standard_Failure) as exc:

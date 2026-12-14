@@ -4,7 +4,8 @@ import build123d as cad
 import numpy as np
 
 from UI.main.joint_symbols import JOINT_SYMBOL_PREFIX
-from UI.main.move_display_preview import MoveDisplayPreview, display_location_matrix
+from UI.main.move_display_preview import IndependentMoveDisplayPreview, MoveDisplayPreview, display_location_matrix
+from UI.model.component_placement import has_offset
 
 
 _PREFIX = 'fluent_component_position_'
@@ -77,6 +78,64 @@ class ComponentPositionPreview:
         self.offset, self.symbols = None, ()
 
 
+class ComponentPositionSetPreview(ComponentPositionPreview):
+    """Draw the proposed position of each participant against one installed graph."""
+
+    def __init__(self, manager, graph, groups, *, hidden_indices, installed_offsets):
+        super().__init__(manager, graph, ())
+        self.display = IndependentMoveDisplayPreview(manager, actor_prefix='fluent_component_set_')
+        self.groups = tuple(groups)
+        self.keys = tuple(f'member_{index}' for index in range(len(groups)))
+        self.hidden_indices = hidden_indices
+        self.installed_offsets = installed_offsets
+        self.mesh = self.source.GetMapper().GetInput() if self.source is not None else None
+
+    def current(self):
+        return (super().current() and self.source is not None
+                and self.mesh is self.source.GetMapper().GetInput())
+
+    def available(self):
+        if not self.current() or not (self.source.GetVisibility() or self.display.source is self.source):
+            return False
+        return not any(index in self.hidden_indices() for group in self.groups for index in group)
+
+    def update(self, offsets, *, render=True):
+        if not self.available():
+            self.restore()
+            return False
+        deltas = tuple(tuple(value - installed for value, installed in zip(offset, saved, strict=True))
+                       for offset, saved in zip(offsets, self.installed_offsets, strict=True))
+        if not any(has_offset(delta) for delta in deltas):
+            self.restore()
+            return True
+        if not self.display.prepare_groups(self.source, self.groups, self.keys, self.hidden_indices()):
+            self.restore()
+            return False
+        if self.offset != deltas:
+            if self.offset is None:
+                self.symbols = tuple((name, actor) for name, actor in self.plotter.actors.items()
+                                     if isinstance(name, str) and name.startswith(JOINT_SYMBOL_PREFIX)
+                                     and actor.GetVisibility())
+                for _, actor in self.symbols:
+                    actor.SetVisibility(False)
+            transforms = {key: display_location_matrix(cad.Pos(*delta))
+                          for key, delta in zip(self.keys, deltas, strict=True)}
+            if not self.display.apply_group_matrices(transforms):
+                self.restore()
+                return False
+            self.offset = deltas
+            if render:
+                self.plotter.render()
+        return True
+
+
+def position_pivot(part, indices):
+    solids = part.solids()
+    bounds = [solids[index].bounding_box() for index in indices]
+    return np.asarray([(min(tuple(box.min)[i] for box in bounds) + max(tuple(box.max)[i] for box in bounds)) / 2
+                       for i in range(3)])
+
+
 class _WorldOffsetField:
     """Keep drag values and increment snapping in millimeters."""
 
@@ -101,13 +160,14 @@ class ComponentPositionHandles:
         self.manager = dialog.preview.manager
         self.controls = {'d'+axis: _WorldOffsetField(field, dialog.factor)
                          for axis, field in zip('XYZ', dialog.fields, strict=True)}
-        solids = dialog.preview.part.solids()
-        bounds = [solids[index].bounding_box() for index in dialog.preview.indices]
-        self._pivot = np.asarray([(min(tuple(box.min)[i] for box in bounds) + max(tuple(box.max)[i] for box in bounds)) / 2
-                                  for i in range(3)])
+        self._dynamic_center = getattr(dialog, 'position_handle_center', None)
+        if self._dynamic_center is None:
+            self._pivot = position_pivot(dialog.preview.part, dialog.preview.indices)
         self.native = MoveAxisHandles(self)
 
     def move_handle_center(self):
+        if self._dynamic_center is not None:
+            return self._dynamic_center()
         return self._pivot + np.asarray(self.dialog.offsets())
 
     def finish_move_drag(self):

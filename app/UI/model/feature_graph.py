@@ -33,7 +33,9 @@ from UI.model.derive_sketch import (DERIVE_SKETCH_KIND, build_derive_sketch, der
 from UI.model.linked_occurrence import build_linked_instance, guard_linked_assignment, guard_linked_geometry
 from UI.model.remove_objects import build_removal, removal_arguments, stops_solid_history
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
-from UI.model.component_placement import PLACEMENT_KIND, build_component_translation, placement_dependencies
+from UI.model.component_placement import (COMPONENT_PLACEMENT_KINDS, PLACEMENT_KIND,
+                                          build_component_position_set, build_component_translation,
+                                          placement_dependencies)
 from UI.model.rigid_joint import (ASSEMBLY_JOINT_KINDS, MOTION_LINK_KIND, build_rigid_joint, dependencies as rigid_dependencies,
                                   validate_history as validate_rigid_history)
 from UI.model.geometry_references import resolve_reference
@@ -276,7 +278,7 @@ def feature_dependencies(feature):
         dependencies.add(destination)
     if feature.kind in (REMOVE_KIND, LINKED_KIND) and isinstance(component := args.get('component'), str):
         dependencies.add(component)
-    if feature.kind == PLACEMENT_KIND:
+    if feature.kind in COMPONENT_PLACEMENT_KINDS:
         dependencies.update(placement_dependencies(args))
     if feature.kind in ASSEMBLY_JOINT_KINDS:
         dependencies.update(rigid_dependencies(args))
@@ -642,8 +644,9 @@ class FeatureGraph:
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
-                elif feature.kind == PLACEMENT_KIND:
-                    result, issue = build_component_translation(feature, features[:index], results, body_names, seen)
+                elif feature.kind in COMPONENT_PLACEMENT_KINDS:
+                    builder = build_component_translation if feature.kind == PLACEMENT_KIND else build_component_position_set
+                    result, issue = builder(feature, features[:index], results, body_names, seen)
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
@@ -2305,7 +2308,7 @@ class FeatureGraph:
         if first <= boundary <= last + 1:
             return self
         affected = features[min(first, boundary):max(last + 1, boundary)]
-        if any(step.kind in ('component_assign', PLACEMENT_KIND, *ASSEMBLY_JOINT_KINDS) for step in affected):
+        if any(step.kind in ('component_assign', *COMPONENT_PLACEMENT_KINDS, *ASSEMBLY_JOINT_KINDS) for step in affected):
             raise ValueError('Cannot move a group across a component assignment, placement or joint.')
         segment = features[first:last + 1]
         remainder = (*features[:first], *features[last + 1:])
@@ -2327,7 +2330,7 @@ class FeatureGraph:
         index = next((i for i, feature in enumerate(features) if feature.id == feature_id), None)
         if index is None or type(position) is not int or not 0 <= position < len(features):
             raise ValueError('Invalid feature or position.')
-        if position != index and any(item.kind in (PLACEMENT_KIND, *ASSEMBLY_JOINT_KINDS)
+        if position != index and any(item.kind in (*COMPONENT_PLACEMENT_KINDS, *ASSEMBLY_JOINT_KINDS)
                                      for item in features[min(index, position):max(index, position) + 1]):
             raise ValueError('Cannot reorder across a component placement or rigid joint.')
         features.insert(position, features.pop(index))

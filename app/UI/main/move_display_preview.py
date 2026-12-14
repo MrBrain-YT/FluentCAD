@@ -138,16 +138,19 @@ class MoveDisplayPreview:
             self.manager.refresh_camera_clipping()
 
 
-class LinkedMoveDisplayPreview(MoveDisplayPreview):
-    """Split the existing display mesh once and move its two groups independently."""
+class IndependentMoveDisplayPreview(MoveDisplayPreview):
+    """Partition one reviewed display mesh into disjoint body groups."""
 
-    def prepare_display(self, source, indices):
+    def prepare_groups(self, source, indices, keys, hidden_indices=()):
         groups = tuple(tuple(items) for items in indices)
-        if self.key == (source, groups):
+        keys = tuple(keys)
+        hidden = frozenset(hidden_indices)
+        stamp = (source, groups, keys, hidden)
+        if self.key == stamp:
             return True
         self.close()
-        if (source is None or not source.GetVisibility() or len(groups) != 2 or not all(groups)
-                or set(groups[0]) & set(groups[1])):
+        if (source is None or not source.GetVisibility() or not groups or not all(groups)
+                or len(groups) != len(keys) or len(set(keys)) != len(keys) or 'stationary' in keys):
             return False
         mesh = source.GetMapper().GetInput()
         if not isinstance(mesh, vtk.vtkPolyData) or not mesh.GetNumberOfCells():
@@ -157,28 +160,30 @@ class LinkedMoveDisplayPreview(MoveDisplayPreview):
         if topology is None or 'face_id' not in mesh.cell_data:
             return False
         _, _, body_faces, _ = topology
-        moving = set().union(*groups)
-        if any(index < 0 or index >= len(body_faces) for index in moving):
+        slots = tuple(index for group in groups for index in group)
+        moving = set(slots)
+        if (len(slots) != len(moving) or moving & hidden
+                or any(type(index) is not int or not 0 <= index < len(body_faces) for index in slots)):
             return False
         ids = mesh.cell_data['face_id']
+        present = set(ids.tolist())
         masks = []
-        for slots in groups:
-            faces = set().union(*(body_faces[index] for index in slots))
-            for index in slots:
-                # Do not silently run a linked preview with a hidden participant.
-                if not np.isin(ids, list(body_faces[index])).any():
-                    return False
+        for group in groups:
+            if any(not present.intersection(body_faces[index]) for index in group):
+                return False
+            faces = set().union(*(body_faces[index] for index in group))
             masks.append(np.isin(ids, list(faces)))
-        # A coincident face can belong to both groups. Keep each side, even
-        # when only one copy of that face existed in the assembled mesh.
-        stationary_faces = set().union(*(faces for index, faces in enumerate(body_faces) if index not in moving))
-        stationary = ~(masks[0] | masks[1]) | np.isin(ids, list(stationary_faces))
+        # Display-cell ownership can intersect at a shared topological face.
+        # Keep it for every participating group and any visible stationary side.
+        stationary_faces = set().union(*(faces for index, faces in enumerate(body_faces)
+                                         if index not in moving and index not in hidden))
+        stationary = ~np.logical_or.reduce(masks) | np.isin(ids, list(stationary_faces))
         try:
-            for key, mask in zip(('revolute', 'slider', 'stationary'), (*masks, stationary), strict=True):
+            for key, mask in zip((*keys, 'stationary'), (*masks, stationary), strict=True):
                 if mask.any():
-                    self._add(key, source, move_mesh_subset(mesh, mask))
+                    self._add(key, source, mesh if mask.all() else move_mesh_subset(mesh, mask))
             self.source, self.source_visibility = source, bool(source.GetVisibility())
-            self.key = source, groups
+            self.key = stamp
             source.SetVisibility(False)
             for actor in self.manager.shared_selection_geometry().values():
                 self.highlights[actor] = bool(actor.GetVisibility())
@@ -188,13 +193,26 @@ class LinkedMoveDisplayPreview(MoveDisplayPreview):
             raise
         return True
 
-    def apply_display_matrix(self, transforms):
-        if self.source is None or not {'revolute', 'slider'} <= self.actors.keys():
+    def apply_group_matrices(self, transforms):
+        if self.source is None or any(key not in self.actors or key == 'stationary' for key in transforms):
             return False
         source_matrix = self.source.GetMatrix()
-        for name, transform in zip(('revolute', 'slider'), transforms, strict=True):
+        for name, transform in transforms.items():
             world = vtk.vtkMatrix4x4()
             vtk.vtkMatrix4x4.Multiply4x4(transform, source_matrix, world)
             self.actors[name].SetUserMatrix(world)
         self.manager.refresh_camera_clipping()
         return True
+
+
+class LinkedMoveDisplayPreview(IndependentMoveDisplayPreview):
+    """Split the display mesh once and move two joint groups independently."""
+
+    _keys = ('revolute', 'slider')
+
+    def prepare_display(self, source, indices):
+        groups = tuple(indices)
+        return len(groups) == len(self._keys) and self.prepare_groups(source, groups, self._keys)
+
+    def apply_display_matrix(self, transforms):
+        return self.apply_group_matrices(dict(zip(self._keys, transforms, strict=True)))

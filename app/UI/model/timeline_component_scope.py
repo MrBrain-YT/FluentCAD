@@ -9,7 +9,7 @@ from hashlib import blake2s
 from UI.model.component_graph import (
     ASSEMBLY_JOINT_KINDS, DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KINDS, ComponentAssignment, ComponentCreation,
 )
-from UI.model.component_placement import PLACEMENT_KIND
+from UI.model.component_placement import PLACEMENT_KIND, POSITION_SET_KIND, has_offset
 
 
 @dataclass(frozen=True)
@@ -239,6 +239,9 @@ def timeline_components(graph, features=None):
                 owners.pop(identity, None)
         if feature.kind == PLACEMENT_KIND and feature.parameters.get('occurrence') in names:
             tracked.add(feature.parameters['occurrence'])
+        if feature.kind == POSITION_SET_KIND:
+            tracked.update(row['occurrence'] for row in feature.parameters['placements']
+                           if row['occurrence'] in names and has_offset(row['translation']))
         complete = not (prior_ambiguous or next_ambiguous or unknown)
         if created:
             tracked.update(owners.get(identity) for identity in created)
