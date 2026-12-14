@@ -17,6 +17,8 @@ from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, component_projection
 from UI.model.derive_solid import derived_label
 from UI.model.derive_sketch import DERIVE_SKETCH_KIND
+from UI.main.joint_symbols import JointSymbols
+from UI.model.component_graph import MOTION_JOINT_KINDS, RIGID_JOINT_KIND
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
@@ -147,6 +149,8 @@ class ModelBrowserPanel(QtWidgets.QFrame):
             for group in self.tree.groups.values():
                 if not group.isHidden():
                     group.setExpanded(expanded)
+            if not self.tree.joint_group.isHidden():
+                self.tree.joint_group.setExpanded(expanded)
             for row in self.tree.component_rows():
                 if not row.isHidden() and row.childCount():
                     row.setExpanded(expanded)
@@ -163,7 +167,10 @@ class ModelBrowserPanel(QtWidgets.QFrame):
         if self.tree.query:
             self.tree.filter_objects('')
         self.tree.document.setExpanded(True)
-        item.parent().setExpanded(True)
+        parent = item.parent()
+        while parent is not None:
+            parent.setExpanded(True)
+            parent = parent.parent()
         self.tree.setCurrentItem(item, 0, QtCore.QItemSelectionModel.NoUpdate)
         self.tree.mark_revealed(item)
         self.tree.scrollToItem(item, QtWidgets.QAbstractItemView.PositionAtCenter)
@@ -340,7 +347,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     surface_body_visibility_requested = QtCore.Signal(str, bool)
     GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'folder'), ('Origin', 'folder'),
               ('Bodies', 'folder'), ('Components', 'folder'), ('Surface Bodies', 'folder'),
-              ('Mesh Bodies', 'folder'), ('Sketches', 'folder'), ('Construction planes', 'folder'), ('Joint Origins', 'folder'),
+              ('Mesh Bodies', 'folder'), ('Sketches', 'folder'), ('Construction planes', 'folder'), ('Joint Origins', 'folder'), ('Relationships', 'folder'),
               ('Analysis', 'folder'), ('Selection Sets', 'folder'))
     OBJECT_ROLE = QtCore.Qt.UserRole + 2
     body_visibility_changed = QtCore.Signal()
@@ -393,6 +400,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._surface_body_rows = ()
         self.groups['Components'].setHidden(True)
         self.groups['Joint Origins'].setHidden(True)
+        self.joint_group = self._add_item(self.groups['Relationships'], 'Joints', 'folder')
+        self.joint_group.setFlags(self.joint_group.flags() & ~QtCore.Qt.ItemIsSelectable)
+        self.joint_group.setExpanded(True)
+        self.groups['Relationships'].setHidden(True)
+        self.joint_symbols = JointSymbols()
         self._section_rows = {}
         self._mass_rows = {}
         self._surface_rows = {}
@@ -443,6 +455,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             for name, group in self.groups.items():
                 group.setText(0, translate(name))
                 group.setToolTip(0, translate(name))
+            self.joint_group.setText(0, translate('Joints'))
+            self.joint_group.setToolTip(0, translate('Joints'))
             for row in self.component_rows():
                 self._translate_component_row(row)
                 if row.childCount():
@@ -562,6 +576,23 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             action.setEnabled(editable and available)
             action.triggered.connect(lambda: self.object_command_requested.emit(name, key))
             return action
+
+        if kind == 'joint':
+            row = self.joint_symbols.rows.get(key[1])
+            if row is None:
+                menu.deleteLater()
+                return None
+            root = getattr(self.manager, 'active_component_occurrence', None) is None
+            solved = row.state == 'solved'
+            command(self._translate('Show in Timeline'), 'joint_timeline')
+            command(self._translate('Select Components'), 'joint_select', available=bool(row.endpoints))
+            if row.kind in MOTION_JOINT_KINDS or row.kind == RIGID_JOINT_KIND:
+                command(self._translate('Edit Joint…'), 'joint_edit', available=solved and root)
+            if row.kind in MOTION_JOINT_KINDS:
+                command(self._translate('Animate Joint…'), 'joint_animate', available=solved and root)
+            command(self._translate('Unsuppress Joint' if row.state == 'suppressed' else 'Suppress Joint'),
+                    'joint_suppress', available=root)
+            return menu
 
         if kind in ('sketch', 'legacy_sketch'):
             feature = next((feat for feat in graph.features if feat.id == key[1]), None) if graph else None
@@ -926,7 +957,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if bodies_changed:
             self.body_visibility_changed.emit()
         self.manager.plotter.render()
-        self.sync_scene_selection()
+        self.sync_scene_selection(preserve=[key for key in self.selected_object_keys() if key[0] == 'joint'])
 
     def rename_display_object(self, key, name):
         kind, identity = key
@@ -1077,12 +1108,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             manager.project_selection.changed = self.sync_scene_selection
         self.manager = manager
         old_mask = self._component_hidden_bodies
+        joint_rows = tuple(key for key in self.selected_object_keys() if key[0] == 'joint')
         with QtCore.QSignalBlocker(self):
             self._refresh_geometry(manager)
         if old_mask != self._component_hidden_bodies:
             self.body_visibility_changed.emit()
         self.filter_objects(self.query)
-        self.sync_scene_selection()
+        self.sync_scene_selection(preserve=joint_rows)
         self.tree_changed.emit()
 
     def set_mesh_rows(self, meshes):
@@ -1295,6 +1327,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if text != self.query:
             self.mark_revealed(None)
             self._hover_eye(None)
+            self._highlight_joint(None)
         self.query = text
         words = text.casefold().split()
         if words and self.unfiltered_expansion is None:
@@ -1304,6 +1337,20 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         for label, group in self.groups.items():
             section = label + ' ' + group.text(0)
             any_visible = not words or all(word in section.casefold() for word in words)
+            if label == 'Relationships':
+                branch = section + ' Joints ' + self.joint_group.text(0)
+                visible = False
+                for index in range(self.joint_group.childCount()):
+                    item = self.joint_group.child(index)
+                    match = all(word in (branch + ' ' + item.text(0)).casefold() for word in words)
+                    item.setHidden(not match)
+                    visible |= match
+                self.joint_group.setHidden(not visible)
+                group.setHidden(not visible)
+                if words and visible:
+                    group.setExpanded(True)
+                    self.joint_group.setExpanded(True)
+                continue
             for index in range(group.childCount()):
                 item = group.child(index)
                 matches = not words or all(word in (section + ' ' + item.text(0)).casefold() for word in words)
@@ -1365,10 +1412,11 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if any(kind == 'constraint' for kind, _ in self.manager.history_selection_items):
                 self.manager.set_history_selection([])
         if (keys or not self.selectedItems()) and self.manager is not None:
-            self.manager.project_selection.select(keys)
+            self.manager.project_selection.select([key for key in keys if key[0] != 'joint'])
             visibility = self.manager.object_visibility
-            gated = [key for key in keys if not visibility.visible(OBJECT_CATEGORIES.get(key[0]))]
+            gated = [key for key in keys if key[0] == 'joint' or not visibility.visible(OBJECT_CATEGORIES.get(key[0]))]
             self.sync_scene_selection(preserve=gated)
+            self._highlight_joint(next((key[1] for key in keys if key[0] == 'joint'), None))
 
     def show_body_targets(self, targets):
         with QtCore.QSignalBlocker(self):
@@ -1383,6 +1431,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if self.manager is None:
             return
         keys = self.manager.project_selection.keys() | set(preserve)
+        self._highlight_joint(next((key[1] for key in keys if key[0] == 'joint'), None))
         self.scene_selection_changed.emit()
         rows = [item for key, item in self.object_rows.items() if key in keys]
         rows.extend(self.sketch_annotation_rows[index] for kind, index in getattr(self.manager, 'history_selection_items', ())
@@ -1445,10 +1494,15 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.viewport().setCursor(QtCore.Qt.PointingHandCursor if index is not None and self.visibility_editable()
                                   else QtCore.Qt.ArrowCursor)
 
+    def _highlight_joint(self, identity):
+        if self.joint_symbols.highlight(identity) and self.manager is not None:
+            self.manager.plotter.render()
+
     def viewportEvent(self, event):
         if event.type() == QtCore.QEvent.Leave:
             self._hover_eye(None)
             self._hover_sketch_annotation(None)
+            self._highlight_joint(next((key[1] for key in self.selected_object_keys() if key[0] == 'joint'), None))
         elif event.type() == QtCore.QEvent.ToolTip:
             index = self.indexAt(event.pos())
             if self.eye_rect(index).contains(event.pos()):
@@ -1464,6 +1518,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         index = self.indexAt(pos)
         self._hover_eye(index if self.eye_rect(index).contains(pos) else None)
         self._hover_sketch_annotation(index.data(self.SKETCH_ANNOTATION_ROLE))
+        row = index.data(self.OBJECT_ROLE)
+        selected = next((key[1] for key in self.selected_object_keys() if key[0] == 'joint'), None)
+        self._highlight_joint(row[1] if row and row[0] == 'joint' else selected)
         if not self.eating_eye_release:
             super().mouseMoveEvent(event)
 
@@ -1724,9 +1781,37 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._actor_checkbox(item, plane.get('name'))
         for name in ('Bodies', 'Components', 'Sketches', 'Construction planes', 'Joint Origins'):
             groups[name].setHidden(not groups[name].childCount())
+        self._refresh_joints(manager)
         self._populate_sketch_annotations()
         for group in groups.values():
             self._sync_group_visibility(group)
+
+    def _refresh_joints(self, manager):
+        repaint = self.joint_symbols.sync(manager.parametric_graph, manager.plotter)
+        was_empty = not self.joint_group.childCount()
+        self.joint_group.takeChildren()
+        for entry in self.joint_symbols.rows.values():
+            item = self._add_item(self.joint_group, self._translate(entry.name), entry.kind)
+            self._register_object(item, ('joint', entry.identity))
+            if entry.endpoints:
+                item.setData(0, QtCore.Qt.UserRole, ('joint', entry.identity))
+                item.setCheckState(0, QtCore.Qt.Checked if entry.identity in self.joint_symbols.intent else QtCore.Qt.Unchecked)
+                participants = [endpoint.label for endpoint in entry.endpoints]
+                text = self._translate('Participants: {names}').format(names=' · '.join(participants))
+            else:
+                item.setForeground(0, self.palette().color(QtGui.QPalette.PlaceholderText))
+                text = self._translate('Suppressed joint') if entry.state == 'suppressed' else (
+                    self._translate(entry.error) if entry.error else self._translate('Joint is unavailable'))
+            item.setToolTip(0, '<qt>' + escape(text) + '</qt>')
+        has_rows = bool(self.joint_symbols.rows)
+        self.groups['Relationships'].setHidden(not has_rows)
+        self.joint_group.setHidden(not has_rows)
+        if was_empty and has_rows and not self.query:
+            self.groups['Relationships'].setExpanded(True)
+            self.joint_group.setExpanded(True)
+        self._sync_group_visibility(self.joint_group)
+        if repaint:
+            manager.plotter.render()
 
     def _actor_checkbox(self, item, name):
         self._actors_checkbox(item, [name] if name else [])
@@ -1759,6 +1844,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             settings['origin_labels'] = dict(self.origin_labels)
         if manager.visible_datum_planes:
             settings['visible_datum_planes'] = sorted(manager.visible_datum_planes)
+        joint_ids = self.joint_symbols.intent.intersection(self.joint_symbols.rows)
+        if joint_ids:
+            settings['visible_joint_symbols'] = sorted(joint_ids)
         axes = [axis for axis in ('XY', 'XZ', 'YZ')
                 if (actor := manager.plotter.actors.get(f'helper_{axis}')) is not None and manager.object_visibility.intent(actor)]
         if axes:
@@ -1766,6 +1854,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         return settings
 
     def reset_visibility(self):
+        self.joint_symbols.reset()
         self._manually_hidden_bodies.clear()
         self.hidden_components.clear()
         self._component_hidden_bodies = set()
@@ -1877,6 +1966,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             actor = manager.plotter.actors.get(f'helper_{axis}')
             if actor is not None:
                 manager.object_visibility.set(actor, 'origin', axis in axes)
+        self.joint_symbols.intent = set(settings.get('visible_joint_symbols', ()))
+        self.joint_symbols.sync(manager.parametric_graph, manager.plotter, force=True)
         datum_ids = set(settings.get('visible_datum_planes', ()))
         for feature_id in manager.visible_datum_planes - datum_ids:
             manager.set_datum_plane_visible(feature_id, False)
@@ -1925,7 +2016,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if item.data(0, self.COMPONENT_ROLE) is not None:
                 self._set_component_visibility(item, visible)
                 bodies_changed = True
-            elif item.parent() is self.document:
+            elif item.parent() is self.document or item is self.joint_group:
                 for child in self._visibility_children(item):
                     if child.checkState(0) != target_state:
                         child.setCheckState(0, target_state)
@@ -1949,7 +2040,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 (key, name, visible if ('surface_body', key) in separate_changes else shown)
                 for key, name, shown in self._surface_body_rows)
         self.manager.plotter.render()
-        self.sync_scene_selection()
+        self.sync_scene_selection(preserve=[key for key in self.selected_object_keys() if key[0] == 'joint'])
 
     @staticmethod
     def _visibility_children(group):
@@ -1980,6 +2071,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             if actor is not None:
                 self.manager.object_visibility.set(actor, 'origin', visible)
                 self.manager.refresh_camera_clipping()
+        elif data[0] == 'joint':
+            self.joint_symbols.set_visible(data[1], visible)
         elif data[0] == 'datum':
             self.manager.set_datum_plane_visible(data[1], visible)
             self.manager.refresh_camera_clipping()

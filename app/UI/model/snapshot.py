@@ -668,6 +668,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 69
     if _uses_extended_joint_limits(manifest):
         manifest['version'] = 70
+    if _uses_joint_symbols(manifest):
+        manifest['version'] = 71
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -762,12 +764,17 @@ def validate_sketch_draft(draft, *, previous=None):
     return graph, feature.id, draft['is_new']
 
 
+def _uses_joint_symbols(manifest):
+    visibility = manifest.get('visibility')
+    return isinstance(visibility, dict) and 'visible_joint_symbols' in visibility
+
+
 def validate_visibility(value):
     if value is None:
         return {'hidden_bodies': [], 'visible_planes': [], 'visible_sketch': None, 'hidden_body_refs': []}
     required = {'hidden_bodies', 'visible_planes', 'visible_sketch'}
     optional = {'visible_sketches', 'hidden_body_refs', 'hidden_body_ids', 'body_labels', 'origin_labels',
-                'visible_datum_planes', 'visible_origin_planes', 'hidden_components'}
+                'visible_datum_planes', 'visible_origin_planes', 'hidden_components', 'visible_joint_symbols'}
     if not isinstance(value, dict) or not required <= set(value) or set(value) - required - optional:
         raise ValueError('Invalid visibility settings.')
     for key in ('hidden_bodies', 'visible_planes'):
@@ -782,13 +789,14 @@ def validate_visibility(value):
         raise ValueError('Invalid visibility settings.')
     result = {'hidden_bodies': sorted(set(value['hidden_bodies'])),
               'visible_planes': sorted(set(value['visible_planes'])), 'visible_sketch': sketch}
-    for key in ('visible_sketches', 'visible_datum_planes', 'hidden_components'):
+    for key in ('visible_sketches', 'visible_datum_planes', 'hidden_components', 'visible_joint_symbols'):
         if key in value:
             ids = value[key]
             if (not isinstance(ids, list) or len(ids) > 1000
                     or any(not isinstance(item, str) or not 1 <= len(item) <= 128 for item in ids)):
                 raise ValueError('Invalid visibility settings.')
-            result[key] = list(dict.fromkeys(ids))
+            if ids or key != 'visible_joint_symbols':
+                result[key] = list(dict.fromkeys(ids))
     if 'hidden_body_refs' in value:
         result['hidden_body_refs'] = [validate_body_reference(ref) for ref in refs]
     if 'hidden_body_ids' in value:
@@ -843,10 +851,14 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 71)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 72)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 70) != _uses_extended_joint_limits(manifest):
+            if (version == 71) != _uses_joint_symbols(manifest):
+                raise ValueError('Invalid joint visibility version in snapshot.')
+            if version == 71 and not validate_visibility(manifest['visibility']).get('visible_joint_symbols'):
+                raise ValueError('The joint visibility list must not be empty.')
+            if version < 71 and (version == 70) != _uses_extended_joint_limits(manifest):
                 raise ValueError('Invalid independent joint motion limits version in snapshot.')
             if version < 70 and (version == 69) != _uses_assembly_context(manifest):
                 raise ValueError('Invalid assembly context version in snapshot.')

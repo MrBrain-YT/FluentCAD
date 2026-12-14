@@ -1,4 +1,5 @@
 """Display a saved timeline result without editing the document."""
+from UI.main.joint_symbols import JOINT_SYMBOL_PREFIX
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.joint_origin import JointOrigin
 
@@ -19,7 +20,9 @@ class TimelinePreview:
         # independent rolled-back aggregate rendered by this preview.
         joints = [actors.get(manager.datum_actor_name(identity)) for identity in manager.visible_datum_planes
                   if live_graph is not None and isinstance(live_graph.results.get(identity), JointOrigin)]
-        for actor in (*joints, actors.get('main_part'), manager.highlight_actor, *manager.edge_selection_actors,
+        symbols = (actor for name, actor in actors.items()
+                   if isinstance(name, str) and name.startswith(JOINT_SYMBOL_PREFIX))
+        for actor in (*joints, *symbols, actors.get('main_part'), manager.highlight_actor, *manager.edge_selection_actors,
                       *manager.selected_vertices.values(), *manager.project_selection.outlines.values(),
                       *manager.sketch_spatial_actors, *manager.history_edit_actors, *manager.sketch_edge_actors,
                       *(actors.get(profile['name']) for profile in manager.profiles),

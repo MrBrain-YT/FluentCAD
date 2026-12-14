@@ -6,6 +6,7 @@ from time import monotonic
 import build123d as cad
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.joint_symbols import JOINT_SYMBOL_PREFIX
 from UI.main.move_display_preview import MoveDisplayPreview, display_location_matrix
 from UI.model.component_graph import REVOLUTE_JOINT_KIND
 from UI.model.joint_origin import live_joint_frame
@@ -62,6 +63,7 @@ class DisplayJointPlayback(QtCore.QObject):
         self.preview = MoveDisplayPreview(manager, actor_prefix=actor_prefix)
         self.source = self.camera = self.clip_range = self._started = None
         self._owns_lock = False
+        self._hidden_symbols = ()
         self.timer = QtCore.QTimer(self)
         self.timer.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
         self.timer.setInterval(16)
@@ -86,6 +88,11 @@ class DisplayJointPlayback(QtCore.QObject):
             if not self.preview.prepare_display(self.source, self.indices):
                 self.stop('Show the moving component in the model before animating this joint.')
                 return False
+            self._hidden_symbols = tuple((name, actor) for name, actor in self.plotter.actors.items()
+                                         if isinstance(name, str) and name.startswith(JOINT_SYMBOL_PREFIX)
+                                         and actor.GetVisibility())
+            for _, actor in self._hidden_symbols:
+                actor.SetVisibility(False)
             manager.interaction_locked = True
             self._owns_lock = True
             self._started = self.clock()
@@ -120,6 +127,10 @@ class DisplayJointPlayback(QtCore.QObject):
         same_model = self._same_model()
         try:
             self.preview.close(refresh_clipping=same_model)
+            if not getattr(self.plotter, '_closed', False):
+                for name, actor in self._hidden_symbols:
+                    if self.plotter.actors.get(name) is actor:
+                        actor.SetVisibility(True)
             if was_active and not getattr(self.plotter, '_closed', False):
                 # Clipping can adapt to the sweep, but framing after playback
                 # should be exactly what the user had in the same view.
@@ -138,6 +149,7 @@ class DisplayJointPlayback(QtCore.QObject):
                 self.manager.interaction_locked = False
             self.source = self.camera = self.clip_range = self._started = None
             self._owns_lock = False
+            self._hidden_symbols = ()
         self.stopped.emit(message)
 
 

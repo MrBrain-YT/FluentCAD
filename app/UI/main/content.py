@@ -314,6 +314,7 @@ class LayoutManager:
                     ('Fillet', 'F', self.open_model_fillet),
                     ('Move / Copy', 'M', self.open_move_copy),
                     ('Appearance', 'A', self.open_appearance),
+                    ('As-Built Rigid Joint', 'Shift+J', self.shortcut_as_built_joint),
                     ('Measure', 'I', self.command_actions['inspect'].trigger),
                     ('Fit', 'F6', self.command_actions['fit'].trigger),
                     ('Find a command', 'S', self.show_command_search),
@@ -560,7 +561,8 @@ class LayoutManager:
         elif not action.property('sketchRibbonCommand'):
             name = {'extrude': 'Extrude', 'hole': 'Hole', 'press_pull': 'Press Pull',
                     'fillet_selected': 'Fillet', 'appearance': 'Appearance', 'inspect': 'Measure',
-                    'fit': 'Fit', 'compute_all': 'Compute All'}.get(key)
+                    'fit': 'Fit', 'compute_all': 'Compute All',
+                    'rigid_joint_as_built': 'As-Built Rigid Joint'}.get(key)
         else:
             name = None
         return name if name in registry else None
@@ -2134,7 +2136,7 @@ class LayoutManager:
 
     def timeline_browser_key(self, feature, graph):
         rows = getattr(getattr(self, 'model_browser', None), 'object_rows', {})
-        for key in (('sketch', feature.id), ('datum', feature.id)):
+        for key in (('joint', feature.id), ('sketch', feature.id), ('datum', feature.id)):
             if key in rows:
                 return key
         names = graph.body_names.get(graph.latest_solid_id, ())
@@ -4827,6 +4829,12 @@ class LayoutManager:
         from UI.main.rigid_joint_dialog import create_as_built_joint
         return create_as_built_joint(self)
 
+    def shortcut_as_built_joint(self):
+        if (not self._direct_model_allowed() or self.action_manager.parametric_graph is None
+                or self.action_manager.active_component_occurrence is not None):
+            return False
+        return self.create_as_built_joint()
+
     def create_rigid_joint(self):
         from UI.main.rigid_joint_dialog import create_rigid_joint
         return create_rigid_joint(self)
@@ -6861,6 +6869,9 @@ class LayoutManager:
         if (item is None or manager.interaction_locked or manager.sketch_editing or manager.pending_sketch
                 or manager.selecting_sketch_plane or manager.profile_selection_callback is not None):
             return
+        if key[0] == 'joint':
+            from UI.main.joint_relationship_commands import run_joint_relationship_command
+            return run_joint_relationship_command(self, command, key[1])
         if command == 'create_components_from_bodies' and key[0] == 'body':
             return self.create_components_from_bodies(key)
         if command == 'remove_from_model' and key[0] == 'body':
