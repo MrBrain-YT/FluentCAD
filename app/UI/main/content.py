@@ -1064,7 +1064,7 @@ class LayoutManager:
         self._timeline_component_names = None
         if graph is not None:
             icons = {'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
-                     'local_component_instance': 'new_component', 'delete_body': 'delete_body', 'remove_objects': 'delete_body', 'remove_selected_root_body': 'delete_body', 'remove_construction_plane': 'plane',
+                     'external_component_reference': 'external_component', 'local_component_instance': 'new_component', 'delete_body': 'delete_body', 'remove_objects': 'delete_body', 'remove_selected_root_body': 'delete_body', 'remove_construction_plane': 'plane',
                      'frozen_body': 'direct_model', 'base_feature': 'direct_model', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
             failed_graph, failed_id, failure = getattr(self, 'compute_failure', (None, None, ''))
             if failed_graph is not graph:
@@ -1844,7 +1844,8 @@ class LayoutManager:
                       'ball_joint_center': 'Drive Ball Joint…',
                       'planar_joint_face': 'Drive Planar Joint…',
                       'base_feature': 'Edit Base Feature',
-                      'local_component_instance': 'Edit Linked Position…'}.get(feature.kind, 'Edit Feature')
+                      'local_component_instance': 'Edit Linked Position…',
+                      'external_component_reference': 'Edit External Position…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
@@ -2183,6 +2184,9 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.kind == 'external_component_reference':
+            from UI.main.external_component_commands import external_command
+            return external_command(self, feature.parameters['occurrence'], 'position')
         if feature.kind == 'local_component_instance':
             from UI.main.linked_component_commands import edit_linked_position
             return edit_linked_position(self, feature.parameters['occurrence'])
@@ -6438,6 +6442,13 @@ class LayoutManager:
             return self.activate_component_context(None)
         if command.startswith('activate_component:'):
             return self.activate_component_context(command.removeprefix('activate_component:'))
+        if command == 'insert_external_component':
+            from UI.main.external_component_commands import insert_external_component
+            return insert_external_component(self)
+        if command.startswith('external_component:'):
+            from UI.main.external_component_commands import external_command
+            _, operation, occurrence = command.split(':', 2)
+            return external_command(self, occurrence, operation)
         if command.startswith('copy_component:'):
             from UI.main.linked_component_commands import copy_component
             return copy_component(self, command.removeprefix('copy_component:'))
@@ -8879,12 +8890,13 @@ class LayoutManager:
         ], {"inspect", "section_analysis"})
 
         self.ribbon_group(top_layout, 'insert', "Insert", [
+            ("external_component", "Insert External Component…", lambda: self.run_browser_command('insert_external_component')),
             ("import", "Import STEP as new body", import_step),
             ("insert_canvas", "Insert Canvas…", lambda: self.canvas_images.insert()),
             ("insert_mesh", "Insert Mesh", self.open_mesh_import),
             ("import_dxf", "Import Sketch DXF", self.import_dxf),
             ("insert_svg", "Insert SVG as Sketch…", self.insert_svg),
-        ], {"import", "insert_canvas", "insert_mesh"})
+        ], {"external_component", "import", "insert_canvas", "insert_mesh"})
         self.ribbon_group(top_layout, 'select', "Select", [
             ("clear_selection", "Clear selection", lambda: self.action_manager.clear_scene_selection()),
             ("invert_selection", "Invert Selection", self.invert_view_selection),

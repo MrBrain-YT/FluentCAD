@@ -1,7 +1,7 @@
 """Component definition metadata plus its existing physical readout."""
 from PySide6 import QtCore, QtWidgets
 
-from UI.model.component_graph import (MAX_DESCRIPTION, component_projection, component_property_values,
+from UI.model.component_graph import (EXTERNAL_KIND, MAX_DESCRIPTION, component_projection, component_property_values,
                                       edit_component_properties)
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.measurement import measure_component
@@ -101,7 +101,9 @@ def open_component_properties(owner, occurrence_id):
         measurements = measure_component(manager, occurrence_id)
     except ValueError:
         measurements = None
-    editable = manager.active_component_occurrence is None and manager.current_part is graph.latest_solid
+    key = next(key for key, item in records.items() if item.occurrence.identity == occurrence_id)
+    editable = (manager.active_component_occurrence is None and manager.current_part is graph.latest_solid and
+                graph.feature_step(key).kind != EXTERNAL_KIND)
     dialog = ComponentPropertiesDialog(record.definition, measurements, manager.document_units, owner.window,
                                        editable=editable, translate=translate)
     try:

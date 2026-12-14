@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import build123d as cad
 
-from UI.model.component_graph import LINKED_KIND, component_occurrence_projection
+from UI.model.component_graph import EXTERNAL_KIND, LINKED_KIND, component_occurrence_projection
 
 
 MAX_MEMBERS = 64
@@ -132,13 +132,19 @@ def build_linked_instance(feature, prefix, results, body_names):
 
 
 def protected_bodies(active_links):
-    return {name for feature in active_links for identity in feature.parameters['members']
-            for name in (identity, member_name(feature.id, identity))}
+    from UI.model.external_component import external_member_ids
+
+    external = {name for step in active_links if step.kind == EXTERNAL_KIND for name in external_member_ids(step)}
+    internal = {name for feature in active_links if feature.kind == LINKED_KIND
+                for identity in feature.parameters['members'] for name in (identity, member_name(feature.id, identity))}
+    return internal | external
 
 
 def guard_linked_assignment(active_links, args):
     for step in active_links:
-        if args.get('destination') == step.parameters['component']:
+        if step.kind == EXTERNAL_KIND and args.get('destination') == step.id:
+            raise ValueError('Edit the external source design, then update its reference.')
+        if step.kind == LINKED_KIND and args.get('destination') == step.parameters['component']:
             raise ValueError(PROTECTED_MESSAGE)
     if active_links and protected_bodies(active_links).intersection(args.get('body_ids', ())):
         raise ValueError(PROTECTED_MESSAGE)
@@ -149,15 +155,17 @@ def guard_linked_geometry(active_links, before, names, after, after_names):
     if not active_links:
         return
     protected = protected_bodies(active_links)
+    reason = (PROTECTED_MESSAGE if any(step.kind == LINKED_KIND for step in active_links) else
+              'Edit the external source design, then update its reference.')
     if not hasattr(before, 'solids') or not hasattr(after, 'solids'):
-        raise ValueError(PROTECTED_MESSAGE)
+        raise ValueError(reason)
     n1, n2 = Counter(names), Counter(after_names)
     if any(n1[name] != 1 or n2[name] != 1 for name in protected):
-        raise ValueError(PROTECTED_MESSAGE)
+        raise ValueError(reason)
     old = dict(zip(names, before.solids(), strict=True))
     new = dict(zip(after_names, after.solids(), strict=True))
     if any(not old[name].is_same(new[name]) for name in protected):
-        raise ValueError(PROTECTED_MESSAGE)
+        raise ValueError(reason)
 
 
 def edit_linked_offset(graph, step_id, offset):

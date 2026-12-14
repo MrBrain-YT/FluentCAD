@@ -22,6 +22,7 @@ REMOVE_KIND = 'remove_objects'
 REMOVE_MEMBER_KIND = 'remove_selected_root_body'
 REMOVE_KINDS = frozenset({REMOVE_KIND, REMOVE_MEMBER_KIND})
 LINKED_KIND = 'local_component_instance'
+EXTERNAL_KIND = 'external_component_reference'
 COMPONENT_KINDS = frozenset({'component_create', 'component_assign'})
 _MAX_COMPONENTS = 128
 _MAX_OCCURRENCES = 256
@@ -111,6 +112,7 @@ def valid_component_identity(value):
 
 def validate_component_registry(features):
     """Validate identities even when a definition is temporarily suppressed."""
+    from UI.model.external_component import external_arguments
     from UI.model.linked_occurrence import instance_arguments
 
     creations, used = {}, set()
@@ -126,6 +128,13 @@ def validate_component_registry(features):
             creations[feature.id] = creation
             if len(creations) > _MAX_COMPONENTS:
                 raise ValueError('A document can contain at most 128 components.')
+        elif feature.kind == EXTERNAL_KIND:
+            args = external_arguments(feature)
+            pair = {args['definition'], args['occurrence']}
+            if pair & used:
+                raise ValueError('Duplicate component identity.')
+            used.update(pair)
+            occurrences += 1
         elif feature.kind == LINKED_KIND:
             _, _, occurrence, _, _ = instance_arguments(feature)
             if occurrence in used:
@@ -177,6 +186,7 @@ def assign_result(feature, body_names, results, seen, prefix=()):
 
 def component_occurrence_projection(graph, end=None):
     """Boundary projection: active records plus ownership by definition and by occurrence."""
+    from UI.model.external_component import external_member_ids, external_pose
     from UI.model.linked_occurrence import linked_record_offset, member_name
 
     creations, owner_by_body, occurrence_by_body = {}, {}, {}
@@ -189,6 +199,14 @@ def component_occurrence_projection(graph, end=None):
         if isinstance(result, ComponentCreation):
             creations[feature.id] = result
             canonical_by_definition[result.definition.identity] = result.occurrence.identity
+        elif feature.kind == EXTERNAL_KIND and feature.id in graph.results:
+            args = feature.parameters
+            definition = ComponentDefinition(args['definition'], args['basename'][:-5][:80])
+            occurrence = ComponentOccurrence(args['occurrence'], definition.identity, pose=external_pose(args))
+            creations[feature.id] = ComponentCreation(definition, occurrence)
+            for name in external_member_ids(feature):
+                owner_by_body[name] = definition.identity
+                occurrence_by_body[name] = occurrence.identity
         elif feature.kind == LINKED_KIND and feature.id in graph.results:
             params = feature.parameters
             definition = creations[params['component']].definition
@@ -228,6 +246,8 @@ def edit_component_properties(graph, occurrence_id, part_number, description):
     saved = graph.feature_step(selected)
     if saved.kind == LINKED_KIND:
         saved = graph.feature_step(saved.parameters['component'])
+    if saved.kind != 'component_create':
+        raise ValueError('Open the source design to edit an external component.')
     properties = _property_arguments(part_number, description)
     candidate_args = {key: value for key, value in saved.parameters.items() if key not in COMPONENT_PROPERTIES}
     candidate_args.update(properties)
@@ -332,8 +352,10 @@ def active_component_creation(graph, occurrence):
     matches = [(identity, record) for identity, record in records.items() if record.occurrence.identity == occurrence]
     if len(matches) != 1:
         return None
-    definition = matches[0][1].definition.identity
-    return matches[0] if sum(record.definition.identity == definition for record in records.values()) == 1 else None
+    key, record = matches[0]
+    definition = record.definition.identity
+    return (matches[0] if graph.feature_step(key).kind == 'component_create' and
+            sum(item.definition.identity == definition for item in records.values()) == 1 else None)
 
 
 def build_component_primitive(graph, occurrence, kind, dimensions, position, *, parameters=None):

@@ -14,7 +14,7 @@ from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, bind_legacy_body_app
                                      resolve_body_styles, validate_body_appearances)
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
-from UI.model.component_graph import LINKED_KIND, component_projection
+from UI.model.component_graph import EXTERNAL_KIND, LINKED_KIND, component_projection
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
@@ -695,22 +695,34 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         activate = menu.addAction(self._translate('Activate Component'), lambda: self.command_requested.emit('activate_component:' + role[0]))
         shared = sum(record.definition.identity == role[1] for record in records.values()) > 1
         key = next((identity for identity, record in records.items() if record.occurrence.identity == role[0]), None)
-        linked = key is not None and graph.feature_step(key).kind == LINKED_KIND
-        activate.setEnabled(self.visibility_editable() and active != role[0] and not shared)
+        step = graph.feature_step(key) if key is not None else None
+        linked = step is not None and step.kind == LINKED_KIND
+        external = step is not None and step.kind == EXTERNAL_KIND
+        activate.setEnabled(self.visibility_editable() and active != role[0] and not shared and not external)
         root = menu.addAction(self._translate('Activate Root'), lambda: self.command_requested.emit('activate_root'))
         root.setEnabled(self.visibility_editable() and active is not None)
         menu.addSeparator()
         action = menu.addAction(self._translate('Translate Component…'),
                                 lambda: self.command_requested.emit('translate_component:' + role[0]))
         editable_bodies = self.visibility_editable() and item.childCount() > 0 and active is None
-        action.setEnabled(editable_bodies and not shared)
+        action.setEnabled(editable_bodies and not shared and not external)
         if linked:
             edit = menu.addAction(self._translate('Edit Linked Position…'),
                                   lambda: self.command_requested.emit('edit_linked_position:' + role[0]))
             edit.setEnabled(editable_bodies)
         copy = menu.addAction(self._translate('Copy Component'),
                               lambda: self.command_requested.emit('copy_component:' + role[0]))
-        copy.setEnabled(editable_bodies)
+        copy.setEnabled(editable_bodies and not external)
+        if external:
+            for caption, action_id in (
+                ('Open External Source…', 'open'), ('Get Latest from File…', 'update'),
+                ('Edit External Position…', 'position'),
+            ):
+                action = menu.addAction(self._translate(caption))
+                action.setEnabled(self.visibility_editable() and active is None)
+                action.triggered.connect(lambda _checked=False, cmd=action_id: self.command_requested.emit(
+                    f'external_component:{cmd}:{role[0]}'))
+
         duplicate = menu.addAction(self._translate('Duplicate as New Component…'),
                                    lambda: self.command_requested.emit('duplicate_component:' + role[0]))
         duplicate.setEnabled(editable_bodies)
@@ -719,7 +731,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         properties.setEnabled(self.visibility_editable())
         properties.triggered.connect(lambda: self.command_requested.emit('component_properties:' + role[0]))
         remove = menu.addAction(tool_icon('delete_body'), self._translate('Remove'))
-        remove.setEnabled(self.visibility_editable() and active is None and not shared)
+        remove.setEnabled(self.visibility_editable() and active is None and not shared and not external)
         remove.triggered.connect(lambda: self.command_requested.emit('remove_component:' + role[0]))
         from UI.main.delete_objects import delete_object_reason
 
@@ -1519,10 +1531,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         body_folders = {}
         definition_counts = Counter(creation.definition.identity for creation in creations.values())
         occurrence_serial = Counter()
-        for creation in creations.values():
+        for step_id, creation in creations.items():
             definition, occurrence = creation.definition, creation.occurrence
             identity = occurrence.identity
-            row = self._add_item(components_group, definition.name, 'folder')
+            feature = graph.feature_step(step_id)
+            external = feature is not None and feature.kind == EXTERNAL_KIND
+            row = self._add_item(components_group, definition.name, 'external_component' if external else 'folder')
             row.setData(0, self.COMPONENT_ROLE, (identity, definition.identity))
             occurrence_serial[definition.identity] += 1
             label = (f'{definition.name}:{occurrence_serial[definition.identity]}'
@@ -1534,6 +1548,10 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             hints = [f"{self._translate('Part Number')}: {definition.part_number}"] if definition.part_number else []
             if definition.description:
                 hints.append(definition.description)
+            if external:
+                args = feature.parameters
+                hints.append(self._translate('External source: {name} · pinned {revision}').format(
+                    name=args['basename'], revision=args['revision'][:12]))
             if hints:
                 row.setToolTip(0, '<qt>' + '<br>'.join(escape(value).replace('\n', '<br>') for value in hints) + '</qt>')
             expanded, bodies_expanded = expansion.get(identity, (True, True))

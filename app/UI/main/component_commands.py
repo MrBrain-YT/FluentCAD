@@ -2,7 +2,7 @@
 
 from PySide6 import QtCore, QtWidgets
 
-from UI.model.component_graph import component_projection, new_component_parameters
+from UI.model.component_graph import EXTERNAL_KIND, component_projection, new_component_parameters
 from UI.model.feature_graph import Feature, FeatureGraph
 
 
@@ -61,13 +61,15 @@ def move_bodies_to_component(owner, key=None):
     body_ids = [names[index] for index in indices]
     from collections import Counter
     counts = Counter(record.definition.identity for record in creations.values())
-    if any(counts[owners.get(body)] > 1 for body in body_ids):
+    external_definitions = {record.definition.identity for key, record in creations.items()
+                            if graph.feature_step(key).kind == EXTERNAL_KIND}
+    if any(counts[owners.get(body)] > 1 or owners.get(body) in external_definitions for body in body_ids):
         owner.report_status('Linked components cannot transfer individual bodies in this Timeline position.')
         return False
     destinations = [('Root (unassigned bodies)', None, None)]
     destinations += [(f'{i}. {creation.definition.name}', feature_id, creation.definition.identity)
                      for i, (feature_id, creation) in enumerate(creations.items(), 1)
-                     if counts[creation.definition.identity] == 1]
+                     if counts[creation.definition.identity] == 1 and creation.definition.identity not in external_definitions]
     labels = [label for label, _, _ in destinations]
     label, accepted = owner.panel_inputs.getItem(owner.window, 'Move to Component',
         f'Ownership of {len(body_ids)} selected body/bodies (geometry stays in place)', labels, 0, False)

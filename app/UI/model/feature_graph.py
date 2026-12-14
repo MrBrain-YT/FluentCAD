@@ -25,7 +25,8 @@ from UI.model.align_faces import align_datum_dependencies, referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.body_pattern import build_body_pattern, dependencies as body_pattern_dependencies, uses_instance_slots
 from UI.model.timeline_timing import record_feature_timing
-from UI.model.component_graph import LINKED_KIND, REMOVE_KIND, REMOVE_KINDS, assign_result, same_component_geometry, validate_component_registry
+from UI.model.component_graph import EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_KINDS, assign_result, same_component_geometry, validate_component_registry
+from UI.model.external_component import build_external_component, external_material
 from UI.model.linked_occurrence import build_linked_instance, guard_linked_assignment, guard_linked_geometry
 from UI.model.remove_objects import build_removal, removal_arguments, stops_solid_history
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
@@ -342,6 +343,10 @@ class FeatureGraph:
 
     def edit_body_material(self, indices, material):
         indices = tuple(indices)
+        names = self.body_names.get(self.latest_solid_id, ())
+        if any(type(index) is int and 0 <= index < len(names) and
+               external_material(self._features, self.results, names[index])[0] for index in indices):
+            raise ValueError('Edit the external source design, then update its reference.')
         if all(type(index) is int for index in indices) and len(set(indices)) == len(indices):
             indices = tuple(dict.fromkeys(self._material_source_index(index) for index in indices))
         candidate = copy(self)
@@ -350,8 +355,12 @@ class FeatureGraph:
         return candidate
 
     def body_material(self, index):
-        return material_for_body(self._body_materials or {},
-                                 self.body_names.get(self.latest_solid_id, ()), self._material_source_index(index))
+        names = self.body_names.get(self.latest_solid_id, ())
+        if type(index) is int and 0 <= index < len(names):
+            external, material = external_material(self._features, self.results, names[index])
+            if external:
+                return material
+        return material_for_body(self._body_materials or {}, names, self._material_source_index(index))
 
     def is_material_only_edit_of(self, previous):
         return (previous is not None
@@ -531,7 +540,7 @@ class FeatureGraph:
                                        (previous.model_dimension_values, model_dimension_values)):
                     if key in source:
                         target[key] = source[key]
-                if new.kind == LINKED_KIND and key in results:
+                if new.kind in (LINKED_KIND, EXTERNAL_KIND) and key in results:
                     active_links.append(new)
                 if component_metadata and key in results:
                     results[key] = component_registry[key]
@@ -874,6 +883,12 @@ class FeatureGraph:
                     base = results.get(base_id)
                     result = (combine_solid(tool, 'new_body', base) if target is None
                               else cut_thickened_surface(tool, base, body_names.get(base_id, ()), target))
+                elif feature.kind == EXTERNAL_KIND:
+                    result, reviewed_pattern_names, issue = build_external_component(
+                        feature, features[:index], results, body_names)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
                 elif feature.kind == LINKED_KIND:
                     result, reviewed_pattern_names, issue = build_linked_instance(
                         feature, features[:index], results, body_names)
@@ -2072,7 +2087,7 @@ class FeatureGraph:
                     status = 'failed' if failed else 'blocked' if feature.id in blocked else 'computed'
                     record_feature_timing(timings, feature, started, status)
             results[feature.id] = result
-            if feature.kind == LINKED_KIND:
+            if feature.kind in (LINKED_KIND, EXTERNAL_KIND):
                 active_links.append(feature)
         return results, blocked, body_names, link_issues, measurements, reviewed_touched, model_dimension_values
 
