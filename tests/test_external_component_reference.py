@@ -236,7 +236,9 @@ class NativeExternalReferenceTest(TestCase):
         self.owner.documents.open_file.return_value = True
         with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', return_value=(str(self.source), '')):
             actions['Open External Source…'].trigger()
-        self.owner.documents.open_file.assert_called_once_with(path=str(self.source))
+        # Windows temp paths may start with an 8.3 alias, while Open
+        # Source deliberately passes the resolved local path.
+        self.owner.documents.open_file.assert_called_once_with(path=str(self.source.resolve(strict=True)))
         self.assertIs(manager.parametric_graph, inserted)
         changed = self.src.replacing(replace(self.source_step, parameters={**self.source_step.parameters,
                                                                           'dimensions': [9, 4, 5]}))
