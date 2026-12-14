@@ -7,7 +7,7 @@ from uuid import uuid4
 import build123d as cad
 
 from UI.model.component_graph import (
-    REMOVE_KIND, REMOVE_KINDS, REMOVE_MEMBER_KIND, component_projection, root_body_sources,
+    DETACHED_KIND, REMOVE_KIND, REMOVE_KINDS, REMOVE_MEMBER_KIND, component_projection, root_body_sources,
     valid_component_identity,
 )
 
@@ -40,7 +40,7 @@ def build_removal(feature, prefix, results, body_names):
     from UI.model.joint_origin import JointOrigin
 
     ids, component, occurrence = removal_arguments(feature)
-    if component is not None and not any(item.id == component and item.kind == 'component_create' for item in prefix):
+    if component is not None and not any(item.id == component and item.kind in ('component_create', DETACHED_KIND) for item in prefix):
         raise ValueError('The component source is missing or occurs later in the Timeline.')
     creations, owners = component_projection(SimpleNamespace(features=prefix, results=results))
     if component is not None:

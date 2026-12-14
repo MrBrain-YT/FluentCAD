@@ -1064,7 +1064,7 @@ class LayoutManager:
         self._timeline_component_names = None
         if graph is not None:
             icons = {'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
-                     'external_component_reference': 'external_component', 'local_component_instance': 'new_component', 'delete_body': 'delete_body', 'remove_objects': 'delete_body', 'remove_selected_root_body': 'delete_body', 'remove_construction_plane': 'plane',
+                     'local_component_from_external': 'new_component', 'external_component_reference': 'external_component', 'local_component_instance': 'new_component', 'delete_body': 'delete_body', 'remove_objects': 'delete_body', 'remove_selected_root_body': 'delete_body', 'remove_construction_plane': 'plane',
                      'frozen_body': 'direct_model', 'base_feature': 'direct_model', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
             failed_graph, failed_id, failure = getattr(self, 'compute_failure', (None, None, ''))
             if failed_graph is not graph:
@@ -2179,7 +2179,7 @@ class LayoutManager:
         return (feature.id in self.action_manager.parametric_graph.results
                 and feature.kind not in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
-                                         'frozen_body', 'delete_body', 'remove_objects', 'remove_selected_root_body', 'remove_construction_plane', 'rigid_joint_as_built',
+                                         'frozen_body', 'local_component_from_external', 'delete_body', 'remove_objects', 'remove_selected_root_body', 'remove_construction_plane', 'rigid_joint_as_built',
                                          RESTORE_OUTER_TRIM_KIND, SPLIT_TRIM_SURFACE_KIND, UNSTITCH_SURFACE_KIND,
                                          UNTRIM_KIND, PATCH_KIND))
 

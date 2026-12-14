@@ -25,8 +25,8 @@ from UI.model.align_faces import align_datum_dependencies, referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.body_pattern import build_body_pattern, dependencies as body_pattern_dependencies, uses_instance_slots
 from UI.model.timeline_timing import record_feature_timing
-from UI.model.component_graph import EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_KINDS, assign_result, same_component_geometry, validate_component_registry
-from UI.model.external_component import build_external_component, external_material
+from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_KINDS, assign_result, same_component_geometry, validate_component_registry
+from UI.model.external_component import build_external_component, external_material, same_component_placement_geometry
 from UI.model.linked_occurrence import build_linked_instance, guard_linked_assignment, guard_linked_geometry
 from UI.model.remove_objects import build_removal, removal_arguments, stops_solid_history
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
@@ -526,7 +526,8 @@ class FeatureGraph:
             new_ids = all_ids - {feature.id for feature in previous._features}
             for new, old in zip(features, previous._features):
                 component_metadata = same_component_geometry(new, old) and new != old
-                if not component_metadata and not same_construction_geometry(new, old):
+                if (not component_metadata and not same_construction_geometry(new, old)
+                        and not same_component_placement_geometry(new, old)):
                     break
                 if new.kind == 'planar_sketch' and new_ids and any(
                         link['source_id'] in new_ids for link in new.parameters.get('links', [])):
@@ -883,7 +884,7 @@ class FeatureGraph:
                     base = results.get(base_id)
                     result = (combine_solid(tool, 'new_body', base) if target is None
                               else cut_thickened_surface(tool, base, body_names.get(base_id, ()), target))
-                elif feature.kind == EXTERNAL_KIND:
+                elif feature.kind in (EXTERNAL_KIND, DETACHED_KIND):
                     result, reviewed_pattern_names, issue = build_external_component(
                         feature, features[:index], results, body_names)
                     if issue is not None:

@@ -14,7 +14,7 @@ from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, bind_legacy_body_app
                                      resolve_body_styles, validate_body_appearances)
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
-from UI.model.component_graph import EXTERNAL_KIND, LINKED_KIND, component_projection
+from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, component_projection
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
@@ -698,6 +698,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         step = graph.feature_step(key) if key is not None else None
         linked = step is not None and step.kind == LINKED_KIND
         external = step is not None and step.kind == EXTERNAL_KIND
+        detached = step is not None and step.kind == DETACHED_KIND
         activate.setEnabled(self.visibility_editable() and active != role[0] and not shared and not external)
         root = menu.addAction(self._translate('Activate Root'), lambda: self.command_requested.emit('activate_root'))
         root.setEnabled(self.visibility_editable() and active is not None)
@@ -705,21 +706,24 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         action = menu.addAction(self._translate('Translate Component…'),
                                 lambda: self.command_requested.emit('translate_component:' + role[0]))
         editable_bodies = self.visibility_editable() and item.childCount() > 0 and active is None
-        action.setEnabled(editable_bodies and not shared and not external)
+        action.setEnabled(editable_bodies and not shared and not external and not detached)
         if linked:
             edit = menu.addAction(self._translate('Edit Linked Position…'),
                                   lambda: self.command_requested.emit('edit_linked_position:' + role[0]))
             edit.setEnabled(editable_bodies)
         copy = menu.addAction(self._translate('Copy Component'),
                               lambda: self.command_requested.emit('copy_component:' + role[0]))
-        copy.setEnabled(editable_bodies and not external)
+        copy.setEnabled(editable_bodies and not external and not detached)
         if external:
+            terminal = graph.features[-1].id == step.id and graph.latest_solid_id == step.id
             for caption, action_id in (
                 ('Open External Source…', 'open'), ('Get Latest from File…', 'update'),
-                ('Edit External Position…', 'position'),
+                ('Choose Saved Revision…', 'choose_revision'), ('Replace External Component…', 'replace'),
+                ('Break Link…', 'break_link'), ('Edit External Position…', 'position'),
             ):
                 action = menu.addAction(self._translate(caption))
-                action.setEnabled(self.visibility_editable() and active is None)
+                action.setEnabled(self.visibility_editable() and active is None and
+                                  (action_id != 'replace' or terminal))
                 action.triggered.connect(lambda _checked=False, cmd=action_id: self.command_requested.emit(
                     f'external_component:{cmd}:{role[0]}'))
 

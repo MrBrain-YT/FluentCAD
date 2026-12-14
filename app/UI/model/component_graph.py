@@ -23,6 +23,7 @@ REMOVE_MEMBER_KIND = 'remove_selected_root_body'
 REMOVE_KINDS = frozenset({REMOVE_KIND, REMOVE_MEMBER_KIND})
 LINKED_KIND = 'local_component_instance'
 EXTERNAL_KIND = 'external_component_reference'
+DETACHED_KIND = 'local_component_from_external'
 COMPONENT_KINDS = frozenset({'component_create', 'component_assign'})
 _MAX_COMPONENTS = 128
 _MAX_OCCURRENCES = 256
@@ -112,7 +113,7 @@ def valid_component_identity(value):
 
 def validate_component_registry(features):
     """Validate identities even when a definition is temporarily suppressed."""
-    from UI.model.external_component import external_arguments
+    from UI.model.external_component import detached_arguments, external_arguments
     from UI.model.linked_occurrence import instance_arguments
 
     creations, used = {}, set()
@@ -128,8 +129,8 @@ def validate_component_registry(features):
             creations[feature.id] = creation
             if len(creations) > _MAX_COMPONENTS:
                 raise ValueError('A document can contain at most 128 components.')
-        elif feature.kind == EXTERNAL_KIND:
-            args = external_arguments(feature)
+        elif feature.kind in (EXTERNAL_KIND, DETACHED_KIND):
+            args = external_arguments(feature) if feature.kind == EXTERNAL_KIND else detached_arguments(feature)
             pair = {args['definition'], args['occurrence']}
             if pair & used:
                 raise ValueError('Duplicate component identity.')
@@ -173,6 +174,10 @@ def assign_result(feature, body_names, results, seen, prefix=()):
                for item in prefix):
             return None, 'The destination component was removed.'
         component = results[destination]
+        if not isinstance(component, ComponentCreation) and any(
+                item.id == destination and item.kind == DETACHED_KIND for item in prefix):
+            from types import SimpleNamespace
+            component = component_projection(SimpleNamespace(features=prefix, results=results))[0].get(destination)
         if not isinstance(component, ComponentCreation):
             raise ValueError('The destination is not a component.')
     else:
@@ -199,11 +204,15 @@ def component_occurrence_projection(graph, end=None):
         if isinstance(result, ComponentCreation):
             creations[feature.id] = result
             canonical_by_definition[result.definition.identity] = result.occurrence.identity
-        elif feature.kind == EXTERNAL_KIND and feature.id in graph.results:
+        elif feature.kind in (EXTERNAL_KIND, DETACHED_KIND) and feature.id in graph.results:
             args = feature.parameters
-            definition = ComponentDefinition(args['definition'], args['basename'][:-5][:80])
+            label = args['basename'][:-5][:80] if feature.kind == EXTERNAL_KIND else args['name']
+            definition = ComponentDefinition(args['definition'], label,
+                                             args.get('part_number', ''), args.get('description', ''))
             occurrence = ComponentOccurrence(args['occurrence'], definition.identity, pose=external_pose(args))
             creations[feature.id] = ComponentCreation(definition, occurrence)
+            if feature.kind == DETACHED_KIND:
+                canonical_by_definition[definition.identity] = occurrence.identity
             for name in external_member_ids(feature):
                 owner_by_body[name] = definition.identity
                 occurrence_by_body[name] = occurrence.identity
@@ -246,7 +255,7 @@ def edit_component_properties(graph, occurrence_id, part_number, description):
     saved = graph.feature_step(selected)
     if saved.kind == LINKED_KIND:
         saved = graph.feature_step(saved.parameters['component'])
-    if saved.kind != 'component_create':
+    if saved.kind not in ('component_create', DETACHED_KIND):
         raise ValueError('Open the source design to edit an external component.')
     properties = _property_arguments(part_number, description)
     candidate_args = {key: value for key, value in saved.parameters.items() if key not in COMPONENT_PROPERTIES}
@@ -354,7 +363,7 @@ def active_component_creation(graph, occurrence):
         return None
     key, record = matches[0]
     definition = record.definition.identity
-    return (matches[0] if graph.feature_step(key).kind == 'component_create' and
+    return (matches[0] if graph.feature_step(key).kind in ('component_create', DETACHED_KIND) and
             sum(item.definition.identity == definition for item in records.values()) == 1 else None)
 
 

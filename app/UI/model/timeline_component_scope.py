@@ -7,7 +7,7 @@ from functools import lru_cache
 from hashlib import blake2s
 
 from UI.model.component_graph import (
-    ASSEMBLY_JOINT_KINDS, EXTERNAL_KIND, LINKED_KIND, REMOVE_KINDS, ComponentAssignment, ComponentCreation,
+    ASSEMBLY_JOINT_KINDS, DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KINDS, ComponentAssignment, ComponentCreation,
 )
 from UI.model.component_placement import PLACEMENT_KIND
 
@@ -122,7 +122,7 @@ def timeline_components(graph, features=None):
     if graph is None:
         return TimelineComponents({}, {}, {})
     records = graph.features if features is None else features
-    if not any(step.kind in ('component_create', EXTERNAL_KIND) for step in records):
+    if not any(step.kind in ('component_create', EXTERNAL_KIND, DETACHED_KIND) for step in records):
         return TimelineComponents({}, {}, {})
     by_id = {step.id: step for step in records}
     results = graph.results
@@ -173,11 +173,14 @@ def timeline_components(graph, features=None):
             previous_birth, birth_other = set(), set()
             continue
 
-        if feature.kind == EXTERNAL_KIND:
+        if feature.kind in (EXTERNAL_KIND, DETACHED_KIND):
             from UI.model.external_component import external_member_ids
 
             occurrence = feature.parameters['occurrence']
-            names[occurrence] = feature.parameters['basename'][:-5]
+            names[occurrence] = (feature.parameters['basename'][:-5] if feature.kind == EXTERNAL_KIND
+                                 else feature.parameters['name'])
+            if feature.kind == DETACHED_KIND:
+                definitions[feature.parameters['definition']] = occurrence
             creation_ids[key] = occurrence
             for identity in external_member_ids(feature):
                 owners[identity] = occurrence

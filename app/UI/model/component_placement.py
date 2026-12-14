@@ -4,14 +4,14 @@ from collections import Counter
 from types import SimpleNamespace
 from math import isfinite
 
-from UI.model.component_graph import EXTERNAL_KIND, LINKED_KIND, REMOVE_KINDS, ComponentAssignment, ComponentCreation, component_projection
+from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KINDS, ComponentAssignment, ComponentCreation, component_projection
 from UI.model.remove_objects import stops_solid_history
 from UI.model.transforms import move_copy_bodies
 
 
 PLACEMENT_KIND = 'component_translate'
 _MAX_OFFSET = 1_000_000
-_INPUT_PARENT = frozenset({'primitive', 'frozen_body', 'move', *REMOVE_KINDS, LINKED_KIND, EXTERNAL_KIND, PLACEMENT_KIND})
+_INPUT_PARENT = frozenset({'primitive', 'frozen_body', 'move', *REMOVE_KINDS, LINKED_KIND, EXTERNAL_KIND, DETACHED_KIND, PLACEMENT_KIND})
 _PROFILE_PARENT = frozenset({'extrude', 'revolve', 'loft', 'sweep'})
 
 

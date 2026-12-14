@@ -6,7 +6,8 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.model.component_graph import EXTERNAL_KIND, component_projection
 from UI.model.external_component import (
-    edit_external_position, prepare_external_insert, prepare_external_update,
+    edit_external_position, prepare_chosen_external_revision, prepare_external_break_link,
+    prepare_external_insert, prepare_external_replacement, prepare_external_update,
     read_external_revision, require_same_source, validated_selection,
 )
 from UI.model.feature_graph import FeatureGraph
@@ -94,17 +95,18 @@ class ExternalPositionDialog(QtWidgets.QDialog):
 
 class ExternalRevisionDialog(QtWidgets.QDialog):
     def __init__(self, basename, old_revision, new_revision, count, old_volume, new_volume,
-                 units, parent=None, *, translate=None):
+                 units, parent=None, *, translate=None, replacing=False, old_count=None):
         super().__init__(parent)
         from UI.model.document_units import LENGTH_UNITS
 
         tr = translate or (lambda value: value)
         unit_volume = LENGTH_UNITS[units] ** 3
         self.setObjectName('externalRevisionReview')
-        self.setWindowTitle(tr('Review External Update'))
+        self.setWindowTitle(tr('Review External Replacement' if replacing else 'Review External Update'))
         layout = QtWidgets.QVBoxLayout(self)
+        displayed_count = f'{old_count} → {count}' if replacing else str(count)
         details = QtWidgets.QLabel(tr('{name}\nPinned revision: {old}\nSelected revision: {new}\nReviewed bodies: {count}').format(
-            name=basename, old=old_revision[:12], new=new_revision[:12], count=count))
+            name=basename, old=old_revision[:12], new=new_revision[:12], count=displayed_count))
         details.setTextFormat(QtCore.Qt.PlainText)
         details.setWordWrap(True)
         layout.addWidget(details)
@@ -121,6 +123,80 @@ class ExternalRevisionDialog(QtWidgets.QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
+
+
+class SavedExternalRevisionsDialog(QtWidgets.QDialog):
+    def __init__(self, choices, current, omitted, units, parent=None, *, translate=None):
+        super().__init__(parent)
+        from UI.model.document_units import LENGTH_UNITS
+
+        tr = translate or (lambda value: value)
+        unit = LENGTH_UNITS[units] ** 3
+        self.setWindowTitle(tr('Choose Saved External Revision'))
+        self.setObjectName('savedExternalRevisions')
+        self.resize(520, 295)
+        layout = QtWidgets.QVBoxLayout(self)
+        notice = QtWidgets.QLabel(tr('Only the files you selected are listed. No folder or online history is scanned.'))
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        if omitted:
+            note = QtWidgets.QLabel(tr('{count} unreadable or unrelated files were not included.').format(count=omitted))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+        self.table = QtWidgets.QTableWidget(len(choices), 3)
+        self.table.setHorizontalHeaderLabels((tr('Saved file'), tr('Revision'), tr('Solid volume')))
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        self.table.verticalHeader().hide()
+        self.choices = choices
+        for row, revision in enumerate(choices):
+            label = revision.revision[:12] + (tr(' · current') if revision.revision == current else '')
+            for col, value in enumerate((revision.basename, label, f'{revision.volume / unit:.8g} {units}³')):
+                self.table.setItem(row, col, QtWidgets.QTableWidgetItem(value))
+        layout.addWidget(self.table)
+        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setText(tr('Use Revision'))
+        self.buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        self.table.itemSelectionChanged.connect(lambda: self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(
+            bool(self.table.selectedItems())))
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
+        layout.addWidget(self.buttons)
+
+    def revision(self):
+        row = self.table.currentRow()
+        return self.choices[row] if self.table.selectedItems() and row >= 0 else None
+
+
+def _selected_revisions(owner, saved):
+    tr = _translate(owner)
+    current = _current_path(owner)
+    directory = str(Path(current).parent) if current else ''
+    paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+        owner.window, tr('Choose Saved External Revision'), directory, tr('FluentCAD model (*.fcad)'))
+    if not paths:
+        return None
+    if len(paths) > 8:
+        raise ValueError('Choose at most eight saved .fcad revisions.')
+    choices, omitted = {}, 0
+    for path in paths:
+        try:
+            revision = read_external_revision(path, current)
+        except (OSError, ValueError, RuntimeError):
+            omitted += 1
+            continue
+        if revision.source != saved.parameters['source']:
+            omitted += 1
+            continue
+        choices.setdefault(revision.revision, revision)
+    if not choices:
+        raise ValueError('None of the selected files match the reviewed source bodies.')
+    dialog = SavedExternalRevisionsDialog(tuple(choices.values()), saved.parameters['revision'], omitted,
+                                          owner.action_manager.document_units, owner.window, translate=tr)
+    return dialog.revision() if dialog.exec() == QtWidgets.QDialog.Accepted else None
 
 
 def _lookup(owner, occurrence):
@@ -185,8 +261,31 @@ def external_command(owner, occurrence, command):
             if not _unchanged(owner, context, prior):
                 raise ValueError('The assembly changed. Open the external component command again.')
             candidate = edit_external_position(graph, saved.id, *dialog.values())
-        elif command in ('open', 'update'):
-            path = _pick_source(owner, 'Open External Source' if command == 'open' else 'Choose the External Source Revision')
+        elif command == 'choose_revision':
+            revision = _selected_revisions(owner, saved)
+            if revision is None:
+                return False
+            if not _unchanged(owner, context, prior):
+                raise ValueError('The assembly changed. Open the external component command again.')
+            candidate = prepare_chosen_external_revision(graph, saved.id, revision)
+        elif command == 'break_link':
+            box = QtWidgets.QMessageBox(owner.window)
+            box.setWindowTitle(tr('Break External Link'))
+            box.setTextFormat(QtCore.Qt.PlainText)
+            box.setText(tr('Keep the current geometry as a local component and stop updates from this file?'))
+            box.setInformativeText(tr('The source file will not change. Undo restores the external link.'))
+            box.setStandardButtons(QtWidgets.QMessageBox.Ok | QtWidgets.QMessageBox.Cancel)
+            box.setDefaultButton(QtWidgets.QMessageBox.Cancel)
+            box.button(QtWidgets.QMessageBox.Ok).setText(tr('Break Link'))
+            if box.exec() != QtWidgets.QMessageBox.Ok:
+                return False
+            if not _unchanged(owner, context, prior):
+                raise ValueError('The assembly changed. Open the external component command again.')
+            candidate = prepare_external_break_link(graph, saved.id)
+        elif command in ('open', 'update', 'replace'):
+            captions = {'open': 'Open External Source', 'update': 'Choose the External Source Revision',
+                        'replace': 'Choose a Replacement Source'}
+            path = _pick_source(owner, captions[command])
             if not path or not _unchanged(owner, context, prior):
                 return False
             chosen = validated_selection(path, _current_path(owner))
@@ -195,7 +294,9 @@ def external_command(owner, occurrence, command):
                 # Opening the verified source does not apply its revision.
                 require_same_source(saved, revision)
                 return owner.documents.open_file(path=str(chosen))
-            candidate = prepare_external_update(graph, saved.id, revision)
+            replacing = command == 'replace'
+            candidate = (prepare_external_replacement if replacing else prepare_external_update)(
+                graph, saved.id, revision)
             if candidate is graph:
                 owner.report_status(tr('The selected revision is already pinned.'))
                 return True
@@ -203,7 +304,8 @@ def external_command(owner, occurrence, command):
             volume = sum(manager.current_part.solids()[index].volume for index in occurrence_indices)
             dialog = ExternalRevisionDialog(revision.basename, args['revision'], revision.revision,
                                             len(revision.members), volume, revision.volume, manager.document_units,
-                                            owner.window, translate=tr)
+                                            owner.window, translate=tr, replacing=replacing,
+                                            old_count=len(args['members']))
             if dialog.exec() != QtWidgets.QDialog.Accepted:
                 return False
             if not _unchanged(owner, context, prior):

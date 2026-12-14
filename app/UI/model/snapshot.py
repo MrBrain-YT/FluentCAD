@@ -53,7 +53,7 @@ from UI.model.sketch_loft import has_v46_loft_options
 from UI.model.sketch_pipe import PIPE_KIND
 from UI.model.sketch_sweep import has_v45_sweep_options
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
-                                      EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_MEMBER_KIND, SLIDER_JOINT_KIND, has_component_manifest)
+                                      DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_MEMBER_KIND, SLIDER_JOINT_KIND, has_component_manifest)
 from UI.model.component_placement import PLACEMENT_KIND
 from UI.model.joint_center_basis import validate_body_x
 from UI.model.joint_direction import valid_direction_spec
@@ -628,6 +628,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 64
     if has_component_manifest(manifest, (EXTERNAL_KIND,)):
         manifest['version'] = 65
+    if has_component_manifest(manifest, (DETACHED_KIND,)):
+        manifest['version'] = 66
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -803,10 +805,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 66)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 67)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 65) != has_component_manifest(manifest, (EXTERNAL_KIND,)):
+            if (version == 66) != has_component_manifest(manifest, (DETACHED_KIND,)):
+                raise ValueError('Invalid detached local component version in snapshot.')
+            if version < 66 and (version == 65) != has_component_manifest(manifest, (EXTERNAL_KIND,)):
                 raise ValueError('Invalid external component version in snapshot.')
             if version < 65 and (version == 64) != has_component_manifest(manifest, (LINKED_KIND, REMOVE_MEMBER_KIND)):
                 raise ValueError('Invalid linked component version or individual Remove version in snapshot.')
