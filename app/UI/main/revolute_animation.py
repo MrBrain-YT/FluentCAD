@@ -50,30 +50,16 @@ def revolute_display_matrix(pivot, angle_delta):
     return display_location_matrix(pivot * cad.Rot(0, 0, angle_delta) * pivot.inverse())
 
 
-class RevolutePlayback(QtCore.QObject):
-    angle_changed = QtCore.Signal(float)
+class DisplayJointPlayback(QtCore.QObject):
     stopped = QtCore.Signal(str)
 
-    def __init__(self, manager, graph, feature, parent=None, *, clock=monotonic):
+    def __init__(self, manager, graph, indices, parent=None, *, clock=monotonic, actor_prefix=_ACTOR_PREFIX):
         super().__init__(parent)
-        if feature.kind != REVOLUTE_JOINT_KIND or feature.id not in graph.results:
-            raise ValueError('Select an active solved Revolute Joint in the Timeline.')
         self.manager, self.graph, self.part = manager, graph, graph.latest_solid
         self.plotter = manager.plotter
-        self.sweep = playback_sweep(feature.parameters)
-        moving = live_joint_frame(graph, feature.parameters['moving'])
-        stationary = live_joint_frame(graph, feature.parameters['stationary'])
-        if (moving is None or stationary is None or (moving.origin - stationary.origin).length > 1.e-7
-                or (moving.z_dir - stationary.z_dir).length > 1.e-8):
-            raise ValueError('The Revolute Joint no longer has a matched live circular axis.')
-        self.pivot = stationary.location
-        members = feature.parameters['members']
-        names = graph.body_names.get(graph.latest_solid_id, ())
-        if any(names.count(body) != 1 for body in members):
-            raise ValueError('The moving component bodies are not uniquely available for preview.')
-        self.indices = tuple(index for index, name in enumerate(names) if name in members)
+        self.indices = indices
         self.clock = clock
-        self.preview = MoveDisplayPreview(manager, actor_prefix=_ACTOR_PREFIX)
+        self.preview = MoveDisplayPreview(manager, actor_prefix=actor_prefix)
         self.source = self.camera = self.clip_range = self._started = None
         self._owns_lock = False
         self.timer = QtCore.QTimer(self)
@@ -117,9 +103,8 @@ class RevolutePlayback(QtCore.QObject):
         if not self._same_model() or not self.manager.interaction_locked:
             self.stop('The model changed. Animation stopped.')
             return
-        angle = self.sweep.angle_at(self.clock() - self._started)
         try:
-            matrix = revolute_display_matrix(self.pivot, angle - self.sweep.initial)
+            matrix, values = self.frame(self.clock() - self._started)
             if not self.preview.apply_display_matrix(matrix):
                 self.stop('The preview is no longer available. Animation stopped.')
                 return
@@ -127,7 +112,7 @@ class RevolutePlayback(QtCore.QObject):
         except (ValueError, RuntimeError) as exc:
             self.stop(f'Animation stopped: {exc}')
             return
-        self.angle_changed.emit(angle)
+        self.emit_pose(values)
 
     def stop(self, message='Stopped. The committed pose was restored.'):
         self.timer.stop()
@@ -154,6 +139,34 @@ class RevolutePlayback(QtCore.QObject):
             self.source = self.camera = self.clip_range = self._started = None
             self._owns_lock = False
         self.stopped.emit(message)
+
+
+class RevolutePlayback(DisplayJointPlayback):
+    angle_changed = QtCore.Signal(float)
+
+    def __init__(self, manager, graph, feature, parent=None, *, clock=monotonic):
+        if feature.kind != REVOLUTE_JOINT_KIND or feature.id not in graph.results:
+            raise ValueError('Select an active solved Revolute Joint in the Timeline.')
+        sweep = playback_sweep(feature.parameters)
+        moving = live_joint_frame(graph, feature.parameters['moving'])
+        stationary = live_joint_frame(graph, feature.parameters['stationary'])
+        if (moving is None or stationary is None or (moving.origin - stationary.origin).length > 1.e-7
+                or (moving.z_dir - stationary.z_dir).length > 1.e-8):
+            raise ValueError('The Revolute Joint no longer has a matched live circular axis.')
+        members = feature.parameters['members']
+        names = graph.body_names.get(graph.latest_solid_id, ())
+        if any(names.count(body) != 1 for body in members):
+            raise ValueError('The moving component bodies are not uniquely available for preview.')
+        indices = tuple(index for index, name in enumerate(names) if name in members)
+        super().__init__(manager, graph, indices, parent, clock=clock)
+        self.sweep, self.pivot = sweep, stationary.location
+
+    def frame(self, elapsed):
+        angle = self.sweep.angle_at(elapsed)
+        return revolute_display_matrix(self.pivot, angle - self.sweep.initial), angle
+
+    def emit_pose(self, angle):
+        self.angle_changed.emit(angle)
 
 
 class RevoluteAnimationDialog(QtWidgets.QDialog):
@@ -221,7 +234,12 @@ def animate_revolute_joint(owner, feature_id):
     if feature is None:
         return False
     try:
-        dialog = RevoluteAnimationDialog(manager, graph, feature, owner.window)
+        if feature.kind == REVOLUTE_JOINT_KIND:
+            dialog = RevoluteAnimationDialog(manager, graph, feature, owner.window)
+        else:
+            from UI.main.joint_animation import JointAnimationDialog
+            translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
+            dialog = JointAnimationDialog(manager, graph, feature, owner.window, translate=translate)
     except ValueError as exc:
         owner.report_status(str(exc))
         return False

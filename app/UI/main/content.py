@@ -1824,9 +1824,12 @@ class LayoutManager:
         return dialog.clickedButton() is convert
 
     def timeline_animate_joint_action(self, menu, feature, graph):
-        if feature.kind != 'revolute_joint_circle' or feature.id not in graph.results:
+        from UI.model.component_graph import MOTION_JOINT_KINDS
+
+        if feature.kind not in MOTION_JOINT_KINDS or feature.id not in graph.results:
             return None
-        action = menu.addAction('Animate Joint…')
+        language = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        action = menu.addAction(language('Animate Joint…'))
         action.setObjectName('timelineAnimateJoint')
         action.setEnabled(self._direct_model_allowed())
         return action

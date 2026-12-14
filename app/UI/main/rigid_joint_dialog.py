@@ -6,12 +6,12 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.joint_origin import live_joint_frame
 from UI.model.rigid_joint import (AS_BUILT_JOINT_KIND, CYLINDRICAL_JOINT_KIND, CYLINDRICAL_LIMITS, JOINT_TARGET_ANGLE, JOINT_TARGET_OFFSET, MAX_JOINT_GAP_MM, PIN_SLOT_JOINT_KIND,
-                                  BALL_DRIVE_XYZ, BALL_JOINT_KIND, PLANAR_DRIVE_XY, PLANAR_JOINT_KIND,
+                                  BALL_DRIVE_XYZ, BALL_JOINT_KIND, EXTENDED_MOTION_LIMITS, PLANAR_DRIVE_XY, PLANAR_JOINT_KIND,
                                   REVOLUTE_DRIVE_ANGLE, REVOLUTE_JOINT_KIND, REVOLUTE_LIMITS, RIGID_JOINT_KIND,
                                   SLIDER_DRIVE_DISTANCE, SLIDER_JOINT_KIND, SLIDER_LIMITS,
                                   drive_ball_joint, drive_cylindrical_joint, drive_pin_slot_joint, drive_planar_joint, drive_revolute_joint, drive_slider_joint, edit_rigid_joint_target,
                                   prepare_ball_joint, prepare_cylindrical_joint, prepare_pin_slot_joint, prepare_planar_joint, prepare_revolute_joint,
-                                  prepare_as_built_joint, prepare_rigid_joint, prepare_slider_joint, require_movable_slot, validate_cylindrical_limits, validate_revolute_limits, validate_slider_limits)
+                                  prepare_as_built_joint, prepare_rigid_joint, prepare_slider_joint, require_movable_slot, validate_cylindrical_limits, validate_extended_motion_limits, validate_revolute_limits, validate_slider_limits)
 
 
 _PREVIEW_ACTOR = 'rigid_joint_adjustment_preview'
@@ -181,10 +181,25 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.limit_fields = {}
         self.rest_button = None
         self._motion_controls = {}
-        if cylindrical:
-            limits = original.get(CYLINDRICAL_LIMITS, {})
+        self._extended_mode = 'pin_slot' if pin_slot else 'planar' if planar else 'ball' if ball else None
+        self._axis_controls = {key: control for key, control in (('travel', self.travel), ('twist', self.angle))
+                               if control is not None}
+        self._axis_controls.update(zip(('x', 'y'), self.offsets if planar else ()))
+        self._axis_controls.update(zip(('rx', 'ry', 'rz'), self.ball_angles))
+        self._saved_axes = {'travel': getattr(self, '_saved_travel', 0.), 'twist': self._saved_angle,
+                            **dict(zip(('x', 'y'), self._saved_offset if planar else ())),
+                            **dict(zip(('rx', 'ry', 'rz'), self._saved_ball_angles))}
+        if cylindrical or self._extended_mode:
+            limits = original.get(CYLINDRICAL_LIMITS if cylindrical else EXTENDED_MOTION_LIMITS, {})
             options = QtWidgets.QTabWidget()
-            for coordinate, label in (('travel', 'Axial Travel Limits'), ('twist', 'Twist Limits')):
+            options.setObjectName('jointMotionLimitAxes')
+            labels = {
+                None: (('travel', 'Axial Travel Limits'), ('twist', 'Twist Limits')),
+                'pin_slot': (('travel', 'Slot Travel Limits'), ('twist', 'Pin Rotation Limits')),
+                'planar': (('x', 'X Travel Limits'), ('y', 'Y Travel Limits'), ('twist', 'Twist Limits')),
+                'ball': (('rx', 'X Rotation Limits'), ('ry', 'Y Rotation Limits'), ('rz', 'Z Rotation Limits')),
+            }
+            for coordinate, label in labels[self._extended_mode]:
                 tab = QtWidgets.QWidget()
                 self._add_motion_controls(QtWidgets.QFormLayout(tab), coordinate, limits.get(coordinate, {}), units)
                 options.addTab(tab, label)
@@ -222,17 +237,18 @@ class RigidJointDialog(QtWidgets.QDialog):
         self.refresh()
 
     def _add_motion_controls(self, form, coordinate, limits, units):
-        linear = coordinate == 'travel'
+        linear = coordinate in ('travel', 'x', 'y')
         factor = self.factor if linear else 1.
         bound = MAX_JOINT_GAP_MM / factor if linear else 360.
         suffix = ' ' + units if linear else '°'
-        resting = self._saved_travel if linear else self._saved_angle
+        resting = self._saved_axes[coordinate]
         default_span = 25.4 if linear else 180.
         fields, initial = {}, {}
         for identifier, label in (('minimum', 'Minimum'), ('maximum', 'Maximum'), ('rest', 'Rest')):
             enabled = QtWidgets.QCheckBox(label)
             enabled.setChecked(identifier in limits)
             spin = QtWidgets.QDoubleSpinBox()
+            spin.setObjectName(f'jointLimit_{coordinate}_{identifier}')
             spin.setDecimals(9)
             spin.setRange(-bound, bound)
             spin.setSuffix(suffix)
@@ -252,8 +268,11 @@ class RigidJointDialog(QtWidgets.QDialog):
             enabled.toggled.connect(spin.setEnabled)
             enabled.toggled.connect(self._limit_toggled)
             spin.valueChanged.connect(self._setting_changed)
-        name = ('Go to Travel Rest' if coordinate == 'travel' else 'Go to Twist Rest') if self.cylindrical else 'Go to Rest'
+        titles = {'travel': 'Travel', 'twist': 'Twist', 'x': 'X Travel', 'y': 'Y Travel',
+                  'rx': 'X Rotation', 'ry': 'Y Rotation', 'rz': 'Z Rotation'}
+        name = f'Go to {titles[coordinate]} Rest' if self.cylindrical or self._extended_mode else 'Go to Rest'
         button = QtWidgets.QPushButton(name)
+        button.setObjectName(f'jointRest_{coordinate}')
         button.setEnabled(False)
         button.clicked.connect(lambda _checked=False: self._go_rest(coordinate))
         form.addRow(button)
@@ -266,10 +285,11 @@ class RigidJointDialog(QtWidgets.QDialog):
 
     @QtCore.Slot(float)
     def _setting_changed(self, _value):
-        if self.sender() is self.travel:
-            self._requested_rest.pop('travel', None)
-        elif self.sender() is self.angle:
-            self._requested_rest.pop('twist', None)
+        sender = self.sender()
+        for coordinate, control in self._axis_controls.items():
+            if sender is control:
+                self._requested_rest.pop(coordinate, None)
+                break
         self.refresh()
 
     @QtCore.Slot(bool)
@@ -279,7 +299,7 @@ class RigidJointDialog(QtWidgets.QDialog):
     def motion_values(self, coordinate):
         fields, initial, _ = self._motion_controls[coordinate]
         return {key: initial[key] if spin.value() == initial_display
-                else self._slider_spin_length(spin) if coordinate == 'travel' else spin.value()
+                else self._slider_spin_length(spin) if coordinate in ('travel', 'x', 'y') else spin.value()
                 for key, (checked, spin, initial_display) in fields.items() if checked.isChecked()}
 
     def _go_rest(self, coordinate):
@@ -287,15 +307,21 @@ class RigidJointDialog(QtWidgets.QDialog):
             limits = self._validated_limits()
         except ValueError:
             return
-        rest = (limits.get(coordinate, {}) if self.cylindrical else limits).get('rest')
+        rest = self._coordinate_limits(limits, coordinate).get('rest')
         if rest is not None:
-            drive = self.travel if coordinate == 'travel' else self.angle
+            drive = self._axis_controls[coordinate]
             with QtCore.QSignalBlocker(drive):
-                drive.setValue(rest / self.factor if coordinate == 'travel' else rest)
+                drive.setValue(rest / self.factor if coordinate in ('travel', 'x', 'y') else rest)
             self._requested_rest[coordinate] = rest
             self.refresh()
 
+    def _coordinate_limits(self, limits, coordinate):
+        return limits.get(coordinate, {}) if self.cylindrical or self._extended_mode else limits
+
     def _validated_limits(self):
+        if self._extended_mode:
+            return validate_extended_motion_limits(self._extended_mode,
+                                                   {key: self.motion_values(key) for key in self._motion_controls})
         if self.cylindrical:
             return validate_cylindrical_limits({key: self.motion_values(key) for key in self._motion_controls})
         if self.slider:
@@ -303,9 +329,9 @@ class RigidJointDialog(QtWidgets.QDialog):
         return validate_revolute_limits(self.motion_values('twist')) if self.revolute else None
 
     def ball_values(self):
-        return tuple(saved if control.value() == initial else control.value()
-                     for saved, initial, control in zip(self._saved_ball_angles, self._initial_ball_angles,
-                                                        self.ball_angles, strict=True))
+        return tuple(self._requested_rest.get(key, saved if control.value() == initial else control.value())
+                     for key, saved, initial, control in zip(('rx', 'ry', 'rz'), self._saved_ball_angles,
+                                                             self._initial_ball_angles, self.ball_angles, strict=True))
 
     def target_values(self):
         if self.slider or self.as_built or self.ball:
@@ -313,6 +339,8 @@ class RigidJointDialog(QtWidgets.QDialog):
         limit = MAX_JOINT_GAP_MM
         offset = tuple(saved if spin.value() == initial else max(-limit, min(limit, spin.value() * self.factor))
                        for saved, initial, spin in zip(self._saved_offset, self._initial_offset, self.offsets, strict=True))
+        if self.planar:
+            offset = tuple(self._requested_rest.get(axis, value) for axis, value in zip(('x', 'y'), offset, strict=True))
         angle = 0.
         if 'twist' in self._requested_rest:
             angle = self._requested_rest['twist']
@@ -361,15 +389,15 @@ class RigidJointDialog(QtWidgets.QDialog):
             offset, angle = self.target_values()
             limits = self._validated_limits()
             for coordinate, (_, _, button) in self._motion_controls.items():
-                settings = limits.get(coordinate, {}) if self.cylindrical else limits
+                settings = self._coordinate_limits(limits, coordinate)
                 button.setEnabled('rest' in settings)
             if self.editing:
                 if self.ball:
-                    graph = drive_ball_joint(self.graph, self.editing.id, self.ball_values())
+                    graph = drive_ball_joint(self.graph, self.editing.id, self.ball_values(), limits=limits)
                 elif self.planar:
-                    graph = drive_planar_joint(self.graph, self.editing.id, offset, angle)
+                    graph = drive_planar_joint(self.graph, self.editing.id, offset, angle, limits=limits)
                 elif self.pin_slot:
-                    graph = drive_pin_slot_joint(self.graph, self.editing.id, self.travel_value(), angle)
+                    graph = drive_pin_slot_joint(self.graph, self.editing.id, self.travel_value(), angle, limits=limits)
                 elif self.cylindrical:
                     graph = drive_cylindrical_joint(self.graph, self.editing.id, self.travel_value(), angle, limits=limits)
                 elif self.slider:
@@ -384,14 +412,14 @@ class RigidJointDialog(QtWidgets.QDialog):
                     source, args = prepare_as_built_joint(self.graph, moving, stationary)
                     feature = Feature.create('As-Built Rigid Joint', AS_BUILT_JOINT_KIND, args, source)
                 elif self.ball:
-                    source, args = prepare_ball_joint(self.graph, moving, stationary, angles=self.ball_values())
+                    source, args = prepare_ball_joint(self.graph, moving, stationary, angles=self.ball_values(), limits=limits)
                     feature = Feature.create('Ball Joint', BALL_JOINT_KIND, args, source)
                 elif self.planar:
-                    source, args = prepare_planar_joint(self.graph, moving, stationary, xy=offset, angle=angle)
+                    source, args = prepare_planar_joint(self.graph, moving, stationary, xy=offset, angle=angle, limits=limits)
                     feature = Feature.create('Planar Joint', PLANAR_JOINT_KIND, args, source)
                 elif self.pin_slot:
                     source, args = prepare_pin_slot_joint(self.graph, moving, stationary,
-                                                         distance=self.travel_value(), angle=angle)
+                                                         distance=self.travel_value(), angle=angle, limits=limits)
                     feature = Feature.create('Pin-Slot Joint', PIN_SLOT_JOINT_KIND, args, source)
                 elif self.cylindrical:
                     source, args = prepare_cylindrical_joint(self.graph, moving, stationary,

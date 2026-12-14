@@ -181,7 +181,7 @@ def begin_external_edit(parent_graph, key, selected, assembly_path=None):
 def repack_editable_snapshot(data, graph, updated, *, version=None):
     with _snapshot_archive(BytesIO(data)) as (manifest, read, archive):
         if version is not None:
-            manifest['version'] = version
+            manifest['version'] = max(manifest['version'], version)
         manifest['feature_graph'] = updated.to_data()
         history = manifest.get('graph_history') or {'undo': [], 'redo': []}
         manifest['graph_history'] = {'undo': [*history['undo'], graph.to_data()], 'redo': []}

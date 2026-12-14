@@ -11,7 +11,7 @@ from UI.model.component_graph import (AS_BUILT_JOINT_KIND, ASSEMBLY_JOINT_KINDS,
                                       BALL_JOINT_KIND, MOTION_JOINT_KINDS, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND,
                                       RIGID_GROUP_KIND, RIGID_JOINT_KIND, SLIDER_JOINT_KIND, component_projection)
 from UI.model.component_placement import _component, _members, _preceding_solid
-from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, resolve_origin_frame
+from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JointOrigin, live_joint_frame, resolve_origin_frame
 from UI.model.transforms import move_copy_bodies, place_bodies, place_body_groups
 
 _MAX_INDEPENDENT_JOINTS = 16
@@ -344,12 +344,67 @@ def cylindrical_arguments(args):
     return (*_assembly_endpoints(args), 'cylindrical')
 
 
+EXTENDED_MOTION_LIMITS = 'axis_motion_limits'
+_EXTENDED_AXES = {'pin_slot': {'travel': True, 'twist': False},
+                  'planar': {'x': True, 'y': True, 'twist': False},
+                  'ball': {'rx': False, 'ry': False, 'rz': False}}
+
+
+def validate_extended_motion_limits(mode, settings):
+    """Canonical independent intervals; signed angle values are not wrapped."""
+    axes = _EXTENDED_AXES[mode]
+    if settings is None:
+        return {}
+    if not isinstance(settings, dict) or set(settings) - axes.keys():
+        raise ValueError('Invalid independent joint coordinate limits.')
+    result = {}
+    for name, value in settings.items():
+        validator = validate_slider_limits if axes[name] else validate_revolute_limits
+        if interval := validator(value, joint_name=f'{mode.replace("_", "-").title()} {name.upper()}'):
+            result[name] = interval
+    return result
+
+
+def _extended_motion(mode, values, limits):
+    axes = _EXTENDED_AXES[mode]
+    coordinates = {}
+    for name, value in zip(axes, values, strict=True):
+        label = f'{mode.replace("_", "-").title()} {name.upper()}'
+        interval = limits.get(name, {})
+        coordinates[name] = (_limited_slider_distance(value, interval, joint_name=label) if axes[name]
+                             else _limited_revolute_angle(value, interval, joint_name=label, wrap_unlimited=False))
+    return tuple(coordinates.values())
+
+
+def _read_extended_motion(mode, args, values):
+    raw = args.get(EXTENDED_MOTION_LIMITS)
+    limits = validate_extended_motion_limits(mode, raw)
+    if EXTENDED_MOTION_LIMITS in args and (not limits or limits != raw):
+        raise ValueError('Omit empty joint coordinate settings and intervals.')
+    return _extended_motion(mode, values, limits)
+
+
+def _write_extended_motion(mode, args, values, settings):
+    limits = validate_extended_motion_limits(mode, args.get(EXTENDED_MOTION_LIMITS)
+                                             if settings is _KEEP_MOTION_LIMITS else settings)
+    values = _extended_motion(mode, values, limits)
+    if limits:
+        args[EXTENDED_MOTION_LIMITS] = limits
+    else:
+        args.pop(EXTENDED_MOTION_LIMITS, None)
+    if mode == 'pin_slot':
+        args[SLIDER_DRIVE_DISTANCE], args[REVOLUTE_DRIVE_ANGLE] = values
+    elif mode == 'planar':
+        args[PLANAR_DRIVE_XY], args[REVOLUTE_DRIVE_ANGLE] = list(values[:2]), values[2]
+    elif mode == 'ball':
+        args[BALL_DRIVE_XYZ] = list(values)
+
+
 def pin_slot_arguments(args):
-    if (not isinstance(args, dict) or set(args) !=
+    if (not isinstance(args, dict) or set(args) - {EXTENDED_MOTION_LIMITS} !=
             {'moving', 'stationary', 'component', 'occurrence', 'members', SLIDER_DRIVE_DISTANCE, REVOLUTE_DRIVE_ANGLE}):
         raise ValueError('A Pin-Slot Joint only supports slot travel and rotation about its pin axis.')
-    validate_slider_distance(args[SLIDER_DRIVE_DISTANCE], joint_name='Pin-Slot')
-    _raw_revolute_angle(args[REVOLUTE_DRIVE_ANGLE], 'drive angle', joint_name='Pin-Slot')
+    _read_extended_motion('pin_slot', args, (args[SLIDER_DRIVE_DISTANCE], args[REVOLUTE_DRIVE_ANGLE]))
     return (*_assembly_endpoints(args), 'pin_slot')
 
 
@@ -360,11 +415,10 @@ def validate_planar_xy(value):
 
 
 def planar_arguments(args):
-    if (not isinstance(args, dict) or set(args) !=
+    if (not isinstance(args, dict) or set(args) - {EXTENDED_MOTION_LIMITS} !=
             {'moving', 'stationary', 'component', 'occurrence', 'members', PLANAR_DRIVE_XY, REVOLUTE_DRIVE_ANGLE}):
         raise ValueError('A Planar Joint only supports X/Y travel and twist about the plane normal.')
-    validate_planar_xy(args[PLANAR_DRIVE_XY])
-    _raw_revolute_angle(args[REVOLUTE_DRIVE_ANGLE], 'drive angle', joint_name='Planar')
+    _read_extended_motion('planar', args, (*validate_planar_xy(args[PLANAR_DRIVE_XY]), args[REVOLUTE_DRIVE_ANGLE]))
     return (*_assembly_endpoints(args), 'planar')
 
 
@@ -376,10 +430,10 @@ def validate_ball_angles(value):
 
 
 def ball_arguments(args):
-    if not isinstance(args, dict) or set(args) != {
+    if not isinstance(args, dict) or set(args) - {EXTENDED_MOTION_LIMITS} != {
             'moving', 'stationary', 'component', 'occurrence', 'members', BALL_DRIVE_XYZ}:
         raise ValueError('A Ball Joint supports only three rotations around one fixed center.')
-    validate_ball_angles(args[BALL_DRIVE_XYZ])
+    _read_extended_motion('ball', args, validate_ball_angles(args[BALL_DRIVE_XYZ]))
     return (*_assembly_endpoints(args), 'ball')
 
 
@@ -644,27 +698,28 @@ def prepare_cylindrical_joint(graph, moving, stationary, *, distance=0., angle=0
     return base, {**args, **motion}
 
 
-def prepare_pin_slot_joint(graph, moving, stationary, *, distance=0., angle=0.):
-    distance = validate_slider_distance(distance, joint_name='Pin-Slot')
-    angle = _raw_revolute_angle(angle, 'drive angle', joint_name='Pin-Slot')
+def prepare_pin_slot_joint(graph, moving, stationary, *, distance=0., angle=0., limits=None):
+    motion = {}
+    _write_extended_motion('pin_slot', motion, (distance, angle), limits)
     require_movable_slot(graph.features, PIN_SLOT_JOINT_KIND)
     base, args = _prepare_pair(graph, moving, stationary, 'pin_slot')
-    return base, {**args, SLIDER_DRIVE_DISTANCE: distance, REVOLUTE_DRIVE_ANGLE: angle}
+    return base, {**args, **motion}
 
 
-def prepare_ball_joint(graph, moving, stationary, *, angles=(0., 0., 0.)):
-    angles = validate_ball_angles(angles)
+def prepare_ball_joint(graph, moving, stationary, *, angles=(0., 0., 0.), limits=None):
+    motion = {}
+    _write_extended_motion('ball', motion, validate_ball_angles(angles), limits)
     require_movable_slot(graph.features, BALL_JOINT_KIND)
     base, args = _prepare_pair(graph, moving, stationary, 'ball')
-    return base, {**args, BALL_DRIVE_XYZ: list(angles)}
+    return base, {**args, **motion}
 
 
-def prepare_planar_joint(graph, moving, stationary, *, xy=(0., 0.), angle=0.):
-    xy = validate_planar_xy(xy)
-    angle = _raw_revolute_angle(angle, 'drive angle', joint_name='Planar')
+def prepare_planar_joint(graph, moving, stationary, *, xy=(0., 0.), angle=0., limits=None):
+    motion = {}
+    _write_extended_motion('planar', motion, (*validate_planar_xy(xy), angle), limits)
     require_movable_slot(graph.features, PLANAR_JOINT_KIND)
     base, args = _prepare_pair(graph, moving, stationary, 'planar')
-    return base, {**args, PLANAR_DRIVE_XY: list(xy), REVOLUTE_DRIVE_ANGLE: angle}
+    return base, {**args, **motion}
 
 
 def _prepare_pair(graph, moving, stationary, mode):
@@ -746,30 +801,27 @@ def drive_cylindrical_joint(graph, identity, distance, angle, *, limits=_KEEP_MO
     return _replace_joint_pose(graph, feature, args)
 
 
-def drive_pin_slot_joint(graph, identity, distance, angle):
-    feature = next((item for item in graph.features if item.id == identity and item.kind == PIN_SLOT_JOINT_KIND), None)
-    if feature is None or feature.suppressed:
-        raise ValueError('Select one active Pin-Slot Joint in the Timeline.')
-    args = {**feature.parameters, SLIDER_DRIVE_DISTANCE: validate_slider_distance(distance, joint_name='Pin-Slot'),
-            REVOLUTE_DRIVE_ANGLE: _raw_revolute_angle(angle, 'drive angle', joint_name='Pin-Slot')}
+def _drive_extended_motion(graph, identity, kind, mode, values, limits):
+    feature = graph.feature_step(identity)
+    if feature is None or feature.kind != kind or feature.id not in graph.results:
+        raise ValueError('Select one active solved joint of the requested type.')
+    args = dict(feature.parameters)
+    _write_extended_motion(mode, args, values, limits)
     return _replace_joint_pose(graph, feature, args)
 
 
-def drive_ball_joint(graph, identity, angles):
-    feature = next((item for item in graph.features if item.id == identity and item.kind == BALL_JOINT_KIND), None)
-    if feature is None or feature.id not in graph.results:
-        raise ValueError('Select one active ball joint in the Timeline.')
-    return _replace_joint_pose(graph, feature, {**feature.parameters,
-                                              BALL_DRIVE_XYZ: list(validate_ball_angles(angles))})
+def drive_pin_slot_joint(graph, identity, distance, angle, *, limits=_KEEP_MOTION_LIMITS):
+    distance = validate_slider_distance(distance, joint_name='Pin-Slot')
+    angle = _raw_revolute_angle(angle, 'drive angle', joint_name='Pin-Slot')
+    return _drive_extended_motion(graph, identity, PIN_SLOT_JOINT_KIND, 'pin_slot', (distance, angle), limits)
 
 
-def drive_planar_joint(graph, identity, xy, angle):
-    feature = next((item for item in graph.features if item.id == identity and item.kind == PLANAR_JOINT_KIND), None)
-    if feature is None or feature.suppressed:
-        raise ValueError('Select one active planar joint in the Timeline.')
-    args = {**feature.parameters, PLANAR_DRIVE_XY: list(validate_planar_xy(xy)),
-            REVOLUTE_DRIVE_ANGLE: _raw_revolute_angle(angle, 'drive angle', joint_name='Planar')}
-    return _replace_joint_pose(graph, feature, args)
+def drive_ball_joint(graph, identity, angles, *, limits=_KEEP_MOTION_LIMITS):
+    return _drive_extended_motion(graph, identity, BALL_JOINT_KIND, 'ball', validate_ball_angles(angles), limits)
+
+
+def drive_planar_joint(graph, identity, xy, angle, *, limits=_KEEP_MOTION_LIMITS):
+    return _drive_extended_motion(graph, identity, PLANAR_JOINT_KIND, 'planar', (*validate_planar_xy(xy), angle), limits)
 
 
 def _replace_joint_pose(graph, feature, args):
@@ -782,6 +834,74 @@ def _replace_joint_pose(graph, feature, args):
         if entry.id in graph.results and entry.id not in candidate.results:
             raise ValueError(f'{entry.name} would become unavailable: {candidate.blocked.get(entry.id, "rebuild failed")}')
     return candidate
+
+
+def native_joint_motion(mode, args, moving, stationary):
+    """World motion from the authored pair, expected endpoint, and optional pure travel.
+
+    Shared by BRep replay and isolated animation. The angle convention and
+    behavior near zero match the committed joint, including its native pivot.
+    """
+    if mode == 'ball':
+        x, y, z = (remainder(v, 360.) for v in validate_ball_angles(args[BALL_DRIVE_XYZ]))
+        if x == y == z == 0.:
+            return cad.Location(), moving, cad.Vector(0, 0, 0)
+        pivot = cad.Plane(moving.origin, x_dir=stationary.x_dir, z_dir=stationary.z_dir).location
+        transform = pivot * cad.Rot(0, 0, z) * cad.Rot(0, y, 0) * cad.Rot(x, 0, 0) * pivot.inverse()
+        desired = cad.Plane(transform * moving.location)
+        if (desired.origin - moving.origin).length > 1.e-8:
+            raise ValueError('The proposed Ball Joint motion did not preserve its center.')
+        return transform, desired, None
+    if mode not in ('slider', 'revolute', 'cylindrical', 'planar', 'pin_slot'):
+        raise ValueError('This joint does not have movable coordinates.')
+    distance = 0.
+    if mode in ('slider', 'cylindrical', 'pin_slot'):
+        distance = validate_slider_distance(args[SLIDER_DRIVE_DISTANCE], joint_name=mode.replace('_', '-').title())
+    angle = (0. if mode == 'slider' else validate_revolute_angle(args[REVOLUTE_DRIVE_ANGLE])
+             if mode == 'revolute' else remainder(args[REVOLUTE_DRIVE_ANGLE], 360.))
+    if mode == 'planar':
+        x, y = validate_planar_xy(args[PLANAR_DRIVE_XY])
+        disp = stationary.x_dir * x + stationary.y_dir * y
+    elif mode in ('slider', 'cylindrical', 'pin_slot'):
+        axis = stationary.x_dir if mode == 'pin_slot' else stationary.z_dir
+        disp = axis * distance
+    else:
+        disp = cad.Vector(0, 0, 0)
+    translation = cad.Pos(*tuple(disp))
+    if angle == 0.:
+        return translation, cad.Plane(moving.origin + disp, x_dir=moving.x_dir, z_dir=moving.z_dir), disp
+    twisted = _target_frame(moving, _ZERO_OFFSET, angle)
+    desired = cad.Plane(moving.origin + disp, x_dir=twisted.x_dir, z_dir=moving.z_dir)
+    pivot = moving.location if mode in ('planar', 'pin_slot') else stationary.location
+    rotation = pivot * cad.Rot(0, 0, angle) * pivot.inverse()
+    return translation * rotation, desired, None
+
+
+def isolated_motion_witness(graph, feature):
+    """Return the authored pair and the actual unchanged final moving-body indices."""
+    if feature.kind not in MOTION_JOINT_KINDS or feature.id not in graph.results:
+        raise ValueError('Select an active solved movable joint in the Timeline.')
+    prefix = graph.before(feature.id)
+    moving, stationary, _, _, members, mode = _assembly_joint_arguments(feature)
+    source, _ = _assembly_source(feature.input_id, prefix.features, prefix.results, (moving, stationary))
+    _, _, first, second = _origins(moving, stationary, prefix.features, prefix.results, prefix.body_names, source)
+    if graph.latest_solid is None:
+        raise ValueError('No final solid is available for joint animation.')
+    final_names = graph.body_names.get(graph.latest_solid_id, ())
+    solved_names = graph.body_names.get(feature.id, ())
+    final_bodies = graph.latest_solid.solids()
+    solved_bodies = graph.results[feature.id].solids()
+    if (len(final_names) != len(final_bodies) or len(solved_names) != len(solved_bodies)
+            or any(final_names.count(body) != 1 or solved_names.count(body) != 1 for body in members)):
+        raise ValueError('The moving component bodies are not uniquely available for preview.')
+    pairs = [(final_names.index(body), solved_names.index(body)) for body in members]
+    if any(not final_bodies[a].is_same(solved_bodies[b]) for a, b in pairs):
+        raise ValueError('A later operation changed the moving bodies; roll the Timeline back to this joint.')
+    later_stationary = live_joint_frame(graph, stationary)
+    if later_stationary is None or not _aligned(later_stationary, second) or (
+            later_stationary.origin - second.origin).length > 1.e-7:
+        raise ValueError('A later operation changed the stationary joint frame.')
+    return mode, first, second, tuple(sorted(a for a, _ in pairs))
 
 
 def build_rigid_joint(feature, prefix, results, body_names, seen):
@@ -809,76 +929,13 @@ def build_rigid_joint(feature, prefix, results, body_names, seen):
         _check_independence(peers, members, moving_occ, stationary_occ, stationary_bodies, results)
         _validate_frames(mode, first, second, first_pose, second_pose)
         indices = [index for index, identity in enumerate(names) if identity in members]
-        if mode == 'revolute':
-            angle = validate_revolute_angle(feature.parameters[REVOLUTE_DRIVE_ANGLE])
-            # Rotation about the matched stationary native axis only. Do not
-            # snap either center or use the rigid joint's six-axis target map.
-            pivot = second_pose.location
-            rotation = pivot * cad.Rot(0, 0, angle) * pivot.inverse()
-            desired = _target_frame(first_pose, _ZERO_OFFSET, angle)
-            updated = original if angle == 0. else place_bodies(original, indices, rotation)
-        elif mode == 'slider':
-            distance = validate_slider_distance(feature.parameters[SLIDER_DRIVE_DISTANCE])
-            displacement = second_pose.z_dir * distance
-            # Keep the moving frame's original roll and axial relationship.
-            # No axis-alignment snap, rotation, or lateral solution is applied.
-            desired = cad.Plane(first_pose.origin + displacement, x_dir=first_pose.x_dir, z_dir=first_pose.z_dir)
-            updated = original if distance == 0. else move_copy_bodies(original, indices, tuple(displacement))
-        elif mode == 'cylindrical':
-            distance = validate_slider_distance(feature.parameters[SLIDER_DRIVE_DISTANCE], joint_name='Cylindrical')
-            # Reduce only the physical transform; the saved signed angle stays exact.
-            angle = remainder(feature.parameters[REVOLUTE_DRIVE_ANGLE], 360.)
-            displacement = second_pose.z_dir * distance
-            twisted = _target_frame(first_pose, _ZERO_OFFSET, angle)
-            desired = cad.Plane(first_pose.origin + displacement, x_dir=twisted.x_dir, z_dir=first_pose.z_dir)
-            if angle == 0.:
-                updated = original if distance == 0. else move_copy_bodies(original, indices, tuple(displacement))
+        if feature.kind in MOTION_JOINT_KINDS:
+            transform, desired, translation = native_joint_motion(mode, feature.parameters, first_pose, second_pose)
+            if translation is not None:
+                updated = (original if translation.length == 0.
+                           else move_copy_bodies(original, indices, tuple(translation)))
             else:
-                # Both degrees of freedom use the same native stationary axis.
-                pivot = second_pose.location
-                placement = pivot * cad.Pos(0, 0, distance) * cad.Rot(0, 0, angle) * pivot.inverse()
-                updated = place_bodies(original, indices, placement)
-        elif mode == 'ball':
-            x, y, z = (remainder(angle, 360.) for angle in validate_ball_angles(feature.parameters[BALL_DRIVE_XYZ]))
-            if x == y == z == 0.:
-                desired, updated = first_pose, original
-            else:
-                # Fixed-axis X, then Y, then Z, in the stationary frame.
-                # Use the actual moving center as pivot (no tolerance-sized snap).
-                pivot = cad.Plane(first_pose.origin, x_dir=second_pose.x_dir, z_dir=second_pose.z_dir).location
-                placement = pivot * cad.Rot(0, 0, z) * cad.Rot(0, y, 0) * cad.Rot(x, 0, 0) * pivot.inverse()
-                desired = cad.Plane(placement * first_pose.location)
-                if (desired.origin - first_pose.origin).length > 1.e-8:
-                    raise ValueError('The proposed Ball Joint motion did not preserve its center.')
-                updated = place_bodies(original, indices, placement)
-        elif mode == 'planar':
-            x, y = validate_planar_xy(feature.parameters[PLANAR_DRIVE_XY])
-            angle = remainder(feature.parameters[REVOLUTE_DRIVE_ANGLE], 360.)
-            displacement = second_pose.x_dir * x + second_pose.y_dir * y
-            twisted = _target_frame(first_pose, _ZERO_OFFSET, angle)
-            desired = cad.Plane(first_pose.origin + displacement, x_dir=twisted.x_dir, z_dir=first_pose.z_dir)
-            if angle == 0.:
-                updated = original if x == 0. and y == 0. else move_copy_bodies(original, indices, tuple(displacement))
-            else:
-                # Local planar motion rotates at the moving center; the
-                # stationary frame provides only the tangent travel basis.
-                pivot = first_pose.location
-                placement = cad.Pos(*tuple(displacement)) * pivot * cad.Rot(0, 0, angle) * pivot.inverse()
-                updated = place_bodies(original, indices, placement)
-        elif mode == 'pin_slot':
-            distance = validate_slider_distance(feature.parameters[SLIDER_DRIVE_DISTANCE], joint_name='Pin-Slot')
-            angle = remainder(feature.parameters[REVOLUTE_DRIVE_ANGLE], 360.)
-            displacement = second_pose.x_dir * distance
-            twisted = _target_frame(first_pose, _ZERO_OFFSET, angle)
-            desired = cad.Plane(first_pose.origin + displacement, x_dir=twisted.x_dir, z_dir=first_pose.z_dir)
-            if angle == 0.:
-                updated = original if distance == 0. else move_copy_bodies(original, indices, tuple(displacement))
-            else:
-                # Rotate about the *pin's own origin*, not the stationary
-                # slot's center. The moving pin axis travels along the slot.
-                pin = first_pose.location
-                placement = cad.Pos(*tuple(displacement)) * pin * cad.Rot(0, 0, angle) * pin.inverse()
-                updated = place_bodies(original, indices, placement)
+                updated = place_bodies(original, indices, transform)
         elif mode == 'as_built':
             desired = replay_relative_pose(second_pose, feature.parameters[AS_BUILT_RELATIVE_POSE])
             displacement = desired.origin - first_pose.origin
