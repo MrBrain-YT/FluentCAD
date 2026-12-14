@@ -1,0 +1,127 @@
+"""Play the solved pair from Motion Links, independently of isolated joint playback."""
+
+from time import monotonic
+
+from PySide6 import QtCore, QtWidgets
+
+from UI.main.move_display_preview import LinkedMoveDisplayPreview, display_location_matrix
+from UI.main.revolute_animation import DisplayJointPlayback
+from UI.model.document_units import LENGTH_UNITS
+from UI.model.linked_joint_animation import LinkedJointMotion
+
+
+class LinkedJointPlayback(DisplayJointPlayback):
+    pose_changed = QtCore.Signal(float, float)
+
+    def __init__(self, manager, graph, identity, parent=None, *, clock=monotonic):
+        self.plan = LinkedJointMotion(graph, identity)
+        super().__init__(manager, graph, self.plan.groups, parent, clock=clock,
+                         actor_prefix='fluent_linked_joint_playback_', preview_type=LinkedMoveDisplayPreview)
+        self.driver = 'angle'
+
+    def frame(self, elapsed):
+        pose = self.plan.pose_at(elapsed, self.driver)
+        matrices = tuple(display_location_matrix(location) for location in self.plan.relative_locations(pose))
+        return matrices, pose
+
+    def emit_pose(self, pose):
+        self.pose_changed.emit(*pose)
+
+
+class LinkedJointAnimationDialog(QtWidgets.QDialog):
+    def __init__(self, manager, graph, identity, parent=None, *, translate=lambda text: text):
+        super().__init__(parent)
+        self.setObjectName('linkedJointAnimation')
+        self.setWindowTitle(translate('Animate Linked Joints'))
+        self.translate = translate
+        self.playback = LinkedJointPlayback(manager, graph, identity, self)
+        self.units = manager.document_units
+        self.factor = LENGTH_UNITS[self.units]
+        layout = QtWidgets.QVBoxLayout(self)
+        description = QtWidgets.QLabel(translate(
+            'Preview both joints using the saved Motion Link and limits. The model will not change.'))
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        self.driver = QtWidgets.QComboBox()
+        self.driver.setObjectName('linkedJointAnimationDriver')
+        self.driver.addItem(translate('Drive Revolute'), 'angle')
+        self.driver.addItem(translate('Drive Slider'), 'travel')
+        layout.addWidget(self.driver)
+        self.interval = QtWidgets.QLabel()
+        self.interval.setTextFormat(QtCore.Qt.PlainText)
+        layout.addWidget(self.interval)
+        self.pose = QtWidgets.QLabel()
+        self.pose.setTextFormat(QtCore.Qt.PlainText)
+        layout.addWidget(self.pose)
+        self.status = QtWidgets.QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        self.play_button = buttons.addButton(translate('Play'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.stop_button = buttons.addButton(translate('Stop'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.stop_button.setEnabled(False)
+        buttons.rejected.connect(self.reject)
+        self.play_button.clicked.connect(self.play)
+        self.stop_button.clicked.connect(lambda _checked=False: self.playback.stop())
+        self.driver.currentIndexChanged.connect(self._driver_changed)
+        self.playback.pose_changed.connect(self._show_pose)
+        self.playback.stopped.connect(self._stopped)
+        layout.addWidget(buttons)
+        self._driver_changed(0)
+
+    def _driver_changed(self, _index):
+        self.playback.driver = self.driver.currentData()
+        axis = self.playback.plan.axis(self.playback.driver)
+        unit = f' {self.units}' if axis.linear else '°'
+        factor = self.factor if axis.linear else 1.
+        self.interval.setText(self.translate('Preview range: {minimum} to {maximum}').format(
+            minimum=f'{axis.minimum / factor:.6g}{unit}', maximum=f'{axis.maximum / factor:.6g}{unit}'))
+        self._show_pose(*self.playback.plan.initial)
+
+    def _show_pose(self, angle, distance):
+        self.pose.setText(self.translate('Revolute: {angle}°\nSlider: {travel} {unit}').format(
+            angle=f'{angle:.6g}', travel=f'{distance / self.factor:.6g}', unit=self.units))
+
+    def play(self):
+        if self.playback.play():
+            self.driver.setEnabled(False)
+            self.play_button.setEnabled(False)
+            self.stop_button.setEnabled(True)
+            self.status.setText(self.translate('Playing linked motion.'))
+            return True
+        return False
+
+    def _stopped(self, reason):
+        self._show_pose(*self.playback.plan.initial)
+        self.status.setText(self.translate(reason))
+        self.driver.setEnabled(True)
+        self.play_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
+
+    def done(self, result):
+        self.playback.stop()
+        super().done(result)
+
+
+def animate_linked_joint(owner, identity):
+    manager = owner.action_manager
+    graph = manager.parametric_graph
+    if (not owner._direct_model_allowed() or graph is None or graph.latest_solid is not manager.current_part
+            or manager.active_component_occurrence is not None):
+        return False
+    translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
+    try:
+        dialog = LinkedJointAnimationDialog(manager, graph, identity, owner.window, translate=translate)
+    except ValueError as exc:
+        owner.report_status(translate(str(exc)))
+        return False
+    try:
+        if not dialog.play():
+            owner.report_status(dialog.status.text())
+            return False
+        dialog.exec()
+        return True
+    finally:
+        if dialog.playback.timer.isActive():
+            dialog.playback.stop()
+        dialog.deleteLater()

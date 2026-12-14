@@ -54,13 +54,14 @@ def revolute_display_matrix(pivot, angle_delta):
 class DisplayJointPlayback(QtCore.QObject):
     stopped = QtCore.Signal(str)
 
-    def __init__(self, manager, graph, indices, parent=None, *, clock=monotonic, actor_prefix=_ACTOR_PREFIX):
+    def __init__(self, manager, graph, indices, parent=None, *, clock=monotonic, actor_prefix=_ACTOR_PREFIX,
+                 preview_type=MoveDisplayPreview):
         super().__init__(parent)
         self.manager, self.graph, self.part = manager, graph, graph.latest_solid
         self.plotter = manager.plotter
         self.indices = indices
         self.clock = clock
-        self.preview = MoveDisplayPreview(manager, actor_prefix=actor_prefix)
+        self.preview = preview_type(manager, actor_prefix=actor_prefix)
         self.source = self.camera = self.clip_range = self._started = None
         self._owns_lock = False
         self._hidden_symbols = ()

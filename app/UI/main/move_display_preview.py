@@ -136,3 +136,65 @@ class MoveDisplayPreview:
         self.source = self.key = self.last = None
         if was_active and refresh_clipping:
             self.manager.refresh_camera_clipping()
+
+
+class LinkedMoveDisplayPreview(MoveDisplayPreview):
+    """Split the existing display mesh once and move its two groups independently."""
+
+    def prepare_display(self, source, indices):
+        groups = tuple(tuple(items) for items in indices)
+        if self.key == (source, groups):
+            return True
+        self.close()
+        if (source is None or not source.GetVisibility() or len(groups) != 2 or not all(groups)
+                or set(groups[0]) & set(groups[1])):
+            return False
+        mesh = source.GetMapper().GetInput()
+        if not isinstance(mesh, vtk.vtkPolyData) or not mesh.GetNumberOfCells():
+            return False
+        mesh = pv.wrap(mesh)
+        topology = self.manager._cached_solid_topology()
+        if topology is None or 'face_id' not in mesh.cell_data:
+            return False
+        _, _, body_faces, _ = topology
+        moving = set().union(*groups)
+        if any(index < 0 or index >= len(body_faces) for index in moving):
+            return False
+        ids = mesh.cell_data['face_id']
+        masks = []
+        for slots in groups:
+            faces = set().union(*(body_faces[index] for index in slots))
+            for index in slots:
+                # Do not silently run a linked preview with a hidden participant.
+                if not np.isin(ids, list(body_faces[index])).any():
+                    return False
+            masks.append(np.isin(ids, list(faces)))
+        # A coincident face can belong to both groups. Keep each side, even
+        # when only one copy of that face existed in the assembled mesh.
+        stationary_faces = set().union(*(faces for index, faces in enumerate(body_faces) if index not in moving))
+        stationary = ~(masks[0] | masks[1]) | np.isin(ids, list(stationary_faces))
+        try:
+            for key, mask in zip(('revolute', 'slider', 'stationary'), (*masks, stationary), strict=True):
+                if mask.any():
+                    self._add(key, source, move_mesh_subset(mesh, mask))
+            self.source, self.source_visibility = source, bool(source.GetVisibility())
+            self.key = source, groups
+            source.SetVisibility(False)
+            for actor in self.manager.shared_selection_geometry().values():
+                self.highlights[actor] = bool(actor.GetVisibility())
+                actor.SetVisibility(False)
+        except Exception:
+            self.close()
+            raise
+        return True
+
+    def apply_display_matrix(self, transforms):
+        if self.source is None or not {'revolute', 'slider'} <= self.actors.keys():
+            return False
+        source_matrix = self.source.GetMatrix()
+        for name, transform in zip(('revolute', 'slider'), transforms, strict=True):
+            world = vtk.vtkMatrix4x4()
+            vtk.vtkMatrix4x4.Multiply4x4(transform, source_matrix, world)
+            self.actors[name].SetUserMatrix(world)
+        self.manager.refresh_camera_clipping()
+        return True

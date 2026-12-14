@@ -592,6 +592,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             root = getattr(self.manager, 'active_component_occurrence', None) is None
             command(self._translate('Show in Timeline'), 'motion_link_timeline')
             command(self._translate('Edit Motion Link…'), 'motion_link_edit', available=root)
+            command(self._translate('Animate Linked Joints…'), 'motion_link_animate',
+                    available=root and not feature.suppressed and feature.id in graph.results)
             command(self._translate('Unsuppress Motion Link' if feature.suppressed else 'Suppress Motion Link'),
                     'motion_link_suppress', available=root)
             return menu

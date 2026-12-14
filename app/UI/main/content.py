@@ -1836,6 +1836,10 @@ class LayoutManager:
         from UI.main.revolute_animation import animate_revolute_joint
         return animate_revolute_joint(self, feature_id)
 
+    def animate_linked_joint(self, feature_id):
+        from UI.main.linked_joint_animation import animate_linked_joint
+        return animate_linked_joint(self, feature_id)
+
     def parametric_context_menu(self, index, position):
         graph = self.action_manager.parametric_graph
         feature = graph.features[index]
@@ -1854,6 +1858,13 @@ class LayoutManager:
                       DERIVE_SKETCH_KIND: 'Update Derived Sketch from File…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
+        animate_link = None
+        if feature.kind == 'motion_link_scalar_pair' and feature.id in graph.results:
+            language = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+            animate_link = menu.addAction(language('Animate Linked Joints…'))
+            animate_link.setObjectName('timelineAnimateLinkedJoints')
+            animate_link.setEnabled(self._direct_model_allowed()
+                                    and self.action_manager.active_component_occurrence is None)
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
         result = graph.results.get(feature.id)
         convert = None
@@ -1960,7 +1971,8 @@ class LayoutManager:
             detach_derive = menu.addAction(tool_icon('break_link'), 'Break Derived Sketch Link…'
                                            if feature.kind == DERIVE_SKETCH_KIND else 'Break Derive Link…')
             detach_derive.setEnabled(self._direct_model_allowed())
-        edits = [action for action in (primary_edit, detach_derive, animate_joint, edit_profile) if action is not None]
+        edits = [action for action in (primary_edit, detach_derive, animate_joint, animate_link, edit_profile)
+                 if action is not None]
         groups = [[action for action in (selection_set, create_group) if action is not None],
                   edits + [rename_action], [delete],
                   [export_dxf_action] if export_dxf_action is not None else [],
@@ -1997,6 +2009,9 @@ class LayoutManager:
                 return
             if animate_joint is not None and chosen == animate_joint:
                 self.animate_revolute_joint(feature.id)
+                return
+            if animate_link is not None and chosen == animate_link:
+                self.animate_linked_joint(feature.id)
                 return
             if chosen in suppression_actions:
                 self.apply_timeline_suppression(graph, selected, suppression_actions[chosen])
@@ -6904,6 +6919,8 @@ class LayoutManager:
                 return False
             if command == 'motion_link_edit':
                 return self.open_motion_link(feature.id)
+            if command == 'motion_link_animate':
+                return self.animate_linked_joint(feature.id)
             if command == 'motion_link_suppress':
                 try:
                     return self.apply_timeline_suppression(graph, {feature.id}, not feature.suppressed)
