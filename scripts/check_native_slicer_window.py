@@ -39,7 +39,7 @@ def main():
     from UI.main.slicer_host import NativeSlicerHost
     from UI.main.slicer_shutdown import SlicerShutdown, WindowsSlicerProcesses
     from UI.main.slicer_transfer_format import TransferDropPanel
-    from UI.model.slicer_processes import launch_hidden_windows
+    from UI.model.slicer_processes import launch_hidden_windows, windows_slicer_matches
 
     app = QtWidgets.QApplication([])
     parent = QtWidgets.QWidget()
@@ -305,6 +305,24 @@ sys.exit(app.exec())
         )
         ghost.stop()
         picker.hide()
+        # Treat that already-running process as external to a new consumer.
+        # Verify discovery by full executable path and reversible docking.
+        assert host.release() and child.poll() is None
+        found, _ = windows_slicer_matches(sys.executable)
+        assert child.pid in found, 'The running slicer executable path was not recognized'
+        external = WindowsSlicerProcesses()
+        no_owned_processes = WindowsSlicerProcesses()
+        assert external.record(sys.executable, child.pid)
+        assert host.watch(child.pid, vendor='orca', process_alive=lambda: child.pid in external.live_pids(),
+                          maximize_on_fallback=False)
+        assert wait_until(lambda: host.session is not None and host.session.handle == hidden_hwnd)
+        external_shutdown = SlicerShutdown(parent, str, host.release, host.backend.close_detached,
+                                           processes=no_owned_processes)
+        assert external_shutdown.may_close(), 'An external slicer was incorrectly treated as owned'
+        external_shutdown.dispose()
+        external.dispose()
+        assert not host.backend.parent(hidden_hwnd) and child.poll() is None and not prompt_ready.exists()
+        print('PASS: found an already-running slicer by executable path, docked it and detached without closing.')
         assert not shutdown.may_close(), 'FluentCAD did not wait for the owned fixture'
         assert host.session is None and not host.backend.parent(session.handle), 'The fixture did not detach'
         assert child.poll() is None, 'Detaching incorrectly stopped the fixture process'

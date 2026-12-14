@@ -61,7 +61,8 @@ def executable_is_running(executable):
     """Also detect a directly launched copy outside this FluentCAD session."""
     executable = Path(executable).resolve()
     if sys.platform == 'win32':
-        return _windows_running(executable)
+        found, uncertain = windows_slicer_matches(executable)
+        return bool(found or uncertain)
     if not sys.platform.startswith('linux'):
         return False
 
@@ -85,7 +86,11 @@ def executable_is_running(executable):
     return False
 
 
-def _windows_running(executable):
+def windows_slicer_matches(executable):
+    """Return exact-image Windows PIDs and whether a same-name candidate is unverifiable."""
+    executable = Path(executable).resolve()
+    if sys.platform != 'win32':
+        return (), False
     import ctypes
     from ctypes import wintypes
 
@@ -110,6 +115,7 @@ def _windows_running(executable):
     snapshot = api.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
     if snapshot in (None, ctypes.c_void_p(-1).value):
         raise OSError('Could not check whether the slicer is running.')
+    found, uncertain = [], False
     try:
         entry = ProcessEntry()
         entry.size = ctypes.sizeof(entry)
@@ -119,17 +125,15 @@ def _windows_running(executable):
             if entry.name.casefold() == executable.name.casefold():
                 process = api.OpenProcess(0x1000, False, entry.pid)  # PROCESS_QUERY_LIMITED_INFORMATION
                 if not process:
-                    if pid_is_running(entry.pid):
-                        return True
+                    uncertain |= pid_is_running(entry.pid)
                 else:
                     try:
                         path = ctypes.create_unicode_buffer(32768)
                         size = wintypes.DWORD(len(path))
                         if not api.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size)):
-                            if pid_is_running(entry.pid):
-                                return True
-                        elif Path(path.value).resolve() == executable:
-                            return True
+                            uncertain |= pid_is_running(entry.pid)
+                        elif Path(path.value).resolve() == executable and pid_is_running(entry.pid):
+                            found.append(entry.pid)
                     finally:
                         api.CloseHandle(process)
             ctypes.set_last_error(0)
@@ -138,4 +142,4 @@ def _windows_running(executable):
             raise OSError('Could not check whether the slicer is running.')
     finally:
         api.CloseHandle(snapshot)
-    return False
+    return tuple(found), uncertain
