@@ -46,8 +46,9 @@ class FusionExtrudeFlowTest(unittest.TestCase):
             for index in range(2)
         ]
 
-        def pick(toggle):
+        def pick(toggle, occlude_with_solid):
             self.assertTrue(toggle)
+            self.assertTrue(occlude_with_solid)
             manager.selected_profile_indices.append(len(manager.selected_profile_indices))
             manager._refresh_profile_selection()
             return True

@@ -61,6 +61,9 @@ class PanelInputs:
         for shortcut, enabled in shortcuts:
             shortcut.setEnabled(enabled)
         self.active_dialog = previous_dialog
+        # The caller may release its modeling lock after exec_dialog returns.
+        if (sync := getattr(owner, 'sync_cube_navigation', None)) is not None:
+            QtCore.QTimer.singleShot(0, sync)
         return result
 
     def _input(self, title, label, mode):

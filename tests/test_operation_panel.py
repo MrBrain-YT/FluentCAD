@@ -2497,7 +2497,7 @@ class OperationPanelTest(unittest.TestCase):
         dialog.scene_click()
         dialog.reverse.setChecked(True)
         dialog.flush_preview()
-        manager._select_profile.assert_called_once_with(toggle=True)
+        manager._select_profile.assert_called_once_with(toggle=True, occlude_with_solid=True)
         manager.pick_extrusion_target.assert_called_once_with('face')
         manager.build_extrusion.assert_called_with((0, 1), 0, 'new_body', 0, 0, False, None, 'to_object', target, True)
         self.assertEqual(dialog.profile_count.text(), '2 selected')
@@ -2543,6 +2543,237 @@ class OperationPanelTest(unittest.TestCase):
         ribbon = owner.create_solid_tab()
         self.addCleanup(ribbon.close)
         return owner
+
+    def test_navigation_cube_moves_during_open_extrude_without_unlocking_model(self):
+        import numpy as np
+        from UI.main.view_controls import ViewControls, cube_navigation_allowed
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        base = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [10, 8, 3]})
+        owner = self.solid_ribbon_owner(FeatureGraph([base]))
+        viewport = QtWidgets.QWidget(owner.window)
+        owner.window.setCentralWidget(viewport)
+        owner.window.resize(900, 600)
+        owner.window.show()
+        manager = owner.action_manager
+        plotter = manager.plotter
+        plotter.view_isometric()
+        owner.camera_transition = CameraTransition(viewport, plotter, manager)
+        owner.camera_transition.animations_enabled = False
+        cube = owner.navigation_cube = NavigationCube(viewport, plotter.camera,
+                                                       lambda: owner.run_cube_navigation('home'))
+        owner.bind_cube_navigation()
+        cube.show()
+        self.app.processEvents()
+        before = owner.camera_transition.snapshot()
+        graph_before = manager.parametric_graph.to_data()
+        solid = manager.current_part
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertIsInstance(dialog, ExtrudeDialog)
+        self.assertTrue(manager.interaction_locked)
+        self.assertFalse(owner.tool_tabs.isEnabled())
+        self.assertIsNotNone(manager.operation_scene_click)
+        self.assertTrue(cube.rotatable)
+        self.assertFalse(ViewControls._camera_commands_allowed(SimpleNamespace(owner=owner)))
+        distance = dialog.distance.value()
+
+        start = QtCore.QPointF(cube.canvas.center())
+        end = start + QtCore.QPointF(26., -13.)
+        self.assertIsNotNone(cube._target_at(start)[0])
+        for kind, at, button, held in (
+            (QtCore.QEvent.MouseButtonPress, start, QtCore.Qt.LeftButton, QtCore.Qt.LeftButton),
+            (QtCore.QEvent.MouseMove, end, QtCore.Qt.NoButton, QtCore.Qt.LeftButton),
+            (QtCore.QEvent.MouseButtonRelease, end, QtCore.Qt.LeftButton, QtCore.Qt.NoButton),
+        ):
+            self.app.sendEvent(cube, QtGui.QMouseEvent(kind, at, at, button, held, QtCore.Qt.NoModifier))
+        after = owner.camera_transition.snapshot()
+        self.assertFalse(np.allclose(before['position'], after['position']))
+        np.testing.assert_allclose(before['focal'], after['focal'])
+        self.assertTrue(manager.interaction_locked)
+        self.assertEqual(dialog.distance.value(), distance)
+        self.assertIs(owner.active_operation_dialog, dialog)
+        self.assertEqual(manager.parametric_graph.to_data(), graph_before)
+        self.assertIs(manager.current_part, solid)
+        self.assertFalse(manager.graph_undo or manager.graph_redo)
+
+        owner.operation_title.setChecked(False)
+        owner.sync_cube_navigation()
+        self.assertTrue(cube.rotatable)
+        manager.sketch_editing = True
+        owner.sync_cube_navigation()
+        self.assertFalse(cube.rotatable)
+        self.assertFalse(owner.run_cube_navigation('orient', (0., 0., 1.)))
+        self.assertFalse(cube_navigation_allowed(owner))
+        manager.sketch_editing = False
+        owner.operation_title.setChecked(True)
+        owner.sync_cube_navigation()
+        cube.home.click()
+        self.assertIs(owner.active_operation_dialog, dialog)
+        self.assertTrue(manager.interaction_locked)
+        dialog.reject()
+        self.assertIsNone(owner.active_operation_dialog)
+        self.assertFalse(manager.interaction_locked)
+        self.assertTrue(owner.tool_tabs.isEnabled())
+
+        manager.interaction_locked = True
+        owner.sync_cube_navigation()
+        self.assertFalse(cube.rotatable)
+        manager.interaction_locked = False
+        owner.timeline_preview = object()
+        owner.sync_cube_navigation()
+        self.assertFalse(cube.rotatable)
+        owner.timeline_preview = None
+        owner.sync_cube_navigation()
+        self.assertTrue(cube.rotatable)
+        control = QtWidgets.QDialog(owner.window)
+        control.setWindowModality(QtCore.Qt.ApplicationModal)
+        control.show()
+        try:
+            self.app.processEvents()
+            self.assertIs(self.app.activeModalWidget(), control)
+            self.assertFalse(owner.run_cube_navigation('orient', (0., 0., 1.)))
+        finally:
+            control.reject()
+
+    def test_navigation_cube_permission_in_a_nested_embedded_prompt(self):
+        from UI.main.view_controls import cube_navigation_allowed
+
+        from UI.model.feature_graph import FeatureGraph
+
+        owner = self.solid_ribbon_owner(FeatureGraph())
+        owner.action_manager.interaction_locked = True
+        owner.panel_inputs = inputs = PanelInputs(owner)
+        outcomes = []
+
+        def inspect():
+            dialog = inputs.active_dialog
+            outcomes.append((cube_navigation_allowed(owner), owner.action_manager.interaction_locked,
+                             dialog.parentWidget() is owner.operation_content, dialog.isWindow()))
+            dialog.reject()
+
+        QtCore.QTimer.singleShot(0, inspect)
+        inputs.getText(owner.window, 'Parameters', 'Name')
+        self.assertEqual(outcomes, [(True, True, True, False)])
+        self.assertFalse(cube_navigation_allowed(owner))
+
+    def test_extrude_picks_nearer_planar_face_even_with_visible_sketch_profiles(self):
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        base = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [10, 8, 3]})
+        plane = Feature.create('Under the stock', 'datum_plane', {'origin': [0., 0., -9.]})
+        back = Feature.create('Behind', 'planar_sketch', {'entities': [{'type': 'circle', 'center': [0., 0.], 'radius': 1.5}]}, plane.id)
+        plane2 = Feature.create('Outside', 'datum_plane', {'origin': [12., 0., 0.]})
+        side = Feature.create('Outside sketch', 'planar_sketch', {'entities': [{'type': 'circle', 'center': [0., 0.], 'radius': 1.5}]}, plane2.id)
+        owner = self.solid_ribbon_owner(FeatureGraph([base, plane, back, plane2, side]))
+        manager = owner.action_manager
+        plotter = manager.plotter
+        manager.show_parametric_profiles(back.id, append=True)
+        manager.show_parametric_profiles(side.id, append=True)
+        original = [record['name'] for record in manager.profiles]
+        original_volume = manager.current_part.volume
+        camera = plotter.camera
+        camera.SetFocalPoint(3., 0., 0.)
+        camera.SetPosition(3., 0., 35.)
+        camera.SetViewUp(0., 1., 0.)
+        camera.ParallelProjectionOn()
+        camera.SetParallelScale(13.)
+        plotter.render()
+        top = max(manager.current_part.faces(), key=lambda face: face.normal_at().Z)
+        point = tuple(top.center())
+        plotter.renderer.SetWorldPoint(*point, 1.)
+        plotter.renderer.WorldToDisplay()
+        x, y, _ = plotter.renderer.GetDisplayPoint()
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+
+        def picked_face():
+            owner.command_actions['extrude'].trigger()
+            dialog = owner.active_operation_dialog
+            self.assertFalse(dialog.indices)
+            manager._on_click()
+            self.assertTrue(dialog._face_profile_mode(), dialog.message.text())
+            self.assertEqual(len(dialog.indices), 1)
+            self.assertAlmostEqual(manager.profiles[dialog.index]['face'].center().Z, top.center().Z)
+            self.assertEqual([row['name'] for row in manager.profiles if not row.get('temporary')], original)
+            dialog.operation.setCurrentIndex(dialog.operation.findData('join'))
+            dialog.distance.setValue(2.)
+            dialog.flush_preview()
+            self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+            self.assertAlmostEqual(dialog.result_shape.volume, original_volume + 2. * top.area)
+            return dialog
+
+        first = picked_face()
+        first.reject()
+        self.assertEqual([record['name'] for record in manager.profiles], original)
+        self.assertTrue(all(plotter.actors[name].GetVisibility() for name in original))
+        self.assertFalse(manager.extrusion_profile_indices())
+        dialog = picked_face()
+        dialog.accept()
+        self.assertAlmostEqual(manager.current_part.volume, original_volume + 2. * top.area)
+        self.assertEqual(manager.parametric_graph.features[-1].kind, 'extrude')
+
+    def test_extrude_demo_front_frame_preview_with_other_profiles_loaded(self):
+        from UI.model.snapshot import load_snapshot
+
+        project = Path(__file__).resolve().parents[1] / 'example' / 'FluentCAD-Euro-Socket-Demo.fcad'
+        before = project.read_bytes()
+        graph = load_snapshot(project, include_feature_graph=True)[-1]
+        owner = self.solid_ribbon_owner(graph)
+        manager = owner.action_manager
+        plotter = manager.plotter
+        sketches = [step for step in graph.features if step.kind == 'planar_sketch']
+        for sketch in sketches[:2]:
+            manager.show_parametric_profiles(sketch.id, append=True)
+        self.assertGreaterEqual(len(manager.profiles), 2)
+        camera = plotter.camera
+        camera.SetFocalPoint(0., 0., 5.)
+        camera.SetPosition(0., 0., 160.)
+        camera.SetViewUp(0., 1., 0.)
+        camera.ParallelProjectionOn()
+        camera.SetParallelScale(52.)
+        plotter.render()
+        frame = manager.current_part.solids()[1]
+        top = max((face for face in frame.faces() if face.is_planar), key=lambda face: face.center().Z)
+        plotter.renderer.SetWorldPoint(33., 0., top.center().Z, 1.)
+        plotter.renderer.WorldToDisplay()
+        x, y, _ = plotter.renderer.GetDisplayPoint()
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertFalse(dialog.indices)
+        manager._on_click()
+        self.assertTrue(dialog._face_profile_mode(), dialog.message.text())
+        face = manager.profiles[dialog.index]['face']
+        self.assertTrue(face.is_same(top))
+        dialog.distance.setValue(1.)
+        dialog.operation.setCurrentIndex(dialog.operation.findData('join'))
+        dialog.flush_preview()
+        self.assertTrue(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled(), dialog.message.text())
+        self.assertGreater(dialog.result_shape.volume, manager.current_part.volume)
+        dialog.reject()
+        self.assertEqual(project.read_bytes(), before)
+        self.assertEqual(manager.parametric_graph.to_data(), graph.to_data())
+
+    def test_extrude_preselects_explicit_planar_face_with_unrelated_sketch_cached(self):
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        base = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [10, 8, 3]})
+        plane = Feature.create('Remote plane', 'datum_plane', {'origin': [25., 0., 0.]})
+        sketch = Feature.create('Remote sketch', 'planar_sketch', {'entities': [{'type': 'circle', 'center': [0., 0.], 'radius': 1.}]}, plane.id)
+        owner = self.solid_ribbon_owner(FeatureGraph([base, plane, sketch]))
+        manager = owner.action_manager
+        manager.show_parametric_profiles(sketch.id)
+        index = max(range(len(manager.current_part.faces())),
+                    key=lambda i: manager.current_part.faces()[i].normal_at().Z)
+        manager.selected_face_ids = {index}
+        manager.selected_face_id = index
+        owner.command_actions['extrude'].trigger()
+        dialog = owner.active_operation_dialog
+        self.assertTrue(dialog._face_profile_mode(), dialog.message.text())
+        self.assertEqual(manager.profiles[dialog.index]['face_index'], index)
+        dialog.reject()
+        self.assertEqual([profile.get('sketch_id') for profile in manager.profiles], [sketch.id])
 
     def test_extrude_ribbon_preselects_profiles_and_target_face_and_rebuilds(self):
         import math

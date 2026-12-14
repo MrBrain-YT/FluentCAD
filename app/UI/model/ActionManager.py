@@ -509,11 +509,14 @@ class ActionManager():
             self.sketch_plane_support = (source_id, reference)
         self._start_sketch(np.asarray(tuple(face.normal_at())), center)
 
-    def _select_profile(self, toggle=False, picked_actor=None):
+    def _select_profile(self, toggle=False, picked_actor=None, *, occlude_with_solid=False):
         actors = [self.plotter.actors.get(profile["name"]) for profile in self.profiles]
         anchor = None
         if picked_actor is None:
-            picker = self._pick_actor(actors)
+            targets = [*actors]
+            if occlude_with_solid and (body := self.plotter.actors.get('main_part')) is not None:
+                targets.append(body)
+            picker = self._pick_actor(targets)
             if picker is None:
                 return False
             picked_actor = picker.GetActor()
@@ -4148,9 +4151,13 @@ class ActionManager():
         stock_profile_indices = {record['face_index']: i for i, record in enumerate(self.profiles)
                                  if record.get('temporary')}
         if not stock_profile_indices or any(index not in stock_profile_indices for index in indices):
-            self.profiles = [previous.get(index, {'name': f'temporary_selected_face_{index}', 'face': faces[index],
-                                                   'temporary': True, 'face_index': index}) for index in indices]
-            stock_profile_indices = {index: i for i, index in enumerate(indices)}
+            # Sketch actors are still in the scene. Keep their profile records
+            # addressable when this command temporarily selects a solid face.
+            saved = [record for record in self.profiles if not record.get('temporary')]
+            temporary = [previous.get(index, {'name': f'temporary_selected_face_{index}', 'face': faces[index],
+                                               'temporary': True, 'face_index': index}) for index in indices]
+            self.profiles = [*saved, *temporary]
+            stock_profile_indices = {index: i + len(saved) for i, index in enumerate(indices)}
         if anchors:
             for index in indices:
                 if index in anchors:
@@ -4161,10 +4168,13 @@ class ActionManager():
         return True
 
     def clear_temporary_face_profile(self):
-        if self.profiles and self.profiles[0].get("temporary"):
-            self.profiles = []
-            self.selected_profile_index = None
-            self.selected_profile_indices.clear()
+        keep = [(i, record) for i, record in enumerate(self.profiles) if not record.get('temporary')]
+        if len(keep) == len(self.profiles):
+            return
+        remap = {old: new for new, (old, _) in enumerate(keep)}
+        self.profiles = [record for _, record in keep]
+        self.selected_profile_indices = [remap[i] for i in self.selected_profile_indices if i in remap]
+        self._refresh_profile_selection()
 
     def sole_visible_extrusion_profile(self):
         """Return one visible, pickable sketch profile, never a hidden or temporary face."""

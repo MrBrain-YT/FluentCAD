@@ -38,7 +38,7 @@ from UI.main.scene_context_menu import build_scene_context_menu, show_select_oth
 from UI.main.selection_summary import SelectionSummary
 from UI.main.command_palette import CommandPalette
 from UI.main.ribbon_overflow import RibbonOverflow
-from UI.main.view_controls import ViewControls
+from UI.main.view_controls import ViewControls, cube_navigation_allowed
 from UI.main.sketch_palette import PLANAR_ARC_COMMANDS, SketchPalette
 from UI.main.chamfer_dialog import ChamferDialog
 from UI.main.feature_editor import FeatureEditor
@@ -690,11 +690,7 @@ class LayoutManager:
             summary.refresh()
         if (palette := getattr(self, 'sketch_palette', None)) is not None:
             palette.refresh()
-        if (cube := getattr(self, 'navigation_cube', None)) is not None:
-            controls = getattr(self, 'view_controls', None)
-            allowed = controls._camera_commands_allowed() if controls else (
-                not manager.sketch_editing and not manager.interaction_locked and not manager.selecting_sketch_plane)
-            cube.set_rotatable(allowed)
+        self.sync_cube_navigation()
         if (finish := getattr(self, 'finish_sketch_button', None)) is not None:
             sketch = self.tool_tabs_widgets.get('sketch')
             if manager.sketch_editing and sketch is not None:
@@ -5725,6 +5721,24 @@ class LayoutManager:
         self.plotter.setFocus()
         self.update_tool_state()
 
+    def sync_cube_navigation(self):
+        if (cube := getattr(self, 'navigation_cube', None)) is not None:
+            cube.set_rotatable(cube_navigation_allowed(self))
+
+    def run_cube_navigation(self, name, *values):
+        # Recheck at the gesture, not only when the last panel repainted.
+        if not cube_navigation_allowed(self):
+            return False
+        return getattr(self.camera_transition, name)(*values)
+
+    def bind_cube_navigation(self):
+        cube = self.navigation_cube
+        cube.viewRequested.connect(lambda direction: self.run_cube_navigation('orient', direction))
+        cube.dragRequested.connect(lambda before, after: self.run_cube_navigation('drag', before, after))
+        cube.rollRequested.connect(lambda direction: self.run_cube_navigation('roll', direction))
+        cube.faceStepRequested.connect(lambda side: self.run_cube_navigation('step_face', side))
+        cube.gestureStarted.connect(self.camera_transition.stop)
+
     def show_operation_panel(self, dialog):
         manager = getattr(self, 'action_manager', None)
         self.operation_panel.setProperty('verticallyCentered', not getattr(manager, 'sketch_editing', False))
@@ -5747,6 +5761,8 @@ class LayoutManager:
         self.operation_scroll.show()
         self.operation_panel.show()
         dialog.show()
+        if manager is not None:
+            self.sync_cube_navigation()
         if hasattr(self.operation_panel, 'queue_reposition'):
             self.operation_panel.queue_reposition()
 
@@ -7470,12 +7486,9 @@ class LayoutManager:
         self.plotter.renderer.SetMaximumNumberOfPeels(8)
         self.plotter.renderer.SetOcclusionRatio(0.0)
         self.camera_transition = CameraTransition(self.viewport, self.plotter, self.action_manager)
-        self.navigation_cube = NavigationCube(self.viewport, self.plotter.camera, lambda: self.view_controls.go_home())
-        self.navigation_cube.viewRequested.connect(self.camera_transition.orient)
-        self.navigation_cube.dragRequested.connect(self.camera_transition.drag)
-        self.navigation_cube.rollRequested.connect(self.camera_transition.roll)
-        self.navigation_cube.faceStepRequested.connect(self.camera_transition.step_face)
-        self.navigation_cube.gestureStarted.connect(self.camera_transition.stop)
+        self.navigation_cube = NavigationCube(self.viewport, self.plotter.camera,
+                                              lambda: self.run_cube_navigation('home'))
+        self.bind_cube_navigation()
         def navigation_footprint():
             cube = self.navigation_cube
             return (0, 0) if cube.isHidden() else (cube.width() + 8, cube.height() + 8)
@@ -8490,14 +8503,16 @@ class LayoutManager:
         curves = ()
         if manager.parametric_graph is not None and not indices:
             _, curves = manager.selected_sketch_operation_inputs()
-        if not manager.profiles and not curves and manager.selected_face_id >= 0:
+        sketches = [identity for kind, identity in manager.project_selection.outlines if kind == 'sketch']
+        if (not (indices or curves or sketches) and manager.selected_face_id >= 0
+                and not (manager.selected_edge_indices or manager.selected_vertices or manager.project_selection.components)):
             try:
                 manager.prepare_selected_face_profile()
-            except ValueError as exc:
-                QtWidgets.QMessageBox.warning(self.window, 'Extrude', str(exc))
-                return
-            indices = manager.extrusion_profile_indices()
-        sketches = [identity for kind, identity in manager.project_selection.outlines if kind == 'sketch']
+                indices = manager.extrusion_profile_indices()
+            except ValueError:
+                # A body highlight represents multiple faces, not a single
+                # extrusion profile. Keep the picker open for a deliberate click.
+                pass
         target = manager.selected_extrusion_target() if indices else None
         automatic_profile = None
         if not (indices or curves or sketches) and manager.selected_face_id < 0:

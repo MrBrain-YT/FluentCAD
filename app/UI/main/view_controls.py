@@ -30,6 +30,34 @@ from UI.model.modeling_orientation import DEFAULT_MODELING_ORIENTATION, front_fr
 from UI.model.view_projection import project_camera
 
 
+def cube_navigation_allowed(owner):
+    """Camera-only gestures may coexist with a non-modal, embedded design tool."""
+    manager = owner.action_manager
+    if (getattr(manager, 'sketch_editing', False) or getattr(manager, 'pending_sketch', False)
+            or getattr(manager, 'selecting_sketch_plane', False)
+            or getattr(owner, 'timeline_preview', None) is not None
+            or QtWidgets.QApplication.activeModalWidget() is not None):
+        return False
+
+    printing = getattr(owner, 'printing_workspace', None)
+    if isinstance(printing, QtWidgets.QWidget) and not printing.isHidden():
+        return False
+
+    inputs = getattr(owner, 'panel_inputs', None)
+    input_dialog = getattr(inputs, 'active_dialog', None)
+    operation = getattr(owner, 'active_operation_dialog', None)
+    if not getattr(manager, 'interaction_locked', False) and input_dialog is None:
+        return True
+
+    # Do not relax the generic model lock: it also covers Timeline playback,
+    # animation and other jobs with no embedded operation. Check the actual
+    # parent, not a stale dialog pointer left over from a transition.
+    dialog = input_dialog if input_dialog is not None else operation
+    content = getattr(owner, 'operation_content', None)
+    return (isinstance(dialog, QtWidgets.QWidget) and isinstance(content, QtWidgets.QWidget)
+            and content.isAncestorOf(dialog) and not dialog.isWindow() and not dialog.isHidden())
+
+
 class ViewControls:
     def __init__(self, owner):
         self.owner = owner

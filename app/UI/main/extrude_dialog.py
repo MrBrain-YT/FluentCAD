@@ -865,9 +865,11 @@ class ExtrudeDialog(QtWidgets.QDialog):
                     return
         if self._face_profile_mode():
             self._pick_face_profile()
-        elif self.manager._select_profile(toggle=True):
+        elif self.manager._select_profile(toggle=True, occlude_with_solid=True):
             self._apply_profile_selection()
-        elif not self.manager.profiles and self.manager.current_part is not None:
+        elif self.manager.current_part is not None and (
+                not self.manager.profiles or (not self.thin.isChecked()
+                    and (not (self.indices or self.curves) or self._automatic_profile is not None))):
             self._pick_face_profile()
 
     def choose_sketch(self, feature_id, *, additive=False):
