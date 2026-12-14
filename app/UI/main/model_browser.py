@@ -719,11 +719,12 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             for caption, action_id in (
                 ('Open External Source…', 'open'), ('Get Latest from File…', 'update'),
                 ('Choose Saved Revision…', 'choose_revision'), ('Replace External Component…', 'replace'),
-                ('Break Link…', 'break_link'), ('Edit External Position…', 'position'),
+                ('Break Link…', 'break_link'), ('Edit in Place…', 'edit_in_place'),
+                ('Edit External Position…', 'position'),
             ):
                 action = menu.addAction(self._translate(caption))
                 action.setEnabled(self.visibility_editable() and active is None and
-                                  (action_id != 'replace' or terminal))
+                                  (action_id not in ('replace', 'edit_in_place') or terminal))
                 action.triggered.connect(lambda _checked=False, cmd=action_id: self.command_requested.emit(
                     f'external_component:{cmd}:{role[0]}'))
 

@@ -253,6 +253,9 @@ def external_command(owner, occurrence, command):
     prior = graph.to_data()
     args = saved.parameters
     try:
+        if command == 'edit_in_place':
+            from UI.main.external_edit_in_place import edit_in_place
+            return edit_in_place(owner, saved, context, prior)
         if command == 'position':
             dialog = ExternalPositionDialog(args['basename'], manager.document_units, args['offset'], args['angles'],
                                             owner.window, editing=True, translate=tr)

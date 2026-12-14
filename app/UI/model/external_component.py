@@ -73,15 +73,25 @@ def validated_selection(path, parent_path=None):
 
 def read_external_revision(path, parent_path=None):
     """Read exactly one explicitly picked file; ignore history/attachments."""
-    from UI.model.feature_graph import FeatureGraph
-    from UI.model.legacy_conversion import encode_body
-    from UI.model.snapshot import _snapshot_archive
-
     source = validated_selection(path, parent_path)
+    return revision_from_bytes(source.name, read_source_bytes(source))
+
+
+def read_source_bytes(source):
     with source.open('rb') as file:
         data = file.read(_MAX_SOURCE_BYTES + 1)
     if not data or len(data) > _MAX_SOURCE_BYTES:
         raise ValueError('The selected source file exceeds the 16 MiB external reference limit.')
+    return data
+
+
+def revision_from_bytes(basename, data):
+    """Validate an already read snapshot; never opens a stored path."""
+    from UI.model.feature_graph import FeatureGraph
+    from UI.model.snapshot import _snapshot_archive
+
+    if not _is_name(basename) or not 0 < len(data) <= _MAX_SOURCE_BYTES:
+        raise ValueError('Invalid external source name or snapshot size.')
     with _snapshot_archive(BytesIO(data)) as (manifest, _read, archive):
         graph_data = manifest.get('feature_graph')
         if (not graph_data or manifest.get('has_current', True) is not True
@@ -89,6 +99,12 @@ def read_external_revision(path, parent_path=None):
                 or manifest.get('sketch_draft')):
             raise ValueError('Save and finish a parametric solid source project before inserting it.')
         graph = FeatureGraph.from_data(graph_data)
+    return revision_from_graph(basename, data, graph)
+
+
+def revision_from_graph(basename, data, graph):
+    from UI.model.legacy_conversion import encode_body
+
     if any(step.kind in (EXTERNAL_KIND, DETACHED_KIND, LINKED_KIND, 'component_create', 'component_assign') for step in graph.features):
         raise ValueError('The first external component workflow accepts only simple source designs with root solids.')
     if any(step.id in graph.blocked and not step.suppressed for step in graph.features):
@@ -111,7 +127,7 @@ def read_external_revision(path, parent_path=None):
         material = graph.body_material(index)
         members.append({'id': identity, 'brep': encoded, 'material': material})
     members.sort(key=lambda item: item['id'])
-    return ExternalRevision(source.name, _digest_member_ids(ids), sha256(data).hexdigest(), tuple(members),
+    return ExternalRevision(basename, _digest_member_ids(ids), sha256(data).hexdigest(), tuple(members),
                             sum(body.volume for body in solids))
 
 
