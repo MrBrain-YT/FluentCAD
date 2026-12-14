@@ -89,6 +89,7 @@ def derive_graph_digest(graph):
 def read_derive_source(path, destination_path=None):
     """Read an explicit local file once, never a graph-supplied path."""
     from UI.model.feature_graph import FeatureGraph
+    from UI.model.derive_sketch import DERIVE_SKETCH_KIND
     from UI.model.snapshot import _snapshot_archive, validate_visibility
 
     source = validated_selection(path, destination_path)
@@ -102,7 +103,7 @@ def read_derive_source(path, destination_path=None):
         # Reject nested cross-document graphs regardless of suppression to
         # prevent implicit cycles and cached two-way dependency chains.
         if any(isinstance(step, dict) and step.get('kind') in
-               (*COMPONENT_KINDS, EXTERNAL_KIND, DETACHED_KIND, LINKED_KIND, *DERIVED_KINDS)
+               (*COMPONENT_KINDS, EXTERNAL_KIND, DETACHED_KIND, LINKED_KIND, *DERIVED_KINDS, DERIVE_SKETCH_KIND)
                for step in graph_data.get('features', ())):
             raise ValueError('Derive currently accepts a source without components or other derived links.')
         graph = FeatureGraph.from_data(graph_data)

@@ -28,6 +28,8 @@ from UI.model.timeline_timing import record_feature_timing
 from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_KINDS, assign_result, same_component_geometry, validate_component_registry
 from UI.model.external_component import build_external_component, external_material, same_component_placement_geometry
 from UI.model.derive_solid import DERIVED_KINDS, build_derived_solid, derive_arguments, derived_material, same_derived_geometry
+from UI.model.derive_sketch import (DERIVE_SKETCH_KIND, build_derive_sketch, derive_sketch_arguments,
+                                   same_derived_sketch_geometry)
 from UI.model.linked_occurrence import build_linked_instance, guard_linked_assignment, guard_linked_geometry
 from UI.model.remove_objects import build_removal, removal_arguments, stops_solid_history
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
@@ -516,6 +518,11 @@ class FeatureGraph:
         from UI.model.construction_display import DISPLAY_EXTENT, construction_parameters, datum_display_mode, same_construction_geometry
 
         for feature in features:
+            if feature.kind == DERIVE_SKETCH_KIND:
+                try:
+                    derive_sketch_arguments(feature)
+                except ValueError as exc:
+                    raise RebuildError(str(exc), feature.id) from exc
             if feature.kind in DERIVED_KINDS:
                 try:
                     derive_arguments(feature)
@@ -538,7 +545,8 @@ class FeatureGraph:
                 component_metadata = same_component_geometry(new, old) and new != old
                 if (not component_metadata and not same_construction_geometry(new, old)
                         and not same_component_placement_geometry(new, old)
-                        and not same_derived_geometry(new, old)):
+                        and not same_derived_geometry(new, old)
+                        and not same_derived_sketch_geometry(new, old)):
                     break
                 if new.kind == 'planar_sketch' and new_ids and any(
                         link['source_id'] in new_ids for link in new.parameters.get('links', [])):
@@ -1030,6 +1038,8 @@ class FeatureGraph:
                         blocked[feature.id] = 'A 3D sketch point source is suppressed or blocked.'
                         continue
                     result = build_spatial_sketch(args, number, results, body_names)
+                elif feature.kind == DERIVE_SKETCH_KIND:
+                    result = build_derive_sketch(feature)
                 elif feature.kind == 'planar_sketch':
                     if not isinstance(source, cad.Plane):
                         raise ValueError('Sketch requires a datum plane.')

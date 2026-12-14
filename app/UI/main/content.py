@@ -18,6 +18,7 @@ from UI.main.sketch_tool_settings import SketchToolSettings
 from UI.main.ribbon_group import RibbonGroup, highlight_ribbon_control, migrate_ribbon_command_pin
 from UI.main.ribbon_group import CONSTRAINT_RIBBON_HELP
 from UI.model.derive_solid import DERIVED_KINDS, DERIVE_KIND
+from UI.model.derive_sketch import DERIVE_SKETCH_KIND
 from UI.model.modeling_orientation import (DEFAULT_MODELING_ORIENTATION, standard_axes,
                                             validate_cube_front, validate_modeling_orientation, view_isometric)
 from UI.main.navigation_cube import NavigationCube
@@ -1064,7 +1065,7 @@ class LayoutManager:
         self._timeline_features = entries = graph.features if graph is not None else ()
         self._timeline_component_names = None
         if graph is not None:
-            icons = {'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
+            icons = {DERIVE_SKETCH_KIND: 'derive_sketch', 'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
                      'local_component_from_external': 'new_component', 'external_component_reference': 'external_component', 'local_component_instance': 'new_component', 'delete_body': 'delete_body', 'remove_objects': 'delete_body', 'remove_selected_root_body': 'delete_body', 'remove_construction_plane': 'plane',
                      'frozen_body': 'direct_model', 'base_feature': 'direct_model', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
             failed_graph, failed_id, failure = getattr(self, 'compute_failure', (None, None, ''))
@@ -1847,7 +1848,8 @@ class LayoutManager:
                       'base_feature': 'Edit Base Feature',
                       'local_component_instance': 'Edit Linked Position…',
                       'external_component_reference': 'Edit External Position…',
-                      DERIVE_KIND: 'Update Derived Bodies from File…'}.get(feature.kind, 'Edit Feature')
+                      DERIVE_KIND: 'Update Derived Bodies from File…',
+                      DERIVE_SKETCH_KIND: 'Update Derived Sketch from File…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
@@ -1910,7 +1912,7 @@ class LayoutManager:
                            if feature.kind in reselect_text and not {'profile_faces', 'curves'}.intersection(feature.parameters) else None)
         repair_action = menu.addAction('Reselect Geometry…') if any(reference_slots(feature.parameters)) else None
         edit_action = (menu.addAction('Edit parameters (JSON)')
-                       if feature.kind not in ('rigid_joint_as_built', 'base_feature', *DERIVED_KINDS)
+                       if feature.kind not in ('rigid_joint_as_built', 'base_feature', *DERIVED_KINDS, DERIVE_SKETCH_KIND)
                        and not (is_construction_pattern or is_native_mirror) else None)
         rename_action = menu.addAction('Rename')
         selected = {item.data(QtCore.Qt.UserRole) for item in self.timeline_widget.selectedItems()
@@ -1952,8 +1954,9 @@ class LayoutManager:
         if extra_settings is not None:
             extra_settings.setText('Edit Feature Settings…')
         detach_derive = None
-        if feature.kind == DERIVE_KIND and feature.id in graph.results:
-            detach_derive = menu.addAction(tool_icon('break_link'), 'Break Derive Link…')
+        if feature.kind in (DERIVE_KIND, DERIVE_SKETCH_KIND) and feature.id in graph.results:
+            detach_derive = menu.addAction(tool_icon('break_link'), 'Break Derived Sketch Link…'
+                                           if feature.kind == DERIVE_SKETCH_KIND else 'Break Derive Link…')
             detach_derive.setEnabled(self._direct_model_allowed())
         edits = [action for action in (primary_edit, detach_derive, animate_joint, edit_profile) if action is not None]
         groups = [[action for action in (selection_set, create_group) if action is not None],
@@ -1997,7 +2000,8 @@ class LayoutManager:
                 self.apply_timeline_suppression(graph, selected, suppression_actions[chosen])
                 return
             if detach_derive is not None and chosen == detach_derive:
-                return self.run_browser_command(f'derive:detach:{feature.id}')
+                prefix = 'derive_sketch' if feature.kind == DERIVE_SKETCH_KIND else 'derive'
+                return self.run_browser_command(f'{prefix}:detach:{feature.id}')
             if feature_action is not None and chosen == feature_action:
                 self.edit_feature_settings(feature)
                 return
@@ -2192,6 +2196,8 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.kind == DERIVE_SKETCH_KIND:
+            return self.run_browser_command(f'derive_sketch:update:{feature.id}')
         if feature.kind == DERIVE_KIND:
             return self.run_browser_command(f'derive:update:{feature.id}')
         if feature.kind == 'external_component_reference':
@@ -6452,6 +6458,13 @@ class LayoutManager:
             return self.activate_component_context(None)
         if command.startswith('activate_component:'):
             return self.activate_component_context(command.removeprefix('activate_component:'))
+        if command == 'insert_derived_sketch':
+            from UI.main.derive_sketch_commands import insert_derived_sketch
+            return insert_derived_sketch(self)
+        if command.startswith('derive_sketch:'):
+            from UI.main.derive_sketch_commands import derived_sketch_command
+            _, operation, identity = command.split(':', 2)
+            return derived_sketch_command(self, identity, operation)
         if command == 'derive_to_new':
             from UI.main.derive_commands import derive_to_new_design
             return derive_to_new_design(self)
@@ -8913,6 +8926,7 @@ class LayoutManager:
         self.ribbon_group(top_layout, 'insert', "Insert", [
             ("external_component", "Insert External Component…", lambda: self.run_browser_command('insert_external_component')),
             ("derive_solid", "Insert Derive…", lambda: self.run_browser_command('insert_derive')),
+            ("derive_sketch", "Insert Derived Sketch…", lambda: self.run_browser_command('insert_derived_sketch')),
             ("import", "Import STEP as new body", import_step),
             ("insert_canvas", "Insert Canvas…", lambda: self.canvas_images.insert()),
             ("insert_mesh", "Insert Mesh", self.open_mesh_import),

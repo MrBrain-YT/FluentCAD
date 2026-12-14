@@ -14,6 +14,7 @@ from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_COMPSOLID, TopAbs_SOLID
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 from UI.model.derive_solid import DERIVED_KINDS
+from UI.model.derive_sketch import DERIVE_SKETCH_KIND
 from UI.model.timeline import validate_timeline
 from UI.model.feature_graph import FeatureGraph
 from UI.model.sketch_blend import has_sketch_line_blend_manifest
@@ -633,6 +634,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 66
     if has_component_manifest(manifest, DERIVED_KINDS):
         manifest['version'] = 67
+    if has_component_manifest(manifest, (DERIVE_SKETCH_KIND,)):
+        manifest['version'] = 68
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -808,10 +811,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 68)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 69)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 67) != has_component_manifest(manifest, DERIVED_KINDS):
+            if (version == 68) != has_component_manifest(manifest, (DERIVE_SKETCH_KIND,)):
+                raise ValueError('Invalid derived sketch version in snapshot.')
+            if version < 68 and (version == 67) != has_component_manifest(manifest, DERIVED_KINDS):
                 raise ValueError('Invalid derived solid version in snapshot.')
             if version < 67 and (version == 66) != has_component_manifest(manifest, (DETACHED_KIND,)):
                 raise ValueError('Invalid detached local component version in snapshot.')

@@ -557,7 +557,13 @@ def _constraint(g, key):
 
 
 def _link(g, key):
-    if key in ('derive_solid', 'derive_to_new'):
+    if key == 'derive_sketch':
+        _plane(g)
+        g.oval(9, 10, 13, 10, fill=LIGHT)
+        g.line((13, 22), (25, 22), color=TEAL, width=2.3)
+        g.line((21, 18), (25, 22), color=TEAL, width=2.3)
+        g.line((21, 26), (25, 22), color=TEAL, width=2.3)
+    elif key in ('derive_solid', 'derive_to_new'):
         g.cube(4, 10, 10, 12)
         g.cube(17, 10, 10, 12)
         g.line((12, 9), (21, 9), color=TEAL, width=2.2)
@@ -855,7 +861,7 @@ SKETCH = set('sketch line midpoint_line rectangle center_rectangle three_point_r
              'slot slot_overall slot_center slot_polyline slot_arc slot_spline slot_composite'.split())
 MODIFY = set('trim extend break blend offset offset_copy move move_linear move_rotation move_between_points move_absolute_position align scale mirror rectangular_pattern circular_pattern path_pattern path_direction_pattern construction_pattern entity_mirror construction_mirror material_mirror'.split())
 LINK = set('project project_face project_silhouette project_curve project_vertex project_surface include include_curve '
-           'intersect intersect_face intersect_edge relink break_link manage_lost_projections external_component derive_solid derive_to_new'.split())
+           'intersect intersect_face intersect_edge relink break_link manage_lost_projections external_component derive_solid derive_to_new derive_sketch'.split())
 
 
 def _draw(g, key):

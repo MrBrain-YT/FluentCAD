@@ -16,6 +16,7 @@ from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
 from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, component_projection
 from UI.model.derive_solid import derived_label
+from UI.model.derive_sketch import DERIVE_SKETCH_KIND
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
@@ -568,6 +569,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     and feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch'))
             if feature is not None and feature.kind == 'planar_sketch' and feature.id in graph.results:
                 command('Redefine Sketch Plane…', 'redefine_sketch_plane')
+            if feature is not None and feature.kind == DERIVE_SKETCH_KIND and feature.id in graph.results:
+                for label, op, icon in (('Update Derived Sketch from File…', 'update', 'derive_sketch'),
+                                        ('Break Derived Sketch Link…', 'detach', 'break_link')):
+                    action = menu.addAction(tool_icon(icon), self._translate(label))
+                    action.setEnabled(editable and self.manager.active_component_occurrence is None)
+                    action.triggered.connect(lambda _checked=False, op=op, identity=feature.id:
+                                             self.command_requested.emit(f'derive_sketch:{op}:{identity}'))
             if feature is not None and feature.kind in DXF_SKETCH_KINDS and feature.id in graph.results:
                 command('Save As DXF…', 'save_sketch_dxf', 'export_dxf')
         command('Rename…', 'rename')
@@ -1641,10 +1649,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if graph is not None:
             for feature in graph.features:
                 if 'sketch' in feature.kind:
-                    item = self._add_item(groups['Sketches'], feature.name, 'sketch')
-                    self._set_sketch_definition_icon(item, graph, feature.id)
+                    linked_sketch = feature.kind == DERIVE_SKETCH_KIND
+                    item = self._add_item(groups['Sketches'], feature.name, 'derive_sketch' if linked_sketch else 'sketch')
+                    if linked_sketch:
+                        args = feature.parameters
+                        hint = self._translate('Derive source: {name} · pinned {revision}').format(
+                            name=args['basename'], revision=args['revision'][:12])
+                        item.setToolTip(0, '<qt>' + escape(hint) + '</qt>')
+                    else:
+                        self._set_sketch_definition_icon(item, graph, feature.id)
                     self._register_object(item, ('sketch', feature.id))
-                    if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch') and feature.id in graph.results:
+                    if feature.kind in ('planar_sketch', 'rectangle_sketch', 'spatial_sketch', DERIVE_SKETCH_KIND) and feature.id in graph.results:
                         actors = self._sketch_actors(manager, feature.id)
                         item.setData(0, QtCore.Qt.UserRole, ('sketch', feature.id))
                         item.setCheckState(0, QtCore.Qt.Checked if any(manager.object_visibility.intent(actor) for actor in actors) else QtCore.Qt.Unchecked)
