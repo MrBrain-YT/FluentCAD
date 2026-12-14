@@ -1,0 +1,96 @@
+"""Numeric arguments reviewed for editing from Change Parameters.
+
+A row identifies a real authored feature argument, not a second global value.
+The Timeline still owns evaluation and model rebuild.
+"""
+from copy import deepcopy
+from dataclasses import dataclass, replace
+
+
+_PRIMITIVES = {
+    'box': ('Width', 'Depth', 'Height'),
+    'cylinder': ('Radius', 'Height'),
+    'sphere': ('Radius',),
+    'cone': ('Bottom radius', 'Top radius', 'Height'),
+    'torus': ('Major radius', 'Tube radius'),
+}
+
+
+@dataclass(frozen=True)
+class ModelParameterField:
+    key: str
+    label: str
+    dimension: str
+    value: str | int | float
+    index: int | None = None
+
+    @property
+    def units(self):
+        return {'length': 'mm', 'angle': 'deg', 'scalar': 'Unitless'}[self.dimension]
+
+    def write(self, arguments, value):
+        if self.index is None:
+            arguments[self.key] = value
+        else:
+            group = list(arguments[self.key])
+            group[self.index] = value
+            arguments[self.key] = group
+
+
+def model_parameter_fields(feature):
+    args = feature.parameters
+    if feature.kind == 'primitive':
+        dims = args.get('dimensions')
+        labels = _PRIMITIVES.get(args.get('type'), ())
+        if isinstance(dims, (list, tuple)) and len(dims) == len(labels):
+            for index, (label, value) in enumerate(zip(labels, dims, strict=True)):
+                if type(value) in (str, int, float):
+                    yield ModelParameterField('dimensions', label, 'length', value, index)
+        position = args.get('position')
+        if isinstance(position, (list, tuple)) and len(position) == 3:
+            for index, (axis, value) in enumerate(zip('XYZ', position, strict=True)):
+                if type(value) in (str, int, float):
+                    yield ModelParameterField('position', f'Position {axis}', 'length', value, index)
+        return
+
+    fields = ()
+    if feature.kind == 'extrude':
+        fields = [('offset', 'Start offset', 'length'), ('taper', 'Taper', 'angle')]
+        if args.get('extent', 'distance') == 'distance':
+            fields.insert(0, ('distance', 'Distance', 'length'))
+        if args.get('second_extent', 'distance') == 'distance' and args.get('second_distance') is not None:
+            fields.extend((('second_distance', 'Opposite distance', 'length'),
+                           ('second_taper', 'Opposite taper', 'angle')))
+        if args.get('thin') or 'thickness' in args:
+            fields.append(('thickness', 'Wall thickness', 'length'))
+    elif feature.kind == 'revolve' and not args.get('target'):
+        fields = [('angle', 'Angle', 'angle'), ('second_angle', 'Opposite angle', 'angle')]
+    for key, label, dimension in fields:
+        if type(value := args.get(key)) in (str, int, float):
+            yield ModelParameterField(key, label, dimension, value)
+
+
+def apply_model_parameter_edits(features, edits):
+    """Return replacement features; require exact known row keys and never mutate inputs."""
+    result = []
+    remaining = dict(edits)
+    for step in features:
+        arguments = None
+        for field in model_parameter_fields(step):
+            identity = (step.id, field.key, field.index)
+            if identity not in remaining:
+                continue
+            text = remaining.pop(identity)
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(f'{step.name}: enter an expression for {field.label}.')
+            if str(field.value).strip() == text.strip():
+                continue
+            if step.suppressed:
+                raise ValueError(f'{step.name}: unsuppress this operation before editing its parameters.')
+            if arguments is None:
+                arguments = deepcopy(step.parameters)
+            field.write(arguments, text.strip())
+        result.append(replace(step, parameters=arguments) if arguments is not None else step)
+    if remaining:
+        raise ValueError('A model parameter no longer exists in the Timeline.')
+    return tuple(result)

@@ -3,17 +3,17 @@
 References identify complete feature results, not faces or edges. This module is
 independent from the legacy snapshot timeline until that data can be migrated.
 """
+from collections import ChainMap
 from dataclasses import dataclass, field, replace
 from time import perf_counter_ns
 from copy import copy, deepcopy
-import ast
 import json
 import keyword
 import uuid
 import math
 import build123d as cad
 
-from UI.model.expressions import evaluate_expression
+from UI.model.expressions import evaluate_expression, evaluate_quantity, expression_dependencies
 from UI.model.parameter_annotations import ParameterExpressions
 from UI.model.body_material import edit_body_materials, material_for_body, validate_body_materials
 from UI.model.solid_operations import build_primitive, build_extrusion, build_revolution
@@ -133,7 +133,7 @@ def sketch_profile_index(sketch, selection):
     return index
 
 
-def resolve_parameters(expressions):
+def _resolve_parameter_quantities(expressions):
     expressions = dict(expressions)
     values, visiting = {}, set()
     def resolve(name):
@@ -148,10 +148,9 @@ def resolve_parameters(expressions):
         visiting.add(name)
         expression = str(expressions[name])
         try:
-            tree = ast.parse(expression, mode='eval')
-            dependencies = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+            dependencies = expression_dependencies(expression)
             variables = {dependency: resolve(dependency) for dependency in dependencies}
-            value = evaluate_expression(expression, variables)
+            value = evaluate_quantity(expression, variables)
         except (SyntaxError, ValueError) as exc:
             if isinstance(exc, RebuildError):
                 raise
@@ -163,6 +162,11 @@ def resolve_parameters(expressions):
     for parameter in expressions:
         resolve(parameter)
     return values
+
+
+def resolve_parameters(expressions, *, quantities=False):
+    resolved = _resolve_parameter_quantities(expressions)
+    return resolved if quantities else {name: float(quantity.value) for name, quantity in resolved.items()}
 
 
 def feature_dependencies(feature):
@@ -430,7 +434,9 @@ class FeatureGraph:
     def _build(features, parameters, previous=None, *, timings=None):
         if issue := validate_rigid_history(features):
             raise RebuildError(issue[1], issue[0])
-        values = resolve_parameters(parameters)
+        quantities = _resolve_parameter_quantities(parameters)
+        values = {name: float(quantity.value) for name, quantity in quantities.items()}
+        typed_scope = ChainMap(quantities, values)
         results, blocked, seen = {}, {}, set()
         body_names, link_issues, measurements, reviewed_touched = {}, {}, {}, {}
         start = 0
@@ -462,14 +468,16 @@ class FeatureGraph:
                         target[key] = source[key]
                 values.update(measurements.get(key, {}))
                 start += 1
-        def number(value):
+        def number(value, expected=None):
             if isinstance(value, str):
-                return evaluate_expression(value, values)
+                if expected is None:
+                    return evaluate_expression(value, values)
+                return evaluate_expression(value, typed_scope, expected=expected)
             if type(value) not in (int, float) or not math.isfinite(value):
                 raise ValueError('Numeric parameter must be finite.')
             return float(value)
         def count(value):
-            numeric = number(value)
+            numeric = number(value, 'scalar')
             if not numeric.is_integer() or numeric < 1 or numeric > 100:
                 raise ValueError('Pattern count must be a whole number from 1 to 100.')
             return int(numeric)
@@ -1324,13 +1332,13 @@ class FeatureGraph:
                                     raise ValueError('The reviewed body scope does not match the Extrude operation.')
                                 scopes[f'{label}_scope'] = saved_cut_indices(
                                     args[field], body_names.get(base_id), base, operation=label)
-                        result = build_extrusion(profiles, normal, number(args.get('distance', 0)),
-                            args.get('operation', 'new_body'), base, number(args.get('offset', 0)),
-                            number(args.get('taper', 0)), bool(args.get('symmetric', False)),
-                            number(args['second_distance']) if args.get('second_distance') is not None else None,
+                        result = build_extrusion(profiles, normal, number(args.get('distance', 0), 'length'),
+                            args.get('operation', 'new_body'), base, number(args.get('offset', 0), 'length'),
+                            number(args.get('taper', 0), 'angle'), bool(args.get('symmetric', False)),
+                            number(args['second_distance'], 'length') if args.get('second_distance') is not None else None,
                             extent, target, bool(args.get('reverse', False)), start=start,
-                            second_taper=number(args['second_taper']) if 'second_taper' in args else None,
-                            thickness=number(args['thickness']) if 'thickness' in args else None,
+                            second_taper=number(args['second_taper'], 'angle') if 'second_taper' in args else None,
+                            thickness=number(args['thickness'], 'length') if 'thickness' in args else None,
                             wall=args.get('wall', 'symmetric'),
                             affected=affected_bodies(args.get('affected'), base, base_id, body_names.get(base_id)),
                             second_extent=args.get('second_extent'), second_target=second_target,
@@ -1375,15 +1383,15 @@ class FeatureGraph:
                                 blocked[feature.id] = f'Target plane {target_id} is suppressed or blocked.'
                                 continue
                             limit = revolution_limit(limit, base, base_id, body_names.get(base_id), results)
-                        result = build_revolution(profiles, origin, axis, number(args.get('angle', 360)),
+                        result = build_revolution(profiles, origin, axis, number(args.get('angle', 360), 'angle'),
                             args.get('operation', 'new_body'), base,
-                            second_angle=number(args['second_angle']) if 'second_angle' in args else None,
+                            second_angle=number(args['second_angle'], 'angle') if 'second_angle' in args else None,
                             target=limit, reverse=bool(args.get('reverse', False)),
                             affected=affected_bodies(args.get('affected'), base, base_id, body_names.get(base_id)),
                             project_axis=bool(args.get('project_axis', False)))
                 elif feature.kind == 'primitive':
-                    result = build_primitive(args['type'], [number(x) for x in args['dimensions']],
-                        [number(x) for x in args.get('position', (0, 0, 0))],
+                    result = build_primitive(args['type'], [number(x, 'length') for x in args['dimensions']],
+                        [number(x, 'length') for x in args.get('position', (0, 0, 0))],
                         args.get('operation', 'new_body'), source)
                 elif feature.kind == 'move':
                     if {'align_destination', 'align_mode', 'align_roll'} & args.keys() and 'align_origin' not in args:

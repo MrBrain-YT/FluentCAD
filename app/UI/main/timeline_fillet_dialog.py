@@ -113,7 +113,7 @@ class TimelineFilletDialog(QtWidgets.QDialog):
 
     def accept(self):
         if self.chamfer:
-            if not self.radius.apply_input(self.radius.lineEdit().text()):
+            if not self.radius.apply_input(self.radius.lineEdit().text(), formatted=True):
                 self.show_issue('Enter a valid positive chamfer distance.')
                 return
             if self._prepared_key != (self.edge, self.radius.value()):

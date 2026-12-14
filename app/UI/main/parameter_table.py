@@ -1,9 +1,10 @@
 """Editable document expressions and read-only sketch measurements."""
-import ast
 import re
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.model_parameter_table import ModelParameterTable
+from UI.model.expressions import expression_dependencies
 from UI.model.feature_graph import resolve_parameters
 from UI.model.parameter_annotations import ParameterExpressions
 
@@ -26,9 +27,17 @@ class ParametersDialog(QtWidgets.QDialog):
         super().__init__(owner.window)
         self.graph = graph
         self.parameters = None
+        self.model_candidate = None
         self.setWindowTitle('Change Parameters')
         self.resize(870, 440)
         layout = QtWidgets.QVBoxLayout(self)
+        self.tabs = QtWidgets.QTabWidget()
+        layout.addWidget(self.tabs)
+        user_tab = QtWidgets.QWidget()
+        user_layout = QtWidgets.QVBoxLayout(user_tab)
+        self.tabs.addTab(user_tab, 'User Parameters & References')
+        self.model_parameters = ModelParameterTable(graph)
+        self.tabs.addTab(self.model_parameters, 'Model Parameters')
         self.search = QtWidgets.QLineEdit()
         self.search.setAccessibleName('Filter parameters')
         self.search.setPlaceholderText('Filter parameters by name, expression, value, comment…')
@@ -43,7 +52,7 @@ class ParametersDialog(QtWidgets.QDialog):
                            ('Value: high to low', 'value-desc')):
             self.sort.addItem(label, key)
         controls.addWidget(self.sort)
-        layout.addLayout(controls)
+        user_layout.addLayout(controls)
         self._resolved_key = None
         self._reference_key = None
         self.row_order = 0
@@ -55,7 +64,7 @@ class ParametersDialog(QtWidgets.QDialog):
             self.table.horizontalHeader().setSectionResizeMode(column, QtWidgets.QHeaderView.ResizeToContents)
         for column in (EXPRESSION, COMMENT, USED_BY):
             self.table.horizontalHeader().setSectionResizeMode(column, QtWidgets.QHeaderView.Stretch)
-        layout.addWidget(self.table)
+        user_layout.addWidget(self.table)
         row = QtWidgets.QHBoxLayout()
         add = QtWidgets.QPushButton('Add parameter')
         add.clicked.connect(self.add_parameter)
@@ -64,7 +73,7 @@ class ParametersDialog(QtWidgets.QDialog):
         row.addWidget(add)
         row.addWidget(remove)
         row.addStretch()
-        layout.addLayout(row)
+        user_layout.addLayout(row)
         self.message = QtWidgets.QLabel()
         self.message.setProperty('role', 'error')
         self.message.setWordWrap(True)
@@ -84,6 +93,11 @@ class ParametersDialog(QtWidgets.QDialog):
         self.table.cellChanged.connect(self._cell_changed)
         self.sort.currentIndexChanged.connect(self._resort)
         self.refresh()
+        self.tabs.currentChanged.connect(self._tab_changed)
+
+    def _tab_changed(self, index):
+        if self.tabs.widget(index) is self.model_parameters:
+            self.model_parameters.populate(getattr(self, '_resolved', {}) if self.parameters is not None else {})
 
     def add_parameter(self):
         self.search.clear()
@@ -166,8 +180,8 @@ class ParametersDialog(QtWidgets.QDialog):
                 return set().union(*(symbols(item) for item in value))
             if isinstance(value, str):
                 try:
-                    return {node.id for node in ast.walk(ast.parse(value, mode='eval')) if isinstance(node, ast.Name)}
-                except SyntaxError:
+                    return expression_dependencies(value)
+                except ValueError:
                     pass
             return set()
 
@@ -205,7 +219,7 @@ class ParametersDialog(QtWidgets.QDialog):
             parameters = ParameterExpressions(values, annotations)
             key = tuple(values.items())
             if key != self._resolved_key:
-                resolved = resolve_parameters(parameters)
+                resolved = resolve_parameters(parameters, quantities=True)
                 self._resolved_key, self._resolved = key, resolved
             else:
                 resolved = self._resolved
@@ -225,15 +239,29 @@ class ParametersDialog(QtWidgets.QDialog):
             for row in rows:
                 name = self.table.item(row, NAME).text().strip()
                 item = self.table.item(row, VALUE)
-                item.setData(NUMERIC_VALUE, resolved.get(name))
-                item.setText(f'{resolved[name]:.8g}' if name in resolved else '')
+                quantity = resolved.get(name)
+                item.setData(NUMERIC_VALUE, None if quantity is None else float(quantity.value))
+                item.setText('' if quantity is None else f'{quantity.value:.8g}')
+                units = 'Model units'
+                if quantity is not None and not quantity.implicit:
+                    units = {(1, 0): 'mm', (0, 1): 'deg', (0, 0): 'Unitless'}.get(quantity.dimension, 'Derived units')
+                self.table.item(row, UNITS).setText(units)
                 self.table.item(row, USED_BY).setText(', '.join(dict.fromkeys(uses.get(name, ()))))
         self._resort()
+        if self.model_parameters.rows:
+            self.model_parameters.refresh_values(resolved)
         self.message.setText(error)
         self.setProperty('parametersValid', self.parameters is not None)
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.parameters is not None)
 
     def accept(self):
         self.refresh()
-        if self.parameters is not None:
-            super().accept()
+        if self.parameters is None:
+            return
+        try:
+            self.model_candidate = self.model_parameters.build_candidate(self.parameters)
+        except (ValueError, RuntimeError) as exc:
+            self.message.setText(str(exc))
+            self.tabs.setCurrentWidget(self.model_parameters)
+            return
+        super().accept()

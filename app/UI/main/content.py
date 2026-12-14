@@ -2528,7 +2528,7 @@ class LayoutManager:
         if dialog.exec() != QtWidgets.QDialog.Accepted:
             return
         try:
-            candidate = FeatureGraph(graph.features, dialog.parameters, previous=graph)
+            candidate = dialog.model_candidate or FeatureGraph(graph.features, dialog.parameters, previous=graph)
             if candidate.to_data() != graph.to_data():
                 browser = getattr(self, 'model_browser', None)
                 legacy = styles = ()

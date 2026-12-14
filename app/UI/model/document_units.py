@@ -1,5 +1,4 @@
 """Model coordinates are stored in millimeters, independent of display units."""
-import ast
 
 LENGTH_UNITS = {'mm': 1., 'cm': 10., 'm': 1000., 'in': 25.4, 'ft': 304.8}
 
@@ -15,11 +14,11 @@ def length_expression(text, unit):
     scale = LENGTH_UNITS[unit]
     if scale == 1 or not text.strip():
         return text
+    from UI.model.expressions import model_expression
     try:
-        tree = ast.parse(text.strip(), mode='eval')
-    except SyntaxError:
-        return text
-    if any(isinstance(node, ast.Name) for node in ast.walk(tree)):
+        if model_expression(text):
+            return text
+    except ValueError:
         return text
     try:
         return str(float(text) * scale)

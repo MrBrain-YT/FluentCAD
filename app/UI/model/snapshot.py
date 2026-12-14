@@ -197,6 +197,37 @@ def _uses_v47_hole_options(manifest):
     return False
 
 
+def _uses_v58_quantity_expressions(manifest):
+    from UI.model.expressions import uses_quantity_syntax
+
+    plain_text = {'name', 'text', 'label', 'comment', 'description', 'font_family'}
+
+    def contains(values):
+        # Iterate JSON tokens without recursing into arbitrary feature payloads.
+        pending = [values]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                pending.extend(token for key, token in value.items() if key not in plain_text)
+            elif isinstance(value, (list, tuple)):
+                pending.extend(value)
+            elif uses_quantity_syntax(value):
+                return True
+        return False
+
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict):
+            continue
+        parameters = graph.get('parameters')
+        if isinstance(parameters, dict) and any(uses_quantity_syntax(value) for value in parameters.values()):
+            return True
+        features = graph.get('features')
+        if isinstance(features, list) and any(isinstance(row, dict) and contains(row.get('parameters'))
+                                             for row in features):
+            return True
+    return False
+
+
 def _uses_v57_native_emboss(manifest):
     for graph in _snapshot_graph_records(manifest):
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
@@ -555,6 +586,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 56
     if _uses_v57_native_emboss(manifest):
         manifest['version'] = 57
+    if _uses_v58_quantity_expressions(manifest):
+        manifest['version'] = 58
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -730,10 +763,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 58)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 59)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 57) != _uses_v57_native_emboss(manifest):
+            if (version == 58) != _uses_v58_quantity_expressions(manifest):
+                raise ValueError('Invalid quantity expression version in snapshot.')
+            if version < 58 and (version == 57) != _uses_v57_native_emboss(manifest):
                 raise ValueError('Invalid native Emboss data version in snapshot.')
             if version < 57 and (version == 56) != _uses_v56_mirror(manifest):
                 raise ValueError('Invalid native Mirror data version in snapshot.')

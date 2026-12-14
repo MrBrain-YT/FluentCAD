@@ -1,6 +1,6 @@
 """Numeric input that accepts simple arithmetic expressions."""
 from PySide6 import QtGui, QtWidgets
-from UI.model.expressions import evaluate_expression
+from UI.model.expressions import evaluate_expression, model_expression
 from UI.model.document_units import LENGTH_UNITS
 
 
@@ -8,9 +8,10 @@ class ExpressionSpinBox(QtWidgets.QDoubleSpinBox):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.length_scale = 1.
+        self.length_unit = None
         self.variables = {}
         self._stored_expression = None
-        self.setToolTip('Enter a number or arithmetic expression, e.g. 10 / 2 + 3')
+        self.setToolTip('Enter a number or arithmetic expression, e.g. 10 / 2 or 1 in + 2 mm')
 
     def _expression(self, text):
         text = text.strip()
@@ -31,9 +32,8 @@ class ExpressionSpinBox(QtWidgets.QDoubleSpinBox):
                 return (QtGui.QValidator.Acceptable, text, position)
         except ValueError:
             pass
-        allowed = set('0123456789+-*/(). eE')
-        if all(char in allowed or getattr(self, 'variables', {}) and (char.isalnum() or char == '_')
-               for char in expression) and len(expression) <= 256:
+        allowed = set('+-*/(). _°')
+        if len(expression) <= 256 and all(char in allowed or char.isalnum() for char in expression):
             return (QtGui.QValidator.Intermediate, text, position)
         return (QtGui.QValidator.Invalid, text, position)
 
@@ -41,7 +41,7 @@ class ExpressionSpinBox(QtWidgets.QDoubleSpinBox):
         try:
             expression = self._expression(text)
             value = self._evaluate(expression)
-            if self._uses_variables(expression) or self._stored_expression and self._stored_expression[0] == expression:
+            if model_expression(expression) or self._stored_expression and self._stored_expression[0] == expression:
                 self._stored_expression = expression, value
             else:
                 self._stored_expression = None
@@ -49,18 +49,21 @@ class ExpressionSpinBox(QtWidgets.QDoubleSpinBox):
         except ValueError:
             return self.value()
 
-    def _uses_variables(self, expression):
-        try:
-            evaluate_expression(expression)
-        except ValueError:
-            return bool(self.variables)
-        return False
+    def _expected_dimension(self):
+        if getattr(self, 'length_unit', None) is not None:
+            return 'length'
+        if self.suffix() in ('°', ' deg'):
+            return 'angle'
+        if self.suffix().strip() == '%':
+            return 'scalar'
+        return None
 
     def _evaluate(self, expression):
-        if (saved := getattr(self, '_stored_expression', None)) and saved[0] == expression:
+        in_model_units = model_expression(expression)
+        if not in_model_units and (saved := getattr(self, '_stored_expression', None)) and saved[0] == expression:
             return saved[1]
-        value = evaluate_expression(expression, getattr(self, 'variables', {}))
-        return value if self._uses_variables(expression) else value * self.length_scale
+        value = evaluate_expression(expression, getattr(self, 'variables', {}), expected=self._expected_dimension())
+        return value if in_model_units else value * self.length_scale
 
     def stored_expression(self):
         if self._stored_expression:
@@ -71,7 +74,7 @@ class ExpressionSpinBox(QtWidgets.QDoubleSpinBox):
 
     def load_parameter(self, parameter, variables):
         self.variables = variables
-        self.setValue(evaluate_expression(str(parameter), variables))
+        self.setValue(evaluate_expression(str(parameter), variables, expected=self._expected_dimension()))
         self._stored_expression = (parameter, self.value()) if isinstance(parameter, str) else None
         self.lineEdit().setText(self.prefix() + self.textFromValue(self.value()) + self.suffix())
 
@@ -84,8 +87,10 @@ class ExpressionSpinBox(QtWidgets.QDoubleSpinBox):
         locale = self.locale()
         return locale.toString(value / scale, 'f', 8).replace(locale.groupSeparator(), '').rstrip('0').rstrip(locale.decimalPoint())
 
-    def apply_input(self, text):
-        """Apply validated text, retaining a named expression even if its value is unchanged."""
+    def apply_input(self, text, *, formatted=False):
+        """Apply authored text, or Qt line-edit text with prefix and display suffix."""
+        if not formatted:
+            text = self.prefix() + text.strip() + self.suffix()
         if self.validate(text, len(text))[0] != QtGui.QValidator.Acceptable:
             return False
         self.setValue(self.valueFromText(text))
@@ -93,6 +98,7 @@ class ExpressionSpinBox(QtWidgets.QDoubleSpinBox):
         return True
 
     def set_length_unit(self, unit):
+        self.length_unit = unit
         self.length_scale = LENGTH_UNITS[unit]
         self.setSuffix(f' {unit}' if unit != 'mm' else '')
         self.lineEdit().setText(self.prefix() + self.textFromValue(self.value()) + self.suffix())

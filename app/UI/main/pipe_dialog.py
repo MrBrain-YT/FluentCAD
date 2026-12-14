@@ -8,6 +8,7 @@ from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.main.pipe_distance_handle import PipeDistanceHandle
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
+from UI.model.expressions import model_expression
 from UI.model.feature_graph import Feature
 from UI.model.pipe_component import install_new_pipe
 from UI.model.sketch_pipe import (
@@ -336,7 +337,7 @@ class PipeDialog(QtWidgets.QDialog):
             raise ValueError('Enter a valid distance and section size.')
         if field.stored_expression() == expression:
             return expression
-        return expression if field._uses_variables(expression) else field._evaluate(expression)
+        return expression if model_expression(expression) else field._evaluate(expression)
 
     def _model_operation(self):
         chosen = self.operation.currentData()

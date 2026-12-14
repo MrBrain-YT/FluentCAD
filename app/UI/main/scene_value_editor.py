@@ -97,6 +97,7 @@ class SceneValueEditor(QtWidgets.QFrame):
             self.editor.setPrefix(field.prefix())
             self.editor.setSuffix(field.suffix())
             self.editor.length_scale = field.length_scale
+            self.editor.length_unit = field.length_unit
             self.editor.variables = field.variables
             self.set_value(field.value())
 
@@ -115,7 +116,7 @@ class SceneValueEditor(QtWidgets.QFrame):
         if self.field is None:
             return True
         text = self._draft
-        if commit and text is not None and not self.field.apply_input(text) and keep_invalid:
+        if commit and text is not None and not self.field.apply_input(text, formatted=True) and keep_invalid:
             self.editor.selectAll()
             return False
         self._draft = None

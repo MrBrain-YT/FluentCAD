@@ -4400,7 +4400,8 @@ class FusionModifyFlowTest(unittest.TestCase):
         actual = manager.parametric_graph
         point = actual.features[-1]
         self.assertEqual(point.kind, 'datum_point')
-        self.assertEqual(point.parameters['distance'], 3.25)
+        # Store the authored unit, while measuring and rebuilding in millimeters.
+        self.assertEqual(point.parameters['distance'], '0.325 cm')
         self.assertIn(point.id, manager.visible_datum_planes)
         self.assertEqual(len(manager.graph_undo), 1)
         reopened = FeatureGraph.from_data(actual.to_data())
