@@ -2115,6 +2115,8 @@ class LayoutManager:
             return dialog
         if feature.kind == 'face_pattern':
             return self.open_face_pattern(editing=feature)
+        if feature.kind == 'feature_pattern':
+            return self.open_feature_pattern(feature=feature)
         if feature.kind in ('replace_face', 'delete_face_heal', 'move_planar_faces'):
             return self.open_face_edit(feature.kind, editing=feature)
         if feature.kind == 'boundary_fill':
@@ -5267,6 +5269,7 @@ class LayoutManager:
         from UI.main.align_edit_dialog import AlignEditDialog
         from UI.main.body_pattern_dialog import BodyPatternDialog
         from UI.main.face_pattern_dialog import FacePatternDialog
+        from UI.main.ordered_feature_pattern_dialog import OrderedFeaturePatternDialog
         from UI.main.boundary_fill_dialog import BoundaryFillDialog
         from UI.main.coil_dialog import CoilDialog
         from UI.main.face_edit_dialog import FaceEditDialog
@@ -5308,7 +5311,7 @@ class LayoutManager:
                                               MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog))
         scene_pick = scene_pick or isinstance(dialog, (ReferenceRepairDialog, ChamferDialog, ShellDialog, DraftDialog,
                                                         JointOriginDirectionDialog, ScrewBossDialog, BoundaryFillDialog,
-                                                        FaceEditDialog, AlignEditDialog, FacePatternDialog, BodyPatternDialog))
+                                                        FaceEditDialog, AlignEditDialog, FacePatternDialog, BodyPatternDialog, OrderedFeaturePatternDialog))
         if scene_pick:
             manager.operation_scene_click = dialog.scene_click
         fillet_hover = isinstance(dialog, SolidFeatureDialog) and dialog.kind == 'fillet_selected'
@@ -5413,7 +5416,7 @@ class LayoutManager:
                             manager.install_parametric_graph(
                                 dialog.candidate, preserve_camera=True,
                                 component_new_body=dialog.component_occurrence is not None)
-                    elif isinstance(dialog, (AlignEditDialog, FacePatternDialog, BodyPatternDialog)):
+                    elif isinstance(dialog, (AlignEditDialog, FacePatternDialog, BodyPatternDialog, OrderedFeaturePatternDialog)):
                         if manager.parametric_graph is not dialog.graph:
                             raise ValueError('The model changed while reviewing this operation.')
                         if dialog.candidate is not dialog.graph:
@@ -6870,18 +6873,32 @@ class LayoutManager:
             self.report_status(str(exc))
             return None
 
-    def open_feature_pattern(self, *, feature=None):
+    def open_feature_pattern(self, *, feature=None, single=False):
+        from UI.main.ordered_feature_pattern_dialog import OrderedFeaturePatternDialog
+
         manager = self.action_manager
         if manager.parametric_graph is None or manager.current_part is None:
             self.report_status('Create a parametric solid operation before starting a feature pattern.')
-            return
-        if not self._direct_model_allowed():
-            self.report_status('Finish the active operation before starting a feature pattern.')
-            return
+            return None
+        if not self._direct_model_allowed() or getattr(manager, 'active_component_occurrence', None) is not None:
+            self.report_status('Activate Root and finish the active operation before patterning features.')
+            return None
         try:
-            self.show_scene_operation(FeaturePatternDialog(manager, self.window, feature=feature), 'Feature Pattern')
+            if single or feature is not None and 'ordered_pattern' not in feature.parameters:
+                dialog = FeaturePatternDialog(manager, self.window, feature=feature)
+            else:
+                timeline = getattr(self, 'timeline_widget', None)
+                selection = [item.data(QtCore.Qt.UserRole) for item in timeline.selectedItems()
+                             if isinstance(item.data(QtCore.Qt.UserRole), str)] if timeline is not None else []
+                translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+                dialog = OrderedFeaturePatternDialog(manager, self.window, editing=feature, selection=selection,
+                    hidden_body_ids=self.hidden_extrude_body_ids() or (), translate=translate,
+                    open_single=lambda: self.open_feature_pattern(single=True))
+            self.show_scene_operation(dialog, 'Feature Pattern')
+            return dialog
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
+            return None
 
     def add_viewport_navigation(self):
         navigation = self.navigation = ViewportNavigation(self.viewport)

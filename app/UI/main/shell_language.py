@@ -498,6 +498,21 @@ _RU = {
     'Select a planar face or construction plane.': 'Выберите плоскую грань или вспомогательную плоскость.',
     'Total count X': 'Всего по X', 'Total count Y': 'Всего по Y',
     'Total instances on this axis, including the original.': 'Общее число экземпляров по оси, включая оригинал.',
+    'Feature Pattern': 'Массив операций', 'Edit Feature Pattern': 'Изменить массив операций',
+    'Operations to Pattern': 'Операции для массива', 'Target body': 'Целевое тело',
+    'Identical: repeat only the selected operations, in their original Timeline order.':
+        'Идентично: повторить только отмеченные операции в исходном порядке истории.',
+    'Compute Type': 'Тип расчёта', 'Adjust': 'Пересчитать',
+    'Adjust: recalculate one simple Hole to the same planar face.':
+        'Пересчитать простое отверстие до той же плоской грани для каждой копии.',
+    'Adjust supports one simple Hole to a planar depth face.':
+        'Можно пересчитать одно простое отверстие до плоской грани.',
+    'Adjust supports one simple, flat-tip Hole with a planar face as its depth limit.':
+        'Можно пересчитать одно прямое отверстие с плоским дном и пределом по плоской грани.',
+    'Use single-operation pattern': 'Массив одной операции',
+    '{steps} operations · {count} enabled instances': 'Операций: {steps} · включено экземпляров: {count}',
+    'Choose operations affecting the same named solid body.': 'Отметьте операции, изменяющие одно и то же тело.',
+    'Show the target body before patterning its operations.': 'Сначала покажите целевое тело в браузере модели.',
     'Face Pattern': 'Массив граней', 'Edit Face Pattern': 'Изменить массив граней',
     'Pattern Selected Faces': 'Массив выбранных граней', 'Pattern Features': 'Массив операций',
     'Faces to Pattern': 'Грани для массива', 'pattern faces': 'грани для массива',

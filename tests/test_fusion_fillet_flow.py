@@ -2199,6 +2199,120 @@ class FusionModifyFlowTest(unittest.TestCase):
             self.assertIs(create.commands[key], self.owner.command_actions[key])
             self.assertNotIn(key, modify.commands)
 
+    def test_ordered_feature_pattern_ribbon_preview_cancel_apply_and_timeline_edit(self):
+        from test_ordered_feature_pattern import fixture, inside
+        from UI.model.ordered_feature_pattern import ORDERED_FIELD
+
+        owner, manager = self.owner, self.owner.action_manager
+        graph, _, boss, notch, bore, neighbor = fixture()
+        manager.install_parametric_graph(graph, reset_history=True)
+        source = manager.current_part
+        owner.command_actions['feature_pattern'].trigger()
+        panel = owner.active_operation_dialog
+        self.assertEqual(panel.windowTitle(), 'Feature Pattern')
+        # Automatic selection should prefer the most recent operation on an existing body.
+        self.assertEqual(panel.selected_steps(), [bore.id])
+        for i in range(panel.operations.count()):
+            item = panel.operations.item(i)
+            checked = item.data(QtCore.Qt.UserRole) in (boss.id, bore.id)
+            item.setCheckState(QtCore.Qt.Checked if checked else QtCore.Qt.Unchecked)
+        self.assertEqual(panel.selected_steps(), [boss.id, bore.id])
+        panel.fields['x'].setValue(12.)
+        panel.sizes['x'][0].setValue(3)
+        panel.canvas_slots.setChecked(True)
+        panel.refresh()
+        self.assertTrue(panel.ok.isEnabled(), panel.message.text())
+        self.assertIn('ordered_feature_pattern_preview', manager.plotter.actors)
+        self.assertFalse(manager.plotter.actors['ordered_feature_pattern_preview'].GetPickable())
+        self.assertIs(manager.current_part, source)
+        self.assertFalse(manager.graph_undo)
+        self.assertEqual(set(panel.slot_points), {'1,0', '2,0'})
+        before = panel.result_shape
+
+        plotter = manager.plotter
+        camera = plotter.camera
+        camera.position, camera.focal_point, camera.up = (0, 0, 100), (0, 0, 0), (0, 1, 0)
+        camera.parallel_projection = True
+        camera.parallel_scale = 21
+        plotter.reset_camera_clipping_range()
+        plotter.show(auto_close=False)
+        plotter.renderer.SetWorldPoint(*panel.slot_points['1,0'], 1.)
+        plotter.renderer.WorldToDisplay()
+        x, y = plotter.renderer.GetDisplayPoint()[:2]
+        plotter.iren.interactor.SetEventPosition(round(x), round(y))
+        manager._on_click()
+        panel.refresh()
+        self.assertEqual(panel.slots.item(0).checkState(), QtCore.Qt.Unchecked)
+        self.assertAlmostEqual(before.volume - panel.result_shape.volume, (3.**2 * 4. - 1.25**2 * 7.) * math.pi)
+        self.assertTrue(inside(panel.result_shape.solids()[0], 17., 5., 3.))
+        panel.accept()
+        actual = manager.parametric_graph
+        feature = actual.features[-1]
+        spec = feature.parameters[ORDERED_FIELD]
+        self.assertEqual([row['step_id'] for row in spec['steps']], [boss.id, bore.id])
+        self.assertNotIn(notch.id, [row['step_id'] for row in spec['steps']])
+        self.assertNotIn('ordered_feature_pattern_preview', plotter.actors)
+        self.assertEqual(len(manager.graph_undo), 1)
+        committed = manager.current_part
+        editor = owner.edit_feature_settings(feature)
+        self.assertTrue(editor.input_actor.GetPickable())
+        self.assertEqual(editor.selected_steps(), [boss.id, bore.id])
+        self.assertEqual(editor.slots.item(0).checkState(), QtCore.Qt.Unchecked)
+        editor.slots.item(0).setCheckState(QtCore.Qt.Checked)
+        editor.refresh()
+        self.assertIs(manager.current_part, committed)
+        editor.reject()
+        self.assertIs(manager.current_part, committed)
+        self.assertNotIn('ordered_feature_pattern_preview', plotter.actors)
+        editor = owner.edit_feature_settings(feature)
+        editor.slots.item(0).setCheckState(QtCore.Qt.Checked)
+        editor.accept()
+        self.assertEqual(manager.parametric_graph.features[-1].id, feature.id)
+        self.assertAlmostEqual(manager.current_part.volume, before.volume)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, committed.volume)
+        self.assertTrue(manager.redo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, before.volume)
+
+    def test_feature_pattern_adjust_recalculates_a_hole_at_two_new_native_stations(self):
+        from test_ordered_feature_pattern import hole_adjust_fixture
+        from UI.model.ordered_feature_pattern import ORDERED_FIELD
+
+        owner, manager = self.owner, self.owner.action_manager
+        graph, _, seed = hole_adjust_fixture()
+        manager.install_parametric_graph(graph, reset_history=True)
+        baseline = manager.current_part
+        owner.command_actions['feature_pattern'].trigger()
+        panel = owner.active_operation_dialog
+        self.assertEqual(panel.selected_steps(), [seed.id])
+        panel.fields['x'].setValue(10.)
+        panel.sizes['x'][0].setValue(3)
+        panel.refresh()
+        self.assertFalse(panel.ok.isEnabled())
+        self.assertIn('whole cut', panel.message.text())
+        panel.calculation.setCurrentIndex(panel.calculation.findData('adjust'))
+        panel.refresh()
+        self.assertTrue(panel.ok.isEnabled(), panel.message.text())
+        self.assertAlmostEqual(baseline.volume-panel.result_shape.volume, 14.*math.pi, places=7)
+        self.assertIs(manager.current_part, baseline)
+        self.assertIn('ordered_feature_pattern_preview', manager.plotter.actors)
+        panel.accept()
+        operation = manager.parametric_graph.features[-1]
+        self.assertEqual(operation.parameters[ORDERED_FIELD]['mode'], 'adjust')
+        result = manager.current_part
+        walls = sorted((face for face in result.faces() if face.geom_type.name == 'CYLINDER'),
+                       key=lambda face: face.bounding_box().center().X)
+        self.assertEqual(len(walls), 3)
+        for wall, floor in zip(walls, (2., 4., 6.), strict=True):
+            self.assertAlmostEqual(wall.bounding_box().min.Z, floor-.2, places=6)
+        editor = owner.edit_feature_settings(operation)
+        self.assertEqual(editor.calculation.currentData(), 'adjust')
+        editor.slots.item(0).setCheckState(QtCore.Qt.Unchecked)
+        editor.accept()
+        self.assertAlmostEqual(result.volume - manager.current_part.volume, -8.*math.pi, places=7)
+        self.assertTrue(manager.undo_solid())
+        self.assertAlmostEqual(manager.current_part.volume, result.volume, places=7)
+
     def test_rectangular_body_pattern_only_checked_bodies_and_marker_keeps_identity(self):
         from UI.model.body_pattern import BODY_PATTERN_OPTIONS
 

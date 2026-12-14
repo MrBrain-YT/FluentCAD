@@ -222,7 +222,12 @@ def feature_dependencies(feature):
         dependencies.update(segment[0] for chain in chains if isinstance(chain, list)
                             for segment in chain if isinstance(segment, list) and segment and isinstance(segment[0], str))
     if feature.kind == 'feature_pattern':
-        dependencies.update((args.get('seed_id'), args.get('before_id')))
+        if 'ordered_pattern' in args:
+            from UI.model.ordered_feature_pattern import ordered_dependencies
+
+            dependencies.update(ordered_dependencies(args['ordered_pattern']))
+        else:
+            dependencies.update((args.get('seed_id'), args.get('before_id')))
     if feature.kind == 'face_pattern':
         from UI.model.native_face_pattern import face_pattern_dependencies
 
@@ -1786,6 +1791,23 @@ class FeatureGraph:
                     names = body_names.get(feature.input_id, ())
                     result, touched = rebuild_face_pattern(source, feature.input_id, names, args, results, number, count)
                     reviewed_touched[feature.id] = (names[touched],)
+                elif feature.kind == 'feature_pattern' and 'ordered_pattern' in args:
+                    from UI.model.ordered_feature_pattern import ordered_dependencies, rebuild_ordered_pattern
+
+                    if set(args) != {'ordered_pattern'} or source is None or feature.input_id != FeatureGraph._solid_id(
+                            features, results, index):
+                        raise ValueError('Ordered Feature Pattern must use the active body state at this Timeline position.')
+                    spec = args['ordered_pattern']
+                    ids = ordered_dependencies(spec)
+                    if feature.id in ids or ids - seen:
+                        raise ValueError('A selected operation, baseline or layout reference is missing or comes later.')
+                    if ids - results.keys():
+                        blocked[feature.id] = 'A selected operation, baseline or pattern reference is suppressed or blocked.'
+                        continue
+                    result, touched = rebuild_ordered_pattern(source, feature.input_id, spec, features[:index], results,
+                                                              body_names, number, count)
+                    reviewed_pattern_names = body_names[feature.input_id]
+                    reviewed_touched[feature.id] = (reviewed_pattern_names[touched],)
                 elif feature.kind == 'feature_pattern':
                     from UI.model.feature_pattern import pattern_feature
                     seed, before = args['seed_id'], args.get('before_id')

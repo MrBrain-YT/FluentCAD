@@ -197,6 +197,17 @@ def _uses_v47_hole_options(manifest):
     return False
 
 
+def _uses_v54_feature_pattern(manifest):
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for row in graph['features']:
+            if isinstance(row, dict) and row.get('kind') == 'feature_pattern':
+                if isinstance(args := row.get('parameters'), dict) and 'ordered_pattern' in args:
+                    return True
+    return False
+
+
 def _uses_v53_body_pattern(manifest):
     for graph in _snapshot_graph_records(manifest):
         if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
@@ -493,6 +504,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 52
     if _uses_v53_body_pattern(manifest):
         manifest['version'] = 53
+    if _uses_v54_feature_pattern(manifest):
+        manifest['version'] = 54
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -668,10 +681,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 54)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 55)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 53) != _uses_v53_body_pattern(manifest):
+            if (version == 54) != _uses_v54_feature_pattern(manifest):
+                raise ValueError('Invalid ordered Feature Pattern data version in snapshot.')
+            if version < 54 and (version == 53) != _uses_v53_body_pattern(manifest):
                 raise ValueError('Invalid independent body pattern slot data version in snapshot.')
             if version < 53 and (version == 52) != has_component_manifest(manifest, ('face_pattern',)):
                 raise ValueError('Invalid native Face Pattern data version in snapshot.')
