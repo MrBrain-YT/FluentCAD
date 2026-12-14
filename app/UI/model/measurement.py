@@ -34,23 +34,21 @@ def measure_edges(shape, indices):
 def measure_component(manager, occurrence_id):
     """Exact solid properties of one proven occurrence; independent of visibility."""
     from collections import Counter
-    from UI.model.component_graph import component_projection
+    from UI.model.component_graph import component_occurrence_projection
 
     graph, part = manager.parametric_graph, manager.current_part
     if graph is None or graph.latest_solid is not part:
         raise ValueError('Component properties are unavailable at this Timeline state.')
-    records, owners = component_projection(graph)
+    records, _, owners = component_occurrence_projection(graph)
     matches = [record for record in records.values() if record.occurrence.identity == occurrence_id]
     if len(matches) != 1:
         raise ValueError('The selected component occurrence is unavailable.')
     record, = matches
-    definition = record.definition.identity
     bodies = list(part.solids()) if part is not None else []
     names = graph.body_names.get(graph.latest_solid_id, ())
     counts = Counter(names)
     if (len(names) != len(bodies)
-            or sum(other.definition.identity == definition for other in records.values()) != 1
-            or any(count > 1 and owners.get(name) == definition for name, count in counts.items())):
+            or any(count > 1 and owners.get(name) == occurrence_id for name, count in counts.items())):
         raise ValueError('Component properties are unavailable because body ownership is ambiguous.')
     indices = sorted(manager.project_selection.component_index()[1].get(occurrence_id, ()))
     volumes = [float(bodies[index].volume) for index in indices]

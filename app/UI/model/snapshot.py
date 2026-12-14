@@ -53,7 +53,7 @@ from UI.model.sketch_loft import has_v46_loft_options
 from UI.model.sketch_pipe import PIPE_KIND
 from UI.model.sketch_sweep import has_v45_sweep_options
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
-                                      REMOVE_KIND, SLIDER_JOINT_KIND, has_component_manifest)
+                                      LINKED_KIND, REMOVE_KIND, REMOVE_MEMBER_KIND, SLIDER_JOINT_KIND, has_component_manifest)
 from UI.model.component_placement import PLACEMENT_KIND
 from UI.model.joint_center_basis import validate_body_x
 from UI.model.joint_direction import valid_direction_spec
@@ -624,6 +624,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 62
     if has_component_manifest(manifest, (REMOVE_KIND,)):
         manifest['version'] = 63
+    if has_component_manifest(manifest, (LINKED_KIND, REMOVE_MEMBER_KIND)):
+        manifest['version'] = 64
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -799,10 +801,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 64)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 65)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 63) != has_component_manifest(manifest, (REMOVE_KIND,)):
+            if (version == 64) != has_component_manifest(manifest, (LINKED_KIND, REMOVE_MEMBER_KIND)):
+                raise ValueError('Invalid linked component version or individual Remove version in snapshot.')
+            if version < 64 and (version == 63) != has_component_manifest(manifest, (REMOVE_KIND,)):
                 raise ValueError('Invalid Timeline Remove version in snapshot.')
             if version < 63 and (version == 62) != _uses_v62_component_properties(manifest):
                 raise ValueError('Invalid component properties version in snapshot.')

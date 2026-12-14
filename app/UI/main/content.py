@@ -254,6 +254,7 @@ class LayoutManager:
         self.register_visibility_shortcut()
         self.register_constraint_delete_shortcut()
         self.register_sketch_clipboard_shortcuts()
+        self.register_component_clipboard_shortcuts()
         self.update_tool_state()
         for name, key, callback in [('Undo', 'Ctrl+Z', self.action_manager.undo_solid),
                                     ('Redo', 'Ctrl+Y', self.action_manager.redo_solid),
@@ -441,6 +442,18 @@ class LayoutManager:
                 ('Sketch: Paste geometry', 'Ctrl+V', self.paste_sketch_geometry)):
             shortcut = self.register_shortcut(name, key, callback, parent=self.plotter)
             # Do not intercept copy/paste in argument or dimension text fields.
+            shortcut.setContext(QtCore.Qt.WidgetShortcut)
+            self.shortcuts.append(shortcut)
+
+    def register_component_clipboard_shortcuts(self):
+        from UI.main.linked_component_commands import clipboard_occurrence, copy_component, paste_component
+
+        self._component_clipboard = None
+        self.model_browser.component_clipboard_available = lambda: clipboard_occurrence(self) is not None
+        for name, key, callback in (
+                ('Component: Copy', 'Ctrl+C', copy_component), ('Component: Paste', 'Ctrl+V', paste_component)):
+            shortcut = self.register_shortcut(name, key, lambda command=callback: command(self),
+                                              parent=self.model_browser)
             shortcut.setContext(QtCore.Qt.WidgetShortcut)
             self.shortcuts.append(shortcut)
 
@@ -1051,7 +1064,7 @@ class LayoutManager:
         self._timeline_component_names = None
         if graph is not None:
             icons = {'planar_sketch': 'sketch', 'rectangle_sketch': 'sketch', 'datum_plane': 'plane',
-                     'delete_body': 'delete_body', 'remove_objects': 'delete_body', 'remove_construction_plane': 'plane',
+                     'local_component_instance': 'new_component', 'delete_body': 'delete_body', 'remove_objects': 'delete_body', 'remove_selected_root_body': 'delete_body', 'remove_construction_plane': 'plane',
                      'frozen_body': 'direct_model', 'base_feature': 'direct_model', 'fillet': 'fillet_all', 'chamfer': 'chamfer_all'}
             failed_graph, failed_id, failure = getattr(self, 'compute_failure', (None, None, ''))
             if failed_graph is not graph:
@@ -1830,7 +1843,8 @@ class LayoutManager:
                       'pin_slot_joint_orthogonal': 'Drive Pin-Slot Joint…',
                       'ball_joint_center': 'Drive Ball Joint…',
                       'planar_joint_face': 'Drive Planar Joint…',
-                      'base_feature': 'Edit Base Feature'}.get(feature.kind, 'Edit Feature')
+                      'base_feature': 'Edit Base Feature',
+                      'local_component_instance': 'Edit Linked Position…'}.get(feature.kind, 'Edit Feature')
         feature_action = menu.addAction(tool_icon(feature.kind), edit_label) if self.can_edit_feature(feature) else None
         animate_joint = self.timeline_animate_joint_action(menu, feature, graph)
         show_result = menu.addAction(tool_icon('timeline_first'), 'Roll History Marker Here')
@@ -2164,11 +2178,14 @@ class LayoutManager:
         return (feature.id in self.action_manager.parametric_graph.results
                 and feature.kind not in ('extrude', 'revolve', 'sweep', 'pipe', 'loft', 'coil', 'split_face', 'combine',
                                          'planar_sketch', 'rectangle_sketch', 'spatial_sketch',
-                                         'frozen_body', 'delete_body', 'remove_objects', 'remove_construction_plane', 'rigid_joint_as_built',
+                                         'frozen_body', 'delete_body', 'remove_objects', 'remove_selected_root_body', 'remove_construction_plane', 'rigid_joint_as_built',
                                          RESTORE_OUTER_TRIM_KIND, SPLIT_TRIM_SURFACE_KIND, UNSTITCH_SURFACE_KIND,
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        if feature.kind == 'local_component_instance':
+            from UI.main.linked_component_commands import edit_linked_position
+            return edit_linked_position(self, feature.parameters['occurrence'])
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
@@ -2343,7 +2360,7 @@ class LayoutManager:
             return False
 
     def timeline_component_records(self, graph):
-        from UI.model.component_graph import ComponentCreation
+        from UI.model.component_graph import ComponentCreation, component_projection
 
         if getattr(self, '_timeline_scope_graph', None) is not graph or not hasattr(self, '_timeline_features'):
             self._timeline_scope_graph = graph
@@ -2355,6 +2372,8 @@ class LayoutManager:
             self._timeline_component_names = {
                 creation.occurrence.identity: creation.definition.name for creation in results.values()
                 if isinstance(creation, ComponentCreation)}
+            self._timeline_component_names.update(
+                (record.occurrence.identity, record.definition.name) for record in component_projection(graph)[0].values())
         return self._timeline_component_names
 
     def timeline_component_scope(self, graph):
@@ -2780,6 +2799,7 @@ class LayoutManager:
                     active_component_occurrence=getattr(manager, 'active_component_occurrence', None))
 
     def restore_document_state(self, state, path):
+        self._component_clipboard = None
         operation = getattr(self, 'active_operation_dialog', None)
         if isinstance(operation, (MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog)):
             operation.reject()
@@ -6418,6 +6438,15 @@ class LayoutManager:
             return self.activate_component_context(None)
         if command.startswith('activate_component:'):
             return self.activate_component_context(command.removeprefix('activate_component:'))
+        if command.startswith('copy_component:'):
+            from UI.main.linked_component_commands import copy_component
+            return copy_component(self, command.removeprefix('copy_component:'))
+        if command in ('paste_linked_component', 'paste_new_component'):
+            from UI.main.linked_component_commands import paste_component, paste_new_component
+            return (paste_component if command == 'paste_linked_component' else paste_new_component)(self)
+        if command.startswith('edit_linked_position:'):
+            from UI.main.linked_component_commands import edit_linked_position
+            return edit_linked_position(self, command.removeprefix('edit_linked_position:'))
         if command.startswith('component_properties:'):
             return self.show_component_properties(command.removeprefix('component_properties:'))
         if command.startswith('duplicate_component:'):

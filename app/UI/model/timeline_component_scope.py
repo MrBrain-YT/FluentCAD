@@ -7,7 +7,7 @@ from functools import lru_cache
 from hashlib import blake2s
 
 from UI.model.component_graph import (
-    ASSEMBLY_JOINT_KINDS, REMOVE_KIND, ComponentAssignment, ComponentCreation,
+    ASSEMBLY_JOINT_KINDS, LINKED_KIND, REMOVE_KINDS, ComponentAssignment, ComponentCreation,
 )
 from UI.model.component_placement import PLACEMENT_KIND
 
@@ -173,14 +173,29 @@ def timeline_components(graph, features=None):
             previous_birth, birth_other = set(), set()
             continue
 
-        removal = feature.parameters if feature.kind == REMOVE_KIND else None
+        if feature.kind == LINKED_KIND:
+            from UI.model.linked_occurrence import member_name
+
+            args = feature.parameters
+            source, occurrence = args['original'], args['occurrence']
+            names[occurrence] = names[source]
+            creation_ids[key] = occurrence
+            for identity in args['members']:
+                owners[member_name(key, identity)] = occurrence
+            scopes[key] = Affiliation((source, occurrence), False, context)
+            before = _body_state(result, graph.body_names.get(key, ())) or ({}, True)
+            previous_solid = key
+            previous_birth, birth_other = set(), set()
+            continue
+
+        removal = feature.parameters if feature.kind in REMOVE_KINDS else None
         removed_occurrence = removal['occurrence'] if removal is not None else None
         if removal is not None and not removal['body_ids']:
             scopes[key] = Affiliation((removed_occurrence,), False, context)
             previous_birth, birth_other = set(), set()
             continue
         after = _body_state(result, graph.body_names.get(key, ()))
-        if after is None and feature.kind not in ('delete_body', REMOVE_KIND):
+        if after is None and feature.kind != 'delete_body' and feature.kind not in REMOVE_KINDS:
             from UI.model.joint_origin import JointOrigin
             if isinstance(result, JointOrigin):
                 attached = (result.occurrence, result.opposite_occurrence) if result.opposite else (result.occurrence,)

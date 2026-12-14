@@ -2,15 +2,21 @@
 
 from collections import Counter
 from types import SimpleNamespace
+from uuid import uuid4
 
 import build123d as cad
 
-from UI.model.component_graph import REMOVE_KIND, component_projection, root_body_sources
+from UI.model.component_graph import (
+    REMOVE_KIND, REMOVE_KINDS, REMOVE_MEMBER_KIND, component_projection, root_body_sources,
+    valid_component_identity,
+)
 
 
 def removal_arguments(feature):
     args = feature.parameters
-    if set(args) != {'body_ids', 'component', 'occurrence'}:
+    member = feature.kind == REMOVE_MEMBER_KIND
+    keys = {'body_ids', 'component', 'occurrence'}
+    if set(args) != (keys | {'group'} if member else keys):
         raise ValueError('Invalid Remove data.')
     ids, component, occurrence = args['body_ids'], args['component'], args['occurrence']
 
@@ -23,6 +29,8 @@ def removal_arguments(feature):
             (component is not None and (not token(component, 128) or not token(occurrence, 128))) or
             (not token(feature.input_id, 128) if ids else feature.input_id is not None)):
         raise ValueError('Invalid Remove targets.')
+    if member and (len(ids) != 1 or component is not None or not valid_component_identity(args['group'])):
+        raise ValueError('Invalid individual Remove target.')
     return frozenset(ids), component, occurrence
 
 
@@ -40,6 +48,8 @@ def build_removal(feature, prefix, results, body_names):
         if (creation is None or creation.occurrence.identity != occurrence
                 or creation.occurrence.owner_definition_id is not None):
             return None, (), 'The original root occurrence is not available.'
+        if sum(entry.definition.identity == creation.definition.identity for entry in creations.values()) != 1:
+            return None, (), 'Remove is not yet supported for a shared component definition.'
         if ids != {body for body, owner in owners.items() if owner == creation.definition.identity}:
             return None, (), 'Component membership changed. No objects were removed.'
     elif ids.intersection(owners):
@@ -59,7 +69,21 @@ def build_removal(feature, prefix, results, body_names):
     if not ids:  # Empty component: metadata-only, never takes over the solid aggregate.
         return None, (), None
     source = feature.input_id
-    if source != FeatureGraph._solid_id(prefix, results, len(prefix)):
+    active = FeatureGraph._solid_id(prefix, results, len(prefix))
+    if feature.kind == REMOVE_MEMBER_KIND:
+        group = feature.parameters['group']
+        if active != source:
+            # The closest live aggregate may be another member of this
+            # contiguous selection. Suppressing one member does not block
+            # another, and no unrelated reshape can become the new input.
+            for entry in reversed(prefix):
+                if (entry.kind != REMOVE_MEMBER_KIND or entry.parameters.get('group') != group
+                        or entry.input_id != source):
+                    break
+                if entry.id == active:
+                    source = active
+                    break
+    if source != active:
         return None, (), 'The selected objects no longer follow the current solid result.'
     names = body_names.get(source, ())
     bodies = tuple(results[source].solids())
@@ -85,7 +109,7 @@ def prepare_removal(graph, *, indices=(), occurrence=None):
     if occurrence is None:
         ids = [identity for _, identity in root_body_sources(graph, indices, action='Remove')]
         component = None
-        label = 'Remove Body' if len(ids) == 1 else 'Remove Bodies'
+        label = 'Remove Body'
     else:
         if indices:
             raise ValueError('Choose either root bodies or one root component.')
@@ -94,17 +118,27 @@ def prepare_removal(graph, *, indices=(), occurrence=None):
         if component is None:
             raise ValueError('Choose an active root component.')
         definition = creations[component].definition.identity
+        if sum(entry.definition.identity == definition for entry in creations.values()) != 1:
+            raise ValueError('Remove is not yet supported for a shared component definition.')
         ids = sorted(body for body, owner in owners.items() if owner == definition)
         label = 'Remove Component'
-    feature = Feature.create(label, REMOVE_KIND, {'body_ids': ids, 'component': component, 'occurrence': occurrence},
-                             graph.latest_solid_id if ids else None)
-    amended = graph.inserting(len(graph.features), [feature])
-    if feature.id not in amended.results:
-        raise ValueError(amended.blocked.get(feature.id, 'Could not remove the selected objects.'))
+    if component is None and len(ids) > 1:
+        group = uuid4().hex
+        features = [Feature.create('Remove Body', REMOVE_MEMBER_KIND, {
+            'body_ids': [identity], 'component': None, 'occurrence': None, 'group': group,
+        }, graph.latest_solid_id) for identity in ids]
+    else:
+        features = [Feature.create(label, REMOVE_KIND, {
+            'body_ids': ids, 'component': component, 'occurrence': occurrence,
+        }, graph.latest_solid_id if ids else None)]
+    amended = graph.inserting(len(graph.features), features)
+    for feature in features:
+        if feature.id not in amended.results:
+            raise ValueError(amended.blocked.get(feature.id, 'Could not remove the selected objects.'))
     return amended
 
 
 def stops_solid_history(feature):
     # The result is present but empty only when Remove dropped the last body.
     return (feature.kind == 'delete_body' or
-            feature.kind == REMOVE_KIND and bool(feature.parameters.get('body_ids')))
+            feature.kind in REMOVE_KINDS and bool(feature.parameters.get('body_ids')))

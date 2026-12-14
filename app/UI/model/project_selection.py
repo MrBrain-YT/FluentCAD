@@ -5,7 +5,7 @@ import numpy as np
 import pyvista as pv
 
 from UI.model.ModelConverter import b123d_to_pro_mesh
-from UI.model.component_graph import component_projection
+from UI.model.component_graph import component_occurrence_projection
 from UI.model.profiles import sketch_edges
 from UI.model.object_visibility import OBJECT_CATEGORIES
 from UI.model.sketch_projection_curves import projectable_sketch_curves
@@ -38,19 +38,12 @@ class ProjectSelection:
         if graph is not None and part is not None and graph.latest_solid is part:
             names = graph.body_names.get(graph.latest_solid_id, ())
             if len(names) == len(part.solids()):
-                records, owners = component_projection(graph)
-                by_definition = defaultdict(list)
-                for record in records.values():
-                    by_definition[record.definition.identity].append(record)
-                labels = {entries[0].occurrence.identity: entries[0].definition.name
-                          for entries in by_definition.values() if len(entries) == 1}
+                records, _, owners = component_occurrence_projection(graph)
+                labels = {record.occurrence.identity: record.definition.name for record in records.values()}
                 counts = Counter(names)
                 for index, name in enumerate(names):
-                    if name is None or counts[name] != 1:
-                        continue
-                    candidates = by_definition.get(owners.get(name), ())
-                    if len(candidates) == 1:
-                        identity = candidates[0].occurrence.identity
+                    identity = owners.get(name)
+                    if name is not None and counts[name] == 1 and identity in labels:
                         by_body[index] = identity
                         members[identity].add(index)
         self._component_cache = (graph, part, by_body, dict(members), labels)

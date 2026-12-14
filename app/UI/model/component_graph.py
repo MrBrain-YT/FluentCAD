@@ -19,8 +19,12 @@ MOTION_JOINT_KINDS = frozenset((REVOLUTE_JOINT_KIND, SLIDER_JOINT_KIND, CYLINDRI
                                PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, BALL_JOINT_KIND))
 ASSEMBLY_JOINT_KINDS = MOTION_JOINT_KINDS | {RIGID_JOINT_KIND, AS_BUILT_JOINT_KIND, RIGID_GROUP_KIND}
 REMOVE_KIND = 'remove_objects'
+REMOVE_MEMBER_KIND = 'remove_selected_root_body'
+REMOVE_KINDS = frozenset({REMOVE_KIND, REMOVE_MEMBER_KIND})
+LINKED_KIND = 'local_component_instance'
 COMPONENT_KINDS = frozenset({'component_create', 'component_assign'})
 _MAX_COMPONENTS = 128
+_MAX_OCCURRENCES = 256
 MAX_PART_NUMBER = 80
 MAX_DESCRIPTION = 1024
 COMPONENT_PROPERTIES = frozenset({'part_number', 'description'})
@@ -101,9 +105,16 @@ def _creation(feature):
     return ComponentCreation(definition, ComponentOccurrence(args['occurrence_id'], definition.identity))
 
 
+def valid_component_identity(value):
+    return isinstance(value, str) and _ID.fullmatch(value) is not None
+
+
 def validate_component_registry(features):
     """Validate identities even when a definition is temporarily suppressed."""
+    from UI.model.linked_occurrence import instance_arguments
+
     creations, used = {}, set()
+    occurrences = 0
     for feature in features:
         if feature.kind == 'component_create':
             creation = _creation(feature)
@@ -111,11 +122,20 @@ def validate_component_registry(features):
             if pair & used:
                 raise ValueError('Duplicate component identity.')
             used.update(pair)
+            occurrences += 1
             creations[feature.id] = creation
             if len(creations) > _MAX_COMPONENTS:
                 raise ValueError('A document can contain at most 128 components.')
+        elif feature.kind == LINKED_KIND:
+            _, _, occurrence, _, _ = instance_arguments(feature)
+            if occurrence in used:
+                raise ValueError('Duplicate component identity.')
+            used.add(occurrence)
+            occurrences += 1
         elif feature.kind == 'component_assign':
             assignment_ids(feature)
+        if occurrences > _MAX_OCCURRENCES:
+            raise ValueError('A document can contain at most 256 component occurrences.')
     return creations
 
 
@@ -155,27 +175,49 @@ def assign_result(feature, body_names, results, seen, prefix=()):
     return ComponentAssignment(ids, owner), None
 
 
-def component_projection(graph, end=None):
-    """Describe one Timeline boundary, without moving or duplicating bodies."""
-    creations, owner_by_body = {}, {}
+def component_occurrence_projection(graph, end=None):
+    """Boundary projection: active records plus ownership by definition and by occurrence."""
+    from UI.model.linked_occurrence import linked_record_offset, member_name
+
+    creations, owner_by_body, occurrence_by_body = {}, {}, {}
+    canonical_by_definition = {}
     if graph is None:
-        return creations, owner_by_body
+        return creations, owner_by_body, occurrence_by_body
     features = graph.features if end is None else graph.features[:end]
     for feature in features:
         result = graph.results.get(feature.id)
         if isinstance(result, ComponentCreation):
             creations[feature.id] = result
-        elif feature.kind == REMOVE_KIND and feature.id in graph.results:
+            canonical_by_definition[result.definition.identity] = result.occurrence.identity
+        elif feature.kind == LINKED_KIND and feature.id in graph.results:
+            params = feature.parameters
+            definition = creations[params['component']].definition
+            occurrence = ComponentOccurrence(params['occurrence'], definition.identity,
+                                             pose=linked_record_offset(params['offset']))
+            creations[feature.id] = ComponentCreation(definition, occurrence)
+            for identity in params['members']:
+                name = member_name(feature.id, identity)
+                owner_by_body[name] = definition.identity
+                occurrence_by_body[name] = occurrence.identity
+        elif feature.kind in REMOVE_KINDS and feature.id in graph.results:
             creations.pop(feature.parameters['component'], None)
             for identity in feature.parameters['body_ids']:
                 owner_by_body.pop(identity, None)
+                occurrence_by_body.pop(identity, None)
         elif isinstance(result, ComponentAssignment):
             for identity in result.body_ids:
                 if result.definition_id is None:
                     owner_by_body.pop(identity, None)
+                    occurrence_by_body.pop(identity, None)
                 else:
                     owner_by_body[identity] = result.definition_id
-    return creations, owner_by_body
+                    occurrence_by_body[identity] = canonical_by_definition[result.definition_id]
+    return creations, owner_by_body, occurrence_by_body
+
+
+def component_projection(graph, end=None):
+    creations, owners, _ = component_occurrence_projection(graph, end)
+    return creations, owners
 
 
 def edit_component_properties(graph, occurrence_id, part_number, description):
@@ -184,6 +226,8 @@ def edit_component_properties(graph, occurrence_id, part_number, description):
     if selected is None:
         raise ValueError('Choose an active component.')
     saved = graph.feature_step(selected)
+    if saved.kind == LINKED_KIND:
+        saved = graph.feature_step(saved.parameters['component'])
     properties = _property_arguments(part_number, description)
     candidate_args = {key: value for key, value in saved.parameters.items() if key not in COMPONENT_PROPERTIES}
     candidate_args.update(properties)
@@ -286,7 +330,10 @@ def active_component_creation(graph, occurrence):
         return None
     records, _ = component_projection(graph)
     matches = [(identity, record) for identity, record in records.items() if record.occurrence.identity == occurrence]
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) != 1:
+        return None
+    definition = matches[0][1].definition.identity
+    return matches[0] if sum(record.definition.identity == definition for record in records.values()) == 1 else None
 
 
 def build_component_primitive(graph, occurrence, kind, dimensions, position, *, parameters=None):

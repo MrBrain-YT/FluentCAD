@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import build123d as cad
 
-from UI.model.component_graph import ASSEMBLY_JOINT_KINDS, REMOVE_KIND, component_projection
+from UI.model.component_graph import ASSEMBLY_JOINT_KINDS, LINKED_KIND, REMOVE_KINDS, component_occurrence_projection
 from UI.model.geometry_references import make_reference, resolve_reference
 from UI.model.joint_between_faces import between_face_frame
 from UI.model.joint_center_basis import local_x_seed, validate_body_x
@@ -35,7 +35,7 @@ _JOINT_FRAME_KEYS = JOINT_ADJUSTMENT_KEYS | {JOINT_DIRECTION}
 _KEEP = object()
 MAX_JOINT_OFFSET_MM = 1.e6
 ZERO_OFFSET = (0., 0., 0.)
-_INPUT_PARENT = {'primitive', 'frozen_body', 'move', 'component_translate', REMOVE_KIND, *ASSEMBLY_JOINT_KINDS}
+_INPUT_PARENT = {'primitive', 'frozen_body', 'move', 'component_translate', *REMOVE_KINDS, LINKED_KIND, *ASSEMBLY_JOINT_KINDS}
 _PROFILE_PARENT = {'extrude', 'revolve', 'sweep', 'loft'}
 
 
@@ -189,14 +189,13 @@ def prepare_joint_reorientation(graph, feature_id, edge_index):
 
 
 def owner_occurrence(features, results, body_id):
-    records, owners = component_projection(SimpleNamespace(features=features, results=results))
-    owner = owners.get(body_id)
-    if owner is None:
+    records, owners, occurrences = component_occurrence_projection(SimpleNamespace(features=features, results=results))
+    if body_id not in owners:
         return None
-    matches = [entry.occurrence.identity for entry in records.values() if entry.definition.identity == owner]
-    if len(matches) != 1:
+    occurrence = occurrences.get(body_id)
+    if not any(record.occurrence.identity == occurrence for record in records.values()):
         raise ValueError('The body’s component occurrence is unavailable or ambiguous.')
-    return matches[0]
+    return occurrence
 
 
 def _active_ancestry(features, source_id, target_id):

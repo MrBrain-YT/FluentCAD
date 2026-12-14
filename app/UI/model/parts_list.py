@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
-from UI.model.component_graph import component_projection
+from UI.model.component_graph import component_occurrence_projection
 
 
 @dataclass(frozen=True)
@@ -28,7 +28,7 @@ def assembly_parts_list(graph, legacy_shape=None):
     """Count active occurrence IDs, never names, history rows or solid copies."""
     if graph is None:
         return PartsList((), len(legacy_shape.solids()) if legacy_shape is not None else 0, 0)
-    records, owners = component_projection(graph)
+    records, owners, instances = component_occurrence_projection(graph)
     active = defaultdict(dict)
     for record in records.values():
         occurrence = record.occurrence
@@ -41,6 +41,7 @@ def assembly_parts_list(graph, legacy_shape=None):
     names = graph.body_names.get(graph.latest_solid_id, ()) if shape is not None else ()
     root = unknown = 0
     bodies, missing = Counter(), Counter()
+    native_per_instance = Counter()
     if size != len(names):
         unknown = size
         names = ()
@@ -50,15 +51,21 @@ def assembly_parts_list(graph, legacy_shape=None):
             unknown += 1
         elif (definition := owners.get(name)) is None:
             root += 1
-        elif definition in active and len(active[definition]) == 1:
-            # Assignment metadata belongs to the definition, not to an
-            # individual occurrence. Never multiply a list of bodies.
-            bodies[definition] += 1
+        elif definition in active and instances.get(name) in active[definition]:
+            native_per_instance[instances[name]] += 1
         else:
             unknown += 1
     for name, owner in owners.items():
-        if owner in active and (counts[name] != 1 or len(active[owner]) != 1):
+        if owner in active and (counts[name] != 1 or instances.get(name) not in active[owner]):
             missing[owner] += 1
+    for definition_id, occurrences in active.items():
+        counts_by_instance = {native_per_instance[occurrence] for occurrence in occurrences}
+        if len(counts_by_instance) == 1:
+            bodies[definition_id] = next(iter(counts_by_instance))
+        else:
+            # A shared row reports solids per definition, never quantifies
+            # a mismatched/corrupted instance as a valid additional part.
+            missing[definition_id] += 1
 
     rows = []
     for definition_id, occurrences in active.items():

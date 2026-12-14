@@ -37,8 +37,8 @@ class ModelObjectDeleteTest(TestCase):
         self.assertEqual(result.body_material(0), material)
         self.assertEqual(result.blocked, {})
         removed = prepare_removal(graph, indices=[2, 1])
-        self.assertEqual(removed.features[:-1], graph.features)
-        self.assertEqual(len(removed.features), len(graph.features) + 1)
+        self.assertEqual(removed.features[:-2], graph.features)
+        self.assertEqual(len(removed.features), len(graph.features) + 2)
         self.assertEqual(removed.latest_solid.volume, result.latest_solid.volume)
         with self.assertRaisesRegex(ValueError, 'another body'):
             review_object_deletion(graph, indices=[0, 2])

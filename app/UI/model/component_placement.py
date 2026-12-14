@@ -4,14 +4,14 @@ from collections import Counter
 from types import SimpleNamespace
 from math import isfinite
 
-from UI.model.component_graph import REMOVE_KIND, ComponentAssignment, ComponentCreation, component_projection
+from UI.model.component_graph import LINKED_KIND, REMOVE_KINDS, ComponentAssignment, ComponentCreation, component_projection
 from UI.model.remove_objects import stops_solid_history
 from UI.model.transforms import move_copy_bodies
 
 
 PLACEMENT_KIND = 'component_translate'
 _MAX_OFFSET = 1_000_000
-_INPUT_PARENT = frozenset({'primitive', 'frozen_body', 'move', REMOVE_KIND, PLACEMENT_KIND})
+_INPUT_PARENT = frozenset({'primitive', 'frozen_body', 'move', *REMOVE_KINDS, LINKED_KIND, PLACEMENT_KIND})
 _PROFILE_PARENT = frozenset({'extrude', 'revolve', 'loft', 'sweep'})
 
 
@@ -113,7 +113,10 @@ def prepare_placement(graph, creation_id, translation):
     features, source = graph.features, graph.latest_solid_id
     if source is None:
         raise ValueError('The component has no active solid aggregate.')
-    creation = _component(component_projection(graph)[0], creation_id)
+    records, _ = component_projection(graph)
+    creation = _component(records, creation_id)
+    if sum(record.definition.identity == creation.definition.identity for record in records.values()) != 1:
+        raise ValueError('Translate is not yet supported for a shared component definition.')
     members = _members(features, graph.results, creation.definition.identity, graph.body_names.get(source, ()))
     occurrence = creation.occurrence.identity
     previous, _ = placement_pose(features, graph.results, source, occurrence)

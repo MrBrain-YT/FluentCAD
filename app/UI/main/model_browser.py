@@ -1,4 +1,5 @@
 """Project tree and visibility controls."""
+from collections import Counter
 from copy import deepcopy
 from html import escape
 
@@ -13,7 +14,7 @@ from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, bind_legacy_body_app
                                      resolve_body_styles, validate_body_appearances)
 from UI.model.body_visibility import describe_body, resolve_body_reference
 from UI.model.snapshot import validate_display_name
-from UI.model.component_graph import component_projection
+from UI.model.component_graph import LINKED_KIND, component_projection
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
@@ -672,10 +673,19 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 menu.deleteLater()
 
     def _component_placement_menu(self, item):
-        if item is self.document and self.manager is not None and component_projection(self.manager.parametric_graph)[0]:
+        graph = self.manager.parametric_graph if self.manager is not None else None
+        records, _ = component_projection(graph)
+        if (item is self.document or item is self.groups['Components']) and records:
             menu = QtWidgets.QMenu(self)
             action = menu.addAction(self._translate('Activate Root'), lambda: self.command_requested.emit('activate_root'))
             action.setEnabled(self.visibility_editable() and getattr(self.manager, 'active_component_occurrence', None) is not None)
+            paste = menu.addAction(self._translate('Paste Linked Component…'),
+                                   lambda: self.command_requested.emit('paste_linked_component'))
+            can_paste = self.visibility_editable() and getattr(self, 'component_clipboard_available', lambda: False)()
+            paste.setEnabled(can_paste)
+            independent = menu.addAction(self._translate('Paste New Component…'),
+                                         lambda: self.command_requested.emit('paste_new_component'))
+            independent.setEnabled(can_paste)
             return menu
         role = item.data(0, self.COMPONENT_ROLE) if item is not None else None
         if role is None:
@@ -683,22 +693,33 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         menu = QtWidgets.QMenu(self)
         active = getattr(self.manager, 'active_component_occurrence', None)
         activate = menu.addAction(self._translate('Activate Component'), lambda: self.command_requested.emit('activate_component:' + role[0]))
-        activate.setEnabled(self.visibility_editable() and active != role[0])
+        shared = sum(record.definition.identity == role[1] for record in records.values()) > 1
+        key = next((identity for identity, record in records.items() if record.occurrence.identity == role[0]), None)
+        linked = key is not None and graph.feature_step(key).kind == LINKED_KIND
+        activate.setEnabled(self.visibility_editable() and active != role[0] and not shared)
         root = menu.addAction(self._translate('Activate Root'), lambda: self.command_requested.emit('activate_root'))
         root.setEnabled(self.visibility_editable() and active is not None)
         menu.addSeparator()
         action = menu.addAction(self._translate('Translate Component…'),
                                 lambda: self.command_requested.emit('translate_component:' + role[0]))
-        action.setEnabled(self.visibility_editable() and item.childCount() > 0 and active is None)
+        editable_bodies = self.visibility_editable() and item.childCount() > 0 and active is None
+        action.setEnabled(editable_bodies and not shared)
+        if linked:
+            edit = menu.addAction(self._translate('Edit Linked Position…'),
+                                  lambda: self.command_requested.emit('edit_linked_position:' + role[0]))
+            edit.setEnabled(editable_bodies)
+        copy = menu.addAction(self._translate('Copy Component'),
+                              lambda: self.command_requested.emit('copy_component:' + role[0]))
+        copy.setEnabled(editable_bodies)
         duplicate = menu.addAction(self._translate('Duplicate as New Component…'),
                                    lambda: self.command_requested.emit('duplicate_component:' + role[0]))
-        duplicate.setEnabled(action.isEnabled())
+        duplicate.setEnabled(editable_bodies)
         menu.addSeparator()
         properties = menu.addAction(tool_icon('inspect_body'), self._translate('Component Properties'))
         properties.setEnabled(self.visibility_editable())
         properties.triggered.connect(lambda: self.command_requested.emit('component_properties:' + role[0]))
         remove = menu.addAction(tool_icon('delete_body'), self._translate('Remove'))
-        remove.setEnabled(self.visibility_editable() and active is None)
+        remove.setEnabled(self.visibility_editable() and active is None and not shared)
         remove.triggered.connect(lambda: self.command_requested.emit('remove_component:' + role[0]))
         from UI.main.delete_objects import delete_object_reason
 
@@ -1496,12 +1517,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if not expansion and creations:
             components_group.setExpanded(True)
         body_folders = {}
+        definition_counts = Counter(creation.definition.identity for creation in creations.values())
+        occurrence_serial = Counter()
         for creation in creations.values():
             definition, occurrence = creation.definition, creation.occurrence
             identity = occurrence.identity
             row = self._add_item(components_group, definition.name, 'folder')
             row.setData(0, self.COMPONENT_ROLE, (identity, definition.identity))
-            row.setData(0, self.COMPONENT_NAME_ROLE, definition.name)
+            occurrence_serial[definition.identity] += 1
+            label = (f'{definition.name}:{occurrence_serial[definition.identity]}'
+                     if definition_counts[definition.identity] > 1 else definition.name)
+            row.setData(0, self.COMPONENT_NAME_ROLE, label)
             self._apply_component_swatch(row)
             self._register_object(row, ('component', identity))
             self._translate_component_row(row)

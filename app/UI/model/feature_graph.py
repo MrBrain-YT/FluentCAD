@@ -25,7 +25,8 @@ from UI.model.align_faces import align_datum_dependencies, referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.body_pattern import build_body_pattern, dependencies as body_pattern_dependencies, uses_instance_slots
 from UI.model.timeline_timing import record_feature_timing
-from UI.model.component_graph import REMOVE_KIND, assign_result, same_component_geometry, validate_component_registry
+from UI.model.component_graph import LINKED_KIND, REMOVE_KIND, REMOVE_KINDS, assign_result, same_component_geometry, validate_component_registry
+from UI.model.linked_occurrence import build_linked_instance, guard_linked_assignment, guard_linked_geometry
 from UI.model.remove_objects import build_removal, removal_arguments, stops_solid_history
 from UI.model.joint_origin import JOINT_ORIGIN_KINDS, JOINT_PLANE_METHOD, build_joint_origin, resolve_origin_frame
 from UI.model.component_placement import PLACEMENT_KIND, build_component_translation, placement_dependencies
@@ -269,7 +270,7 @@ def feature_dependencies(feature):
         dependencies.update(point for point in points if isinstance(point, str))
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
-    if feature.kind == REMOVE_KIND and isinstance(component := args.get('component'), str):
+    if feature.kind in (REMOVE_KIND, LINKED_KIND) and isinstance(component := args.get('component'), str):
         dependencies.add(component)
     if feature.kind == PLACEMENT_KIND:
         dependencies.update(placement_dependencies(args))
@@ -325,7 +326,24 @@ class FeatureGraph:
         if self._body_materials is None and previous is not None:
             self._body_materials = previous._body_materials
 
+    def _material_source_index(self, index):
+        from UI.model.linked_occurrence import member_name
+
+        names = self.body_names.get(self.latest_solid_id, ())
+        if type(index) is not int or not 0 <= index < len(names):
+            return index
+        for feature in self._features:
+            if feature.kind != LINKED_KIND or feature.id not in self.results:
+                continue
+            for original in feature.parameters['members']:
+                if member_name(feature.id, original) == names[index] and names.count(original) == 1:
+                    return names.index(original)
+        return index
+
     def edit_body_material(self, indices, material):
+        indices = tuple(indices)
+        if all(type(index) is int for index in indices) and len(set(indices)) == len(indices):
+            indices = tuple(dict.fromkeys(self._material_source_index(index) for index in indices))
         candidate = copy(self)
         candidate._body_materials = edit_body_materials(
             self._body_materials or {}, self.body_names.get(self.latest_solid_id, ()), indices, material)
@@ -333,7 +351,7 @@ class FeatureGraph:
 
     def body_material(self, index):
         return material_for_body(self._body_materials or {},
-                                 self.body_names.get(self.latest_solid_id, ()), index)
+                                 self.body_names.get(self.latest_solid_id, ()), self._material_source_index(index))
 
     def is_material_only_edit_of(self, previous):
         return (previous is not None
@@ -479,11 +497,12 @@ class FeatureGraph:
         results, blocked, seen = {}, {}, set()
         body_names, link_issues, measurements, reviewed_touched = {}, {}, {}, {}
         start = 0
+        active_links = []
         all_ids = {feature.id for feature in features}
         from UI.model.construction_display import DISPLAY_EXTENT, construction_parameters, datum_display_mode, same_construction_geometry
 
         for feature in features:
-            if feature.kind == REMOVE_KIND:
+            if feature.kind in REMOVE_KINDS:
                 try:
                     removal_arguments(feature)
                 except ValueError as exc:
@@ -512,6 +531,8 @@ class FeatureGraph:
                                        (previous.model_dimension_values, model_dimension_values)):
                     if key in source:
                         target[key] = source[key]
+                if new.kind == LINKED_KIND and key in results:
+                    active_links.append(new)
                 if component_metadata and key in results:
                     results[key] = component_registry[key]
                 values.update(measurements.get(key, {}))
@@ -575,6 +596,7 @@ class FeatureGraph:
                 if feature.kind == 'component_create':
                     result = component_registry[feature.id]
                 elif feature.kind == 'component_assign':
+                    guard_linked_assignment(active_links, args)
                     result, issue = assign_result(feature, body_names, results, seen, features[:index])
                     if issue is not None:
                         blocked[feature.id] = issue
@@ -852,7 +874,13 @@ class FeatureGraph:
                     base = results.get(base_id)
                     result = (combine_solid(tool, 'new_body', base) if target is None
                               else cut_thickened_surface(tool, base, body_names.get(base_id, ()), target))
-                elif feature.kind == REMOVE_KIND:
+                elif feature.kind == LINKED_KIND:
+                    result, reviewed_pattern_names, issue = build_linked_instance(
+                        feature, features[:index], results, body_names)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
+                elif feature.kind in REMOVE_KINDS:
                     result, reviewed_pattern_names, issue = build_removal(feature, features[:index], results, body_names)
                     if issue is not None:
                         blocked[feature.id] = issue
@@ -2025,6 +2053,11 @@ class FeatureGraph:
                 body_names[feature.id] = (reviewed_pattern_names if reviewed_pattern_names is not None else
                                           body_names_for_feature(feature, result, results, body_names, values,
                                                                  extrusion_origins=extrusion_origins))
+                if active_links and (stops_solid_history(feature) or
+                                     hasattr(result, 'solids') and result.solids()):
+                    prior_key = FeatureGraph._solid_id(features, results, index)
+                    guard_linked_geometry(active_links, results.get(prior_key), body_names.get(prior_key, ()),
+                                          result, body_names[feature.id])
                 if feature.id in exports_by_id:
                     model_dimension_values[feature.id] = {
                         alias: dimension_quantity(field, typed_scope)
@@ -2039,6 +2072,8 @@ class FeatureGraph:
                     status = 'failed' if failed else 'blocked' if feature.id in blocked else 'computed'
                     record_feature_timing(timings, feature, started, status)
             results[feature.id] = result
+            if feature.kind == LINKED_KIND:
+                active_links.append(feature)
         return results, blocked, body_names, link_issues, measurements, reviewed_touched, model_dimension_values
 
     def rebuild(self, *, previous=None):

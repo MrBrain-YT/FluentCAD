@@ -59,9 +59,15 @@ def move_bodies_to_component(owner, key=None):
         owner.report_status('Select bodies with unique parametric identities. Ambiguous bodies cannot be transferred.')
         return False
     body_ids = [names[index] for index in indices]
+    from collections import Counter
+    counts = Counter(record.definition.identity for record in creations.values())
+    if any(counts[owners.get(body)] > 1 for body in body_ids):
+        owner.report_status('Linked components cannot transfer individual bodies in this Timeline position.')
+        return False
     destinations = [('Root (unassigned bodies)', None, None)]
     destinations += [(f'{i}. {creation.definition.name}', feature_id, creation.definition.identity)
-                     for i, (feature_id, creation) in enumerate(creations.items(), 1)]
+                     for i, (feature_id, creation) in enumerate(creations.items(), 1)
+                     if counts[creation.definition.identity] == 1]
     labels = [label for label, _, _ in destinations]
     label, accepted = owner.panel_inputs.getItem(owner.window, 'Move to Component',
         f'Ownership of {len(body_ids)} selected body/bodies (geometry stays in place)', labels, 0, False)

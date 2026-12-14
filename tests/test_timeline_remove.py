@@ -13,7 +13,7 @@ from PySide6 import QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
 from UI.model.ActionManager import ActionManager
-from UI.model.component_graph import (REMOVE_KIND, component_projection, create_components_from_bodies,
+from UI.model.component_graph import (REMOVE_KIND, REMOVE_MEMBER_KIND, component_projection, create_components_from_bodies,
                                       edit_component_properties, new_component_parameters)
 from UI.model.component_placement import PLACEMENT_KIND, prepare_placement
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
@@ -31,19 +31,28 @@ class RemoveTimelineTest(TestCase):
         before = stock().edit_body_material([1], material)
         root_ids = before.body_names[before.latest_solid_id]
         after = prepare_removal(before, indices=[2, 0])
-        step = after.features[-1]
-        self.assertEqual(step.kind, REMOVE_KIND)
-        self.assertEqual(after.features[:-1], before.features)
+        first, second = after.features[-2:]
+        self.assertEqual((first.kind, second.kind), (REMOVE_MEMBER_KIND, REMOVE_MEMBER_KIND))
+        self.assertEqual(after.features[:-2], before.features)
         self.assertIs(after.results[before.latest_solid_id], before.latest_solid)
-        self.assertEqual(after.body_names[step.id], (root_ids[1],))
-        self.assertEqual(after.body_material(0), material)
+        self.assertEqual(after.body_names[second.id], (root_ids[1],))
         self.assertTrue(after.latest_solid.solids()[0].is_same(before.latest_solid.solids()[1]))
-        self.assertEqual(feature_dependencies(step), {before.latest_solid_id})
-        earlier = after.before(step.id)
+        self.assertEqual(feature_dependencies(first), {before.latest_solid_id})
+        self.assertEqual(feature_dependencies(second), {before.latest_solid_id})
+        earlier = after.before(first.id)
         self.assertIs(earlier.latest_solid, before.latest_solid)
-        suppressed = after.with_suppression([step.id], True)
-        self.assertIs(suppressed.latest_solid, before.latest_solid)
-        self.assertEqual(after.without_features([step]).to_data(), before.to_data())
+        suppressed_first = after.with_suppression([first.id], True)
+        self.assertEqual(suppressed_first.body_names[second.id], (root_ids[1], root_ids[2]))
+        suppressed_second = after.with_suppression([second.id], True)
+        self.assertEqual(suppressed_second.body_names[first.id], (root_ids[0], root_ids[1]))
+        suppressed_both = after.with_suppression([first.id, second.id], True)
+        self.assertIs(suppressed_both.latest_solid, before.latest_solid)
+        self.assertEqual(after.without_features([first, second]).to_data(), before.to_data())
+        intrusive = Feature.create('Unrelated Solid', 'primitive',
+                                   {'type': 'box', 'dimensions': [1, 1, 1], 'position': [120, 0, 0]}, first.id)
+        altered = after.inserting(len(before.features) + 1, [intrusive])
+        self.assertIn('current solid result', altered.blocked[second.id])
+        self.assertTrue(any(body.is_same(before.latest_solid.solids()[0]) for body in altered.latest_solid.solids()))
         with self.assertRaisesRegex(ValueError, 'distinct'):
             prepare_removal(before, indices=[1, 1])
 
@@ -148,11 +157,15 @@ class RemoveTimelineTest(TestCase):
         before = stock()
         legacy, _ = before.body_deletion(0)
         old = before.inserting(len(before.features), [legacy])
+        legacy_batch = Feature.create('Old batch', REMOVE_KIND, {
+            'body_ids': list(before.body_names[before.latest_solid_id]), 'component': None, 'occurrence': None,
+        }, before.latest_solid_id)
+        previous = before.inserting(len(before.features), [legacy_batch])
         new = prepare_removal(before, indices=[0, 1, 2])
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'remove.fcad'
-            for graph, history, version in ((old, None, 1), (new, None, 63),
-                                             (before, {'undo': [], 'redo': [new.to_data()]}, 63)):
+            for graph, history, version in ((old, None, 1), (previous, None, 63), (new, None, 64),
+                                             (before, {'undo': [], 'redo': [new.to_data()]}, 64)):
                 with self.subTest(version=version, history=bool(history)):
                     save_snapshot(path, graph.latest_solid, [], [], feature_graph=graph, graph_history=history)
                     with ZipFile(path) as archive:
@@ -166,7 +179,7 @@ class RemoveTimelineTest(TestCase):
             with ZipFile(path, 'w') as archive:
                 for key, value in entries.items():
                     archive.writestr(key, value)
-            with self.assertRaisesRegex(ValueError, 'Timeline Remove version'):
+            with self.assertRaisesRegex(ValueError, 'individual Remove version'):
                 load_snapshot(path, include_feature_graph=True)
 
 
@@ -217,7 +230,7 @@ class NativeRemoveTest(TestCase):
         step_count = len(manager.parametric_graph.features)
         action.trigger()
         self.assertIsNone(manager.current_part)
-        self.assertEqual(len(manager.parametric_graph.features), step_count + 1)
+        self.assertEqual(len(manager.parametric_graph.features), step_count + 2)
         self.assertTrue(manager.undo_solid())
         self.assertEqual(len(manager.current_part.solids()), 2)
         self.assertTrue(manager.redo_solid())
