@@ -213,6 +213,9 @@ def build_scene_context_menu(owner, position):
         add('Component Properties', lambda: owner.show_component_properties(target[1]), 'inspect_body')
         add('Remove', lambda: owner.run_browser_command('remove_component:' + target[1]), 'delete_body',
             enabled=manager.active_component_occurrence is None)
+        from UI.main.delete_objects import delete_object_reason
+        add('Delete…', lambda: owner.run_browser_command('delete_component_history:' + target[1]), 'delete_body',
+            enabled=not delete_object_reason(manager, occurrence=target[1]))
     keys = manager.project_selection.keys() if kind is not None else set()
     body_keys = {key for key in keys if key[0] == 'body'}
     if len(body_keys) == 1:
@@ -229,6 +232,9 @@ def build_scene_context_menu(owner, position):
         remove = lambda: remove_from_model(owner, indices=indices)
         add('Remove', remove, 'delete_body', enabled=available)
         add('Remove', remove, 'delete_body', wheel=(primary, NORTH_WEST), enabled=available)
+        from UI.main.delete_objects import delete_object, delete_object_reason
+        add('Delete…', lambda: delete_object(owner, indices=indices), 'delete_body',
+            enabled=not delete_object_reason(manager, indices=indices))
     elif len(body_keys) == 1:
         delete = lambda: owner.run_browser_object_command('delete', body)
         add('Delete body…', delete, 'delete_body')

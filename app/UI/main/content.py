@@ -6423,6 +6423,9 @@ class LayoutManager:
         if command.startswith('duplicate_component:'):
             from UI.main.component_commands import duplicate_component
             return duplicate_component(self, command.removeprefix('duplicate_component:'))
+        if command.startswith('delete_component_history:'):
+            from UI.main.delete_objects import delete_object
+            return delete_object(self, occurrence=command.removeprefix('delete_component_history:'))
         if command.startswith('remove_component:'):
             from UI.main.remove_objects import remove_from_model
             return remove_from_model(self, occurrence=command.removeprefix('remove_component:'))
@@ -6890,8 +6893,8 @@ class LayoutManager:
         graph = manager.parametric_graph
         kind, identity = key
         if kind == 'body' and graph is not None:
-            self.report_status('Use Remove to keep the earlier operations in the Timeline.')
-            return
+            from UI.main.delete_objects import delete_object
+            return delete_object(self, key=key)
         dependents = []
         if kind in ('sketch', 'datum'):
             removed = graph.deletion_order(identity)
@@ -6909,25 +6912,27 @@ class LayoutManager:
             manager.delete_auxiliary_project_object(key, visible)
 
     def confirm_browser_deletion(self, name, dependents, explanation):
+        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         dialog = QtWidgets.QDialog(self.window)
-        dialog.setWindowTitle('Delete from project')
+        dialog.setWindowTitle(translate('Delete from project'))
         layout = QtWidgets.QVBoxLayout(dialog)
-        prompt = QtWidgets.QLabel(f'Delete “{name}”?')
+        prompt = QtWidgets.QLabel(translate('Delete “{name}”?').format(name=name))
         prompt.setTextFormat(QtCore.Qt.PlainText)
         prompt.setWordWrap(True)
         layout.addWidget(prompt)
         if dependents:
             instruction = QtWidgets.QLabel(explanation)
+            instruction.setTextFormat(QtCore.Qt.PlainText)
             instruction.setWordWrap(True)
             layout.addWidget(instruction)
             steps = QtWidgets.QListWidget()
-            steps.setAccessibleName('Affected timeline steps')
+            steps.setAccessibleName(translate('Affected timeline steps'))
             steps.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
             steps.addItems(dependents)
             steps.setFixedHeight(min(190, 10 + 23 * len(dependents)))
             layout.addWidget(steps)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
-        delete = buttons.addButton('Delete', QtWidgets.QDialogButtonBox.DestructiveRole)
+        delete = buttons.addButton(translate('Delete'), QtWidgets.QDialogButtonBox.DestructiveRole)
         delete.clicked.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)

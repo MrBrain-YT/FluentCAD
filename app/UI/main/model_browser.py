@@ -557,6 +557,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             action = menu.addAction(tool_icon(icon), label) if icon else menu.addAction(label)
             action.setEnabled(editable and available)
             action.triggered.connect(lambda: self.object_command_requested.emit(name, key))
+            return action
 
         if kind in ('sketch', 'legacy_sketch'):
             feature = next((feat for feat in graph.features if feat.id == key[1]), None) if graph else None
@@ -625,9 +626,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if kind != 'origin':
             menu.addSeparator()
             if kind == 'body' and graph is not None:
-                from UI.main.remove_objects import can_remove_bodies
+                from UI.main.delete_objects import delete_object_reason
+                from UI.main.remove_objects import can_remove_bodies, selected_root_bodies
                 command(self._translate('Remove'), 'remove_from_model', 'delete_body',
                         can_remove_bodies(self.manager, self, key))
+                try:
+                    reason = delete_object_reason(self.manager, indices=selected_root_bodies(self, key))
+                except ValueError as exc:
+                    reason = str(exc)
+                action = command(self._translate('Delete…'), 'delete', 'delete_body', not reason)
+                action.setToolTip(self._translate(reason or 'Delete the original Timeline operations.'))
+                menu.setToolTipsVisible(True)
             else:
                 command('Delete…', 'delete', 'delete_body')
         return menu
@@ -691,6 +700,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         remove = menu.addAction(tool_icon('delete_body'), self._translate('Remove'))
         remove.setEnabled(self.visibility_editable() and active is None)
         remove.triggered.connect(lambda: self.command_requested.emit('remove_component:' + role[0]))
+        from UI.main.delete_objects import delete_object_reason
+
+        reason = delete_object_reason(self.manager, occurrence=role[0])
+        delete = menu.addAction(tool_icon('delete_body'), self._translate('Delete…'))
+        delete.setEnabled(self.visibility_editable() and not reason)
+        delete.setToolTip(self._translate(reason or 'Delete the original Timeline operations.'))
+        delete.triggered.connect(lambda: self.command_requested.emit('delete_component_history:' + role[0]))
+        menu.setToolTipsVisible(True)
         return menu
 
     def _section_menu(self, item):

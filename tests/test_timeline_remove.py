@@ -210,7 +210,8 @@ class NativeRemoveTest(TestCase):
         for index in [0, 1]:
             browser.object_rows[('body', index)].setSelected(True)
         menu = browser._object_menu(browser.object_rows[('body', 0)])
-        self.assertNotIn('Delete…', [action.text() for action in menu.actions()])
+        delete = next(action for action in menu.actions() if action.text() == 'Delete…')
+        self.assertFalse(delete.isEnabled())  # A prior Remove is not a deletable body birth.
         action = next(action for action in menu.actions() if action.text() == 'Remove')
         self.assertTrue(action.isEnabled())
         step_count = len(manager.parametric_graph.features)
