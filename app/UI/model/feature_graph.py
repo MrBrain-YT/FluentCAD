@@ -15,6 +15,7 @@ import build123d as cad
 
 from UI.model.expressions import evaluate_expression, evaluate_quantity, expression_dependencies
 from UI.model.parameter_annotations import ParameterExpressions
+from UI.model.text_user_parameters import split_user_parameters
 from UI.model.body_material import edit_body_materials, material_for_body, validate_body_materials
 from UI.model.solid_operations import build_primitive, build_extrusion, build_revolution
 from UI.model.move_points import reference_translation
@@ -134,13 +135,15 @@ def sketch_profile_index(sketch, selection):
 
 
 def _resolve_parameter_quantities(expressions):
-    expressions = dict(expressions)
+    expressions, text_parameters = split_user_parameters(expressions)
     values, visiting = {}, set()
     def resolve(name):
         if name in values:
             return values[name]
         if name in visiting:
             raise RebuildError(f'Circular parameter dependency: {name}')
+        if name in text_parameters:
+            raise RebuildError(f'Text parameter {name} cannot be used in numeric arithmetic.')
         if name not in expressions:
             raise RebuildError(f'Unknown parameter: {name}')
         if not name.isidentifier() or name.startswith('_'):
@@ -344,6 +347,10 @@ class FeatureGraph:
             values.update(self.measurements.get(feature.id, {}))
         return values
 
+    def text_parameters(self):
+        """Return literal document strings, separate from numeric values_for()."""
+        return split_user_parameters(self._parameters)[1]
+
     @property
     def sweep_touched(self):
         # Compatibility for callers of the earlier Sweep-only preview metadata.
@@ -436,6 +443,7 @@ class FeatureGraph:
         if issue := validate_rigid_history(features):
             raise RebuildError(issue[1], issue[0])
         quantities = _resolve_parameter_quantities(parameters)
+        _, text_parameters = split_user_parameters(parameters)
         values = {name: float(quantity.value) for name, quantity in quantities.items()}
         typed_scope = ChainMap(quantities, values)
         results, blocked, seen = {}, {}, set()
@@ -966,7 +974,8 @@ class FeatureGraph:
                         independent.append(restore_sketch_geometry(item.get('geometry'), source, item['id']))
                     result = build_sketch(source, args.get('entities'), number, args.get('points'), args.get('constraints'),
                                           linked, independent, offsets=args.get('offsets'), corners=args.get('corners'),
-                                          mirrors=args.get('mirrors'), patterns=args.get('patterns'))
+                                          mirrors=args.get('mirrors'), patterns=args.get('patterns'),
+                                          text_parameters=text_parameters)
                     if 'inline_spatial_curves' in args:
                         from UI.model.inline_spatial_geometry import with_inline_spatial_geometry
                         result = with_inline_spatial_geometry(result, args['inline_spatial_curves'])
@@ -1949,7 +1958,7 @@ class FeatureGraph:
                             raise ValueError('Enter an identifier of up to 64 characters for the reference dimension.')
                         if not dimension.get('driven') or dimension.get('kind') not in DIMENSION_NAMES:
                             raise ValueError('Only a reference dimension can publish a measurement.')
-                        if name in values:
+                        if name in values or name in text_parameters:
                             raise ValueError(f'The parameter name {name} is already in use.')
                         values[name] = measure_dimension(dimension, result.constraint_status)
                         measurements.setdefault(feature.id, {})[name] = values[name]

@@ -927,6 +927,7 @@ _RU = {
     'Convert this text to exact editable outline curves? The text and font settings will no longer be editable.':
         'Преобразовать текст в точные редактируемые кривые? После этого нельзя будет изменить надпись или шрифт.',
     'Use Numeric Parameters': 'Использовать числовые параметры',
+    'Use Parameters': 'Использовать параметры',
     'Insert Parameter…': 'Вставить параметр…',
     'Expanded preview': 'Текст со значениями',
     'Draw Frame on Canvas': 'Нарисовать рамку на эскизе',
@@ -1683,6 +1684,8 @@ _RU = {
     'Select bodies in the canvas or Browser. Ctrl-click to add or remove a body, or drag a swatch onto a body.':
         'Выберите тела на холсте или в дереве. Ctrl+щелчок меняет выделение. Цвет можно перетащить на тело.',
     'Change Parameters': 'Параметры модели', 'Add parameter': 'Добавить параметр', 'Remove selected': 'Удалить выбранное',
+    'Add Text Parameter…': 'Добавить текстовый параметр…', 'Edit Text Parameter': 'Изменить текстовый параметр',
+    'Literal text:': 'Текст:', 'Double-click to edit literal text.': 'Дважды щёлкните, чтобы изменить текст.',
     "3D Printing": "3D-печать",
     "Slicer": "Слайсер",
     "Choose or install…": "Выбрать или установить…",

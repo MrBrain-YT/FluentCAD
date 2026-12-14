@@ -6,10 +6,12 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.model_parameter_table import ModelParameterTable
 from UI.main.parameter_csv_dialog import ParameterCsvSelectionDialog
 from UI.model.expressions import expression_dependencies
-from UI.model.feature_graph import resolve_parameters
+from UI.model.feature_graph import FeatureGraph, resolve_parameters
 from UI.model.inline_parameters import reserved_reference_names
 from UI.model.parameter_csv import encode_parameter_csv, read_parameter_csv
 from UI.model.parameter_annotations import ParameterExpressions
+from UI.model.sketch_text_parameters import sketch_text_consumers, sketch_text_dependencies
+from UI.model.text_user_parameters import split_user_parameters, text_parameter_value
 
 
 IDENTIFIER = re.compile(r'^[A-Za-z][A-Za-z_0-9]*$')
@@ -18,6 +20,7 @@ FAVORITE, NAME, EXPRESSION, VALUE, UNITS, COMMENT, USED_BY = range(7)
 
 RANK = QtCore.Qt.UserRole + 1
 NUMERIC_VALUE = QtCore.Qt.UserRole + 2
+TEXT_PARAMETER = QtCore.Qt.UserRole + 3
 
 
 class FavoriteItem(QtWidgets.QTableWidgetItem):
@@ -71,9 +74,13 @@ class ParametersDialog(QtWidgets.QDialog):
         row = QtWidgets.QHBoxLayout()
         add = QtWidgets.QPushButton('Add parameter')
         add.clicked.connect(self.add_parameter)
+        add_text = QtWidgets.QPushButton('Add Text Parameter…')
+        add_text.setAutoDefault(False)
+        add_text.clicked.connect(self.add_text_parameter)
         remove = QtWidgets.QPushButton('Remove selected')
         remove.clicked.connect(self.remove_selected)
         row.addWidget(add)
+        row.addWidget(add_text)
         row.addWidget(remove)
         row.addStretch()
         self.import_button = QtWidgets.QPushButton('Import CSV…')
@@ -98,11 +105,12 @@ class ParametersDialog(QtWidgets.QDialog):
         annotations = self.original_expressions.annotations
         for name, value in self.original_expressions.items():
             info = annotations.get(name, {})
-            self.insert(name, str(value), comment=info.get('comment', ''), favorite=info.get('favorite', False))
+            self.insert_user(name, value, info)
         for feature in graph.features:
             for name, value in graph.measurements.get(feature.id, {}).items():
                 self.insert(name, 'Sketch reference', value=value, source=feature.name)
         self.table.cellChanged.connect(self._cell_changed)
+        self.table.cellDoubleClicked.connect(self.edit_text_parameter)
         self.sort.currentIndexChanged.connect(self._resort)
         self.refresh()
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -131,9 +139,7 @@ class ParametersDialog(QtWidgets.QDialog):
         annotations = candidate.annotations
         for name, expression in candidate.items():
             if name not in self.parameters:
-                info = annotations.get(name, {})
-                self.insert(name, str(expression), comment=info.get('comment', ''),
-                            favorite=info.get('favorite', False))
+                self.insert_user(name, expression, annotations.get(name, {}))
         self.search.clear()
         self.refresh()
 
@@ -171,7 +177,29 @@ class ParametersDialog(QtWidgets.QDialog):
         self.table.setCurrentItem(name)
         self.table.editItem(name)
 
-    def insert(self, name, expression, *, value=None, source=None, comment='', favorite=False):
+    def insert_user(self, name, value, annotation):
+        literal = isinstance(value, dict)
+        return self.insert(name, value['text'] if literal else str(value), is_text=literal,
+                           comment=annotation.get('comment', ''), favorite=annotation.get('favorite', False))
+
+    def add_text_parameter(self):
+        self.search.clear()
+        name = self.insert('', '', is_text=True)
+        self.refresh()
+        self.table.setCurrentItem(name)
+        self.table.editItem(name)
+
+    def edit_text_parameter(self, row, column):
+        if column != EXPRESSION:
+            return
+        item = self.table.item(row, column)
+        if not item.data(TEXT_PARAMETER):
+            return
+        value, accepted = QtWidgets.QInputDialog.getMultiLineText(self, 'Edit Text Parameter', 'Literal text:', item.text())
+        if accepted:
+            item.setText(value)
+
+    def insert(self, name, expression, *, value=None, source=None, comment='', favorite=False, is_text=False):
         with QtCore.QSignalBlocker(self.table):
             row = self.table.rowCount()
             self.table.insertRow(row)
@@ -187,10 +215,14 @@ class ParametersDialog(QtWidgets.QDialog):
             self.table.setItem(row, FAVORITE, star)
             for column, text in zip((NAME, EXPRESSION, VALUE, UNITS, COMMENT, USED_BY),
                                     (name, expression, '' if value is None else f'{value:.8g}',
-                                     'Model units', comment, source or ''), strict=True):
+                                     'Text' if is_text else 'Model units', comment, source or ''), strict=True):
                 item = QtWidgets.QTableWidgetItem(text)
                 if column not in (NAME, EXPRESSION, COMMENT) or source is not None:
                     item.setFlags(item.flags() & ~QtCore.Qt.ItemIsEditable)
+                if column == EXPRESSION and is_text:
+                    item.setData(TEXT_PARAMETER, True)
+                    item.setFlags(item.flags() & ~QtCore.Qt.ItemIsEditable)
+                    item.setToolTip('Double-click to edit literal text.')
                 if column == VALUE and value is not None:
                     item.setData(NUMERIC_VALUE, float(value))
                 self.table.setItem(row, column, item)
@@ -240,7 +272,13 @@ class ParametersDialog(QtWidgets.QDialog):
     def references(self):
         def symbols(value):
             if isinstance(value, dict):
-                return set().union(*(symbols(item) for item in value.values()))
+                dependencies = set().union(*(symbols(item) for key, item in value.items() if key != 'text'))
+                if value.get('type') == 'text':
+                    try:
+                        dependencies.update(sketch_text_dependencies(value.get('text'), value.get('text_layout')))
+                    except ValueError:
+                        pass
+                return dependencies
             if isinstance(value, (tuple, list)):
                 return set().union(*(symbols(item) for item in value))
             if isinstance(value, str):
@@ -257,8 +295,10 @@ class ParametersDialog(QtWidgets.QDialog):
                 used.setdefault(name, []).append(feature.name)
         for row in self.editable_rows():
             name = self.table.item(row, NAME).text().strip()
-            for dependency in symbols(self.table.item(row, EXPRESSION).text()) & names:
-                used.setdefault(dependency, []).append(name)
+            item = self.table.item(row, EXPRESSION)
+            if not item.data(TEXT_PARAMETER):
+                for dependency in symbols(item.text()) & names:
+                    used.setdefault(dependency, []).append(name)
         return used
 
     def refresh(self):
@@ -266,7 +306,7 @@ class ParametersDialog(QtWidgets.QDialog):
         self.parameters = None
         error = ''
         try:
-            reserved = {name for measurements in self.graph.measurements.values() for name in measurements}
+            reserved = reserved_reference_names(self.graph)
             values, annotations = {}, {}
             for row in sorted(rows, key=lambda row: self.table.item(row, FAVORITE).data(QtCore.Qt.UserRole)):
                 name = self.table.item(row, NAME).text().strip()
@@ -274,9 +314,13 @@ class ParametersDialog(QtWidgets.QDialog):
                     raise ValueError(f'Row {row + 1} needs a parameter name, such as width or base_height.')
                 if name in values or name in reserved:
                     raise ValueError(f'The parameter name {name} is already in use.')
-                expression = self.table.item(row, EXPRESSION).text().strip()
-                original = self.original_expressions.get(name)
-                values[name] = original if name in self.original_expressions and expression == str(original).strip() else expression
+                item = self.table.item(row, EXPRESSION)
+                if item.data(TEXT_PARAMETER):
+                    values[name] = text_parameter_value(item.text())
+                else:
+                    expression = item.text().strip()
+                    original = self.original_expressions.get(name)
+                    values[name] = original if name in self.original_expressions and expression == str(original).strip() else expression
                 annotations[name] = {
                     'comment': self.table.item(row, COMMENT).text(),
                     'favorite': self.table.item(row, FAVORITE).checkState() == QtCore.Qt.Checked,
@@ -306,8 +350,13 @@ class ParametersDialog(QtWidgets.QDialog):
                 item = self.table.item(row, VALUE)
                 quantity = resolved.get(name)
                 item.setData(NUMERIC_VALUE, None if quantity is None else float(quantity.value))
-                item.setText('' if quantity is None else f'{quantity.value:.8g}')
-                units = 'Model units'
+                authored = self.table.item(row, EXPRESSION)
+                literal = authored.data(TEXT_PARAMETER)
+                if literal:
+                    item.setText(authored.text())
+                else:
+                    item.setText('' if quantity is None else f'{quantity.value:.8g}')
+                units = 'Text' if literal else 'Model units'
                 if quantity is not None and not quantity.implicit:
                     units = {(1, 0): 'mm', (0, 1): 'deg', (0, 0): 'Unitless'}.get(quantity.dimension, 'Derived units')
                 self.table.item(row, UNITS).setText(units)
@@ -326,9 +375,26 @@ class ParametersDialog(QtWidgets.QDialog):
         if self.parameters is None:
             return
         try:
+            saved_text = self.graph.text_parameters()
+            draft_text = split_user_parameters(self.parameters)[1]
+            removed = saved_text.keys() - draft_text.keys()
+            if removed:
+                usage = next(sketch_text_consumers(self.graph.features, removed), None)
+                if usage is not None:
+                    operation, names = usage
+                    raise ValueError(f'{operation}: text parameter {", ".join(sorted(names))} is unavailable. '
+                                     'Remove its sketch text link first.')
             self.model_candidate = self.model_parameters.build_candidate(self.parameters)
+            if self.model_candidate is None and draft_text != saved_text:
+                candidate = FeatureGraph(self.graph.features, self.parameters, previous=self.graph)
+                lost = set(candidate.blocked) - set(self.graph.blocked)
+                if lost:
+                    operation = next(step for step in candidate.features if step.id in lost)
+                    raise ValueError(f'{operation.name}: {candidate.blocked[operation.id]}')
+                self.model_candidate = candidate
         except (ValueError, RuntimeError) as exc:
             self.message.setText(str(exc))
-            self.tabs.setCurrentWidget(self.model_parameters)
+            if self.model_parameters.edits():
+                self.tabs.setCurrentWidget(self.model_parameters)
             return
         super().accept()

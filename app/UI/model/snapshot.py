@@ -197,6 +197,12 @@ def _uses_v47_hole_options(manifest):
     return False
 
 
+def _uses_v59_text_user_parameters(manifest):
+    return any(isinstance(graph, dict) and isinstance(parameters := graph.get('parameters'), dict)
+               and any(isinstance(value, dict) for value in parameters.values())
+               for graph in _snapshot_graph_records(manifest))
+
+
 def _uses_v58_quantity_expressions(manifest):
     from UI.model.expressions import uses_quantity_syntax
 
@@ -588,6 +594,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 57
     if _uses_v58_quantity_expressions(manifest):
         manifest['version'] = 58
+    if _uses_v59_text_user_parameters(manifest):
+        manifest['version'] = 59
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -763,10 +771,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 59)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 60)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 58) != _uses_v58_quantity_expressions(manifest):
+            if (version == 59) != _uses_v59_text_user_parameters(manifest):
+                raise ValueError('Invalid text user parameter version in snapshot.')
+            if version < 59 and (version == 58) != _uses_v58_quantity_expressions(manifest):
                 raise ValueError('Invalid quantity expression version in snapshot.')
             if version < 58 and (version == 57) != _uses_v57_native_emboss(manifest):
                 raise ValueError('Invalid native Emboss data version in snapshot.')

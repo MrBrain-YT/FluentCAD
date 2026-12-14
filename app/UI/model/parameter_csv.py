@@ -11,6 +11,7 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.expressions import expression_dependencies, has_mixed_implicit_addends, model_expression
 from UI.model.feature_graph import resolve_parameters
 from UI.model.parameter_annotations import COMMENT_LIMIT, ParameterExpressions
+from UI.model.text_user_parameters import split_user_parameters, text_parameter_value
 
 
 HEADER = ('Name', 'Unit', 'Expression', 'Value', 'Comments', 'Favorite')
@@ -74,7 +75,7 @@ def _normalize_unit(unit, line):
         unit = 'unitless'
     if unit == '°':
         unit = 'deg'
-    if unit not in _UNIT_TYPES and unit not in _LEGACY_UNITS:
+    if unit not in _UNIT_TYPES and unit not in _LEGACY_UNITS and unit != 'text':
         raise ValueError(f'Row {line}: unsupported unit {unit!r}.')
     return unit
 
@@ -113,12 +114,17 @@ def parse_parameter_csv(payload):
                 raise ValueError(f'Row {line}: duplicate parameter {name}.')
             names.add(name)
             unit = _normalize_unit(unit, line)
-            expression = _csv_decode(expression, numeric=True).strip()
+            expression = _csv_decode(expression, numeric=unit != 'text')
+            if unit != 'text':
+                expression = expression.strip()
             comment = _csv_decode(comment)
             if len(comment) > COMMENT_LIMIT:
                 raise ValueError(f'Row {line}: comments may contain at most {COMMENT_LIMIT} characters.')
             try:
-                expression_dependencies(expression)
+                if unit == 'text':
+                    text_parameter_value(expression)
+                else:
+                    expression_dependencies(expression)
             except ValueError as exc:
                 raise ValueError(f'Row {line} ({name}): {exc}') from exc
             favorite = favorite.strip().lower()
@@ -145,6 +151,10 @@ def merge_parameter_csv(base, rows, *, reserved_names=()):
         if row.name in expressions or row.name in reserved:
             raise ValueError(f'Row {row.line}: the parameter name {row.name} is already in use.')
         expression = row.expression
+        if row.unit == 'text':
+            expressions[row.name] = text_parameter_value(expression)
+            annotations[row.name] = {'comment': row.comment, 'favorite': row.favorite}
+            continue
         if row.unit in ('cm', 'm', 'in', 'ft', 'rad') and has_mixed_implicit_addends(expression):
             raise ValueError(f'Row {row.line} ({row.name}): specify the units on added or subtracted values.')
         if row.unit in _UNIT_TYPES and row.unit != 'unitless' and not model_expression(expression):
@@ -171,15 +181,23 @@ def encode_parameter_csv(parameters):
         raise ValueError(f'Export requires between 1 and {MAX_PARAMETERS} user parameters.')
     quantities = resolve_parameters(original, quantities=True)
     annotations = original.annotations
+    _, text_parameters = split_user_parameters(original)
     stream = io.StringIO(newline='')
     writer = csv.writer(stream, lineterminator='\r\n', quoting=csv.QUOTE_ALL)
     writer.writerow(HEADER)
     for line, (name, expression) in enumerate(original.items(), 2):
         _name(name, line)
-        value = quantities[name]
-        unit = '' if value.implicit else {(1, 0): 'mm', (0, 1): 'deg', (0, 0): 'unitless'}.get(value.dimension, '')
+        if name in text_parameters:
+            unit = 'text'
+            show = _csv_encode(text_parameters[name])
+            expression_text = show
+        else:
+            value = quantities[name]
+            unit = '' if value.implicit else {(1, 0): 'mm', (0, 1): 'deg', (0, 0): 'unitless'}.get(value.dimension, '')
+            show = repr(float(value.value))
+            expression_text = _csv_encode(str(expression), numeric=True)
         info = annotations.get(name, {})
-        writer.writerow((name, unit, _csv_encode(str(expression), numeric=True), repr(float(value.value)),
+        writer.writerow((name, unit, expression_text, show,
                          _csv_encode(info.get('comment', '')), 'true' if info.get('favorite') else 'false'))
     output = stream.getvalue().encode('utf-8-sig')
     if len(output) > MAX_BYTES:

@@ -117,7 +117,7 @@ def bake_released_ellipse_axes(params, state, released):
 
 
 def build_sketch(plane, entities, number, points=None, constraints=None, linked_geometry=(), detached_geometry=(),
-                 offsets=None, corners=None, mirrors=None, patterns=None):
+                 offsets=None, corners=None, mirrors=None, patterns=None, *, text_parameters=None):
     if not isinstance(entities, list) or len(entities) > 1000:
         raise ValueError('Sketch entities must be a list with at most 1000 items.')
     solved = None
@@ -607,7 +607,7 @@ def build_sketch(plane, entities, number, points=None, constraints=None, linked_
                 raise ValueError('Choose a system font.')
             if 'text_layout' in entity:
                 from UI.model.sketch_text_parameters import resolve_sketch_text
-                content = resolve_sketch_text(content, entity['text_layout'], number)
+                content = resolve_sketch_text(content, entity['text_layout'], number, text_parameters=text_parameters)
             path = None
             position = number(entity.get('path_position', 0))
             if not 0 <= position <= 1:

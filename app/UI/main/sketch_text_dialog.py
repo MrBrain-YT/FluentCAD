@@ -56,6 +56,7 @@ class SketchTextDialog(QtWidgets.QDialog):
             path = saved['curve'], saved.get('segment', 0)
         self.path = path
         self.variables = self.graph.values_for(self.feature_id)
+        self.literal_parameters = self.graph.text_parameters()
         self._initial_values = {}
         layout = QtWidgets.QFormLayout(self)
         self.text = SketchTextContent(saved.get('text', 'Text'))
@@ -130,10 +131,10 @@ class SketchTextDialog(QtWidgets.QDialog):
             self.advanced_fields.append(field)
             return field
 
-        self.use_parameters = option('Use Numeric Parameters', 'substitute_parameters')
+        self.use_parameters = option('Use Parameters', 'substitute_parameters')
         self.parameter_insert = QtWidgets.QComboBox()
         self.parameter_insert.addItem('Insert Parameter…', None)
-        for name in sorted(self.variables):
+        for name in sorted(self.variables.keys() | self.literal_parameters.keys()):
             self.parameter_insert.addItem(name, name)
         self.parameter_insert.activated.connect(self._insert_parameter)
         layout.addRow('Parameter', self.parameter_insert)
@@ -218,7 +219,7 @@ class SketchTextDialog(QtWidgets.QDialog):
             showing_parameters = self.advanced_toggle.isChecked() and self.use_parameters.isChecked()
             for field in (self.parameter_insert, self.expanded_text):
                 layout.setRowVisible(field, showing_parameters)
-            self.parameter_insert.setEnabled(showing_parameters and bool(self.variables))
+            self.parameter_insert.setEnabled(showing_parameters and bool(self.variables or self.literal_parameters))
             self.timer.start()
 
         self.advanced_toggle.toggled.connect(advanced_changed)
