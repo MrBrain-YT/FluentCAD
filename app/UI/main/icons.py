@@ -658,6 +658,11 @@ def _utility(g, key):
         g.curve((8, 24), (11, 16), (12, 11), (19, 7), color=VIOLET, width=2.1)
         g.curve((14, 26), (18, 19), (19, 15), (24, 10), color=TEAL, width=2.1)
         g.curve((21, 25), (22, 21), (24, 17), (27, 16), color=ACCENT, width=2.1)
+    elif key == 'environment_analysis':
+        g.oval(16, 16, 10.5, fill=LIGHT)
+        g.curve((8, 18), (10, 10), (15, 7), (19, 8), color=ACCENT, width=2.1)
+        g.curve((9, 23), (14, 19), (20, 18), (25, 13), color=TEAL, width=1.8)
+        g.dot(21, 11, color=LIGHT)
     elif key == 'zebra_analysis':
         g.oval(16, 16, 11., fill=LIGHT)
         g.curve((8, 11), (11, 12), (15, 20), (12, 25), color=SHADE, width=2.1)

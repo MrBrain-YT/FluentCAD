@@ -221,11 +221,14 @@ class SurfaceController:
                 try:
                     book = (self.book.add(mode, refs, settings, self.text(NAMES[mode])) if entry is None
                             else self.book.edit(identity, targets=refs, settings=settings).show(identity, False))
+                    if mode == 'environment':
+                        book = book.show(book.entries[-1].identity if identity is None else identity)
                     self.install(book)
                 except ValueError as exc:
                     self.owner.report_status(self.text(str(exc)))
                 else:
-                    self.owner.report_status(self.text('Analysis saved. Show it from the Analysis folder.'))
+                    self.owner.report_status(self.text('Analysis saved and visible.' if mode == 'environment' else
+                                                            'Analysis saved. Show it from the Analysis folder.'))
                     return
             # Cancel discards the preview and restores an analysis only if
             # it was already displayed before opening the editor.

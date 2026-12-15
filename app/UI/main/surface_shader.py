@@ -28,7 +28,7 @@ in vec3 inspectViewPosition;
 """
 
 
-def _replace(actor, fragment, *, curvature=False):
+def _replace(actor, fragment, *, curvature=False, environment=False):
     mapper = actor.GetMapper()
     mapper.MapDataArrayToVertexAttribute('inspectNormalMC', 'Normals',
                                          vtkDataObject.FIELD_ASSOCIATION_POINTS, -1)
@@ -41,6 +41,10 @@ def _replace(actor, fragment, *, curvature=False):
         vertex_decl += 'in vec4 inspectCurvatureMC;\nout vec4 inspectCurvature;\n'
         vertex_impl += 'inspectCurvature = inspectCurvatureMC;\n'
         fragment_decl += 'in vec4 inspectCurvature;\n'
+    if environment:
+        vertex_decl += 'out mat3 inspectLocalFromView;\n'
+        vertex_impl += 'inspectLocalFromView = inverse(mat3(MCVCMatrix));\n'
+        fragment_decl += 'in mat3 inspectLocalFromView;\n'
     shader.ClearAllShaderReplacements()
     shader.AddVertexShaderReplacement('//VTK::PositionVC::Dec', True,
                                       '//VTK::PositionVC::Dec\n' + vertex_decl, False)
@@ -171,3 +175,56 @@ def curvature_ink(actor, settings, *, install=True):
     uniforms.SetUniformi('inspectMode', ('gaussian', 'minimum', 'maximum').index(settings.mode))
     uniforms.SetUniformi('inspectBands', int(settings.bands))
     uniforms.SetUniformf('inspectLimit', settings.limit)
+
+
+_ENVIRONMENT = """
+    vec3 n = normalize(vec3(dot(inspectNormalX, inspectWorldNormal),
+                            dot(inspectNormalY, inspectWorldNormal),
+                            dot(inspectNormalZ, inspectWorldNormal)));
+    vec3 toward = cameraParallel == 1 ? vec3(0., 0., 1.) : normalize(-inspectViewPosition);
+    vec3 local = inspectLocalFromView * toward;
+    vec3 dir = normalize(vec3(dot(inspectModelX, local), dot(inspectModelY, local), dot(inspectModelZ, local)));
+    vec3 reflected = reflect(-dir, n);
+    vec3 rotated = vec3(inspectEnvRotation.x * reflected.x + inspectEnvRotation.y * reflected.y,
+                       -inspectEnvRotation.y * reflected.x + inspectEnvRotation.x * reflected.y, reflected.z);
+    vec3 light = vec3(.11, .12, .14) + (rotated.z + 1.) * vec3(.15, .17, .20);
+    light += exp((clamp(dot(inspectPanel0.xyz, rotated), -1., 1.) - 1.) * inspectPanel0.w) * inspectPanelRGB0;
+    light += exp((clamp(dot(inspectPanel1.xyz, rotated), -1., 1.) - 1.) * inspectPanel1.w) * inspectPanelRGB1;
+    light += exp((clamp(dot(inspectPanel2.xyz, rotated), -1., 1.) - 1.) * inspectPanel2.w) * inspectPanelRGB2;
+    if (inspectMirror == 0) {
+        light = vec3(.39, .41, .44) * (.76 + .24 * abs(dot(n, dir)));
+    } else {
+        light *= inspectExposure;
+    }
+    gl_FragData[0].rgb = pow(light / (vec3(1.) + light), vec3(1. / 2.2));
+"""
+
+
+def environment_ink(actor, settings, *, install=True):
+    """Install the inspection-only reflection shader; update options in place."""
+    from UI.model.reflection_environment import environment_panels
+
+    uniforms = actor.GetShaderProperty().GetFragmentCustomUniforms()
+    if install:
+        uniforms.RemoveAllUniforms()
+        _replace(actor, _ENVIRONMENT, environment=True)
+    angle = math.radians(settings.rotation)
+    uniforms.SetUniform2f('inspectEnvRotation', (math.cos(angle), math.sin(angle)))
+    uniforms.SetUniformi('inspectMirror', int(settings.mirror))
+    uniforms.SetUniformf('inspectExposure', 2. ** settings.exposure)
+    for i, (x, y, z, width, radiance) in enumerate(environment_panels(settings.preset)):
+        uniforms.SetUniform4f(f'inspectPanel{i}', (x, y, z, 1. / width ** 2))
+        uniforms.SetUniform3f(f'inspectPanelRGB{i}', radiance)
+
+
+def environment_model_uniforms(actor):
+    """World-space root environment; VTK supplies each view's camera matrix."""
+    import numpy as np
+
+    uniforms = actor.GetShaderProperty().GetFragmentCustomUniforms()
+    matrix = actor.GetMatrix()
+    model = np.array([[matrix.GetElement(row, col) for col in range(3)] for row in range(3)])
+    normal = np.linalg.inv(model).T
+    for index, name in enumerate('XYZ'):
+        uniforms.SetUniform3f('inspectModel' + name, model[index])
+        uniforms.SetUniform3f('inspectNormal' + name, normal[index])

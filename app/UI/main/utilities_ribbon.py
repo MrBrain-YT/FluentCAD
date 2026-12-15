@@ -57,6 +57,7 @@ def populate_utilities_ribbon(owner, layout):
         ('center_of_mass', 'Center of Mass', lambda: owner.inspect_solid_analysis('mass')),
         ('draft_analysis', 'Draft Analysis', lambda: owner.inspect_solid_analysis('draft')),
         ('zebra_analysis', 'Zebra Analysis', lambda: owner.inspect_solid_analysis('zebra')),
+        ('environment_analysis', 'Environment Map Analysis', lambda: owner.inspect_solid_analysis('environment')),
         ('curvature_analysis', 'Curvature Map Analysis', lambda: owner.inspect_solid_analysis('curvature')),
         ('check_model_geometry', 'Check Model Geometry…', lambda: check_model_geometry(owner)),
         ('timeline_compute_time', 'Timeline Compute Time…', owner.show_timeline_compute_time),

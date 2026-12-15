@@ -870,7 +870,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if item is self.groups['Analysis']:
             actions = [('New Section Analysis…', 'new_section'), ('New Center of Mass…', 'new_mass'),
                        ('New Draft Analysis…', 'new_draft'), ('New Zebra Analysis…', 'new_zebra'),
-                       ('New Curvature Map Analysis…', 'new_curvature'), ('New Curvature Comb Analysis…', 'new_comb')]
+                       ('New Environment Map Analysis…', 'new_environment'), ('New Curvature Map Analysis…', 'new_curvature'), ('New Curvature Comb Analysis…', 'new_comb')]
         elif key := item.data(0, self.SECTION_ROLE):
             shown = item.checkState(0) == QtCore.Qt.Checked
             actions = [('Hide' if shown else 'Show', 'section_toggle:' + key),
@@ -1486,10 +1486,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._highlight_joint(next((key[1] for key in keys if key[0] == 'joint'), None))
 
     def show_body_targets(self, targets):
+        self.show_inspection_targets('body', targets)
+
+    def show_inspection_targets(self, kind, targets):
         with QtCore.QSignalBlocker(self):
             self.clearSelection()
             for index in sorted(targets):
-                if (item := self.object_rows.get(('body', index))) is not None:
+                if (item := self.object_rows.get((kind, index))) is not None:
                     item.setSelected(True)
 
     def sync_scene_selection(self, *, preserve=()):

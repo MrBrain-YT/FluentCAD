@@ -39,7 +39,7 @@ from UI.model.sketch_text_frame import (
     has_sketch_text_frame_alignment_manifest, has_sketch_text_frame_manifest,
 )
 from UI.model.document_view import validate_document_view
-from UI.model.surface_analysis import has_custom_zebra_manifest
+from UI.model.surface_analysis import has_custom_zebra_manifest, has_environment_analysis_manifest
 from UI.model.sketch_fit_insert import has_sketch_fit_insert_manifest
 from UI.model.sketch_fit_tangent import has_sketch_fit_end_tangent_manifest
 from UI.model.sketch_fit_interior import has_interior_fit_tangent_manifest
@@ -681,6 +681,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 73
     if has_component_manifest(manifest, (RIGID_POSITION_SET_KIND,)):
         manifest['version'] = 74
+    if has_environment_analysis_manifest(manifest):
+        manifest['version'] = 75
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -874,10 +876,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 75)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 76)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 74) != has_component_manifest(manifest, (RIGID_POSITION_SET_KIND,)):
+            if (version == 75) != has_environment_analysis_manifest(manifest):
+                raise ValueError('Invalid Environment Map Analysis data version in snapshot.')
+            if version < 75 and (version == 74) != has_component_manifest(manifest, (RIGID_POSITION_SET_KIND,)):
                 raise ValueError('Invalid rigid component position data version in snapshot.')
             if version < 74 and (version == 73) != has_component_manifest(manifest, (POSITION_SET_KIND,)):
                 raise ValueError('Invalid component position set version in snapshot.')

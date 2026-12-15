@@ -5,9 +5,10 @@ from vtkmodules.vtkCommonDataModel import vtkPolyData
 from vtkmodules.vtkRenderingCore import vtkActor
 from vtkmodules.vtkRenderingOpenGL2 import vtkOpenGLPolyDataMapper
 
-from UI.main.surface_shader import curvature_ink, draft_ink, zebra_ink
+from UI.main.surface_shader import curvature_ink, draft_ink, zebra_ink, environment_ink, environment_model_uniforms
 from UI.model.curvature_mesh import CURVATURE, curvature_field
 from UI.model.surface_analysis import CurvatureSettings, DraftSettings, ZebraSettings
+from UI.model.reflection_environment import EnvironmentSettings
 
 ACTOR_NAME = 'surface_analysis_overlay'
 
@@ -122,6 +123,8 @@ class SurfaceOverlay:
                               install=not isinstance(old, DraftSettings))
             elif isinstance(settings, CurvatureSettings):
                 curvature_ink(self.actor, settings, install=not isinstance(old, CurvatureSettings))
+            elif isinstance(settings, EnvironmentSettings):
+                environment_ink(self.actor, settings, install=not isinstance(old, EnvironmentSettings))
             elif (not isinstance(old, ZebraSettings) or
                   (old.vertical, old.angle, old.repeats, old.quality, old.locked) !=
                   (settings.vertical, settings.angle, settings.repeats, settings.quality, settings.locked)):
@@ -130,4 +133,6 @@ class SurfaceOverlay:
                           locked=settings.locked.shader_frame() if settings.locked is not None else None,
                           install=not isinstance(old, ZebraSettings))
             changed = True
+        if changed and isinstance(settings, EnvironmentSettings):
+            environment_model_uniforms(self.actor)
         return changed

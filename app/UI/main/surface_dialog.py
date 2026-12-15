@@ -6,6 +6,7 @@ from UI.model.document_units import LENGTH_UNITS
 from UI.model.measure_selection import MeasureSelection
 from UI.model.surface_analysis import AXES, NAMES, CombSettings, CurvatureSettings, DraftSettings, StripeFrame, ZebraSettings
 from UI.model.surface_fields import DraftScale
+from UI.model.reflection_environment import EnvironmentSettings, LABELS, PRESETS
 
 _ROLE = QtCore.Qt.UserRole
 
@@ -43,7 +44,7 @@ class SurfaceDialog(QtWidgets.QDialog):
         self.status_text = ''
         self.chosen = set()
         initial_type = {'draft': DraftSettings, 'zebra': ZebraSettings, 'curvature': CurvatureSettings,
-                        'comb': CombSettings}[mode]
+                        'comb': CombSettings, 'environment': EnvironmentSettings}[mode]
         self.initial = entry.settings if entry is not None else initial_type()
         if entry is not None:
             try:
@@ -81,6 +82,8 @@ class SurfaceDialog(QtWidgets.QDialog):
             self.create_zebra_controls(form)
         elif mode == 'curvature':
             self.create_curvature_controls(form)
+        elif mode == 'environment':
+            self.create_environment_controls(form)
         else:
             self.create_comb_controls(form)
         if mode != 'comb':
@@ -212,6 +215,39 @@ class SurfaceDialog(QtWidgets.QDialog):
         self.lock.setChecked(self._pending_frame is not None)
         self.lock.toggled.connect(self.lock_stripes)
         form.addRow('', self.lock)
+
+    def create_environment_controls(self, form):
+        self.environment = QtWidgets.QComboBox()
+        for key in PRESETS:
+            self.environment.addItem(self.text(LABELS[key]), key)
+        self.environment.setCurrentIndex(self.environment.findData(self.initial.preset))
+        self.environment.currentIndexChanged.connect(self.queue)
+        form.addRow(self.text('Environment'), self.environment)
+        self.env_rotation = self._angle(self.initial.rotation, -360., 360., 5.)
+        form.addRow(self.text('Environment Rotation'), self._slider(self.env_rotation, 'Environment Rotation', 1000))
+        self.exposure = QtWidgets.QDoubleSpinBox()
+        self.exposure.setRange(-4., 4.)
+        self.exposure.setDecimals(2)
+        self.exposure.setSingleStep(.25)
+        self.exposure.setValue(self.initial.exposure)
+        self.exposure.setSuffix(' EV')
+        self.exposure.setKeyboardTracking(False)
+        self.exposure.valueChanged.connect(self.queue)
+        form.addRow(self.text('Exposure'), self._slider(self.exposure, 'Exposure', 100))
+        self.mirror = QtWidgets.QCheckBox(self.text('Mirror Finish'))
+        self.mirror.setChecked(self.initial.mirror)
+
+        def set_reflection_controls():
+            self.environment.setEnabled(self.mirror.isChecked())
+            self.env_rotation.parentWidget().setEnabled(self.mirror.isChecked())
+            self.exposure.parentWidget().setEnabled(self.mirror.isChecked())
+            self.queue()
+
+        self.mirror.toggled.connect(set_reflection_controls)
+        form.addRow('', self.mirror)
+        self.env_rotation.parentWidget().setEnabled(self.initial.mirror)
+        self.exposure.parentWidget().setEnabled(self.initial.mirror)
+        self.environment.setEnabled(self.initial.mirror)
 
     def create_comb_controls(self, form):
         self.comb_count = QtWidgets.QSpinBox()
@@ -403,6 +439,9 @@ class SurfaceDialog(QtWidgets.QDialog):
         if self.mode == 'curvature':
             return CurvatureSettings(self.curvature_kind, self.curvature_limits[self.curvature_kind],
                                      self.opacity.value() / 100., self.curvature_display.currentData())
+        if self.mode == 'environment':
+            return EnvironmentSettings(self.environment.currentData(), self.env_rotation.value(),
+                                       self.exposure.value(), self.mirror.isChecked(), self.opacity.value() / 100.)
         direction = self.stripes.currentData()
         return ZebraSettings(direction is not False, self.repeats.value(), self.opacity.value() / 100.,
                              self.quality.isChecked(), self._pending_frame,

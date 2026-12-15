@@ -272,3 +272,43 @@ class SurfaceWorkspaceTest(unittest.TestCase):
         self.assertEqual(self.manager.project_selection.keys(), before)
         self.assertIs(self.manager.parametric_graph, graph)
         self.assertEqual(self.manager.graph_undo, undo)
+
+    def test_environment_accept_visible_edit_cancel_and_browser_visibility(self):
+        from PySide6 import QtCore
+
+        graph = self.manager.parametric_graph
+        original = self.plotter.screenshot().copy()
+        self.assertTrue(self.layout.run_browser_command('new_environment'))
+        dialog = self.layout.active_operation_dialog
+        self.fixture.move((0., 0., 1.5))
+        self.manager._on_click()
+        self.assertEqual(dialog.chosen, {0})
+        dialog.environment.setCurrentIndex(dialog.environment.findData('warm'))
+        dialog.env_rotation.setValue(-63.375)
+        dialog.exposure.setValue(.87)
+        dialog.flush()
+        settings = self.controller.overlay.settings
+        self.assertEqual(settings.rotation, -63.375)
+        self.assertEqual(settings.exposure, .87)
+        self.assertEqual(settings.preset, 'warm')
+        self.assertFalse(np.array_equal(self.plotter.screenshot(), original))
+        dialog.accept()
+        entry, = self.controller.book.entries
+        self.assertEqual(entry.settings, settings)
+        self.assertEqual(self.controller.book.active, entry.identity)
+        row = self.browser._surface_rows[entry.identity]
+        self.assertEqual(row.checkState(0), QtCore.Qt.Checked)
+        self.assertTrue(self.controller.edit(entry.identity))
+        editor = self.layout.active_operation_dialog
+        editor.mirror.setChecked(False)
+        self.assertFalse(editor.env_rotation.isEnabled())
+        editor.flush()
+        self.assertFalse(self.controller.overlay.settings.mirror)
+        editor.reject()
+        self.assertEqual(self.controller.overlay.settings, settings)
+        self.browser._surface_rows[entry.identity].setCheckState(0, QtCore.Qt.Unchecked)
+        self.assertIsNone(self.controller.overlay.actor)
+        self.assertIs(self.manager.parametric_graph, graph)
+        self.assertFalse(self.manager.graph_undo)
+        self.assertIsNone(self.browser.body_target_picker)
+        np.testing.assert_array_equal(self.plotter.screenshot(), original)

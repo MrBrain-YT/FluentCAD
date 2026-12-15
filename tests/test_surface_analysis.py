@@ -106,3 +106,31 @@ class SurfaceSettingsTest(unittest.TestCase):
         duplicate = SurfaceBook().add('zebra', ['a', 'a'], ZebraSettings()).entries[0]
         with self.assertRaises(ValueError):
             duplicate.resolve([a, b], ['a', 'b'])
+
+    def test_environment_view_round_trips_and_requires_v75_even_if_hidden(self):
+        from UI.model.reflection_environment import EnvironmentSettings
+        from UI.model.surface_analysis import has_environment_analysis_manifest
+
+        shape = cad.Sphere(4.).solids()[0]
+        book = SurfaceBook().add('zebra', ['sphere'], ZebraSettings(angle=31.))
+        book = book.add('environment', ['sphere'], EnvironmentSettings('warm', -130., 1.5, False, .65))
+        with tempfile.TemporaryDirectory() as folder:
+            for book in (book, book.show(book.entries[-1].identity)):
+                view = {'surface_analyses': book.serialize()}
+                self.assertTrue(has_environment_analysis_manifest({'view': view}))
+                file = Path(folder) / 'reflections.fcad'
+                save_snapshot(file, shape, [], [], view=view)
+                with ZipFile(file) as archive:
+                    raw = json.loads(archive.read('manifest.json'))
+                    self.assertEqual(raw['version'], 75)
+                    forged = Path(folder) / 'wrong-version.fcad'
+                    with ZipFile(forged, 'w') as modified:
+                        for name in archive.namelist():
+                            modified.writestr(name, json.dumps({**raw, 'version': 74}) if name == 'manifest.json'
+                                              else archive.read(name))
+                with self.assertRaisesRegex(ValueError, 'Environment Map Analysis data version'):
+                    load_snapshot(forged)
+                loaded, _, _, settings = load_snapshot(file, include_view=True)
+                self.assertAlmostEqual(loaded.volume, shape.volume)
+                self.assertEqual(SurfaceBook.load(settings['surface_analyses']), book)
+        self.assertFalse(has_environment_analysis_manifest({'view': {'surface_analyses': {'entries': [None]}}}))

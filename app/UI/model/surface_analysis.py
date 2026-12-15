@@ -7,12 +7,13 @@ import numpy as np
 
 from UI.model.body_visibility import resolve_solid_body_reference, validate_body_reference
 from UI.model.surface_fields import DraftScale
+from UI.model.reflection_environment import EnvironmentSettings
 from UI.model.comb_references import resolve_comb_reference, validate_comb_reference
 
 AXES = {'X': (1., 0., 0.), 'Y': (0., 1., 0.), 'Z': (0., 0., 1.)}
-KINDS = ('draft', 'zebra', 'curvature', 'comb')
+KINDS = ('draft', 'zebra', 'curvature', 'comb', 'environment')
 NAMES = {'draft': 'Draft Analysis', 'zebra': 'Zebra Analysis', 'curvature': 'Curvature Map Analysis',
-         'comb': 'Curvature Comb Analysis'}
+         'comb': 'Curvature Comb Analysis', 'environment': 'Environment Map Analysis'}
 _MAX_ENTRIES = 64
 _MAX_TARGETS = 1024
 
@@ -168,6 +169,14 @@ class ZebraSettings:
         return cls(**data)
 
 
+def has_environment_analysis_manifest(manifest):
+    view = manifest.get('view')
+    book = view.get('surface_analyses') if isinstance(view, dict) else None
+    entries = book.get('entries') if isinstance(book, dict) else None
+    return isinstance(entries, list) and any(isinstance(entry, dict) and entry.get('kind') == 'environment'
+                                             for entry in entries)
+
+
 def has_custom_zebra_manifest(manifest):
     """Recognize this optional view-data capability, including hidden analyses."""
     view = manifest.get('view')
@@ -229,7 +238,8 @@ class CombSettings:
         return cls(**data)
 
 
-_OPTIONS = {'draft': DraftSettings, 'zebra': ZebraSettings, 'curvature': CurvatureSettings, 'comb': CombSettings}
+_OPTIONS = {'draft': DraftSettings, 'zebra': ZebraSettings, 'curvature': CurvatureSettings, 'comb': CombSettings,
+            'environment': EnvironmentSettings}
 
 
 @dataclass(frozen=True)
@@ -238,7 +248,7 @@ class SurfaceEntry:
     name: str
     kind: str
     targets: tuple
-    settings: DraftSettings | ZebraSettings | CurvatureSettings | CombSettings
+    settings: DraftSettings | ZebraSettings | CurvatureSettings | CombSettings | EnvironmentSettings
 
     def __post_init__(self):
         object.__setattr__(self, 'identity', _text(self.identity, 64))

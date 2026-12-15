@@ -124,5 +124,62 @@ class LiveInterferenceTest(unittest.TestCase):
         self.assertIsNone(self.browser.body_target_picker)
 
 
+    def test_checks_between_selected_components_and_not_within_them(self):
+        from UI.model.component_graph import new_component_parameters
+        from UI.model.feature_graph import Feature, FeatureGraph
+
+        steps = []
+        for x in (-2., 0., 3., 30.):
+            steps.append(Feature.create('Block', 'primitive',
+                                        {'type': 'box', 'dimensions': [6, 4, 3], 'position': [x, 0., 0.]},
+                                        steps[-1].id if steps else None))
+        graph = FeatureGraph(steps)
+        source = graph.latest_solid_id
+        bodies = graph.body_names[source]
+        first = Feature.create('First component', 'component_create', new_component_parameters('Pin guide'))
+        second = Feature.create('Second component', 'component_create', new_component_parameters('Carriage'))
+        own_first = Feature.create('Assign first', 'component_assign',
+                                   {'destination': first.id, 'body_ids': [bodies[0], bodies[1]]}, source)
+        own_second = Feature.create('Assign second', 'component_assign',
+                                    {'destination': second.id, 'body_ids': [bodies[2]]}, source)
+        graph = graph.inserting(len(graph.features), [first, second, own_first, own_second])
+        self.manager.install_parametric_graph(graph, reset_history=True)
+        self.browser.refresh(self.manager)
+        a = graph.results[first.id].occurrence.identity
+        b = graph.results[second.id].occurrence.identity
+        self.manager.project_selection.select({('component', a)})
+        self.assertTrue(self.layout.inspect_solid_analysis('interference'))
+        dialog = self.layout.active_operation_dialog
+        self.assertTrue(dialog.components)
+        self.assertEqual(dialog.selected, {a})
+        self.assertFalse(dialog.compute_button.isEnabled())
+        self.browser.object_rows['component', b].setSelected(True)
+        self.assertEqual(dialog.selected, {a, b})
+        self.assertTrue(dialog.compute_button.isEnabled())
+        self.assertEqual(dialog.overlay.target_ids, {0, 1, 2})
+        self.run_job(dialog)
+        hits = {record.key: record for record in dialog.records}
+        self.assertNotIn((0, 1), hits)
+        self.assertEqual(set(hits), {(0, 2), (1, 2)})
+        self.assertAlmostEqual(hits[0, 2].volume_mm3, 12.)
+        self.assertAlmostEqual(hits[1, 2].volume_mm3, 36.)
+        self.assertTrue(any(body.name.startswith('Pin guide /') for body in hits[0, 2].bodies))
+        self.assertEqual(dialog._universe, 2)
+        dialog.reset_results()
+        dialog.compute_button.click()
+        self.assertIsNotNone(dialog._job)
+        self.browser._set_object_checked(('body', 0), False)
+        self.assertIsNone(dialog._job)
+        self.assertEqual(dialog.selected, {a, b})
+        self.assertEqual(dialog.overlay.target_ids, {1, 2})
+        self.run_job(dialog)
+        self.assertEqual(tuple(record.key for record in dialog.records), ((1, 2),))
+        self.layout.cancel_selection()
+        self.assertIsNone(self.browser.body_target_picker)
+        self.assertEqual(self.manager.project_selection.keys(), {('component', a)})
+        self.assertIs(self.manager.parametric_graph, graph)
+        self.assertFalse(self.manager.graph_undo)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -4677,7 +4677,7 @@ class LayoutManager:
             return self.mass_analysis.open()
         if mode == 'isocurve':
             return self.open_isocurve_analysis()
-        if mode in ('draft', 'zebra', 'curvature', 'comb'):
+        if mode in ('draft', 'zebra', 'curvature', 'comb', 'environment'):
             return self.surface_analysis.open(mode)
         if mode != 'interference':
             return False
@@ -6183,7 +6183,7 @@ class LayoutManager:
             return translate('Finish the active command first.')
         needs_body = {'appearance', 'physical_material', 'inspect_model', 'inspect_body', 'inspect_edges',
                       'section_analysis', 'interference', 'center_of_mass', 'draft_analysis', 'zebra_analysis',
-                      'curvature_analysis', 'comb_analysis', 'isocurve_analysis', 'shell', 'hole', 'fillet_all',
+                      'environment_analysis', 'curvature_analysis', 'comb_analysis', 'isocurve_analysis', 'shell', 'hole', 'fillet_all',
                       'fillet_selected', 'chamfer_selected', 'chamfer_all', 'thread', 'draft', 'split_face', 'split_body', 'combine'}
         if key in needs_body and manager.current_part is None:
             return translate('Create or open a solid body first.')
@@ -6657,7 +6657,7 @@ class LayoutManager:
             return self.show_mesh_properties(command.split(':', 1)[1])
         if command.startswith('mesh_repair_copy:'):
             return self.repair_mesh_as_copy(command.split(':', 1)[1])
-        if command in ('new_draft', 'new_zebra', 'new_curvature', 'new_comb'):
+        if command in ('new_draft', 'new_zebra', 'new_curvature', 'new_comb', 'new_environment'):
             return self.surface_analysis.open(command.removeprefix('new_'))
         if command.startswith('surface_') and ':' in command:
             verb, identity = command.split(':', 1)
@@ -9014,6 +9014,7 @@ class LayoutManager:
             ("center_of_mass", "Center of Mass", lambda: self.inspect_solid_analysis('mass')),
             ("draft_analysis", "Draft Analysis", lambda: self.inspect_solid_analysis('draft')),
             ("zebra_analysis", "Zebra Analysis", lambda: self.inspect_solid_analysis('zebra')),
+            ("environment_analysis", "Environment Map Analysis", lambda: self.inspect_solid_analysis('environment')),
             ("curvature_analysis", "Curvature Map Analysis", lambda: self.inspect_solid_analysis('curvature')),
             ("comb_analysis", "Curvature Comb Analysis", lambda: self.inspect_solid_analysis('comb')),
             ("isocurve_analysis", "Isocurve Analysis", lambda: self.inspect_solid_analysis('isocurve')),

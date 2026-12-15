@@ -8,6 +8,7 @@ from UI.main.interference_overlay import InterferenceOverlay
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.interference import InterferenceBody, InterferenceProbe
 from UI.model.measure_selection import MeasureSelection
+from UI.model.interference_targets import InterferenceTargets
 
 
 _KEY_ROLE = QtCore.Qt.UserRole + 1
@@ -41,10 +42,16 @@ class InterferenceDialog(QtWidgets.QDialog):
         self.setWindowTitle(self.text('Interference'))
         self.setMinimumWidth(284)
         self.selected = {target.identity for target in self.selection.preselected('body')}
+        selection = getattr(self.manager, 'project_selection', None)
+        picked_components = {identity for kind, identity in selection.keys() if kind == 'component'} if selection else set()
+        self.components = bool(picked_components and not self.selected)
+        if self.components:
+            self.selected = picked_components
         self.records = ()
         self.issues = ()
         self._job = None
         self._basis = ()
+        self._basis_groups = ()
         self._working = []
         self._errors = []
         self._checked = self._universe = 0
@@ -62,6 +69,13 @@ class InterferenceDialog(QtWidgets.QDialog):
         self.target_controls = QtWidgets.QWidget()
         choose = QtWidgets.QVBoxLayout(self.target_controls)
         choose.setContentsMargins(0, 0, 0, 0)
+        self.target_mode = QtWidgets.QComboBox()
+        self.target_mode.addItem(self.text('Bodies'), False)
+        self.target_mode.addItem(self.text('Components'), True)
+        self.target_mode.setCurrentIndex(int(self.components))
+        self.target_mode.setAccessibleName(self.text('Interference Target Type'))
+        self.target_mode.currentIndexChanged.connect(self.change_mode)
+        choose.addWidget(self.target_mode)
         self.targets = QtWidgets.QListWidget()
         self.targets.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.targets.setAccessibleName(self.text('Selected bodies'))
@@ -164,26 +178,51 @@ class InterferenceDialog(QtWidgets.QDialog):
     def visible(self):
         return self.selection.visible_body_ids()
 
+    def ownership(self):
+        selection = getattr(self.manager, 'project_selection', None)
+        return selection.component_index() if selection is not None else ({}, {}, {})
+
+    def targets_now(self):
+        return InterferenceTargets.resolve(self.visible(), self.ownership()[1] if self.components else {},
+                                           components=self.components)
+
+    def change_mode(self, *_):
+        self.components = bool(self.target_mode.currentData())
+        self.selected.clear()
+        self.reset_results()
+
+    def _show_targets(self):
+        if self.browser is not None:
+            if self.components:
+                self.browser.show_inspection_targets('component', self.selected)
+            else:
+                self.browser.show_body_targets(self.selected)
+
     def scene_click(self):
         if self._job is not None or self._finished:
             return False
         target = self.selection.pick('body')
         if target is None or target.identity not in self.visible():
             return False
-        self.selected.symmetric_difference_update({target.identity})
+        identity = self.ownership()[0].get(target.identity) if self.components else target.identity
+        if identity not in self.targets_now().available:
+            return False
+        self.selected.symmetric_difference_update({identity})
         self.update_targets()
         return True
 
     def browser_pick(self, keys):
         if self._job is None and not self._finished:
-            self.selected = {identity for kind, identity in keys if kind == 'body' and identity in self.visible()}
+            kind = 'component' if self.components else 'body'
+            available = self.targets_now().available
+            self.selected = {identity for key, identity in keys if key == kind and identity in available}
             self.update_targets()
-        elif self.browser is not None:
-            self.browser.show_body_targets(self.selected)
+        else:
+            self._show_targets()
 
     def select_all(self):
         if self._job is None and not self._finished:
-            self.selected = set(self.visible())
+            self.selected = set(self.targets_now().available)
             self.update_targets()
 
     def remove_targets(self):
@@ -197,27 +236,31 @@ class InterferenceDialog(QtWidgets.QDialog):
             self.update_targets()
 
     def visibility_changed(self):
-        available = self.visible()
-        if not self.selected <= available:
-            self.selected.intersection_update(available)
+        targets = self.targets_now()
+        groups = targets.selected(self.selected)
+        if not self.selected <= targets.available or (self._basis_groups and self._basis_groups != groups):
+            self.selected.intersection_update(targets.available)
             self.reset_results()
         else:
-            self.sync_controls()
+            self.update_targets()
 
     def update_targets(self):
-        self.selected.intersection_update(self.visible())
-        self.heading.setText(self.text('Bodies selected: {count}').format(count=len(self.selected)))
+        targets = self.targets_now()
+        self.selected.intersection_update(targets.available)
+        label = 'Components selected: {count}' if self.components else 'Bodies selected: {count}'
+        self.heading.setText(self.text(label).format(count=len(self.selected)))
+        self.targets.setAccessibleName(self.text('Selected components' if self.components else 'Selected bodies'))
+        names = self.ownership()[2] if self.components else {}
         with QtCore.QSignalBlocker(self.targets):
             self.targets.clear()
-            for identity in sorted(self.selected):
-                name = self.body_name(identity)
+            for identity, indices in targets.selected(self.selected):
+                name = (f'{names[identity]} ({len(indices)})' if self.components else self.body_name(identity))
                 item = QtWidgets.QListWidgetItem(name, self.targets)
                 item.setData(_KEY_ROLE, identity)
                 item.setToolTip(name)
         if self._activated:
-            if self.browser is not None:
-                self.browser.show_body_targets(self.selected)
-            self.overlay.set_targets(self.selected if not self._finished else ())
+            self._show_targets()
+            self.overlay.set_targets(set(targets.body_owners(self.selected)) if not self._finished else ())
         self.sync_controls()
 
     def sync_controls(self, *_):
@@ -225,7 +268,7 @@ class InterferenceDialog(QtWidgets.QDialog):
         self.target_controls.setVisible(not self._finished)
         self.target_controls.setEnabled(selecting)
         self.contact.setEnabled(selecting)
-        self.all_button.setEnabled(selecting and len(self.visible() - self.selected) > 0)
+        self.all_button.setEnabled(selecting and bool(self.targets_now().available - self.selected))
         self.remove_button.setEnabled(selecting and bool(self.targets.selectedItems()))
         self.clear_button.setEnabled(selecting and bool(self.selected))
         self.progress.setVisible(self._job is not None)
@@ -241,17 +284,26 @@ class InterferenceDialog(QtWidgets.QDialog):
             return
         if self._finished or len(self.selected) < 2:
             return
-        selected = self.selection.body_targets(sorted(self.selected))
-        if len(selected) != len(self.selected):
+        targets = self.targets_now()
+        owners = targets.body_owners(self.selected)
+        selected = self.selection.body_targets(sorted(owners))
+        if len(selected) != len(owners) or not targets.pair_count(self.selected):
             self.update_targets()
             return
-        inputs = [InterferenceBody(target.identity, self.body_name(target.identity), target.geometry) for target in selected]
+        labels = self.ownership()[2] if self.components else {}
+
+        def qualified_name(body):
+            name = self.body_name(body)
+            return f'{labels[owners[body]]} / {name}' if self.components else name
+
+        inputs = [InterferenceBody(target.identity, qualified_name(target.identity), target.geometry) for target in selected]
         probe = InterferenceProbe(inputs, include_coincident=self.contact.isChecked())
-        self._job = probe.checks()
-        self._basis = tuple(sorted(self.selected))
+        self._job = probe.checks(pair_filter=lambda a, b: owners[a] != owners[b])
+        self._basis = tuple(sorted(owners))
+        self._basis_groups = targets.selected(self.selected)
         self._working = []
         self._errors = list(probe.setup_issues)
-        self._checked, self._universe = 0, probe.total_pairs
+        self._checked, self._universe = 0, targets.pair_count(self.selected)
         self.status.setText(self.text('Checking candidate pairs…'))
         self.status.setToolTip('')
         self.overlay.set_targets(())
@@ -262,7 +314,7 @@ class InterferenceDialog(QtWidgets.QDialog):
         if self._job is None:
             return
         available = self.visible()
-        if not set(self._basis) <= available:
+        if not set(self._basis) <= available or self._basis_groups != self.targets_now().selected(self.selected):
             self.reset_results()
             self.status.setText(self.text('Body visibility changed. Choose bodies and compute again.'))
             return
@@ -310,7 +362,7 @@ class InterferenceDialog(QtWidgets.QDialog):
         self.timer.stop()
         self._job = None
         self._working, self._errors = [], []
-        self.records, self.issues, self._basis = (), (), ()
+        self.records, self.issues, self._basis, self._basis_groups = (), (), (), ()
         self._finished = False
         self.status.clear()
         self.status.setToolTip('')
