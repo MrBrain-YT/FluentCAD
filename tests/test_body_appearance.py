@@ -303,6 +303,49 @@ class AppearancePanelTest(unittest.TestCase):
         self.assertAlmostEqual(self.part.volume, volume)
         self.assertIsNone(self.browser.body_target_picker)
 
+    def test_named_finish_edit_preview_duplicate_and_favorites_keep_full_style(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.owner.settings = QtCore.QSettings(str(Path(folder) / 'settings.ini'), QtCore.QSettings.IniFormat)
+            dialog = self.open({('body', 0)})
+            finish = {'roughness': 22, 'metalness': 79}
+
+            def customize(editor):
+                self.assertFalse(editor.roughness.isEnabled())
+                editor.finish_enabled.setChecked(True)
+                editor.roughness.setValue(finish['roughness'])
+                editor.metalness.setValue(finish['metalness'])
+                return QtWidgets.QDialog.Accepted
+
+            with patch.object(AppearanceSwatchDialog, 'exec', customize):
+                self.assertTrue(dialog._new_asset(RED, 'Satin copper'))
+            first = dialog.selected_swatch
+            self.assertTrue(dialog.apply_color())
+            self.assertIsNotNone(self.actor.GetProperty().GetTexture('materialTex'))
+            self.assertEqual(self.browser.body_appearance_snapshot(), [])
+
+            def inherited_properties(editor):
+                self.assertTrue(editor.finish_enabled.isChecked())
+                self.assertEqual(editor.roughness.value(), finish['roughness'])
+                self.assertEqual(editor.metalness.value(), finish['metalness'])
+                return QtWidgets.QDialog.Accepted
+
+            with patch.object(AppearanceSwatchDialog, 'exec', inherited_properties):
+                self.assertTrue(dialog._new_asset(RED, 'Satin copper', duplicate=True, finish=finish))
+            second = dialog.selected_swatch
+            self.assertNotEqual(first, second)
+            self.assertEqual(dialog._asset(second)['finish'], finish)
+            self.assertTrue(dialog._manage_favorite('Satin copper', RED, finish=finish))
+            self.assertEqual(dialog.favorites.load(), [{'name': 'Satin copper', 'color': RED, 'finish': finish}])
+            self.assertEqual(dialog.draft[0]['swatch'], first)
+            dialog._remove_asset(first)
+            self.assertEqual(dialog.draft[0]['finish'], finish)
+            self.assertNotIn('swatch', dialog.draft[0])
+            dialog.reject()
+            self.assertIsNone(self.actor.GetProperty().GetTexture('materialTex'))
+            self.assertEqual(self.browser.body_appearance_snapshot(), [])
+            self.assertEqual(self.browser.appearance_palette_snapshot(), [])
+            self.assertEqual(dialog.favorites.load()[0]['finish'], finish)
+
     def test_canvas_click_uses_body_not_face_and_invalid_color_is_ignored(self):
         dialog = self.open()
         self.assertFalse(dialog.apply_button.isEnabled())

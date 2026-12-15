@@ -6,6 +6,7 @@ from vtkmodules.vtkRenderingAnnotation import vtkAxesActor
 from UI.main.canvas_environment import EnvironmentControls
 from UI.main.canvas_full_screen import CanvasFullScreen
 from UI.main.display_edge_overlay import DisplayEdgeOverlay
+from UI.main.finish_rendering import set_finish_texture
 from UI.main.graphics_menu import GraphicsMenu
 from UI.main.hybrid_projection import HybridProjection
 from UI.main.hidden_edge_dialog import HiddenEdgeDialog
@@ -350,7 +351,11 @@ class ViewControls:
             return
         mode = self.viewport_display.style(key, self.display)
         overlay = self.secondary_overlays.get(renderer)
-        apply_viewport_surface_style(mirror.actor('main_part'), mode, linework=bool(overlay and overlay.installed))
+        actor = mirror.actor('main_part')
+        apply_viewport_surface_style(actor, mode, linework=bool(overlay and overlay.installed))
+        if actor is not None:
+            set_finish_texture(actor, self.owner.model_browser.appearance_finish_texture,
+                               enabled=DISPLAY_STYLES[mode].faces)
         renderer.SetUseHiddenLineRemoval(DISPLAY_STYLES[mode].depth_mask)
         self._sync_secondary_origin(renderer, mirror)
 
@@ -396,6 +401,8 @@ class ViewControls:
             linework = overlay.show(mode, part, actor, browser.hidden_bodies, high_contrast=high_contrast,
                                     hidden_dimming=self._hidden_edge_dimming(), manage_depth_mask=False)
             apply_viewport_surface_style(actor, mode, linework=linework)
+            if actor is not None:
+                set_finish_texture(actor, browser.appearance_finish_texture, enabled=DISPLAY_STYLES[mode].faces)
             self._sync_inspection_opacity(actor)
             renderer.SetUseHiddenLineRemoval(DISPLAY_STYLES[mode].depth_mask)
 

@@ -4,6 +4,7 @@ import pyvista as pv
 
 from UI.main.appearance_favorites import AppearanceFavorites, favorite_key
 from UI.main.appearance_swatch_dialog import AppearanceSwatchDialog
+from UI.model.appearance_finish import FINISH_KEYS, finish_key
 from UI.model.appearance_identity import validate_swatch_id
 from UI.model.appearance_palette import (
     new_swatch_id, remove_appearance_asset, remove_appearance_swatch, replace_applied_color,
@@ -28,9 +29,11 @@ PALETTE = (
 COLOR_ROLE = QtCore.Qt.UserRole + 1
 PRESET_ROLE = COLOR_ROLE + 2
 ASSET_ROLE = COLOR_ROLE + 3
+FINISH_ROLE = COLOR_ROLE + 4
 COLOR_MIME = 'application/x-fluentcad-appearance-rgb'
 DEFAULT_SWATCH = b'default'
 ASSET_PREFIX = b'asset:'
+FINISH_PREFIX = b'finish:'
 
 
 def swatch_icon(color, *, size=20):
@@ -76,6 +79,9 @@ class SwatchList(QtWidgets.QListWidget):
             data = ASSET_PREFIX + identity.encode('ascii')
         elif item.data(PRESET_ROLE) == 'default':
             data = DEFAULT_SWATCH
+        elif (finish := item.data(FINISH_ROLE)) is not None:
+            roughness, metalness = finish_key(finish)
+            data = FINISH_PREFIX + f'{color}:{roughness}:{metalness}'.encode('ascii')
         else:
             data = color.encode('ascii')
         mime.setData(COLOR_MIME, data)
@@ -120,6 +126,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.face_outline = None
         self.selected_color = DEFAULT_BODY_COLOR
         self.selected_swatch = None
+        self.selected_finish = None
         self.selected_default = False
         self.setWindowTitle('Appearance')
         self._build_ui()
@@ -247,6 +254,7 @@ class AppearanceDialog(QtWidgets.QDialog):
             for item in self.favorites.load():
                 swatch = self.library.add_swatch(item['name'], item['color'], section)
                 swatch.setData(PRESET_ROLE, 'favorite')
+                self._show_swatch_finish(swatch, item.get('finish'))
         else:
             for section, label, color in PALETTE:
                 item = self.library.add_swatch(label, color, section)
@@ -286,10 +294,18 @@ class AppearanceDialog(QtWidgets.QDialog):
             item.setData(PRESET_ROLE, 'asset' if identity else 'saved')
             if identity:
                 item.setData(ASSET_ROLE, identity)
+                self._show_swatch_finish(item, entry.get('finish'))
         for color, (body_count, face_count) in sorted(counts.items()):
             self.in_design.add_swatch(labels.get(color, color.upper()), color, self._usage_label(body_count, face_count))
         self.in_design.setFixedHeight(max(30, min(74, 6 + self.in_design.count() * 23)))
         self._refresh_reset()
+
+    def _show_swatch_finish(self, item, finish):
+        if finish is not None:
+            item.setData(FINISH_ROLE, finish)
+            roughness, metalness = finish_key(finish)
+            label = self.translate('Roughness {roughness}% · Metalness {metalness}%')
+            item.setToolTip(f"{item.toolTip()} · {label.format(roughness=roughness, metalness=metalness)}")
 
     def _resolved_faces(self):
         return self.browser.face_appearance_index(self.bodies).resolve(self.faces) if self.faces else {}
@@ -319,7 +335,9 @@ class AppearanceDialog(QtWidgets.QDialog):
         self._sync_targets(sync_tree=True)
 
     def _save_custom_swatch(self):
-        self._new_asset(self.selected_color, self.selected_color.upper())
+        selected = self._asset(self.selected_swatch)
+        self._new_asset(self.selected_color, self.selected_color.upper(),
+                        finish=selected.get('finish') if selected else self.selected_finish)
 
     def _asset(self, identity):
         if identity is None:
@@ -327,21 +345,22 @@ class AppearanceDialog(QtWidgets.QDialog):
         index = swatch_index(self.palette, identity)
         return self.palette[index] if index is not None else None
 
-    def _new_asset(self, color, name, *, duplicate=False):
+    def _new_asset(self, color, name, *, duplicate=False, finish=None):
         suffix = self.translate(' copy') if duplicate else ''
         name = unique_swatch_name(self.palette, name, suffix=suffix)
-        return self._edit_asset(new_swatch_id(), color, name, create=True)
+        return self._edit_asset(new_swatch_id(), color, name, create=True, finish=finish)
 
-    def _edit_asset(self, identity, color, name, *, create=False):
+    def _edit_asset(self, identity, color, name, *, create=False, finish=None):
         if not self._current_scene():
             return False
-        dialog = AppearanceSwatchDialog(self.palette, color, name, asset=identity, create=create, parent=self)
+        dialog = AppearanceSwatchDialog(self.palette, color, name, asset=identity, create=create, finish=finish, parent=self)
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.edited is None or not self._current_scene():
                 return False
             if not create:
-                self.draft = update_appearance_asset_links(self.draft, identity, dialog.new_color)
-                self.faces = update_appearance_asset_links(self.faces, identity, dialog.new_color)
+                finish = dialog.edited[swatch_index(dialog.edited, identity)].get('finish')
+                self.draft = update_appearance_asset_links(self.draft, identity, dialog.new_color, finish=finish)
+                self.faces = update_appearance_asset_links(self.faces, identity, dialog.new_color, finish=finish)
                 self.browser.preview_appearance(bodies=self.draft, faces=self.faces)
             self.palette = dialog.edited
             self._choose_color_source(dialog.new_color, identity=identity)
@@ -384,9 +403,9 @@ class AppearanceDialog(QtWidgets.QDialog):
         self._update_design()
         self._status('Saved color removed from the palette. Model appearance stays unchanged.')
 
-    def _manage_favorite(self, name, color, *, remove=False):
+    def _manage_favorite(self, name, color, *, remove=False, finish=None):
         try:
-            self.favorites.update(name, color, remove=remove)
+            self.favorites.update(name, color, remove=remove, finish=finish)
         except ValueError as exc:
             self._status(str(exc))
             return False
@@ -401,6 +420,7 @@ class AppearanceDialog(QtWidgets.QDialog):
             return
         color, label, kind = item.data(COLOR_ROLE), item.text(), item.data(PRESET_ROLE)
         identity = item.data(ASSET_ROLE)
+        finish = item.data(FINISH_ROLE)
         menu = QtWidgets.QMenu(source)
         apply = menu.addAction('Apply to Selection', lambda: self._apply_swatch(item))
         apply.setEnabled(bool(self.targets))
@@ -408,35 +428,36 @@ class AppearanceDialog(QtWidgets.QDialog):
             menu.addSeparator()
             if kind == 'asset':
                 menu.addAction('Edit Saved Color…', lambda: self._edit_asset(identity, color, label))
-                menu.addAction('Duplicate Appearance…', lambda: self._new_asset(color, label, duplicate=True))
+                menu.addAction('Duplicate Appearance…', lambda: self._new_asset(color, label, duplicate=True, finish=finish))
                 menu.addAction('Remove Saved Color', lambda: self._remove_asset(identity))
             elif kind == 'saved':
                 menu.addAction('Edit Saved Color…', lambda: self._edit_swatch(color, label, replaces=color))
-                menu.addAction('Duplicate Appearance…', lambda: self._new_asset(color, label, duplicate=True))
+                menu.addAction('Duplicate Appearance…', lambda: self._new_asset(color, label, duplicate=True, finish=finish))
                 menu.addAction('Remove Saved Color', lambda: self._remove_swatch(color))
             else:
-                menu.addAction('Save Color to Design…', lambda: self._new_asset(color, label))
+                menu.addAction('Save Color to Design…', lambda: self._new_asset(color, label, finish=finish))
             if self.favorites.available:
-                key = favorite_key(label, color)
-                favored = any(favorite_key(entry['name'], entry['color']) == key for entry in self.favorites.load())
+                key = favorite_key(label, color, finish)
+                favored = any(favorite_key(entry['name'], entry['color'], entry.get('finish')) == key for entry in self.favorites.load())
                 menu.addSeparator()
                 menu.addAction('Remove from Favorites' if favored else 'Copy to Favorites',
-                               lambda: self._manage_favorite(label, color, remove=favored))
+                               lambda: self._manage_favorite(label, color, remove=favored, finish=finish))
         try:
             menu.exec(source.viewport().mapToGlobal(position))
         finally:
             menu.deleteLater()
 
-    def _choose_color_source(self, color, *, identity=None, default=False):
+    def _choose_color_source(self, color, *, identity=None, default=False, finish=None):
         with QtCore.QSignalBlocker(self.color):
             self.color.setText(color.upper())
         self.selected_swatch = identity
+        self.selected_finish = finish
         self.selected_default = default
         self._update_color_controls()
 
     def _choose_swatch(self, item):
         self._choose_color_source(item.data(COLOR_ROLE), identity=item.data(ASSET_ROLE),
-                                  default=item.data(PRESET_ROLE) == 'default')
+                                  default=item.data(PRESET_ROLE) == 'default', finish=item.data(FINISH_ROLE))
 
     def _apply_swatch(self, item):
         self._choose_swatch(item)
@@ -449,6 +470,7 @@ class AppearanceDialog(QtWidgets.QDialog):
 
     def _input_color_changed(self):
         self.selected_swatch = None
+        self.selected_finish = None
         self.selected_default = False
         self._update_color_controls()
 
@@ -516,7 +538,7 @@ class AppearanceDialog(QtWidgets.QDialog):
     def _current_scene(self):
         return self.manager.current_part is self.part and self.manager.parametric_graph is self.graph
 
-    def _paint(self, targets, color, *, identity=None):
+    def _paint(self, targets, color, *, identity=None, finish=None):
         if not self._current_scene():
             self._status('The model changed. Reopen Appearance to refresh the selection.')
             return False
@@ -526,12 +548,13 @@ class AppearanceDialog(QtWidgets.QDialog):
                 self._status('That appearance swatch no longer exists.')
                 return False
             color = asset['color']
+            finish = asset.get('finish')
         if self._face_mode:
             if any(self._body_from_face(face) is None for face in targets):
                 self._status('Select visible faces in the current view.')
                 return False
             try:
-                faces = self.browser.face_appearance_index(self.bodies).edit(self.faces, targets, color, swatch=identity)
+                faces = self.browser.face_appearance_index(self.bodies).edit(self.faces, targets, color, swatch=identity, finish=finish)
             except ValueError as exc:
                 self._status(str(exc))
                 return False
@@ -544,7 +567,7 @@ class AppearanceDialog(QtWidgets.QDialog):
             self._status('Face color preview. Select Done to keep it.')
             return True
         try:
-            draft = edit_body_appearances(self.draft, self.bodies, self.names, targets, color, swatch=identity)
+            draft = edit_body_appearances(self.draft, self.bodies, self.names, targets, color, swatch=identity, finish=finish)
         except ValueError as exc:
             self._status(str(exc))
             return False
@@ -562,7 +585,7 @@ class AppearanceDialog(QtWidgets.QDialog):
 
     def apply_color(self):
         return self._paint(self.targets, None if self.selected_default else self.color.text(),
-                           identity=self.selected_swatch)
+                           identity=self.selected_swatch, finish=self.selected_finish)
 
     def _select_canvas_target(self, target, modifiers):
         if target is None:
@@ -625,6 +648,18 @@ class AppearanceDialog(QtWidgets.QDialog):
                 identity = validate_swatch_id(value[len(ASSET_PREFIX):].decode('ascii'))
                 asset = self._asset(identity)
                 return (asset['color'], identity) if asset is not None else None
+            if value.startswith(FINISH_PREFIX):
+                if event.source() is not self.library or len(value) > 24:
+                    return None
+                raw_color, *values = value[len(FINISH_PREFIX):].decode('ascii').split(':')
+                color = validate_appearance_color(raw_color)
+                key = tuple(map(int, values))
+                if len(key) != 2 or not all(0 <= percent <= 100 for percent in key):
+                    return None
+                if not any(entry['color'] == color and 'finish' in entry and finish_key(entry['finish']) == key
+                           for entry in self.favorites.load()):
+                    return None
+                return color, None, dict(zip(FINISH_KEYS, key))
             return validate_appearance_color(value.decode('ascii')), None
         except (ValueError, UnicodeDecodeError):
             return None
@@ -643,7 +678,7 @@ class AppearanceDialog(QtWidgets.QDialog):
                 return True
             if event.type() == QtCore.QEvent.Drop:
                 targets = self.targets if target in self.targets else {target}
-                if not self._paint(targets, color[0], identity=color[1]):
+                if not self._paint(targets, color[0], identity=color[1], finish=color[2] if len(color) > 2 else None):
                     event.ignore()
                     return True
                 self.targets = targets

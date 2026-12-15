@@ -5,6 +5,7 @@ import pyvista as pv
 import vtk
 
 from UI.main.move_mesh_subset import move_mesh_subset
+from UI.model.viewport_actor_mirror import copy_viewport_property
 
 
 def move_display_matrix(translation, rotation, pivot):
@@ -49,7 +50,7 @@ class MoveDisplayPreview:
         mapper.SetInputData(mesh)
         actor = vtk.vtkActor()
         actor.SetMapper(mapper)
-        actor.GetProperty().DeepCopy(source.GetProperty())
+        copy_viewport_property(actor.GetProperty(), source.GetProperty())
         actor.SetPickable(False)
         actor.SetUserMatrix(source.GetMatrix())
         self.plotter.add_actor(actor, name=self.actor_prefix + key, pickable=False, reset_camera=False, render=False)

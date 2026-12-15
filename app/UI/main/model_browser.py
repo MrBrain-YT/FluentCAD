@@ -6,6 +6,7 @@ from html import escape
 from PySide6 import QtCore, QtGui, QtWidgets
 from build123d import GeomType
 from UI.main.body_coloring import BodyTopology, configure_body_coloring, set_body_coloring_enabled
+from UI.main.finish_rendering import build_finish_layer, face_finish_keys, set_finish_texture
 from UI.main.icons import chrome_icon, tool_icon
 from UI.main.workspace_controls import set_chrome_glyph
 from UI.model.appearance_palette import validate_appearance_links, validate_appearance_palette
@@ -441,7 +442,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.body_labels = []
         self.origin_labels = {}
         self._body_actor = None
-        self._body_mesh = None
+        self._body_mesh = self._body_display_mesh = None
+        self.appearance_finish_texture = None
         self._body_appearances = []
         self._appearance_palette = []
         self._appearance_preview = None
@@ -1748,7 +1750,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             self._resolve_component_mask()
             if actor is not self._body_actor:
                 self._body_actor = actor
-                self._body_mesh = actor.mapper.dataset if actor is not None else None
+                self._body_mesh = self._body_display_mesh = actor.mapper.dataset if actor is not None else None
+                self.appearance_finish_texture = None
                 self._resolve_hidden_bodies()
                 if self.hidden_bodies:
                     self._apply_body_visibility()
@@ -1775,7 +1778,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 item.setCheckState(0, QtCore.Qt.Unchecked if index in self._manually_hidden_bodies else QtCore.Qt.Checked)
                 self._sync_body_gate_hint(item, index)
         else:
-            self._body_actor = self._body_mesh = None
+            self._body_actor = self._body_mesh = self._body_display_mesh = None
+            self.appearance_finish_texture = None
             self._colored_actor = self._body_topology = self._body_id_cache = self._body_description_cache = None
             self._rendered_body_colors = {}
             self._rendered_body_opacities = {}
@@ -2314,14 +2318,16 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._appearance_display_enabled = enabled
         if self._colored_actor is not None:
             set_body_coloring_enabled(self._colored_actor, enabled)
+            set_finish_texture(self._colored_actor, self.appearance_finish_texture, enabled=enabled)
 
     def _update_body_coloring(self):
         entries = self._body_appearances if self._appearance_preview is None else self._appearance_preview
         actor = self._body_actor
         faces = (self._face_appearances if self._face_appearance_preview is None
                  else self._face_appearance_preview)
-        colors, opacities, face_colors = {}, {}, {}
+        colors, opacities, face_styles, finish_keys = {}, {}, {}, {}
         part = self.manager.current_part if self.manager is not None else None
+        owners = None
         if (entries or faces) and actor is not None and part is not None:
             bodies = list(part.solids())
             descriptions = self._body_descriptions(bodies) if any(isinstance(entry['body'], dict) for entry in entries) else None
@@ -2329,13 +2335,23 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             colors = {index: style['color'] for index, style in styles.items() if 'color' in style}
             opacities = {index: style['opacity'] for index, style in styles.items() if 'opacity' in style}
             if faces:
-                face_colors = self.face_appearance_index(bodies).resolve(faces)
-            if styles or face_colors:
-                configure_body_coloring(actor, self.body_topology(bodies).owners, colors,
-                                        enabled=self._appearance_display_enabled, opacities=opacities,
-                                        face_colors=face_colors)
-        if not (colors or opacities or face_colors) and actor is not None and actor is self._colored_actor:
-            configure_body_coloring(actor, None, {})
+                face_styles = self.face_appearance_index(bodies).resolve_styles(faces)
+            if colors or opacities or face_styles:
+                owners = self.body_topology(bodies).owners
+            body_finishes = {index: style['finish'] for index, style in styles.items() if 'finish' in style}
+            if body_finishes or any('finish' in style for style in face_styles.values()):
+                finish_keys = face_finish_keys(owners, body_finishes, face_styles)
+        face_colors = {index: style['color'] for index, style in face_styles.items()}
+        had_texture = self.appearance_finish_texture is not None
+        if actor is not None and self._body_display_mesh is not None and (finish_keys or had_texture):
+            mesh, texture = build_finish_layer(self._body_display_mesh, finish_keys)
+            if actor.GetMapper().GetInput() is not mesh:
+                actor.mapper.SetInputData(mesh)
+            self.appearance_finish_texture = texture
+            set_finish_texture(actor, texture, enabled=self._appearance_display_enabled)
+        if actor is not None and (colors or opacities or face_colors or actor is self._colored_actor):
+            configure_body_coloring(actor, owners, colors, enabled=self._appearance_display_enabled,
+                                    opacities=opacities, face_colors=face_colors)
         self._colored_actor = actor if colors or opacities or face_colors else None
         self._rendered_body_colors, self._rendered_body_opacities = colors, opacities
         with QtCore.QSignalBlocker(self):
@@ -2385,6 +2401,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if self._body_actor is None or self._body_mesh is None:
             return
         if not self.hidden_bodies:
+            self._body_display_mesh = self._body_mesh
             self._body_actor.mapper.SetInputData(self._body_mesh)
             self._body_actor.SetVisibility(True)
         else:
@@ -2395,6 +2412,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             else:
                 mesh = self.manager._face_cache.extract(self._body_mesh, np.flatnonzero(shown))
                 if mesh.n_cells:
+                    self._body_display_mesh = mesh
                     self._body_actor.mapper.SetInputData(mesh)
                 self._body_actor.SetVisibility(bool(mesh.n_cells))
         self._update_body_coloring()

@@ -3,6 +3,7 @@ import json
 
 from PySide6 import QtCore
 
+from UI.model.appearance_finish import finish_key, validate_appearance_finish
 from UI.model.appearance_palette import swatch_name_key, validate_swatch_name
 from UI.model.body_appearance import validate_appearance_color
 
@@ -16,20 +17,24 @@ def validate_favorites(entries):
         raise ValueError('The appearance favorites list is invalid or full.')
     result, seen = [], set()
     for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {'name', 'color'}:
+        if not isinstance(entry, dict) or set(entry) not in ({'name', 'color'}, {'name', 'color', 'finish'}):
             raise ValueError('Invalid favorite appearance.')
         name = validate_swatch_name(entry['name'])
         color = validate_appearance_color(entry['color'])
-        key = favorite_key(name, color)
+        finish = validate_appearance_finish(entry['finish']) if 'finish' in entry else None
+        key = favorite_key(name, color, finish)
         if key in seen:
             raise ValueError('That color is already in Favorites.')
         seen.add(key)
-        result.append({'name': name, 'color': color})
+        item = {'name': name, 'color': color}
+        if finish is not None:
+            item['finish'] = finish
+        result.append(item)
     return result
 
 
-def favorite_key(name, color):
-    return swatch_name_key(name), color
+def favorite_key(name, color, finish=None):
+    return swatch_name_key(name), color, finish_key(finish)
 
 
 class AppearanceFavorites:
@@ -51,19 +56,23 @@ class AppearanceFavorites:
         except (ValueError, RecursionError):
             return []
 
-    def update(self, name, color, *, remove=False):
+    def update(self, name, color, *, remove=False, finish=None):
         if not self.available:
             raise ValueError('Appearance favorites are not available.')
         name = validate_swatch_name(name)
         color = validate_appearance_color(color)
         current = self.load()
-        key = favorite_key(name, color)
+        finish = None if finish is None else validate_appearance_finish(finish)
+        key = favorite_key(name, color, finish)
         if remove:
-            updated = [entry for entry in current if favorite_key(entry['name'], entry['color']) != key]
-        elif any(favorite_key(entry['name'], entry['color']) == key for entry in current):
+            updated = [entry for entry in current if favorite_key(entry['name'], entry['color'], entry.get('finish')) != key]
+        elif any(favorite_key(entry['name'], entry['color'], entry.get('finish')) == key for entry in current):
             return current
         else:
-            updated = validate_favorites([*current, {'name': name, 'color': color}])
+            entry = {'name': name, 'color': color}
+            if finish is not None:
+                entry['finish'] = finish
+            updated = validate_favorites([*current, entry])
         self.settings.setValue(FAVORITES_KEY, json.dumps(updated, ensure_ascii=False))
         self.settings.sync()
         if self.settings.status() != QtCore.QSettings.Status.NoError:

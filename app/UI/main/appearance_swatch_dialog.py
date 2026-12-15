@@ -1,12 +1,13 @@
 """Edit a named, portable color in the project's appearance palette."""
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from UI.model.appearance_palette import MAX_SWATCH_NAME, edit_appearance_asset, edit_appearance_palette
+from UI.model.appearance_finish import FINISH_KEYS, finish_key
+from UI.model.appearance_palette import MAX_SWATCH_NAME, edit_appearance_asset, edit_appearance_palette, swatch_index
 from UI.model.body_appearance import validate_appearance_color
 
 
 class AppearanceSwatchDialog(QtWidgets.QDialog):
-    def __init__(self, palette, color, name, *, replaces=None, used=False, asset=None, create=False, parent=None):
+    def __init__(self, palette, color, name, *, replaces=None, used=False, asset=None, create=False, finish=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle('Edit Saved Color' if replaces or (asset and not create) else 'Save Color to Design')
         self.palette = palette
@@ -30,6 +31,31 @@ class AppearanceSwatchDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout()
         form.addRow('Name:', self.name)
         form.addRow('Color:', row)
+        self.finish_enabled = QtWidgets.QCheckBox('Customize Surface Finish')
+        self.roughness = QtWidgets.QSpinBox()
+        self.metalness = QtWidgets.QSpinBox()
+        if asset:
+            index = swatch_index(palette, asset)
+            initial = palette[index].get('finish') if index is not None else finish
+            self.finish_enabled.setChecked(initial is not None)
+            form.addRow(self.finish_enabled)
+            for caption, description, spin, value in zip(
+                    ('Roughness:', 'Metalness:'),
+                    ('Lower values give sharper highlights.',
+                     'Higher values make the surface reflect light like metal.'),
+                    (self.roughness, self.metalness), finish_key(initial)):
+                spin.setRange(0, 100)
+                spin.setSuffix(' %')
+                spin.setValue(value)
+                spin.setAccessibleName(caption[:-1])
+                spin.setToolTip(description)
+                spin.setEnabled(initial is not None)
+                form.addRow(caption, spin)
+                spin.valueChanged.connect(self._refresh)
+            self.finish_enabled.toggled.connect(self._toggle_finish)
+        else:
+            for control in (self.finish_enabled, self.roughness, self.metalness):
+                control.hide()
         self.update_bodies = QtWidgets.QCheckBox('Also update bodies and faces using the previous color')
         self.update_bodies.setVisible(bool(replaces and used))
         self.update_bodies.setEnabled(False)
@@ -63,11 +89,19 @@ class AppearanceSwatchDialog(QtWidgets.QDialog):
         if color.isValid():
             self.hex.setText(color.name().upper())
 
+    def _toggle_finish(self, enabled):
+        self.roughness.setEnabled(enabled)
+        self.metalness.setEnabled(enabled)
+        self._refresh()
+
     def _refresh(self):
         try:
             if self.asset:
                 self.edited = edit_appearance_asset(self.palette, self.asset, self.name.text(),
-                                                    self.hex.text(), create=self.create_asset)
+                                                    self.hex.text(), create=self.create_asset,
+                                                    finish=(dict(zip(FINISH_KEYS, (self.roughness.value(),
+                                                                                  self.metalness.value())))
+                                                            if self.finish_enabled.isChecked() else None))
             else:
                 self.edited = edit_appearance_palette(self.palette, self.name.text(), self.hex.text(),
                                                       replaces=self.replaces)

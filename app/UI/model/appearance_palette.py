@@ -2,6 +2,7 @@
 import unicodedata
 from uuid import uuid4
 
+from UI.model.appearance_finish import validate_appearance_finish
 from UI.model.appearance_identity import validate_swatch_id
 
 from UI.model.body_appearance import validate_appearance_color, validate_body_appearances
@@ -31,7 +32,9 @@ def validate_appearance_palette(value):
     result = []
     names, colors, identities = set(), set(), set()
     for entry in value:
-        if not isinstance(entry, dict) or set(entry) not in ({'name', 'color'}, {'name', 'color', 'id'}):
+        if (not isinstance(entry, dict) or not {'name', 'color'} <= entry.keys()
+                or set(entry) - {'name', 'color', 'id', 'finish'}
+                or ('finish' in entry and 'id' not in entry)):
             raise ValueError('Invalid project color.')
         name = validate_swatch_name(entry['name'])
         color = validate_appearance_color(entry['color'])
@@ -45,6 +48,8 @@ def validate_appearance_palette(value):
                 raise ValueError('Duplicate appearance swatch identity.')
             identities.add(identity)
             style['id'] = identity
+            if 'finish' in entry:
+                style['finish'] = validate_appearance_finish(entry['finish'])
         else:
             if color in colors:
                 raise ValueError('That legacy color is already saved in this design.')
@@ -100,10 +105,12 @@ def new_swatch_id():
     return uuid4().hex
 
 
-def edit_appearance_asset(entries, identity, name, color, *, create=False):
+def edit_appearance_asset(entries, identity, name, color, *, create=False, finish=None):
     identity = validate_swatch_id(identity)
     result = [entry.copy() for entry in entries]
     item = {'id': identity, 'name': name, 'color': color}
+    if finish is not None:
+        item['finish'] = finish
     index = swatch_index(result, identity)
     if (index is None) != create:
         raise ValueError('The appearance swatch changed or no longer exists.')
@@ -121,11 +128,14 @@ def remove_appearance_asset(entries, identity):
     return validate_appearance_palette([entry for entry in entries if entry.get('id') != identity])
 
 
-def update_appearance_asset_links(entries, identity, color):
-    """Update only linked occurrences, or freeze their current RGB on deletion."""
+def update_appearance_asset_links(entries, identity, color, *, finish=None):
+    """Update only linked occurrences, or freeze their current style on deletion."""
     validate_swatch_id(identity)
     if color is not None:
         color = validate_appearance_color(color)
+        finish = None if finish is None else validate_appearance_finish(finish)
+    elif finish is not None:
+        raise ValueError('Do not supply a finish when detaching an appearance.')
     result = []
     for entry in entries:
         entry = dict(entry)
@@ -134,16 +144,20 @@ def update_appearance_asset_links(entries, identity, color):
                 del entry['swatch']
             else:
                 entry['color'] = color
+                if finish is None:
+                    entry.pop('finish', None)
+                else:
+                    entry['finish'] = finish.copy()
         result.append(entry)
     return result
 
 
 def validate_appearance_links(palette, *assignments):
-    colors = {item['id']: item['color'] for item in palette if 'id' in item}
+    styles = {item['id']: (item['color'], item.get('finish')) for item in palette if 'id' in item}
     for group in assignments:
         for item in group:
-            if 'swatch' in item and colors.get(item['swatch']) != item.get('color'):
-                raise ValueError('An appearance link has a missing swatch or inconsistent color.')
+            if 'swatch' in item and styles.get(item['swatch']) != (item.get('color'), item.get('finish')):
+                raise ValueError('An appearance link has a missing swatch or inconsistent style.')
 
 
 def has_appearance_asset_manifest(manifest):
@@ -154,5 +168,16 @@ def has_appearance_asset_manifest(manifest):
                        ('face_appearances', 'swatch')):
         entries = view.get(field)
         if isinstance(entries, list) and any(isinstance(item, dict) and key in item for item in entries):
+            return True
+    return False
+
+
+def has_appearance_finish_manifest(manifest):
+    view = manifest.get('view')
+    if not isinstance(view, dict):
+        return False
+    for name in ('appearance_palette', 'body_appearances', 'face_appearances'):
+        entries = view.get(name)
+        if isinstance(entries, list) and any(isinstance(item, dict) and 'finish' in item for item in entries):
             return True
     return False

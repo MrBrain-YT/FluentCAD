@@ -1796,6 +1796,16 @@ _RU = {
     ' copy': ' копия',
     'Linked swatch: {name}': 'Связанный образец: {name}',
     'Inherited color': 'Наследуемый цвет',
+    'Customize Surface Finish': 'Настроить поверхность',
+    'Roughness:': 'Шероховатость:', 'Metalness:': 'Металличность:',
+    'Roughness': 'Шероховатость', 'Metalness': 'Металличность',
+    'Lower values give sharper highlights.': 'Меньше значение — резче блики.',
+    'Higher values make the surface reflect light like metal.':
+        'При большем значении свет отражается ближе к тому, как его отражает металл.',
+    'Roughness {roughness}% · Metalness {metalness}%':
+        'Шероховатость {roughness}% · Металличность {metalness}%',
+    'An appearance finish requires a color.': 'Для настройки поверхности необходим цвет.',
+
     'Only bodies and faces linked to this swatch will change.':
         'Изменятся только тела и грани, связанные с этим образцом.',
     'That appearance swatch no longer exists.': 'Этот образец оформления больше не существует.',

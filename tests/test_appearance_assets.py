@@ -133,6 +133,67 @@ class AppearanceAssetsTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     load_snapshot(forged)
 
+    def test_surface_finish_is_atomic_with_color_and_freezes_on_detach(self):
+        finish = {'roughness': 24, 'metalness': 82}
+        updated = {'roughness': 56, 'metalness': 3}
+        bodies = [cad.Box(1, 2, 3), cad.Pos(9, 0, 0) * cad.Box(2, 2, 2)]
+        names = ['left', 'right']
+        palette = edit_appearance_asset(self.assets, self.first, 'Linked metal', RED, finish=finish)
+        links = []
+        for i, identity, settings in ((0, self.first, finish), (1, self.second, None)):
+            links = edit_body_appearances(links, bodies, names, {i}, RED, swatch=identity, finish=settings)
+        links = edit_body_appearances(links, bodies, names, {0}, opacity=45)
+        validate_document_view({'appearance_palette': palette, 'body_appearances': links})
+        changed = update_appearance_asset_links(links, self.first, RED, finish=updated)
+        self.assertEqual(resolve_body_styles(changed, bodies, names), {
+            0: {'color': RED, 'swatch': self.first, 'finish': updated, 'opacity': 45},
+            1: {'color': RED, 'swatch': self.second},
+        })
+        with self.assertRaises(ValueError):
+            validate_document_view({'appearance_palette': palette, 'body_appearances': changed})
+        detached = update_appearance_asset_links(changed, self.first, None)
+        self.assertEqual(resolve_body_styles(detached, bodies, names)[0],
+                         {'color': RED, 'finish': updated, 'opacity': 45})
+        reset = edit_body_appearances(detached, bodies, names, {0}, None)
+        self.assertEqual(resolve_body_styles(reset, bodies, names)[0], {'opacity': 45})
+
+    def test_v78_model_roundtrip_is_fail_closed_and_exports_same_body_rgb(self):
+        brick = Feature.create('Block', 'primitive', {'type': 'box', 'dimensions': [3, 4, 5]})
+        graph = FeatureGraph([brick])
+        graph.rebuild()
+        part = graph.latest_solid
+        bodies, names = list(part.solids()), graph.body_names[brick.id]
+        index = FaceAppearanceIndex(part, bodies, names, BodyTopology.from_part(part, bodies).owners)
+        finish = {'roughness': 72, 'metalness': 10}
+        palette = edit_appearance_asset(self.assets, self.first, 'Satin', RED, finish=finish)
+        body = edit_body_appearances([], bodies, names, {0}, RED, swatch=self.first, finish=finish)
+        face = index.edit([], {0}, BLUE, finish={'roughness': 4, 'metalness': 80})
+        view = {'body_appearances': body, 'face_appearances': face, 'appearance_palette': palette}
+        with tempfile.TemporaryDirectory() as root:
+            path, forged = (Path(root) / name for name in ('v78.fcad', 'forged.fcad'))
+            save_snapshot(path, part, [], [], feature_graph=graph, view=view)
+            self.assertEqual(load_snapshot(path, include_view=True)[-1], validate_document_view(view))
+            native, appearances, _, _ = load_slicer_snapshot(path, include_appearance=True)
+            self.assertAlmostEqual(native.volume, part.volume)
+            self.assertEqual(resolve_body_styles(appearances, bodies, names)[0]['color'], RED)
+            with zipfile.ZipFile(path) as archive:
+                entries = {key: archive.read(key) for key in archive.namelist()}
+            manifest = json.loads(entries['manifest.json'])
+            self.assertEqual(manifest['version'], 78)
+            for data in (
+                {**manifest, 'version': 77},
+                {**manifest, 'view': {'appearance_palette': self.assets}},
+                {**manifest, 'view': {**view, 'body_appearances': [{**body[0], 'finish': {'roughness': 0}}]}},
+                {**manifest, 'view': {**view, 'body_appearances': [{**body[0], 'finish': face[0]['finish']}]}},
+            ):
+                with self.subTest(data=data), zipfile.ZipFile(forged, 'w') as archive:
+                    for key, content in entries.items():
+                        archive.writestr(key, json.dumps(data) if key == 'manifest.json' else content)
+                with self.assertRaises(ValueError):
+                    load_snapshot(forged)
+                with self.assertRaises(ValueError):
+                    load_slicer_snapshot(forged, include_appearance=True)
+
     def test_favorites_validation_is_bounded_and_never_exports_identity(self):
         with self.assertRaises(ValueError):
             validate_favorites(self.assets)

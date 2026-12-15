@@ -6,6 +6,34 @@ import vtk
 from UI.model.construction_display import extended_datum_frame, extend_datum_actor, forget_datum_actor
 
 
+# vtkProperty::DeepCopy in VTK 9.5 copies texture pointers without registering
+# references. Repeated pane refreshes can free a texture still in use. For our
+# textured solid actor copy its render settings and register its ORM explicitly.
+_TEXTURED_PROPERTIES = (
+    'Ambient', 'AmbientColor', 'Diffuse', 'DiffuseColor', 'Specular', 'SpecularColor',
+    'SpecularPower', 'Opacity', 'Lighting', 'Interpolation', 'Representation', 'Shading',
+    'Metallic', 'Roughness', 'OcclusionStrength', 'BaseIOR', 'NormalScale',
+    'EmissiveFactor', 'ShowTexturesOnBackface', 'FrontfaceCulling', 'BackfaceCulling',
+    'EdgeVisibility', 'EdgeColor', 'EdgeOpacity', 'EdgeWidth', 'UseLineWidthForEdgeThickness',
+    'VertexVisibility', 'VertexColor', 'LineWidth', 'PointSize', 'RenderLinesAsTubes',
+    'RenderPointsAsSpheres',
+)
+
+
+def copy_viewport_property(target, source):
+    texture = source.GetTexture('materialTex')
+    if texture is None:
+        target.DeepCopy(source)
+        return
+    for name in _TEXTURED_PROPERTIES:
+        getattr(target, f'Set{name}')(getattr(source, f'Get{name}')())
+    old = target.GetTexture('materialTex')
+    if old != texture:
+        if old is not None:
+            target.RemoveTexture('materialTex')
+        target.SetORMTexture(texture)
+
+
 @dataclass(frozen=True)
 class ViewportHit:
     name: str
@@ -116,7 +144,7 @@ class ViewportActorMirror:
         prop.SetPickable(source.GetPickable())
         prop.SetUseBounds(source.GetUseBounds())
         entry.transform.DeepCopy(source.GetMatrix())
-        prop.GetProperty().DeepCopy(source.GetProperty())
+        copy_viewport_property(prop.GetProperty(), source.GetProperty())
 
     def actor(self, name):
         entry = self._mirrors.get(name)

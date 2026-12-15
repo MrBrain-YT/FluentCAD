@@ -12,6 +12,7 @@ import pyvista as pv
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from UI.main.body_coloring import COLOR_ARRAY, configure_body_coloring
+from UI.main.finish_rendering import build_finish_layer, set_finish_texture
 from UI.main.move_display_preview import MoveDisplayPreview, move_display_matrix
 from UI.main.move_mesh_subset import move_mesh_subset
 from UI.model.ModelConverter import b123d_to_pro_mesh
@@ -88,6 +89,35 @@ class MoveDisplayPreviewTest(unittest.TestCase):
             np.testing.assert_array_equal(*images)
             self.assertTrue(source.GetVisibility())
             self.assertIs(manager.current_part, shape)
+
+    def test_textured_move_preview_retains_uv_and_owns_texture_reference(self):
+        plotter = pv.Plotter(off_screen=True, window_size=(360, 240))
+        self.addCleanup(plotter.close)
+        manager = ActionManager(plotter)
+        shape = cad.Part([cad.Box(2, 3, 4), cad.Box(2, 3, 4).moved(cad.Pos(6, 0, 0))])
+        manager.display_result(shape)
+        source = plotter.actors['main_part']
+        mesh = source.mapper.dataset
+        owners = manager._cached_solid_topology()[1]
+        layer, texture = build_finish_layer(mesh, {i: (20, 60) for i, owner in enumerate(owners) if owner == 0})
+        source.GetMapper().SetInputData(layer)
+        set_finish_texture(source, texture, enabled=True)
+        configure_body_coloring(source, owners, {0: '#aa3355', 1: '#449977'})
+        preview = MoveDisplayPreview(manager)
+        self.addCleanup(preview.close)
+        plotter.show(auto_close=False)
+        before_count = texture.GetReferenceCount()
+        self.assertTrue(preview.prepare_display(source, (0,)))
+        self.assertGreaterEqual(texture.GetReferenceCount(), before_count + 2)
+        for actor in preview.actors.values():
+            self.assertEqual(actor.GetProperty().GetTexture('materialTex'), texture)
+            self.assertIsNotNone(pv.wrap(actor.GetMapper().GetInput()).active_texture_coordinates)
+        plotter.render()
+        preview.close()
+        del actor
+        self.assertTrue(source.GetVisibility())
+        self.assertEqual(source.GetProperty().GetTexture('materialTex'), texture)
+        plotter.render()
 
     def test_selected_actor_reuses_mesh_and_copy_restores_original_visibility(self):
         plotter = pv.Plotter(off_screen=True, window_size=(600, 450))

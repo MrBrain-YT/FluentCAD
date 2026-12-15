@@ -249,6 +249,43 @@ class RenderedMultiViewTest(unittest.TestCase):
         self.controls.set_display('shaded')
         self.assertIsNone(root.GetMapper().GetInput().GetPointData().GetArray(NO_TRIANGLE_WIRE))
 
+    def test_surface_finish_preserves_picker_ids_and_independent_shaded_panes(self):
+        browser = self.owner.model_browser
+        self.controls.set_viewport_layout('quad')
+        self.plotter.show(auto_close=False)
+        root = self.plotter.actors['main_part']
+        canonical = self.manager._canonical_body_mesh
+        baseline = np.asarray(canonical.cell_data['original_cell_ids']).copy()
+        volume = self.manager.current_part.volume
+        name = browser._current_body_ids()[0]
+        index = browser.face_appearance_index()
+        face_id = next(i for i in range(len(index.owners)) if index.key(i) is not None)
+        faces = index.edit([], {face_id}, '#bd8551', finish={'roughness': 18, 'metalness': 85})
+        browser.finish_appearance_preview(faces=faces)
+        self.controls.refresh_display()
+        root_mesh = root.mapper.dataset
+        self.assertIsNone(canonical.active_texture_coordinates)
+        np.testing.assert_array_equal(root_mesh.cell_data['original_cell_ids'], baseline)
+        texture = root.GetProperty().GetTexture('materialTex')
+        self.assertIsNotNone(texture)
+        for pane in self.scene.secondary.values():
+            mirrored = pane.mirror.actor('main_part')
+            self.assertEqual(mirrored.GetProperty().GetTexture('materialTex'), texture)
+            np.testing.assert_array_equal(pv.wrap(mirrored.GetMapper().GetInput()).cell_data['original_cell_ids'],
+                                          baseline)
+        self.scene.activate('top')
+        self.controls.set_display('wireframe')
+        self.scene.activate('model')
+        self.assertEqual(self.controls.display, 'shaded')
+        self.assertIsNone(self.scene.secondary['top'].mirror.actor('main_part').GetProperty().GetTexture('materialTex'))
+        self.assertIsNotNone(self.scene.secondary['right'].mirror.actor('main_part').GetProperty().GetTexture('materialTex'))
+        self.assertEqual(self.manager.current_part.volume, volume)
+        self.assertEqual(browser._current_body_ids()[0], name)
+        browser.finish_appearance_preview(faces=[])
+        self.controls.refresh_display()
+        self.assertIsNone(root.GetProperty().GetTexture('materialTex'))
+        self.assertEqual(root.GetMapper().GetInput(), canonical)
+
     def test_history_preview_and_visibility_categories_reach_all_real_panes(self):
         self.manager.set_datum_plane_visible(self.datum, True)
         name = self.manager.datum_actor_name(self.datum)

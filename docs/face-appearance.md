@@ -56,3 +56,26 @@ resolved RGB; individual face overrides remain viewport-only.
 inside the document. Find it in the Library's **Favorites** list. Applying it
 directly uses literal RGB; adding it to a design creates a new named swatch.
 Local Favorites changes are independent of the document's Done/Cancel.
+
+## Surface finish
+
+In a modern swatch's **Edit Saved Color** dialog, enable **Customize Surface
+Finish** and set **Roughness** and **Metalness** (0–100%). These are appearance
+controls, not physical material properties. A lower roughness makes reflected
+highlights sharper. Metalness determines how the base color and incident light
+contribute to reflections; it does not assign any material or density.
+
+An applied swatch covers either a body or an individually identified face.
+An explicit face appearance wins over the body's appearance; resetting that
+face restores both the inherited body color and finish. Editing a linked swatch
+updates every linked use of that swatch, including uses currently hidden.
+Deleting the swatch freezes the applied color and finish. Duplication and local
+Favorites copy both settings without linking to the original swatch.
+Wireframe views continue to show linework; independent shaded panes retain
+finish and their own camera.
+
+Saved finishes require .fcad v78. Ordinary project colors continue to use the
+previous format rules. Slicer handoff is unchanged: where 3MF exports body RGB,
+it exports the same resolved color, not face colors or finish. No geometry,
+measurement, mass, opacity or manufacturing finish is changed. Procedural
+texture mapping and image textures are not part of this feature.

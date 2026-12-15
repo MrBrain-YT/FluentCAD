@@ -2,6 +2,7 @@
 from copy import deepcopy
 import re
 
+from UI.model.appearance_finish import validate_appearance_finish
 from UI.model.appearance_identity import merge_visual_style, validate_swatch_id
 from UI.model.body_visibility import (
     describe_body, resolve_solid_body_reference, solid_body_reference, validate_body_reference,
@@ -34,9 +35,9 @@ def validate_body_appearances(value):
     result = []
     seen = set()
     for entry in value:
-        if (not isinstance(entry, dict) or set(entry) - {'body', 'color', 'opacity', 'swatch'}
+        if (not isinstance(entry, dict) or set(entry) - {'body', 'color', 'opacity', 'swatch', 'finish'}
                 or 'body' not in entry or not ({'color', 'opacity'} & entry.keys())
-                or ('swatch' in entry and 'color' not in entry)):
+                or (({'swatch', 'finish'} & entry.keys()) and 'color' not in entry)):
             raise ValueError('Invalid body appearance.')
         reference = entry['body']
         if isinstance(reference, str):
@@ -53,6 +54,8 @@ def validate_body_appearances(value):
         appearance = {'body': deepcopy(reference)}
         if 'color' in entry:
             appearance['color'] = validate_appearance_color(entry['color'])
+        if 'finish' in entry:
+            appearance['finish'] = validate_appearance_finish(entry['finish'])
         if 'swatch' in entry:
             appearance['swatch'] = validate_swatch_id(entry['swatch'])
         if 'opacity' in entry and validate_body_opacity(entry['opacity']) != DEFAULT_BODY_OPACITY:
@@ -138,7 +141,7 @@ def bind_legacy_body_appearances(entries, bodies, names, *, descriptions=None):
     return validate_body_appearances(result)
 
 
-def edit_body_appearances(entries, bodies, names, targets, color=_OMITTED, *, opacity=_OMITTED, swatch=None):
+def edit_body_appearances(entries, bodies, names, targets, color=_OMITTED, *, opacity=_OMITTED, swatch=None, finish=None):
     """Edit only specified properties; None clears an override."""
     indices = set(targets)
     if not indices:
@@ -151,6 +154,10 @@ def edit_body_appearances(entries, bodies, names, targets, color=_OMITTED, *, op
         if color is _OMITTED or color is None:
             raise ValueError('A linked appearance requires its current color.')
         swatch = validate_swatch_id(swatch)
+    if finish is not None:
+        if color is _OMITTED or color is None:
+            raise ValueError('An appearance finish requires a color.')
+        finish = validate_appearance_finish(finish)
     if opacity is not _OMITTED and opacity is not None:
         opacity = validate_body_opacity(opacity)
     if opacity == DEFAULT_BODY_OPACITY:
@@ -168,6 +175,10 @@ def edit_body_appearances(entries, bodies, names, targets, color=_OMITTED, *, op
             elif value is not _OMITTED:
                 previous[key] = value
         if color is not _OMITTED:
+            if finish is None:
+                previous.pop('finish', None)
+            else:
+                previous['finish'] = finish
             if swatch is None:
                 previous.pop('swatch', None)
             else:

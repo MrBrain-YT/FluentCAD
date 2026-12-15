@@ -18,5 +18,9 @@ def merge_visual_style(target, entry):
             target['swatch'] = entry['swatch']
         else:
             target.pop('swatch', None)
+        if 'finish' in entry:
+            target['finish'] = entry['finish'].copy()
+        else:
+            target.pop('finish', None)
     if 'opacity' in entry:
         target['opacity'] = entry['opacity']
