@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
@@ -55,6 +55,30 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner.window.show()
         self.app.processEvents()
         return owner
+
+    def test_materials_ribbon_opens_library_without_a_solid_and_localizes(self):
+        from UI.main.material_library_dialog import MaterialLibraryDialog
+        from UI.main.shell_language import ShellLanguage
+
+        owner = self.workspace(width=1200)
+        locale = owner.shell_language = ShellLanguage(owner)
+        self.addCleanup(self.app.removeEventFilter, locale)
+        locale.configure('Russian', True)
+        group = next(panel for panel in owner.tool_tabs_widgets['utilities'].findChildren(RibbonGroup)
+                     if 'manage_materials' in panel.commands)
+        action = group.commands['manage_materials']
+        self.assertEqual(action.text(), 'Управление материалами…')
+        self.assertFalse(action.icon().isNull())
+        self.assertTrue(action.isEnabled())
+        observed = []
+
+        def on_open(dialog):
+            observed.append((dialog.windowTitle(), dialog.scope.itemText(0), dialog.table.topLevelItemCount()))
+            return QtWidgets.QDialog.Rejected
+
+        with patch.object(MaterialLibraryDialog, 'exec', on_open):
+            action.trigger()
+        self.assertEqual(observed, [('Управление материалами', 'Справочные материалы', 8)])
 
     def test_arc_family_is_nested_in_create_and_overflow_without_losing_commands(self):
         from UI.main.shell_language import ShellLanguage

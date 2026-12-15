@@ -2,14 +2,15 @@
 
 from PySide6 import QtCore, QtWidgets
 
-from UI.model.body_material import validate_body_material
+from UI.main.material_library_dialog import MaterialLibraryDialog, material_entry
 
 
 class PhysicalMaterialDialog(QtWidgets.QDialog):
-    def __init__(self, selection_count, current=None, parent=None, *, translate=None):
+    def __init__(self, selection_count, current=None, parent=None, *, translate=None, settings=None):
         super().__init__(parent)
         self.text = translate or (lambda value: value)
         self.material = None
+        self.settings = settings
         self.setWindowTitle(self.text('Physical Material'))
         form = QtWidgets.QFormLayout(self)
         self.name = QtWidgets.QLineEdit()
@@ -19,6 +20,11 @@ class PhysicalMaterialDialog(QtWidgets.QDialog):
         if current is not None:
             self.name.setText(current['name'])
             self.density.setText(format(current['density_kg_m3'], '.15g'))
+        if settings is not None:
+            self.library_button = QtWidgets.QPushButton(self.text('Choose From Library…'))
+            self.library_button.setAutoDefault(False)
+            self.library_button.clicked.connect(self.choose_from_library)
+            form.addRow(self.library_button)
         form.addRow(self.text('Material name'), self.name)
         form.addRow(self.text('Density (kg/m³)'), self.density)
         note = QtWidgets.QLabel(self.text('Selected bodies: {count}. Appearance is not changed.')
@@ -43,15 +49,21 @@ class PhysicalMaterialDialog(QtWidgets.QDialog):
         self.material = None
         super().accept()
 
+    def choose_from_library(self):
+        dialog = MaterialLibraryDialog(self.settings, self, choose=True, translate=self.text)
+        try:
+            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.material is None:
+                return False
+            self.name.setText(dialog.material['name'])
+            self.density.setText(format(dialog.material['density_kg_m3'], '.15g'))
+            self.error.clear()
+            return True
+        finally:
+            dialog.deleteLater()
+
     def accept(self):
         try:
-            density = float(self.density.text().strip().replace(',', '.'))
-        except ValueError:
-            self.error.setText(self.text('Enter a positive finite density in kg/m³.'))
-            self.density.setFocus()
-            return
-        try:
-            self.material = validate_body_material({'name': self.name.text(), 'density_kg_m3': density})
+            self.material = material_entry(self.name.text(), self.density.text())
         except ValueError as exc:
             self.error.setText(self.text(str(exc)))
             return

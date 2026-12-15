@@ -38,6 +38,7 @@ from UI.model.cylindrical_surface_thicken import (
 from UI.model.sketch_text_frame import (
     has_sketch_text_frame_alignment_manifest, has_sketch_text_frame_manifest,
 )
+from UI.model.appearance_palette import has_appearance_asset_manifest
 from UI.model.document_view import validate_document_view
 from UI.model.face_appearance import validate_face_appearances
 from UI.model.surface_analysis import has_custom_zebra_manifest, has_environment_analysis_manifest
@@ -686,6 +687,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 75
     if manifest.get('view', {}).get('face_appearances'):
         manifest['version'] = 76
+    if has_appearance_asset_manifest(manifest):
+        manifest['version'] = 77
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -879,12 +882,16 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 77)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 78)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             view = manifest.get('view')
+            if (version == 77) != has_appearance_asset_manifest(manifest):
+                raise ValueError('Invalid appearance swatch data version in snapshot.')
+            if version == 77:
+                validate_document_view(view)
             has_face_appearances = isinstance(view, dict) and 'face_appearances' in view
-            if ((version == 76) != has_face_appearances
+            if ((version < 77 and (version == 76) != has_face_appearances)
                     or (has_face_appearances and not validate_face_appearances(view['face_appearances']))):
                 raise ValueError('Invalid face appearance data version in snapshot.')
             if version < 76 and (version == 75) != has_environment_analysis_manifest(manifest):

@@ -2,6 +2,7 @@
 from copy import deepcopy
 import re
 
+from UI.model.appearance_identity import merge_visual_style, validate_swatch_id
 from UI.model.body_visibility import (
     describe_body, resolve_solid_body_reference, solid_body_reference, validate_body_reference,
 )
@@ -33,8 +34,9 @@ def validate_body_appearances(value):
     result = []
     seen = set()
     for entry in value:
-        if (not isinstance(entry, dict) or set(entry) - {'body', 'color', 'opacity'}
-                or 'body' not in entry or not ({'color', 'opacity'} & entry.keys())):
+        if (not isinstance(entry, dict) or set(entry) - {'body', 'color', 'opacity', 'swatch'}
+                or 'body' not in entry or not ({'color', 'opacity'} & entry.keys())
+                or ('swatch' in entry and 'color' not in entry)):
             raise ValueError('Invalid body appearance.')
         reference = entry['body']
         if isinstance(reference, str):
@@ -51,6 +53,8 @@ def validate_body_appearances(value):
         appearance = {'body': deepcopy(reference)}
         if 'color' in entry:
             appearance['color'] = validate_appearance_color(entry['color'])
+        if 'swatch' in entry:
+            appearance['swatch'] = validate_swatch_id(entry['swatch'])
         if 'opacity' in entry and validate_body_opacity(entry['opacity']) != DEFAULT_BODY_OPACITY:
             appearance['opacity'] = entry['opacity']
         if len(appearance) > 1:
@@ -89,7 +93,7 @@ def resolve_body_styles(entries, bodies, names, *, descriptions=None):
     # fallback. Keep unrelated properties on legacy documents.
     for index, entry in sorted(_resolved_entries(entries, bodies, names, descriptions=descriptions),
                                key=lambda match: isinstance(match[1]['body'], str)):
-        styles.setdefault(index, {}).update((key, entry[key]) for key in ('color', 'opacity') if key in entry)
+        merge_visual_style(styles.setdefault(index, {}), entry)
     return styles
 
 
@@ -116,7 +120,7 @@ def bind_legacy_body_appearances(entries, bodies, names, *, descriptions=None):
         if name is None or unique.get(name) != index:
             continue
         promoted[id(entry)] = name
-        bodies_with_legacy.setdefault(name, {}).update((key, entry[key]) for key in ('color', 'opacity') if key in entry)
+        merge_visual_style(bodies_with_legacy.setdefault(name, {}), entry)
     if not promoted:
         return entries
 
@@ -127,14 +131,14 @@ def bind_legacy_body_appearances(entries, bodies, names, *, descriptions=None):
         ref = entry['body']
         if isinstance(ref, str) and ref in bodies_with_legacy:
             # Just like resolve_body_styles: an explicit name wins per property.
-            bodies_with_legacy[ref].update((key, entry[key]) for key in ('color', 'opacity') if key in entry)
+            merge_visual_style(bodies_with_legacy[ref], entry)
         else:
             result.append(entry)
     result.extend({'body': name, **appearance} for name, appearance in bodies_with_legacy.items())
     return validate_body_appearances(result)
 
 
-def edit_body_appearances(entries, bodies, names, targets, color=_OMITTED, *, opacity=_OMITTED):
+def edit_body_appearances(entries, bodies, names, targets, color=_OMITTED, *, opacity=_OMITTED, swatch=None):
     """Edit only specified properties; None clears an override."""
     indices = set(targets)
     if not indices:
@@ -143,6 +147,10 @@ def edit_body_appearances(entries, bodies, names, targets, color=_OMITTED, *, op
         raise ValueError('A selected body no longer exists.')
     if color is not _OMITTED and color is not None:
         color = validate_appearance_color(color)
+    if swatch is not None:
+        if color is _OMITTED or color is None:
+            raise ValueError('A linked appearance requires its current color.')
+        swatch = validate_swatch_id(swatch)
     if opacity is not _OMITTED and opacity is not None:
         opacity = validate_body_opacity(opacity)
     if opacity == DEFAULT_BODY_OPACITY:
@@ -159,6 +167,11 @@ def edit_body_appearances(entries, bodies, names, targets, color=_OMITTED, *, op
                 previous.pop(key, None)
             elif value is not _OMITTED:
                 previous[key] = value
+        if color is not _OMITTED:
+            if swatch is None:
+                previous.pop('swatch', None)
+            else:
+                previous['swatch'] = swatch
         if previous:
             replacements.append({'body': ref, **previous})
     matched = {id(entry) for index, entry in _resolved_entries(entries, bodies, names) if index in indices}

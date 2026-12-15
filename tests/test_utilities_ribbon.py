@@ -48,8 +48,13 @@ class UtilitiesRibbonTest(unittest.TestCase):
         owner.window.show()
         self.app.processEvents()
         groups = shell.findChildren(RibbonGroup)
-        self.assertEqual(len(groups), 3)
-        button = groups[1].buttons['check_model_geometry']
+        self.assertEqual(len(groups), 4)
+        self.assertEqual({next(iter(panel.commands)) for panel in groups},
+                         {'save_as_mesh', 'inspect', 'clear_selection', 'manage_materials'})
+        materials = next(panel for panel in groups if 'manage_materials' in panel.commands)
+        self.assertIn('manage_materials', materials.buttons)
+        inspection = next(panel for panel in groups if 'check_model_geometry' in panel.commands)
+        button = inspection.buttons['check_model_geometry']
         with patch.object(QtWidgets.QMessageBox, 'information') as show:
             QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
         self.assertTrue(show.called)

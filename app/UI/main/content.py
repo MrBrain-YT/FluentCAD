@@ -8393,7 +8393,8 @@ class LayoutManager:
             graph.edit_body_material(targets, None)
             active = [graph.body_material(index) for index in sorted(targets)]
             current = active[0] if all(material == active[0] for material in active) else None
-            dialog = PhysicalMaterialDialog(len(targets), current, self.window, translate=translate)
+            dialog = PhysicalMaterialDialog(len(targets), current, self.window, translate=translate,
+                                            settings=getattr(self, 'settings', None))
             try:
                 if dialog.exec() != QtWidgets.QDialog.Accepted:
                     return False
@@ -8410,6 +8411,16 @@ class LayoutManager:
         except ValueError as exc:
             self.report_status(translate(str(exc)))
             return False
+
+    def manage_materials(self):
+        from UI.main.material_library_dialog import MaterialLibraryDialog
+
+        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
+        dialog = MaterialLibraryDialog(self.settings, self.window, translate=translate)
+        try:
+            return dialog.exec() == QtWidgets.QDialog.Accepted
+        finally:
+            dialog.deleteLater()
 
     def show_body_properties(self, index=None):
         manager = self.action_manager

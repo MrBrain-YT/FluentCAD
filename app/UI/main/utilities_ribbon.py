@@ -45,7 +45,7 @@ def check_model_geometry(owner):
 
 
 def populate_utilities_ribbon(owner, layout):
-    """Build the Make, Inspect and Select groups using real callbacks."""
+    """Build the utility panels using shared workspace callbacks."""
     owner.ribbon_group(layout, 'utilities_make', 'Make', [
         ('save_as_mesh', 'Save As Mesh…', lambda: save_mesh_command(owner)),
         ('utilities_printing', '3D Printing', owner.enter_printing_workspace),
@@ -67,3 +67,6 @@ def populate_utilities_ribbon(owner, layout):
         ('invert_selection', 'Invert Selection', owner.invert_view_selection),
         ('selection_filters', 'Selection Filters', owner.edit_selection_filters),
     ], {'clear_selection'})
+    owner.ribbon_group(layout, 'utilities_materials', 'Materials', [
+        ('manage_materials', 'Manage Materials…', owner.manage_materials),
+    ], {'manage_materials'})

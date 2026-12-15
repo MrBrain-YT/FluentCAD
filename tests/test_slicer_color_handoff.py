@@ -107,6 +107,32 @@ class SlicerColorHandoffTest(unittest.TestCase):
         self.assertEqual(importer.model.GetBuildItems().Count(), 1)
         self.assertEqual(importer.model.GetMeshObjects().Count(), 2)
 
+    def test_linked_project_swatch_exports_current_body_rgb_not_face_override(self):
+        from UI.main.body_coloring import BodyTopology
+        from UI.model.appearance_palette import edit_appearance_asset, new_swatch_id, update_appearance_asset_links
+        from UI.model.face_appearance import FaceAppearanceIndex
+
+        stock = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [4, 5, 6]})
+        graph = FeatureGraph([stock])
+        graph.rebuild()
+        part = graph.latest_solid
+        bodies = list(part.solids())
+        ids = graph.body_names[graph.latest_solid_id]
+        body_id, face_id = new_swatch_id(), new_swatch_id()
+        palette = edit_appearance_asset([], body_id, 'Body finish', '#cc3322', create=True)
+        palette = edit_appearance_asset(palette, face_id, 'Face tint', '#339933', create=True)
+        appearance = edit_body_appearances([], bodies, ids, {0}, '#cc3322', swatch=body_id)
+        index = FaceAppearanceIndex(part, bodies, ids, BodyTopology.from_part(part, bodies).owners)
+        faces = index.edit([], {0}, '#339933', swatch=face_id)
+        palette = edit_appearance_asset(palette, body_id, 'Body finish', '#2255cc')
+        appearance = update_appearance_asset_links(appearance, body_id, '#2255cc')
+        project = self.directory / 'Linked.fcad'
+        save_snapshot(project, part, [], [], feature_graph=graph,
+                      view={'body_appearances': appearance, 'face_appearances': faces, 'appearance_palette': palette})
+        output = export_slicer_transfer(project=project, vendor='bambu', export_root=self.directory)
+        _, groups, parts, _ = inspect_3mf(output)
+        self.assertEqual([groups[obj.attrib['pid']] for obj in parts.values()], ['#2255CC'])
+
     def test_outlet_demo_orca_has_all_fifteen_parts_and_eight_original_colors(self):
         from UI.model import slicer_handoff
         project = ROOT / 'example' / 'FluentCAD-Euro-Socket-Demo.fcad'

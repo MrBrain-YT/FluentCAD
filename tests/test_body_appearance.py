@@ -16,7 +16,8 @@ import vtk
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from UI.main.appearance_dialog import COLOR_MIME, DEFAULT_SWATCH, AppearanceDialog
+from UI.main.appearance_dialog import ASSET_PREFIX, ASSET_ROLE, COLOR_MIME, DEFAULT_SWATCH, AppearanceDialog
+from UI.main.appearance_favorites import FAVORITES_KEY
 from UI.main.appearance_swatch_dialog import AppearanceSwatchDialog
 from UI.main.body_coloring import COLOR_ARRAY, body_face_owners, configure_body_coloring
 from UI.main.content import LayoutManager
@@ -619,6 +620,108 @@ class AppearancePanelTest(unittest.TestCase):
             self.assert_colors({})
         dialog.reject()
         self.assertEqual(self.browser.body_appearance_snapshot(), [])
+
+    def test_duplicate_swatch_rename_recolor_and_freeze_use_identity_not_rgb(self):
+        def choose(prompt, name, color):
+            prompt.name.setText(name)
+            prompt.hex.setText(color)
+            self.assertTrue(prompt.buttons.button(QtWidgets.QDialogButtonBox.Save).isEnabled())
+            return QtWidgets.QDialog.Accepted
+
+        palette = self.open({('body', 0)})
+        with patch.object(AppearanceSwatchDialog, 'exec', lambda prompt: choose(prompt, 'Main', RED)):
+            self.assertTrue(palette._new_asset(RED, 'Main'))
+        original = palette.palette[0]['id']
+        with patch.object(AppearanceSwatchDialog, 'exec', lambda prompt: choose(prompt, 'Trim', RED)):
+            self.assertTrue(palette._new_asset(RED, 'Main', duplicate=True))
+        trim = palette.palette[1]['id']
+        self.assertNotEqual(original, trim)
+        self.assertEqual(palette.in_design.item(1).data(ASSET_ROLE), original)
+        self.assertTrue(palette._apply_swatch(palette.in_design.item(1)))
+        palette.targets = {1}
+        palette.color.setText(BLUE)
+        palette.color.setText(RED)
+        self.assertIsNone(palette.selected_swatch)
+        self.assertTrue(palette.apply_color())
+        face = int(np.flatnonzero(palette.face_owners == 0)[0])
+        palette.scope.setCurrentIndex(1)
+        palette.targets = {face}
+        self.assertTrue(palette._apply_swatch(palette.in_design.item(2)))
+        self.assertIn('Faces: 1', palette.in_design.item(2).toolTip())
+        palette.accept()
+
+        dialog = self.open()
+        with patch.object(AppearanceSwatchDialog, 'exec', lambda prompt: choose(prompt, 'Primary', BLUE)):
+            self.assertTrue(dialog._edit_asset(original, RED, 'Main'))
+        self.assertEqual([(item['color'], item.get('swatch')) for item in dialog.draft],
+                         [(BLUE, original), (RED, None)])
+        self.assertEqual(dialog.faces[0]['color'], RED)
+        self.assertEqual(dialog.faces[0]['swatch'], trim)
+        self.assertEqual(self.browser.body_appearance_snapshot()[0]['color'], RED)
+        dialog.reject()
+        self.assertEqual(self.browser.body_appearance_snapshot()[0]['color'], RED)
+
+        dialog = self.open()
+        with patch.object(AppearanceSwatchDialog, 'exec', lambda prompt: choose(prompt, 'Primary', BLUE)):
+            self.assertTrue(dialog._edit_asset(original, RED, 'Main'))
+        dialog._remove_asset(original)
+        dialog.accept()
+        self.assertEqual(self.browser.body_appearance_snapshot()[0]['color'], BLUE)
+        self.assertNotIn('swatch', self.browser.body_appearance_snapshot()[0])
+        self.assertEqual(self.browser.face_appearance_snapshot()[0]['swatch'], trim)
+        self.assertEqual(self.browser.appearance_palette_snapshot(), [{'id': trim, 'name': 'Trim', 'color': RED}])
+
+    def test_drag_accepts_only_live_design_swatch_id_and_favorites_remain_local(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.owner.settings = QtCore.QSettings(str(Path(directory.name) / 'favorites.ini'), QtCore.QSettings.IniFormat)
+        self.owner.settings.setValue(FAVORITES_KEY, 'bad JSON')
+        dialog = self.open({('body', 0)})
+        with patch.object(AppearanceSwatchDialog, 'exec', lambda _dialog: QtWidgets.QDialog.Accepted):
+            self.assertTrue(dialog._new_asset(RED, 'Shared'))
+        identity = dialog.palette[0]['id']
+        row = self.browser.object_rows[('body', 0)]
+
+        class PaletteDrop(QtGui.QDropEvent):
+            def __init__(self, value, source):
+                self.origin = source
+                self.payload = QtCore.QMimeData()
+                self.payload.setData(COLOR_MIME, value)
+                super().__init__(QtCore.QPointF(5, 5), QtCore.Qt.CopyAction, self.payload,
+                                 QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+
+            def source(self):
+                return self.origin
+
+        with patch.object(self.browser, 'itemAt', return_value=row):
+            surface = self.browser.viewport()
+            payload = ASSET_PREFIX + identity.encode('ascii')
+            for value, source in ((payload, dialog.library), (ASSET_PREFIX + b'a' * 32, dialog.in_design)):
+                invalid = PaletteDrop(value, source)
+                self.assertFalse(dialog.eventFilter(surface, invalid))
+                self.assertFalse(invalid.isAccepted())
+            valid = PaletteDrop(payload, dialog.in_design)
+            self.assertTrue(dialog.eventFilter(surface, valid))
+            self.assertEqual(dialog.draft[0]['swatch'], identity)
+        self.assertTrue(dialog._manage_favorite('Shared', RED))
+        dialog.reject()
+        self.assertEqual(self.browser.body_appearance_snapshot(), [])
+        self.assertEqual(self.browser.appearance_palette_snapshot(), [])
+        other = self.open({('body', 0)})
+        other.library_source.setCurrentIndex(1)
+        self.assertEqual(other.library.count(), 1)
+        item = other.library.item(0)
+        self.assertEqual(item.text(), 'Shared')
+        self.assertIsNone(item.data(ASSET_ROLE))
+        self.assertTrue(other._apply_swatch(item))
+        self.assertEqual(other.draft[0]['color'], RED)
+        self.assertNotIn('swatch', other.draft[0])
+        other.search.setText('invalid filter')
+        self.assertTrue(other.library.item(0).isHidden())
+        other.search.clear()
+        self.assertTrue(other._manage_favorite('Shared', RED, remove=True))
+        self.assertEqual(other.library.count(), 0)
+        other.reject()
 
     def test_shortcut_on_canvas_is_a_regular_letter_in_a_text_field(self):
         owner = self.owner

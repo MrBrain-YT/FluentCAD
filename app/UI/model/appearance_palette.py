@@ -1,5 +1,8 @@
 """Named project colors. Deleting a swatch never removes an applied color."""
 import unicodedata
+from uuid import uuid4
+
+from UI.model.appearance_identity import validate_swatch_id
 
 from UI.model.body_appearance import validate_appearance_color, validate_body_appearances
 
@@ -26,20 +29,28 @@ def validate_appearance_palette(value):
     if not isinstance(value, list) or len(value) > MAX_PROJECT_SWATCHES:
         raise ValueError(f'A project can contain at most {MAX_PROJECT_SWATCHES} saved colors.')
     result = []
-    names, colors = set(), set()
+    names, colors, identities = set(), set(), set()
     for entry in value:
-        if not isinstance(entry, dict) or set(entry) != {'name', 'color'}:
+        if not isinstance(entry, dict) or set(entry) not in ({'name', 'color'}, {'name', 'color', 'id'}):
             raise ValueError('Invalid project color.')
         name = validate_swatch_name(entry['name'])
         color = validate_appearance_color(entry['color'])
         key = swatch_name_key(name)
         if key in names:
             raise ValueError('A saved color already has that name.')
-        if color in colors:
-            raise ValueError('That color is already saved in this design.')
-        result.append({'name': name, 'color': color})
+        style = {'name': name, 'color': color}
+        if 'id' in entry:
+            identity = validate_swatch_id(entry['id'])
+            if identity in identities:
+                raise ValueError('Duplicate appearance swatch identity.')
+            identities.add(identity)
+            style['id'] = identity
+        else:
+            if color in colors:
+                raise ValueError('That legacy color is already saved in this design.')
+            colors.add(color)
+        result.append(style)
         names.add(key)
-        colors.add(color)
     return result
 
 
@@ -47,7 +58,7 @@ def edit_appearance_palette(entries, name, color, *, replaces=None):
     """Return a validated project palette, keeping edited swatches in place."""
     result = [entry.copy() for entry in entries]
     if replaces is not None:
-        index = next((i for i, entry in enumerate(result) if entry['color'] == replaces), None)
+        index = next((i for i, entry in enumerate(result) if 'id' not in entry and entry['color'] == replaces), None)
         if index is None:
             raise ValueError('That saved color no longer exists.')
         result[index] = {'name': name, 'color': color}
@@ -57,7 +68,7 @@ def edit_appearance_palette(entries, name, color, *, replaces=None):
 
 
 def remove_appearance_swatch(entries, color):
-    return validate_appearance_palette([entry for entry in entries if entry['color'] != color])
+    return validate_appearance_palette([entry for entry in entries if 'id' in entry or entry['color'] != color])
 
 
 def replace_applied_color(entries, previous, color):
@@ -65,6 +76,83 @@ def replace_applied_color(entries, previous, color):
     previous = validate_appearance_color(previous)
     color = validate_appearance_color(color)
     return validate_body_appearances([
-        {**entry, 'color': color} if entry.get('color') == previous else entry
+        {**entry, 'color': color} if entry.get('color') == previous and 'swatch' not in entry else entry
         for entry in entries
     ])
+
+
+def swatch_index(entries, identity):
+    return next((index for index, item in enumerate(entries) if item.get('id') == identity), None)
+
+
+def unique_swatch_name(entries, base, *, suffix=''):
+    names = {swatch_name_key(entry['name']) for entry in entries}
+    for counter in range(len(names) + 1):
+        ending = suffix + (f' {counter + 1}' if counter else '')
+        head = base[:MAX_SWATCH_NAME - len(ending)].rstrip()
+        candidate = head + ending
+        if swatch_name_key(candidate) not in names:
+            return candidate
+    raise ValueError('Could not choose a unique swatch name.')
+
+
+def new_swatch_id():
+    return uuid4().hex
+
+
+def edit_appearance_asset(entries, identity, name, color, *, create=False):
+    identity = validate_swatch_id(identity)
+    result = [entry.copy() for entry in entries]
+    item = {'id': identity, 'name': name, 'color': color}
+    index = swatch_index(result, identity)
+    if (index is None) != create:
+        raise ValueError('The appearance swatch changed or no longer exists.')
+    if create:
+        result.append(item)
+    else:
+        result[index] = item
+    return validate_appearance_palette(result)
+
+
+def remove_appearance_asset(entries, identity):
+    identity = validate_swatch_id(identity)
+    if swatch_index(entries, identity) is None:
+        raise ValueError('That appearance swatch no longer exists.')
+    return validate_appearance_palette([entry for entry in entries if entry.get('id') != identity])
+
+
+def update_appearance_asset_links(entries, identity, color):
+    """Update only linked occurrences, or freeze their current RGB on deletion."""
+    validate_swatch_id(identity)
+    if color is not None:
+        color = validate_appearance_color(color)
+    result = []
+    for entry in entries:
+        entry = dict(entry)
+        if entry.get('swatch') == identity:
+            if color is None:
+                del entry['swatch']
+            else:
+                entry['color'] = color
+        result.append(entry)
+    return result
+
+
+def validate_appearance_links(palette, *assignments):
+    colors = {item['id']: item['color'] for item in palette if 'id' in item}
+    for group in assignments:
+        for item in group:
+            if 'swatch' in item and colors.get(item['swatch']) != item.get('color'):
+                raise ValueError('An appearance link has a missing swatch or inconsistent color.')
+
+
+def has_appearance_asset_manifest(manifest):
+    view = manifest.get('view')
+    if not isinstance(view, dict):
+        return False
+    for field, key in (('appearance_palette', 'id'), ('body_appearances', 'swatch'),
+                       ('face_appearances', 'swatch')):
+        entries = view.get(field)
+        if isinstance(entries, list) and any(isinstance(item, dict) and key in item for item in entries):
+            return True
+    return False

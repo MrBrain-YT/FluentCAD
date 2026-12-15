@@ -1,0 +1,157 @@
+"""Native material browser transactions and immutable physical assignments."""
+from pathlib import Path
+import os
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from PySide6 import QtCore, QtWidgets
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+
+from UI.main.material_library_dialog import (
+    MATERIALS_KEY, LocalMaterialLibrary, MaterialEntryDialog, MaterialLibraryDialog, material_entry,
+)
+from UI.main.physical_material_dialog import PhysicalMaterialDialog
+from UI.model.material_catalog import (
+    REFERENCE_MATERIALS, duplicate_material_name, edit_catalog, validate_material_catalog,
+)
+from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.mass_properties import MassInput, combined_mass, solid_integrals
+from UI.model.snapshot import load_snapshot, save_snapshot
+
+
+class MaterialCatalogTest(unittest.TestCase):
+    def test_reference_density_conversion_and_validated_catalog(self):
+        material = REFERENCE_MATERIALS[0]
+        self.assertEqual(material.assignment(), {'name': 'Aluminum (element)', 'density_kg_m3': 2698.9})
+        self.assertTrue(material.source.endswith('matno=013'))
+        self.assertTrue(all(row.assignment()['density_kg_m3'] > 0 for row in REFERENCE_MATERIALS))
+        custom = material_entry('  My polymer  ', '1020,5')
+        self.assertEqual(custom, {'name': 'My polymer', 'density_kg_m3': 1020.5})
+        for value in ('nan', 'inf', '-1', '', '0', '12 000'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                material_entry('Material', value)
+        for entries in ({}, [custom] * 65, [custom, {**custom, 'name': 'ｍｙ　ＰＯＬＹＭＥＲ'}]):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                validate_material_catalog(entries)
+        renamed = edit_catalog([custom], {'name': 'Variant', 'density_kg_m3': 1.}, replace=custom['name'])
+        self.assertEqual(renamed[0]['name'], 'Variant')
+        self.assertEqual(duplicate_material_name([custom, {**custom, 'name': 'My polymer copy'}], custom['name']),
+                         'My polymer copy 2')
+
+
+class MaterialLibraryWorkflowTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.settings = QtCore.QSettings(str(self.root / 'settings.ini'), QtCore.QSettings.IniFormat)
+        self.db = LocalMaterialLibrary(self.settings)
+
+    def dialog(self, cls=MaterialLibraryDialog, **kwargs):
+        dialog = cls(self.settings, **kwargs)
+        self.addCleanup(dialog.close)
+        return dialog
+
+    def test_reference_search_and_explicit_choose_only_fills_assignment_editor(self):
+        editor = PhysicalMaterialDialog(1, settings=self.settings)
+        self.addCleanup(editor.close)
+        self.assertIsNone(editor.material)
+
+        def choose(browser):
+            browser.search.setText('copper 8960')
+            self.assertEqual(browser.table.topLevelItemCount(), 1)
+            self.assertFalse(browser.action.isEnabled())
+            browser.table.setCurrentItem(browser.table.topLevelItem(0))
+            self.assertTrue(browser.action.isEnabled())
+            browser.action.click()
+            return browser.result()
+
+        with patch.object(MaterialLibraryDialog, 'exec', choose):
+            self.assertTrue(editor.choose_from_library())
+        self.assertIsNone(editor.material)
+        self.assertEqual(editor.name.text(), 'Copper (element)')
+        self.assertEqual(editor.density.text(), '8960')
+        editor.accept()
+        self.assertEqual(editor.material, {'name': 'Copper (element)', 'density_kg_m3': 8960.})
+
+    def test_local_create_duplicate_edit_remove_save_and_cancel(self):
+        def enter(name, density):
+            def run(editor):
+                editor.name.setText(name)
+                editor.density.setText(density)
+                editor.accept()
+                return editor.result()
+            return run
+
+        library = self.dialog()
+        self.assertFalse(library.action.isEnabled())
+        with patch.object(MaterialEntryDialog, 'exec', enter('Test composite', '1450')):
+            self.assertTrue(library.new_material())
+        self.assertTrue(library.local)
+        self.assertEqual(library._selected()['name'], 'Test composite')
+        self.assertEqual(self.db.load(), [])
+        library.reject()
+        self.assertEqual(self.db.load(), [])
+
+        library = self.dialog()
+        library.search.setText('aluminum')
+        library.table.setCurrentItem(library.table.topLevelItem(0))
+        self.assertFalse(library.edit_button.isEnabled())
+        self.assertFalse(library.remove_button.isEnabled())
+        with patch.object(MaterialEntryDialog, 'exec', enter('Mill stock', '2760')):
+            self.assertTrue(library.duplicate_material())
+        self.assertEqual(library._selected()['name'], 'Mill stock')
+        with patch.object(MaterialEntryDialog, 'exec', enter('6060 measured', '2700,2')):
+            self.assertTrue(library.edit_material())
+        self.assertTrue(library.action.isEnabled())
+        library.action.click()
+        self.assertEqual(self.db.load(), [{'name': '6060 measured', 'density_kg_m3': 2700.2}])
+
+        selector = self.dialog(choose=True)
+        selector.scope.setCurrentIndex(1)
+        selector.table.setCurrentItem(selector.table.topLevelItem(0))
+        selector.accept()
+        self.assertEqual(selector.material, self.db.load()[0])
+
+        library = self.dialog()
+        library.scope.setCurrentIndex(1)
+        library.table.setCurrentItem(library.table.topLevelItem(0))
+        self.assertTrue(library.remove_material())
+        library.action.click()
+        self.assertEqual(self.db.load(), [])
+
+    def test_catalog_changes_do_not_reassign_existing_material_or_mass(self):
+        block = Feature.create('Block', 'primitive', {'type': 'box', 'dimensions': [10, 10, 10]})
+        graph = FeatureGraph([block])
+        graph.rebuild()
+        first = {'name': 'Milled stock', 'density_kg_m3': 2700.}
+        self.db.save([first], previous=[])
+        assigned = graph.edit_body_material({0}, self.db.load()[0])
+        self.db.save([{**first, 'density_kg_m3': 2770.}], previous=[first])
+        snapshot = self.root / 'fixed-density.fcad'
+        save_snapshot(snapshot, assigned.latest_solid, [], [], feature_graph=assigned)
+        _, _, _, loaded = load_snapshot(snapshot, include_feature_graph=True)
+        self.assertEqual(loaded.body_material(0), first)
+        volume = solid_integrals(loaded.latest_solid.solids()[0])
+        mass = combined_mass([MassInput(volume, loaded.body_material(0)['density_kg_m3'])])
+        self.assertAlmostEqual(mass.mass_kg, 0.0027, places=9)
+        self.assertEqual(self.db.load()[0]['density_kg_m3'], 2770.)
+
+    def test_stale_library_dialog_never_overwrites_a_newer_save(self):
+        self.settings.setValue(MATERIALS_KEY, '{"invalid":"old"}')
+        self.assertEqual(self.db.load(), [])
+        old = self.dialog()
+        self.db.save([{'name': 'Newer', 'density_kg_m3': 2000.}], previous=[])
+        old.draft = [{'name': 'Old draft', 'density_kg_m3': 3000.}]
+        old.accept()
+        self.assertFalse(old.error.isHidden())
+        self.assertIn('changed', old.error.text())
+        self.assertEqual(self.db.load(), [{'name': 'Newer', 'density_kg_m3': 2000.}])

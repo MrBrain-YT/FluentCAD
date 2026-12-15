@@ -3,13 +3,13 @@
 The inferred lineage stays transient. .fcad stores the established geometric
 witnesses, so existing v1 readers can still load the edited legacy project.
 """
+from UI.model.appearance_identity import merge_visual_style
 from UI.model.body_appearance import MAX_BODY_OVERRIDES, _resolved_entries, validate_body_appearances
 from UI.model.body_lineage import body_names_for_feature
 from UI.model.body_visibility import describe_body, resolve_body_reference
 
 
 _SUPPORTED_STOCK = {'primitive', 'extrude', 'fillet', 'chamfer'}
-_APPEARANCE_FIELDS = ('color', 'opacity')
 _MAX_LEGACY_BODIES = 64
 _MAX_LEGACY_STEPS = 100
 
@@ -103,7 +103,7 @@ def preserve_legacy_appearance_on_parameter_edit(entries, original, candidate):
             continue
         if any(other['body'] == reference for other in entries):
             continue  # An explicitly saved witness wins, including from Undo.
-        additions.setdefault(j, {'body': reference}).update((key, entry[key]) for key in _APPEARANCE_FIELDS if key in entry)
+        merge_visual_style(additions.setdefault(j, {'body': reference}), entry)
     if not additions or len(entries) + len(additions) > MAX_BODY_OVERRIDES:
         return entries
     return validate_body_appearances([*entries, *additions.values()])

@@ -15,6 +15,7 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
 from OCP.Bnd import Bnd_Box
 
+from UI.model.appearance_identity import validate_swatch_id
 from UI.model.body_appearance import validate_appearance_color
 
 MAX_FACE_OVERRIDES = 1024
@@ -29,7 +30,7 @@ def validate_face_appearances(entries):
     normalized = []
     seen = set()
     for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {'body', 'face', 'color'}:
+        if not isinstance(entry, dict) or set(entry) not in ({'body', 'face', 'color'}, {'body', 'face', 'color', 'swatch'}):
             raise ValueError('Invalid face appearance.')
         body, face = entry['body'], entry['face']
         if (not isinstance(body, str) or not body.strip() or len(body) > 4096
@@ -40,13 +41,16 @@ def validate_face_appearances(entries):
         if key in seen:
             raise ValueError('Duplicate face appearance identity.')
         seen.add(key)
-        normalized.append({'body': body, 'face': face, 'color': validate_appearance_color(entry['color'])})
+        style = {'body': body, 'face': face, 'color': validate_appearance_color(entry['color'])}
+        if 'swatch' in entry:
+            style['swatch'] = validate_swatch_id(entry['swatch'])
+        normalized.append(style)
     return normalized
 
 
 def replace_face_appearance_color(entries, old, new):
     return validate_face_appearances([
-        {**entry, 'color': new} if entry['color'] == old else entry for entry in entries
+        {**entry, 'color': new} if entry['color'] == old and 'swatch' not in entry else entry for entry in entries
     ])
 
 
@@ -206,19 +210,26 @@ class FaceAppearanceIndex:
         token = self._body_index(owner)[0].get(face)
         return (name, token) if token else None
 
-    def resolve(self, entries):
-        colors = {}
+    def resolve_styles(self, entries):
+        styles = {}
         for entry in entries:
             owner = self.name_to_owner.get(entry['body'])
             if owner is not None:
                 index = self._body_index(owner)[1].get(entry['face'])
                 if index is not None:
-                    colors[index] = entry['color']
-        return colors
+                    styles[index] = entry
+        return styles
 
-    def edit(self, entries, targets, color):
+    def resolve(self, entries):
+        return {index: entry['color'] for index, entry in self.resolve_styles(entries).items()}
+
+    def edit(self, entries, targets, color, *, swatch=None):
         if not targets:
             raise ValueError('Select at least one face.')
+        if swatch is not None:
+            swatch = validate_swatch_id(swatch)
+            if color is None:
+                raise ValueError('A linked appearance requires its current color.')
         keys = {self.key(index) for index in targets}
         if None in keys:
             raise ValueError('Select an unambiguous planar or cylindrical face on a modeled solid.')
@@ -229,5 +240,8 @@ class FaceAppearanceIndex:
         else:
             color = validate_appearance_color(color)
             for body, face in sorted(keys):
-                result[body, face] = {'body': body, 'face': face, 'color': color}
+                style = {'body': body, 'face': face, 'color': color}
+                if swatch is not None:
+                    style['swatch'] = swatch
+                result[body, face] = style
         return validate_face_appearances(list(result.values()))

@@ -8,7 +8,7 @@ from build123d import GeomType
 from UI.main.body_coloring import BodyTopology, configure_body_coloring, set_body_coloring_enabled
 from UI.main.icons import chrome_icon, tool_icon
 from UI.main.workspace_controls import set_chrome_glyph
-from UI.model.appearance_palette import validate_appearance_palette
+from UI.model.appearance_palette import validate_appearance_links, validate_appearance_palette
 from UI.model.face_appearance import FaceAppearanceIndex, validate_face_appearances
 from UI.model.object_visibility import OBJECT_CATEGORIES
 from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, bind_legacy_body_appearances, edit_body_appearances,
@@ -2306,6 +2306,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         new_bodies = self._body_appearances if bodies is None else validate_body_appearances(bodies)
         new_faces = self._face_appearances if faces is None else validate_face_appearances(faces)
         new_palette = self._appearance_palette if palette is None else validate_appearance_palette(palette)
+        validate_appearance_links(new_palette, new_bodies, new_faces)
         self._body_appearances, self._face_appearances, self._appearance_palette = new_bodies, new_faces, new_palette
         self.preview_appearance(bodies=None, faces=None)
 

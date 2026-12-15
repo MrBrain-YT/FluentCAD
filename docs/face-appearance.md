@@ -29,3 +29,30 @@ continue using the format version required by their other features.
 
 Workflow reference: [Autodesk Fusion: Apply appearances to components, bodies,
 and faces in a design](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/GUID-D59206EC-875D-4890-8088-AD23E5364951.htm).
+
+## Named appearance swatches and Favorites
+
+Use **+** in **In This Design** or right-click a library color and choose
+**Save Color to Design** to create a named swatch. Applying or dragging a named
+swatch from this design links only the selected bodies or faces to it. The
+panel shows when a linked swatch is selected; typing a color directly applies
+a literal RGB value instead.
+
+Use the swatch's menu to **Duplicate Appearance**, even if the copy will start
+with the same RGB; the two swatches remain independent. **Edit Saved Color**
+updates only bodies and faces linked to that specific swatch. **Remove Saved
+Color** detaches its assignments while preserving their current color. This
+doesn't delete the painted appearance or reset it to the underlying body
+style. **Cancel** discards project palette and appearance changes together.
+
+Older palette rows and their literal colors are not silently turned into links.
+Use **Duplicate Appearance** to create an independent modern swatch from an
+older row, then apply it explicitly. The resulting project uses .fcad v77
+whenever it contains named swatch identities or linked assignments. Body
+exports that already supported design color continue to see the current
+resolved RGB; individual face overrides remain viewport-only.
+
+**Copy to Favorites** saves an independent color copy on this computer, not
+inside the document. Find it in the Library's **Favorites** list. Applying it
+directly uses literal RGB; adding it to a design creates a new named swatch.
+Local Favorites changes are independent of the document's Done/Cancel.

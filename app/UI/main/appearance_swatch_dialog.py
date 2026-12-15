@@ -1,16 +1,18 @@
 """Edit a named, portable color in the project's appearance palette."""
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from UI.model.appearance_palette import MAX_SWATCH_NAME, edit_appearance_palette
+from UI.model.appearance_palette import MAX_SWATCH_NAME, edit_appearance_asset, edit_appearance_palette
 from UI.model.body_appearance import validate_appearance_color
 
 
 class AppearanceSwatchDialog(QtWidgets.QDialog):
-    def __init__(self, palette, color, name, *, replaces=None, used=False, parent=None):
+    def __init__(self, palette, color, name, *, replaces=None, used=False, asset=None, create=False, parent=None):
         super().__init__(parent)
-        self.setWindowTitle('Edit Saved Color' if replaces else 'Save Color to Design')
+        self.setWindowTitle('Edit Saved Color' if replaces or (asset and not create) else 'Save Color to Design')
         self.palette = palette
         self.replaces = replaces
+        self.asset = asset
+        self.create_asset = create
         self.edited = None
         self.new_color = None
         self.name = QtWidgets.QLineEdit(name)
@@ -42,6 +44,10 @@ class AppearanceSwatchDialog(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(self.update_bodies)
+        if asset and not create:
+            info = QtWidgets.QLabel('Only bodies and faces linked to this swatch will change.')
+            info.setWordWrap(True)
+            layout.addWidget(info)
         layout.addWidget(self.error)
         layout.addWidget(self.buttons)
         self.name.textChanged.connect(self._refresh)
@@ -59,8 +65,12 @@ class AppearanceSwatchDialog(QtWidgets.QDialog):
 
     def _refresh(self):
         try:
-            self.edited = edit_appearance_palette(self.palette, self.name.text(), self.hex.text(),
-                                                  replaces=self.replaces)
+            if self.asset:
+                self.edited = edit_appearance_asset(self.palette, self.asset, self.name.text(),
+                                                    self.hex.text(), create=self.create_asset)
+            else:
+                self.edited = edit_appearance_palette(self.palette, self.name.text(), self.hex.text(),
+                                                      replaces=self.replaces)
             self.new_color = validate_appearance_color(self.hex.text())
             error = ''
         except ValueError as exc:

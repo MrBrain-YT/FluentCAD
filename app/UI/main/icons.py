@@ -940,6 +940,14 @@ def _draw(g, key):
         for y in (11, 17, 23):
             g.line((9, y), (23, y), width=1.3)
         g.line((16, 8), (16, 26), width=1.2)
+    elif key in ('manage_materials', 'physical_material'):
+        g.rect(5, 7, 21, 20, fill=LIGHT, radius=2)
+        g.line((10, 7), (10, 27), color=SHADE)
+        g.line((13, 13), (23, 13), color=SHADE)
+        g.line((13, 18), (23, 18), color=TEAL)
+        g.line((13, 23), (23, 23), color=SHADE)
+        if key == 'physical_material':
+            g.oval(24, 24, 4., fill=LIGHT, color=TEAL)
     elif key == 'check_model_geometry':
         g.polygon((5, 12), (14, 7), (24, 12), (14, 17), fill=LIGHT)
         g.polygon((5, 12), (14, 17), (24, 12), (24, 22), (14, 27), (5, 22), fill=MID)

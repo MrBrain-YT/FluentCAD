@@ -1,7 +1,7 @@
 """Serialized camera and display state for a FluentCAD document."""
 import math
 
-from UI.model.appearance_palette import validate_appearance_palette
+from UI.model.appearance_palette import validate_appearance_links, validate_appearance_palette
 from UI.model.body_appearance import validate_body_appearances
 from UI.model.face_appearance import validate_face_appearances
 from UI.model.display_styles import DISPLAY_MODES
@@ -132,6 +132,8 @@ def validate_document_view(value):
         palette = validate_appearance_palette(value['appearance_palette'])
         if palette:
             result['appearance_palette'] = palette
+    validate_appearance_links(result.get('appearance_palette', []), result.get('body_appearances', []),
+                              result.get('face_appearances', []))
     axes = value.get('axes', True)
     if type(axes) is not bool:
         raise ValueError('Invalid viewport axes state.')
