@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from UI.main.finish_rendering import build_finish_layer, face_finish_keys, set_finish_texture
 from UI.model.appearance_finish import validate_appearance_finish
+from UI.model.viewport_actor_mirror import copy_viewport_property, same_vtk_texture
 
 
 def _flat_display_mesh():
@@ -60,6 +61,21 @@ class FinishLayerTests(unittest.TestCase):
             np.testing.assert_array_equal(mesh.cell_data[name], layer.cell_data[name])
         self.assertEqual(build_finish_layer(mesh, {99: (10, 90)}), (mesh, None))
 
+    def test_live_edit_replaces_texture_when_face_and_tile_index_do_not_change(self):
+        mesh = _flat_display_mesh()
+        src, dst = vtkActor(), vtkActor()
+        baseline, first = build_finish_layer(mesh, {11: (10, 60)})
+        refined, second = build_finish_layer(mesh, {11: (70, 15)})
+        np.testing.assert_array_equal(baseline.active_texture_coordinates, refined.active_texture_coordinates)
+        self.assertFalse(same_vtk_texture(first, second))
+        for texture in (first, second):
+            set_finish_texture(src, texture, enabled=True)
+            copy_viewport_property(dst.GetProperty(), src.GetProperty())
+            for actor in (src, dst):
+                actual = actor.GetProperty().GetTexture('materialTex')
+                self.assertTrue(same_vtk_texture(actual, texture))
+                np.testing.assert_array_equal(actual.to_array(), texture.to_array())
+
     def test_native_stock_pbr_distinguishes_finishes_with_cell_rgb_and_clears(self):
         mesh = _flat_display_mesh()
         plotter = pv.Plotter(off_screen=True, window_size=(400, 200), lighting=None)
@@ -94,10 +110,18 @@ class FinishLayerTests(unittest.TestCase):
         reversed_render = sample(flipped, flipped_texture, True)
         self.assertGreater(np.max(abs(rendered[0] - rendered[1])), 10)
         np.testing.assert_allclose(rendered, reversed_render[::-1], atol=2)
-        for different in ((right[0], left[1]), (left[0], right[1])):
-            mixed, mixed_texture = build_finish_layer(mesh, {3: left, 11: different})
+        # At fixed high metalness the roughness difference is strong;
+        # at fixed high roughness the metalness difference is strong.
+        for fixed, changed in (((8, 86), (78, 86)), ((78, 0), (78, 86))):
+            mixed, mixed_texture = build_finish_layer(mesh, {3: fixed, 11: changed})
             resolved = sample(mixed, mixed_texture, True)
             self.assertGreater(np.max(abs(resolved[0] - resolved[1])), 7)
+        updated, updated_texture = build_finish_layer(mesh, {3: left, 11: (85, 95)})
+        unchanged, unchanged_texture = build_finish_layer(mesh, {3: left, 11: right})
+        before = sample(unchanged, unchanged_texture, True)
+        after = sample(updated, updated_texture, True)
+        np.testing.assert_allclose(after[0], before[0], atol=2)
+        self.assertGreater(np.max(abs(after[1] - before[1])), 7)
         np.testing.assert_allclose(sample(layer, texture, False), baseline, atol=2)
         self.assertIsNone(actor.GetProperty().GetTexture('materialTex'))
 

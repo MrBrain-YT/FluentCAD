@@ -20,6 +20,14 @@ _TEXTURED_PROPERTIES = (
 )
 
 
+def same_vtk_texture(left, right):
+    """Texture wrapper equality does not compare the underlying VTK image."""
+    return left is right or (
+        left is not None and right is not None
+        and left.GetAddressAsString('') == right.GetAddressAsString('')
+    )
+
+
 def copy_viewport_property(target, source):
     texture = source.GetTexture('materialTex')
     if texture is None:
@@ -35,7 +43,7 @@ def copy_viewport_property(target, source):
         if setter is not None and getter is not None:
             setter(getter())
     old = target.GetTexture('materialTex')
-    if old != texture:
+    if not same_vtk_texture(old, texture):
         if old is not None:
             target.RemoveTexture('materialTex')
         target.SetORMTexture(texture)

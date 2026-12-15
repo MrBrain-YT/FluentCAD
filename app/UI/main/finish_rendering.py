@@ -3,6 +3,7 @@ import numpy as np
 import pyvista as pv
 
 from UI.model.appearance_finish import DEFAULT_FINISH, finish_key
+from UI.model.viewport_actor_mirror import same_vtk_texture
 
 
 ORM_TEXTURE = 'materialTex'
@@ -103,9 +104,10 @@ def set_finish_texture(actor, texture, *, enabled):
     prop = actor.GetProperty()
     active = texture is not None and enabled
     current = prop.GetTexture(ORM_TEXTURE)
-    if current is not None and (not active or current != texture):
+    same_texture = same_vtk_texture(current, texture)
+    if current is not None and (not active or not same_texture):
         prop.RemoveTexture(ORM_TEXTURE)
-    if active and current != texture:
+    if active and not same_texture:
         prop.SetORMTexture(texture)
     roughness, metalness = (100, 100) if active else DEFAULT_FINISH
     prop.SetRoughness(roughness / 100)
