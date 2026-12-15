@@ -1,8 +1,10 @@
 """The Design workspace Appearance panel and its transient body-paint session."""
 from PySide6 import QtCore, QtGui, QtWidgets
+import pyvista as pv
 
 from UI.main.appearance_swatch_dialog import AppearanceSwatchDialog
 from UI.model.appearance_palette import remove_appearance_swatch, replace_applied_color
+from UI.model.face_appearance import clear_body_face_appearances, replace_face_appearance_color
 from UI.model.body_appearance import (
     DEFAULT_BODY_COLOR, edit_body_appearances, resolve_body_appearances, validate_appearance_color,
 )
@@ -74,7 +76,7 @@ class AppearanceDialog(QtWidgets.QDialog):
     kind = 'appearance'
     result_shape = None
 
-    def __init__(self, owner, initial=()):
+    def __init__(self, owner, initial=(), *, initial_faces=()):
         super().__init__(owner.window)
         self.owner = owner
         self.manager = owner.action_manager
@@ -86,11 +88,21 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.face_owners = self.browser.body_topology(self.bodies).owners
         self.original = self.browser.body_appearance_snapshot()
         self.draft = self.browser.body_appearance_snapshot()
+        self.original_faces = self.browser.face_appearance_snapshot()
+        self.faces = self.browser.face_appearance_snapshot()
+        self.face_targets = {index for index in initial_faces if self._body_from_face(index) is not None}
+        self._body_targets = set()
+        self._face_mode = bool(self.face_targets)
+        self.translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
         self.original_palette = self.browser.appearance_palette_snapshot()
         self.palette = self.browser.appearance_palette_snapshot()
         self.targets = set(index for index in initial if 0 <= index < len(self.bodies))
+        self._body_targets = self.targets
+        if self._face_mode:
+            self.targets = self.face_targets
         self.drop_surfaces = {}
         self.previous_highlights = []
+        self.face_outline = None
         self.selected_color = DEFAULT_BODY_COLOR
         self.setWindowTitle('Appearance')
         self._build_ui()
@@ -103,9 +115,12 @@ class AppearanceDialog(QtWidgets.QDialog):
         layout.setContentsMargins(2, 4, 2, 4)
         layout.setSpacing(5)
         form = QtWidgets.QFormLayout()
-        scope = QtWidgets.QLabel('Bodies')
-        scope.setAccessibleName('Appearance scope: Bodies')
-        form.addRow('Apply to:', scope)
+        self.scope = QtWidgets.QComboBox()
+        self.scope.addItems(tuple(map(self.translate, ('Bodies', 'Faces'))))
+        self.scope.setCurrentIndex(int(self._face_mode))
+        self.scope.setAccessibleName('Appearance scope')
+        self.scope.currentIndexChanged.connect(self._change_scope)
+        form.addRow('Apply to:', self.scope)
         self.targets_label = QtWidgets.QLabel()
         self.targets_label.setTextFormat(QtCore.Qt.PlainText)
         self.targets_label.setWordWrap(True)
@@ -113,10 +128,10 @@ class AppearanceDialog(QtWidgets.QDialog):
         form.addRow('Selection:', self.targets_label)
         layout.addLayout(form)
 
-        hint = QtWidgets.QLabel('Select bodies in the canvas or Browser. Ctrl-click to add or remove a body, or drag a swatch onto a body.')
-        hint.setWordWrap(True)
-        hint.setForegroundRole(QtGui.QPalette.PlaceholderText)
-        layout.addWidget(hint)
+        self.hint = QtWidgets.QLabel()
+        self.hint.setWordWrap(True)
+        self.hint.setForegroundRole(QtGui.QPalette.PlaceholderText)
+        layout.addWidget(self.hint)
         color_row = QtWidgets.QHBoxLayout()
         self.color = QtWidgets.QLineEdit(DEFAULT_BODY_COLOR.upper())
         self.color.setMaxLength(7)
@@ -141,6 +156,10 @@ class AppearanceDialog(QtWidgets.QDialog):
         color_row.addWidget(self.apply_button, 1)
         color_row.addWidget(self.reset_button)
         layout.addLayout(color_row)
+        self.clear_faces = QtWidgets.QCheckBox('Also clear individual face colors')
+        self.clear_faces.setToolTip(self.translate('Paint the whole body without keeping individual face colors.'))
+        self.clear_faces.toggled.connect(self._refresh_reset)
+        layout.addWidget(self.clear_faces)
 
         design_heading = QtWidgets.QHBoxLayout()
         design_heading.addWidget(QtWidgets.QLabel('In This Design'), 1)
@@ -210,24 +229,48 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.in_design.clear()
         counts = {}
         resolved = resolve_body_appearances(self.draft, self.bodies, self.names)
-        for color in resolved.values():
-            counts[color] = counts.get(color, 0) + 1
+        for mode, colors in enumerate((resolved, self._resolved_faces())):
+            for color in colors.values():
+                counts.setdefault(color, [0, 0])[mode] += 1
         default = self.in_design.add_swatch('Default', DEFAULT_BODY_COLOR, 'Model default')
         default.setData(PRESET_ROLE, 'default')
         labels = {color: name for _, name, color in PALETTE}
         for entry in self.palette:
             color = entry['color']
-            count = counts.pop(color, 0)
-            item = self.in_design.add_swatch(entry['name'], color, self._usage_label(count))
+            body_count, face_count = counts.pop(color, (0, 0))
+            item = self.in_design.add_swatch(entry['name'], color, self._usage_label(body_count, face_count))
             item.setData(PRESET_ROLE, 'saved')
-        for color, count in sorted(counts.items()):
-            self.in_design.add_swatch(labels.get(color, color.upper()), color, self._usage_label(count))
+        for color, (body_count, face_count) in sorted(counts.items()):
+            self.in_design.add_swatch(labels.get(color, color.upper()), color, self._usage_label(body_count, face_count))
         self.in_design.setFixedHeight(max(30, min(74, 6 + self.in_design.count() * 23)))
-        self.reset_button.setEnabled(any(target in resolved for target in self.targets))
+        self._refresh_reset()
 
-    @staticmethod
-    def _usage_label(count):
-        return '1 body' if count == 1 else f'{count} bodies'
+    def _resolved_faces(self):
+        return self.browser.face_appearance_index(self.bodies).resolve(self.faces) if self.faces else {}
+
+    def _usage_label(self, bodies, faces):
+        if faces:
+            detail = self.translate('Faces: {count}').format(count=faces)
+            if bodies:
+                detail = self.translate('Bodies: {count}').format(count=bodies) + ' · ' + detail
+            return detail
+        return self.translate('1 body' if bodies == 1 else '{count} bodies').format(count=bodies)
+
+    def _refresh_reset(self):
+        colors = self._resolved_faces() if self._face_mode else resolve_body_appearances(self.draft, self.bodies, self.names)
+        clear_faces = (not self._face_mode and self.clear_faces.isChecked()
+                       and self.faces != clear_body_face_appearances(self.faces, self.names, self.targets))
+        self.reset_button.setEnabled(clear_faces or any(index in colors for index in self.targets))
+
+    def _change_scope(self, index):
+        if self._face_mode:
+            self.face_targets = self.targets
+        else:
+            self._body_targets = self.targets
+        self._face_mode = index == 1
+        self.targets = self.face_targets if self._face_mode else self._body_targets
+        self._status('')
+        self._sync_targets(sync_tree=True)
 
     def _save_custom_swatch(self):
         existing = next((entry for entry in self.palette if entry['color'] == self.selected_color), None)
@@ -236,14 +279,15 @@ class AppearanceDialog(QtWidgets.QDialog):
 
     def _edit_swatch(self, color, name, *, replaces=None):
         dialog = AppearanceSwatchDialog(self.palette, color, name, replaces=replaces, parent=self,
-                                        used=any(item.get('color') == replaces for item in self.draft))
+                                        used=any(item.get('color') == replaces for item in (*self.draft, *self.faces)))
         try:
             if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.edited is None:
                 return False
             if (dialog.update_bodies.isEnabled() and dialog.update_bodies.isChecked()
                     and replaces is not None and dialog.new_color != replaces):
                 self.draft = replace_applied_color(self.draft, replaces, dialog.new_color)
-                self.browser.preview_body_appearances(self.draft)
+                self.faces = replace_face_appearance_color(self.faces, replaces, dialog.new_color)
+                self.browser.preview_appearance(bodies=self.draft, faces=self.faces)
             self.palette = dialog.edited
             self.color.setText(dialog.new_color.upper())
             self._update_design()
@@ -255,7 +299,7 @@ class AppearanceDialog(QtWidgets.QDialog):
     def _remove_swatch(self, color):
         self.palette = remove_appearance_swatch(self.palette, color)
         self._update_design()
-        self._status('Saved color removed from the palette. Bodies keep their appearance.')
+        self._status('Saved color removed from the palette. Model appearance stays unchanged.')
 
     def _show_swatch_menu(self, position):
         if (item := self.in_design.itemAt(position)) is None:
@@ -300,19 +344,48 @@ class AppearanceDialog(QtWidgets.QDialog):
 
     def _sync_targets(self, *, sync_tree=False):
         selected = sorted(self.targets)
-        labels = [self.browser.object_rows[('body', index)].text(0) if ('body', index) in self.browser.object_rows
-                  else f'Body {index + 1}' for index in selected]
+        if self._face_mode:
+            labels = [self.translate('Face {number}').format(number=index + 1) for index in selected]
+            hint = 'Select faces on the model, or drag a swatch onto a face. Ctrl-click toggles a face.'
+        else:
+            labels = [self.browser.object_rows[('body', index)].text(0) if ('body', index) in self.browser.object_rows
+                      else f'Body {index + 1}' for index in selected]
+            hint = 'Select bodies in the canvas or Browser. Ctrl-click to add or remove a body, or drag a swatch onto a body.'
+        self.hint.setText(self.translate(hint))
+        self.clear_faces.setVisible(not self._face_mode)
+        scope = 'faces' if self._face_mode else 'bodies'
+        self.apply_button.setAccessibleName(f'Apply appearance to selected {scope}')
+        self.reset_button.setToolTip(self.translate(
+            'Restore the body color on selected faces' if self._face_mode
+            else 'Remove appearance overrides from selected bodies'))
         self.targets_label.setText('None' if not labels else ', '.join(labels[:2]) +
                                    (f' +{len(labels) - 2}' if len(labels) > 2 else ''))
         self.targets_label.setToolTip('\n'.join(labels))
         self._update_color_controls()
-        resolved = resolve_body_appearances(self.draft, self.bodies, self.names)
-        self.reset_button.setEnabled(any(index in resolved for index in self.targets))
+        self._refresh_reset()
         if sync_tree:
-            self.browser.show_body_targets(self.targets)
+            self.browser.show_body_targets(() if self._face_mode else self.targets)
+            self._sync_face_outline()
+
+    def _clear_face_outline(self):
+        if self.face_outline is not None:
+            self.manager.highlight_renderer.RemoveActor(self.face_outline)
+            self.face_outline = None
+
+    def _sync_face_outline(self):
+        self._clear_face_outline()
+        if not self._current_scene():
+            return
+        targets = {face for face in self.targets if self._body_from_face(face) is not None} if self._face_mode else ()
+        if targets and self.manager.plotter.actors.get('main_part') is not None:
+            edges = sorted({edge for face in targets for edge in self.manager._body_face_geometry(face)[0]})
+            if edges:
+                outline = pv.merge([self.manager._edge_mesh(edge) for edge in edges], merge_points=False)
+                self.face_outline = self.manager._highlight_geometry(outline, self.manager.selection_color, width=2.)
+        self.manager.plotter.render()
 
     def _status(self, message):
-        self.message.setText(message)
+        self.message.setText(self.translate(message))
         self.message.setVisible(bool(message))
 
     def _current_scene(self):
@@ -322,16 +395,35 @@ class AppearanceDialog(QtWidgets.QDialog):
         if not self._current_scene():
             self._status('The model changed. Reopen Appearance to refresh the selection.')
             return False
+        if self._face_mode:
+            if any(self._body_from_face(face) is None for face in targets):
+                self._status('Select visible faces in the current view.')
+                return False
+            try:
+                faces = self.browser.face_appearance_index(self.bodies).edit(self.faces, targets, color)
+            except ValueError as exc:
+                self._status(str(exc))
+                return False
+            if faces == self.faces:
+                self._status('The selected faces already have this appearance.')
+                return True
+            self.faces = faces
+            self.browser.preview_face_appearances(faces)
+            self._update_design()
+            self._status('Face color preview. Select Done to keep it.')
+            return True
         try:
             draft = edit_body_appearances(self.draft, self.bodies, self.names, targets, color)
         except ValueError as exc:
             self._status(str(exc))
             return False
-        if draft == self.draft:
+        faces = (clear_body_face_appearances(self.faces, self.names, targets)
+                 if self.clear_faces.isChecked() else self.faces)
+        if draft == self.draft and faces == self.faces:
             self._status('The selected bodies already have this appearance.')
             return True
-        self.browser.preview_body_appearances(draft)
-        self.draft = draft
+        self.browser.preview_appearance(bodies=draft, faces=faces)
+        self.draft, self.faces = draft, faces
         self._update_design()
         count = len(targets)
         self._status(f'Preview on {count} {"body" if count == 1 else "bodies"}. Select Done to keep it.')
@@ -350,6 +442,9 @@ class AppearanceDialog(QtWidgets.QDialog):
         self._sync_targets(sync_tree=True)
 
     def _browser_selection(self, keys):
+        if self._face_mode:
+            self.browser.show_body_targets(())
+            return
         self.targets = {index for kind, index in keys if kind == 'body' and 0 <= index < len(self.bodies)}
         self._sync_targets()
 
@@ -357,15 +452,21 @@ class AppearanceDialog(QtWidgets.QDialog):
         if not 0 <= face < len(self.face_owners):
             return None
         owner = int(self.face_owners[face])
-        return owner if owner >= 0 else None
+        return owner if owner >= 0 and owner not in self.browser.hidden_bodies else None
+
+    def _target_from_face(self, face):
+        owner = self._body_from_face(face)
+        return (int(face) if self._face_mode else owner) if owner is not None else None
 
     def scene_click(self):
         if self._current_scene():
-            self._select_canvas_target(self._body_from_face(self.manager._get_face_under_mouse()[0]),
+            self._select_canvas_target(self._target_from_face(self.manager._get_face_under_mouse()[0]),
                                        QtWidgets.QApplication.keyboardModifiers())
 
     def _drop_target(self, surface, point):
         if surface is self.browser.viewport():
+            if self._face_mode:
+                return None
             item = self.browser.itemAt(point)
             key = item.data(0, self.browser.OBJECT_ROLE) if item else None
             return key[1] if key and key[0] == 'body' else None
@@ -374,7 +475,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         previous = interactor.GetEventPosition()
         interactor.SetEventPosition(round(x), round(y))
         try:
-            return self._body_from_face(self.manager._get_face_under_mouse()[0])
+            return self._target_from_face(self.manager._get_face_under_mouse()[0])
         finally:
             interactor.SetEventPosition(*previous)
 
@@ -424,7 +525,7 @@ class AppearanceDialog(QtWidgets.QDialog):
                 self.previous_highlights.append((actor, actor.GetVisibility()))
                 actor.SetVisibility(False)
         self.browser.body_target_picker = self._browser_selection
-        self.browser.show_body_targets(self.targets)
+        self._sync_targets(sync_tree=True)
         for widget in (self.owner.plotter, self.browser.viewport()):
             self.drop_surfaces[widget] = widget.acceptDrops()
             widget.setAcceptDrops(True)
@@ -432,6 +533,7 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.manager.plotter.render()
 
     def finish_preview(self, result):
+        self._clear_face_outline()
         self.browser.body_target_picker = None
         for widget, previous in self.drop_surfaces.items():
             widget.removeEventFilter(self)
@@ -442,9 +544,9 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.previous_highlights.clear()
         self.browser.sync_scene_selection()
         if result == QtWidgets.QDialog.Accepted and self._current_scene():
-            if self.palette != self.original_palette:
-                self.browser.set_appearance_palette(self.palette)
-            if self.draft != self.original:
-                self.browser.set_body_appearances(self.draft)
-                return
-        self.browser.preview_body_appearances(None)
+            self.browser.finish_appearance_preview(
+                bodies=self.draft if self.draft != self.original else None,
+                faces=self.faces if self.faces != self.original_faces else None,
+                palette=self.palette if self.palette != self.original_palette else None)
+        else:
+            self.browser.finish_appearance_preview()

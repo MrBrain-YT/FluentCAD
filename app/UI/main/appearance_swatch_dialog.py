@@ -28,7 +28,7 @@ class AppearanceSwatchDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout()
         form.addRow('Name:', self.name)
         form.addRow('Color:', row)
-        self.update_bodies = QtWidgets.QCheckBox('Also update bodies using the previous color')
+        self.update_bodies = QtWidgets.QCheckBox('Also update bodies and faces using the previous color')
         self.update_bodies.setVisible(bool(replaces and used))
         self.update_bodies.setEnabled(False)
         self.error = QtWidgets.QLabel()

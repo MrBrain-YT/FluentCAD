@@ -9,6 +9,7 @@ from UI.main.body_coloring import BodyTopology, configure_body_coloring, set_bod
 from UI.main.icons import chrome_icon, tool_icon
 from UI.main.workspace_controls import set_chrome_glyph
 from UI.model.appearance_palette import validate_appearance_palette
+from UI.model.face_appearance import FaceAppearanceIndex, validate_face_appearances
 from UI.model.object_visibility import OBJECT_CATEGORIES
 from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, bind_legacy_body_appearances, edit_body_appearances,
                                      resolve_body_styles, validate_body_appearances)
@@ -28,6 +29,9 @@ from UI.model.restore_outer_trim import restorable_outer_trim_parent
 from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
                                    SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND, SewnSurfaceBody, rectangular_surface_edges)
+
+
+_KEEP_APPEARANCE = object()
 
 
 _SURFACE_EDIT_COMMANDS = {
@@ -441,6 +445,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._body_appearances = []
         self._appearance_palette = []
         self._appearance_preview = None
+        self._face_appearances = []
+        self._face_appearance_preview = None
+        self._face_appearance_index = None
         self.body_target_picker = None
         self._colored_actor = None
         self._body_topology = None
@@ -2242,6 +2249,25 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def body_appearance_snapshot(self):
         return deepcopy(self._body_appearances)
 
+    def face_appearance_snapshot(self):
+        return deepcopy(self._face_appearances)
+
+    def face_appearance_index(self, bodies=None):
+        part, graph = self.manager.current_part, self.manager.parametric_graph
+        cached = self._face_appearance_index
+        if cached is None or cached[0] is not part or cached[1] is not graph:
+            bodies = list(part.solids()) if bodies is None else bodies
+            index = FaceAppearanceIndex(part, bodies, self._current_body_ids(), self.body_topology(bodies).owners)
+            self._face_appearance_index = cached = part, graph, index
+        return cached[2]
+
+    def set_face_appearances(self, entries):
+        self._face_appearances = validate_face_appearances(entries)
+        self.preview_face_appearances(None)
+
+    def preview_face_appearances(self, entries):
+        self.preview_appearance(faces=entries)
+
     def appearance_palette_snapshot(self):
         return deepcopy(self._appearance_palette)
 
@@ -2262,10 +2288,26 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.preview_body_appearances(None)
 
     def preview_body_appearances(self, entries):
-        self._appearance_preview = None if entries is None else validate_body_appearances(entries)
+        self.preview_appearance(bodies=entries)
+
+    def preview_appearance(self, *, bodies=_KEEP_APPEARANCE, faces=_KEEP_APPEARANCE):
+        draft_bodies = (self._appearance_preview if bodies is _KEEP_APPEARANCE else
+                        None if bodies is None else validate_body_appearances(bodies))
+        draft_faces = (self._face_appearance_preview if faces is _KEEP_APPEARANCE else
+                       None if faces is None else validate_face_appearances(faces))
+        self._appearance_preview, self._face_appearance_preview = draft_bodies, draft_faces
         self._update_body_coloring()
         if self.manager is not None and self.manager.plotter is not None:
             self.manager.plotter.render()
+
+    def finish_appearance_preview(self, *, bodies=None, faces=None, palette=None):
+        # Commit both layers together: don't show a frame of new body color
+        # with old face overrides during Done/Cancel or an explicit recolor.
+        new_bodies = self._body_appearances if bodies is None else validate_body_appearances(bodies)
+        new_faces = self._face_appearances if faces is None else validate_face_appearances(faces)
+        new_palette = self._appearance_palette if palette is None else validate_appearance_palette(palette)
+        self._body_appearances, self._face_appearances, self._appearance_palette = new_bodies, new_faces, new_palette
+        self.preview_appearance(bodies=None, faces=None)
 
     def set_appearance_display(self, enabled):
         self._appearance_display_enabled = enabled
@@ -2275,20 +2317,25 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     def _update_body_coloring(self):
         entries = self._body_appearances if self._appearance_preview is None else self._appearance_preview
         actor = self._body_actor
-        colors, opacities = {}, {}
+        faces = (self._face_appearances if self._face_appearance_preview is None
+                 else self._face_appearance_preview)
+        colors, opacities, face_colors = {}, {}, {}
         part = self.manager.current_part if self.manager is not None else None
-        if entries and actor is not None and part is not None:
+        if (entries or faces) and actor is not None and part is not None:
             bodies = list(part.solids())
             descriptions = self._body_descriptions(bodies) if any(isinstance(entry['body'], dict) for entry in entries) else None
             styles = resolve_body_styles(entries, bodies, self._current_body_ids(), descriptions=descriptions)
             colors = {index: style['color'] for index, style in styles.items() if 'color' in style}
             opacities = {index: style['opacity'] for index, style in styles.items() if 'opacity' in style}
-            if styles:
+            if faces:
+                face_colors = self.face_appearance_index(bodies).resolve(faces)
+            if styles or face_colors:
                 configure_body_coloring(actor, self.body_topology(bodies).owners, colors,
-                                        enabled=self._appearance_display_enabled, opacities=opacities)
-        if not (colors or opacities) and actor is not None and actor is self._colored_actor:
+                                        enabled=self._appearance_display_enabled, opacities=opacities,
+                                        face_colors=face_colors)
+        if not (colors or opacities or face_colors) and actor is not None and actor is self._colored_actor:
             configure_body_coloring(actor, None, {})
-        self._colored_actor = actor if colors or opacities else None
+        self._colored_actor = actor if colors or opacities or face_colors else None
         self._rendered_body_colors, self._rendered_body_opacities = colors, opacities
         with QtCore.QSignalBlocker(self):
             for (kind, index), item in self.object_rows.items():

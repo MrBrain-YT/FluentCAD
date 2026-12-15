@@ -22,6 +22,33 @@ def rendering_available():
 
 @unittest.skipUnless(rendering_available(), 'OpenGL test requires X11 or VTK with headless rendering')
 class RenderedAppearanceTest(unittest.TestCase):
+    def test_one_face_overrides_only_its_visible_native_surface(self):
+        part = Box(5, 5, 5)
+        owners = BodyTopology.from_part(part, list(part.solids())).owners
+        face = next(i for i, item in enumerate(part.faces()) if tuple(item.normal_at()) == (0, 0, 1))
+        plotter = pv.Plotter(off_screen=True, window_size=(200, 200))
+        self.addCleanup(plotter.close)
+        actor = plotter.add_mesh(b123d_to_pro_mesh(part), color='#d1d8e2', smooth_shading=True)
+        plotter.enable_parallel_projection()
+        plotter.camera.parallel_scale = 5.
+
+        def pixel(camera):
+            plotter.camera_position = [camera, (0., 0., 0.), (0., 1., 0.)]
+            plotter.render()
+            return np.median(plotter.screenshot()[95:105, 95:105, :3].astype(int), axis=(0, 1))
+
+        base = {0: '#3171c6'}
+        configure_body_coloring(actor, owners, base)
+        top = pixel((0., 0., 20.))
+        side = pixel((20., 0., 0.))
+        configure_body_coloring(actor, owners, base, face_colors={face: '#ed442c'})
+        painted_top = pixel((0., 0., 20.))
+        self.assertGreater(painted_top[0], painted_top[2] + 60)
+        self.assertGreater(top[2], top[0] + 60)
+        np.testing.assert_allclose(pixel((20., 0., 0.)), side, atol=4)
+        configure_body_coloring(actor, owners, base)
+        np.testing.assert_allclose(pixel((0., 0., 20.)), top, atol=4)
+
     def test_two_body_pbr_scene_preserves_opaque_neighbor_and_layered_display(self):
         part = Compound([Pos(-4, 0, 0) * Box(3, 3, 3), Pos(4, 0, 0) * Box(3, 3, 3)])
         owners = BodyTopology.from_part(part, list(part.solids())).owners

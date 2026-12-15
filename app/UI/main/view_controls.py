@@ -933,6 +933,8 @@ class ViewControls:
             result['home_fit'] = True
         if self.hybrid_projection.enabled:
             result['projection'] = 'orthofaces'
+        if faces := self.owner.model_browser.face_appearance_snapshot():
+            result['face_appearances'] = faces
         if appearances := self.owner.model_browser.body_appearance_snapshot():
             result['body_appearances'] = appearances
         if (sections := getattr(self.owner, 'section_analysis', None)) is not None and (saved := sections.snapshot()):
@@ -966,6 +968,7 @@ class ViewControls:
         self.owner.model_browser.set_named_views(self.named)
         self.owner.model_browser.restore_expansion(settings.get('expanded', []))
         self.owner.model_browser.set_body_appearances(settings.get('body_appearances', []), bind_legacy=True)
+        self.owner.model_browser.set_face_appearances(settings.get('face_appearances', []))
         self.owner.model_browser.set_appearance_palette(settings.get('appearance_palette', []))
         self.layout_grid = settings.get('layout_grid', validate_layout_grid(None))
         self.grid_lock_mm = settings.get('grid_lock_mm')

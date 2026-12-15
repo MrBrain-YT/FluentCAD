@@ -1761,7 +1761,22 @@ _RU = {
     'Save Color to Design': 'Сохранить цвет в модели', 'Save Color to Design…': 'Сохранить цвет в модели…',
     'Edit Saved Color': 'Изменить сохранённый цвет', 'Edit Saved Color…': 'Изменить сохранённый цвет…',
     'Remove Saved Color': 'Удалить сохранённый цвет', 'Choose…': 'Выбрать…',
-    'Also update bodies using the previous color': 'Также перекрасить тела с прежним цветом',
+    'Also update bodies and faces using the previous color': 'Также перекрасить тела и грани с прежним цветом',
+    'Select faces on the model, or drag a swatch onto a face. Ctrl-click toggles a face.':
+        'Выберите грани на модели или перетащите цвет на грань. Ctrl+щелчок меняет выделение.',
+    'Face {number}': 'Грань {number}', 'Faces: {count}': 'Грани: {count}', 'Bodies: {count}': 'Тела: {count}',
+    'Face Appearance…': 'Оформление граней…',
+    'Also clear individual face colors': 'Также сбросить собственные цвета граней',
+    'Paint the whole body without keeping individual face colors.': 'Перекрасить тело, не сохраняя цвет отдельных граней.',
+    'Restore the body color on selected faces': 'Вернуть выбранным граням цвет тела',
+    'Select at least one face.': 'Выберите хотя бы одну грань.',
+    'Select an unambiguous planar or cylindrical face on a modeled solid.':
+        'Выберите однозначно определяемую плоскую или цилиндрическую грань параметрического тела.',
+    'The selected faces already have this appearance.': 'У выбранных граней уже этот цвет.',
+    'Select visible faces in the current view.': 'Выберите видимые грани в текущем виде.',
+    'Face color preview. Select Done to keep it.': 'Предпросмотр цвета граней. Нажмите «Готово», чтобы сохранить.',
+    'Saved color removed from the palette. Model appearance stays unchanged.':
+        'Цвет удалён из палитры. Оформление модели не изменилось.',
     'Opacity Control': 'Непрозрачность', 'Custom Opacity': 'Своя непрозрачность',
     'Custom Opacity…': 'Своя непрозрачность…', 'Opacity (%)': 'Непрозрачность (%)',
     'Select bodies in the canvas or Browser. Ctrl-click to add or remove a body, or drag a swatch onto a body.':

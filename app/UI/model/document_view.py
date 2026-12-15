@@ -3,6 +3,7 @@ import math
 
 from UI.model.appearance_palette import validate_appearance_palette
 from UI.model.body_appearance import validate_body_appearances
+from UI.model.face_appearance import validate_face_appearances
 from UI.model.display_styles import DISPLAY_MODES
 from UI.model.canvas_environment import validate_canvas_environment
 from UI.model.layout_grid import validate_layout_grid, validate_snap_increment
@@ -41,7 +42,7 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'home_fit', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses', 'hidden_surface_bodies', 'modeling_orientation', 'cube_front'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'home_fit', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'face_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses', 'hidden_surface_bodies', 'modeling_orientation', 'cube_front'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     if 'modeling_orientation' in value:
@@ -123,6 +124,10 @@ def validate_document_view(value):
         appearances = validate_body_appearances(value['body_appearances'])
         if appearances:
             result['body_appearances'] = appearances
+    if 'face_appearances' in value:
+        faces = validate_face_appearances(value['face_appearances'])
+        if faces:
+            result['face_appearances'] = faces
     if 'appearance_palette' in value:
         palette = validate_appearance_palette(value['appearance_palette'])
         if palette:

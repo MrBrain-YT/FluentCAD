@@ -2846,7 +2846,7 @@ class LayoutManager:
     def restore_document_state(self, state, path):
         self._component_clipboard = None
         operation = getattr(self, 'active_operation_dialog', None)
-        if isinstance(operation, (MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog)):
+        if isinstance(operation, (AppearanceDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog, SurfaceDialog, IsocurveDialog)):
             operation.reject()
         if (canvases := getattr(self, 'canvas_images', None)) is not None:
             canvases.restore(None, render=False)
@@ -2888,6 +2888,7 @@ class LayoutManager:
             self.model_browser.set_surface_body_rows(())
         self.model_browser.reset_visibility()
         self.model_browser.set_body_appearances([])
+        self.model_browser.set_face_appearances([])
         self.model_browser.set_appearance_palette([])
         manager.clear_scene_selection(render=False)
         manager._clear_sketch_spatial_actors()
@@ -5498,7 +5499,7 @@ class LayoutManager:
         if (getattr(self.action_manager, 'active_component_occurrence', None) is not None
                 and not (type(dialog) is ExtrudeDialog and dialog.component_context is not None)
                 and not (isinstance(dialog, (PipeDialog, LoftDialog, CoilDialog)) and dialog.component_occurrence is not None)
-                and not isinstance(dialog, (PrimitiveDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
+                and not isinstance(dialog, (PrimitiveDialog, AppearanceDialog, MeasureDialog, SectionDialog, InterferenceDialog, MassDialog,
                                             IsocurveDialog, CombineFaceGroupsDialog))):
             dialog.reject()
             dialog.deleteLater()
@@ -8357,7 +8358,8 @@ class LayoutManager:
             self.set_navigation_mode(None)
         if keys is None:
             keys = manager.project_selection.keys()
-        dialog = AppearanceDialog(self, [index for kind, index in keys if kind == 'body'])
+        dialog = AppearanceDialog(self, [index for kind, index in keys if kind == 'body'],
+                                  initial_faces=[index for kind, index in keys if kind == 'face'])
         dialog.finished.connect(dialog.finish_preview)
         self.show_scene_operation(dialog, 'Appearance')
         dialog.activate()

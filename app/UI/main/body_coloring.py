@@ -53,7 +53,7 @@ def _rgb(value):
     return tuple(int(value[index:index + 2], 16) for index in (1, 3, 5))
 
 
-def _rgba_cells(mesh, owners, styles):
+def _rgba_cells(mesh, owners, styles, face_colors):
     face_ids = np.asarray(mesh.cell_data['face_id'])
     visible_faces = (face_ids >= 0) & (face_ids < len(owners))
     translucent = any('opacity' in style for style in styles.values())
@@ -67,17 +67,29 @@ def _rgba_cells(mesh, owners, styles):
     mapped[mapped >= len(table)] = 0
     values = np.full((len(face_ids), len(default)), default, dtype=np.uint8)
     values[visible_faces] = table[mapped[face_ids[visible_faces]]]
+    if face_colors:
+        # Index by canonical viewport face ID, not triangle order. Preserve
+        # the body's inherited alpha for every edited face.
+        overrides = np.empty((len(owners), 3), dtype=np.uint8)
+        mask = np.zeros(len(owners), dtype=bool)
+        for index, color in face_colors.items():
+            if 0 <= index < len(owners):
+                overrides[index] = _rgb(color)
+                mask[index] = True
+        painted = np.zeros(len(face_ids), dtype=bool)
+        painted[visible_faces] = mask[face_ids[visible_faces]]
+        values[painted, :3] = overrides[face_ids[painted]]
     return values
 
 
-def configure_body_coloring(actor, owners, colors, *, enabled=True, opacities=None):
+def configure_body_coloring(actor, owners, colors, *, enabled=True, opacities=None, face_colors=None):
     """Use a non-active RGB(A) array, leaving the actor and its topology intact."""
     mapper = actor.GetMapper()
     mesh = actor.mapper.dataset
     if mesh is None:
         return
     opacities = opacities or {}
-    if not colors and not opacities:
+    if not colors and not opacities and not face_colors:
         if COLOR_ARRAY in mesh.cell_data:
             mesh.cell_data.remove(COLOR_ARRAY)
         mapper.ScalarVisibilityOff()
@@ -87,7 +99,7 @@ def configure_body_coloring(actor, owners, colors, *, enabled=True, opacities=No
         styles[index]['color'] = color
     for index, opacity in opacities.items():
         styles[index]['opacity'] = opacity
-    mesh.cell_data.set_array(_rgba_cells(mesh, owners, styles), COLOR_ARRAY, deep_copy=True)
+    mesh.cell_data.set_array(_rgba_cells(mesh, owners, styles, face_colors), COLOR_ARRAY, deep_copy=True)
     set_body_coloring_enabled(actor, enabled)
 
 

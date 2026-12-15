@@ -1,0 +1,233 @@
+"""Saved visual overrides for independently identifiable solid faces.
+
+The token describes native analytic geometry in the owning body's frame.
+Never use tessellation, viewport IDs, or traversal order as saved identity.
+A changed or non-unique boundary stays unresolved until the geometry returns.
+"""
+from collections import Counter
+import hashlib
+import json
+import math
+import re
+
+import build123d as cad
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
+from OCP.Bnd import Bnd_Box
+
+from UI.model.body_appearance import validate_appearance_color
+
+MAX_FACE_OVERRIDES = 1024
+MAX_FACE_EDGES = 128
+MAX_BODY_FACES = 4096
+_TOKEN = re.compile('[0-9a-f]{64}', re.ASCII)
+
+
+def validate_face_appearances(entries):
+    if not isinstance(entries, list) or len(entries) > MAX_FACE_OVERRIDES:
+        raise ValueError('Invalid face appearances.')
+    normalized = []
+    seen = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {'body', 'face', 'color'}:
+            raise ValueError('Invalid face appearance.')
+        body, face = entry['body'], entry['face']
+        if (not isinstance(body, str) or not body.strip() or len(body) > 4096
+                or not body.isprintable()
+                or not isinstance(face, str) or _TOKEN.fullmatch(face) is None):
+            raise ValueError('Invalid face appearance identity.')
+        key = body, face
+        if key in seen:
+            raise ValueError('Duplicate face appearance identity.')
+        seen.add(key)
+        normalized.append({'body': body, 'face': face, 'color': validate_appearance_color(entry['color'])})
+    return normalized
+
+
+def replace_face_appearance_color(entries, old, new):
+    return validate_face_appearances([
+        {**entry, 'color': new} if entry['color'] == old else entry for entry in entries
+    ])
+
+
+def clear_body_face_appearances(entries, body_ids, targets):
+    """Keep other bodies' styles and reject ambiguous occurrence identity."""
+    counts = Counter(body_ids)
+    names = {body_ids[index] for index in targets
+             if 0 <= index < len(body_ids) and counts[body_ids[index]] == 1}
+    return [entry for entry in entries if entry['body'] not in names]
+
+
+def _length(value):
+    # Fixed document-unit resolution, independent of camera and part bounds.
+    if not math.isfinite(value) or abs(value) > 1.e9:
+        raise ValueError('Face geometry exceeds appearance limits.')
+    return round(value * 1.e6)
+
+
+def _xyz(value):
+    return tuple(_length(component) for component in value)
+
+
+def _axis(direction):
+    values = _xyz(direction)
+    # Canonical unoriented axis for analytic circular supports.
+    return min(values, tuple(-value for value in values))
+
+
+def _curve(edge):
+    kind = edge.geom_type
+    if kind == cad.GeomType.LINE:
+        endpoints = tuple(sorted(_xyz(vertex.center()) for vertex in edge.vertices()))
+        if len(endpoints) != 2 or endpoints[0] == endpoints[1]:
+            raise ValueError('The face has a degenerate straight boundary.')
+        return 'line', endpoints
+    if kind != cad.GeomType.CIRCLE:
+        raise ValueError('This face has an unsupported boundary curve.')
+    adaptor = BRepAdaptor_Curve(edge.wrapped)
+    span = abs(adaptor.LastParameter() - adaptor.FirstParameter())
+    circle = adaptor.Circle()
+    support = _xyz(circle.Location().Coord()), _axis(circle.Axis().Direction().Coord()), _length(circle.Radius())
+    if math.isclose(span, math.tau, rel_tol=0, abs_tol=1.e-8):
+        return 'circle', support
+    if not 1.e-8 < span < math.tau:
+        raise ValueError('The face has a degenerate circular boundary.')
+    ends = tuple(sorted(_xyz(vertex.center()) for vertex in edge.vertices()))
+    if len(ends) != 2 or ends[0] == ends[1]:
+        raise ValueError('The face has an ambiguous circular boundary.')
+    return 'arc', support, ends, _xyz(edge.position_at(.5)), _length(span)
+
+
+def _body_frame(body):
+    # Booleans may bake the body's translation into its native topology.
+    # Use the exact neutralized bounds as an origin, and never call the
+    # build123d bounding_box helper here: it clears native triangulations.
+    bounds = Bnd_Box()
+    local = body.located(cad.Location())
+    BRepBndLib.AddOptimal_s(local.wrapped, bounds, False, False)
+    if bounds.IsVoid() or bounds.IsOpen():
+        raise ValueError('This body has no finite appearance frame.')
+    minimum, maximum = bounds.Get()[:3], bounds.Get()[3:]
+    extents = _xyz(high - low for high, low in zip(maximum, minimum))
+    return cad.Pos(*(-value for value in minimum)) * body.location.inverse(), extents
+
+
+def _token(face, frame, extents):
+    if face.geom_type not in (cad.GeomType.PLANE, cad.GeomType.CYLINDER):
+        return None
+    try:
+        local = face.moved(frame)
+        wires = list(local.wires())
+        if not wires or sum(len(wire.edges()) for wire in wires) > MAX_FACE_EDGES:
+            return None
+        outer = local.outer_wire()
+        inside = [wire for wire in wires if not wire.is_same(outer)]
+        if len(inside) != len(wires) - 1:
+            return None
+        boundary = lambda wire: tuple(sorted(_curve(edge) for edge in wire.edges()))
+        if local.geom_type == cad.GeomType.PLANE:
+            support = 'plane', _xyz(local.normal_at())
+        else:
+            cylinder = BRepAdaptor_Surface(local.wrapped).Cylinder()
+            axis = cylinder.Axis()
+            direction = cad.Vector(*axis.Direction().Coord())
+            origin = cad.Vector(*axis.Location().Coord())
+            point = local.position_at(.5, .5) - origin
+            radial = point - direction * point.dot(direction)
+            support = ('cylinder', _xyz(origin - direction * origin.dot(direction)),
+                       _axis(direction), _length(cylinder.Radius()), local.normal_at(.5, .5).dot(radial) > 0)
+        # Area and mass center also distinguish complementary trimmed regions.
+        # String encoding of integers is deterministic and independent of locale.
+        area = local.area
+        if not math.isfinite(area) or not 0 < area <= 1.e18:
+            return None
+        # The complete neutralized extents also prevent jumping to a
+        # translated parallel face after a cut moves the body's minimum.
+        description = (extents, support, round(area * 1.e6), _xyz(local.center(cad.CenterOf.MASS)),
+                       boundary(outer), tuple(sorted(boundary(wire) for wire in inside)))
+        return hashlib.sha256(json.dumps(description, separators=(',', ':')).encode('ascii')).hexdigest()
+    except (ValueError, RuntimeError, TypeError, OverflowError):
+        return None
+
+
+class FaceAppearanceIndex:
+    """Lazily resolve only requested body IDs in the current exact model."""
+
+    def __init__(self, part, bodies, names, owners):
+        self.part = part
+        self.bodies = tuple(bodies)
+        self.names = tuple(names)
+        self.owners = tuple(int(owner) for owner in owners)
+        self._face_ids_by_body = {}
+        for face, owner in enumerate(self.owners):
+            if owner >= 0:
+                self._face_ids_by_body.setdefault(owner, []).append(face)
+        self.name_to_owner = {}
+        for owner, name in enumerate(self.names):
+            if name is not None:
+                self.name_to_owner[name] = None if name in self.name_to_owner else owner
+        self._faces = None
+        self._cached = {}
+
+    def _body_index(self, owner):
+        if owner in self._cached:
+            return self._cached[owner]
+        targets = self._face_ids_by_body.get(owner, ())
+        tokens = {}
+        if 0 <= owner < len(self.bodies) and 0 < len(targets) <= MAX_BODY_FACES:
+            body = self.bodies[owner]
+            if self._faces is None:
+                self._faces = tuple(self.part.faces())
+            # Include shared body faces in the ambiguity count, even though
+            # the viewport refuses to assign them to an individual owner.
+            native = list(body.faces())
+            if len(native) <= MAX_BODY_FACES:
+                try:
+                    frame, extents = _body_frame(body)
+                    witness_by_face = {face: _token(face, frame, extents) for face in native}
+                except (ValueError, RuntimeError):
+                    witness_by_face = {}
+                occurrences = Counter(witness_by_face.values())
+                for face_id in targets:
+                    if (token := witness_by_face.get(self._faces[face_id])) and occurrences[token] == 1:
+                        tokens[face_id] = token
+        self._cached[owner] = tokens, {token: index for index, token in tokens.items()}
+        return self._cached[owner]
+
+    def key(self, face):
+        if type(face) is not int or not 0 <= face < len(self.owners):
+            return None
+        owner = self.owners[face]
+        if not 0 <= owner < len(self.names):
+            return None
+        name = self.names[owner]
+        if name is None or self.name_to_owner.get(name) != owner:
+            return None
+        token = self._body_index(owner)[0].get(face)
+        return (name, token) if token else None
+
+    def resolve(self, entries):
+        colors = {}
+        for entry in entries:
+            owner = self.name_to_owner.get(entry['body'])
+            if owner is not None:
+                index = self._body_index(owner)[1].get(entry['face'])
+                if index is not None:
+                    colors[index] = entry['color']
+        return colors
+
+    def edit(self, entries, targets, color):
+        if not targets:
+            raise ValueError('Select at least one face.')
+        keys = {self.key(index) for index in targets}
+        if None in keys:
+            raise ValueError('Select an unambiguous planar or cylindrical face on a modeled solid.')
+        result = {(entry['body'], entry['face']): entry for entry in entries}
+        if color is None:
+            for key in keys:
+                result.pop(key, None)
+        else:
+            color = validate_appearance_color(color)
+            for body, face in sorted(keys):
+                result[body, face] = {'body': body, 'face': face, 'color': color}
+        return validate_face_appearances(list(result.values()))

@@ -352,6 +352,135 @@ class AppearancePanelTest(unittest.TestCase):
         self.assertEqual(self.browser.body_appearance_snapshot(), [])
         self.assertNotIn(COLOR_ARRAY, self.actor.mapper.dataset.cell_data)
 
+    def test_face_scope_draws_native_boundary_and_only_previews_specific_cells(self):
+        dialog = self.open({('body', 0)})
+        dialog.color.setText(RED)
+        dialog.apply_button.click()
+        self.browser.apply_body_opacity({0}, 50)
+        dialog.browser.preview_body_appearances(dialog.draft)
+        face = int(np.flatnonzero(dialog.face_owners == 0)[0])
+        self.assertEqual(dialog.scope.currentIndex(), 0)
+        dialog.scope.setCurrentIndex(1)
+        self.assertEqual(dialog.targets, set())
+        with patch.object(self.manager, '_get_face_under_mouse', return_value=(face, None)):
+            dialog.scene_click()
+        outline = dialog.face_outline
+        self.assertIsNotNone(outline)
+        self.assertFalse(outline.GetPickable())
+        self.assertEqual(outline.GetMapper().GetInput().GetNumberOfLines(), 4)
+        self.assertEqual(dialog.targets, {face})
+        dialog.color.setText(BLUE)
+        self.assertTrue(dialog.apply_color())
+        colors = self.actor.mapper.dataset.cell_data[COLOR_ARRAY]
+        ids = self.actor.mapper.dataset.cell_data['face_id']
+        np.testing.assert_array_equal(np.unique(colors[ids == face, :3], axis=0), [[35, 103, 175]])
+        self.assertEqual(self.browser.face_appearance_snapshot(), [])
+        dialog.scope.setCurrentIndex(0)
+        self.assertEqual(dialog.targets, {0})
+        self.assertIsNone(dialog.face_outline)
+        dialog.scope.setCurrentIndex(1)
+        self.assertEqual(dialog.targets, {face})
+        dialog.reject()
+        self.assertIsNone(dialog.face_outline)
+        self.assertEqual(self.browser.face_appearance_snapshot(), [])
+        self.assertEqual(self.browser.body_opacity(0), 50)
+        self.assertNotIn([35, 103, 175, 128], self.actor.mapper.dataset.cell_data[COLOR_ARRAY].tolist())
+
+    def test_face_commit_inherits_opacity_and_reset_reveals_body_color(self):
+        initial = self.open({('body', 0)})
+        initial.color.setText(RED)
+        initial.apply_button.click()
+        initial.accept()
+        self.browser.apply_body_opacity({0}, 50)
+        face = int(np.flatnonzero(self.browser.body_topology().owners == 0)[0])
+        dialog = self.open({('face', face)})
+        self.assertEqual(dialog.scope.currentIndex(), 1)
+        dialog.color.setText(BLUE)
+        dialog.apply_button.click()
+        dialog.accept()
+        saved = self.browser.face_appearance_snapshot()
+        mesh = self.actor.mapper.dataset
+        is_face = mesh.cell_data['face_id'] == face
+        np.testing.assert_array_equal(np.unique(mesh.cell_data[COLOR_ARRAY][is_face], axis=0), [[35, 103, 175, 128]])
+        self.assertEqual(len(saved), 1)
+        self.browser.set_object_visibility({('body', 0): False})
+        self.assertNotIn([35, 103, 175, 128], self.actor.mapper.dataset.cell_data[COLOR_ARRAY].tolist())
+        self.browser.set_object_visibility({('body', 0): True})
+        self.assertEqual(self.browser.face_appearance_snapshot(), saved)
+        dialog = self.open({('face', face)})
+        self.assertTrue(dialog.reset_button.isEnabled())
+        dialog.reset_button.click()
+        dialog.accept()
+        self.assertEqual(self.browser.face_appearance_snapshot(), [])
+        self.assertIn([202, 53, 34, 128], self.actor.mapper.dataset.cell_data[COLOR_ARRAY].tolist())
+        self.assertNotIn([35, 103, 175, 128], self.actor.mapper.dataset.cell_data[COLOR_ARRAY].tolist())
+
+    def test_repainting_body_preserves_child_colors_unless_explicitly_cleared(self):
+        owners = self.browser.body_topology().owners
+        faces = {int(np.flatnonzero(owners == owner)[0]) for owner in (0, 1)}
+        dialog = self.open({('face', face) for face in faces})
+        dialog.color.setText(BLUE)
+        dialog.apply_button.click()
+        dialog.accept()
+        before = self.browser.face_appearance_snapshot()
+        self.assertEqual(len(before), 2)
+        dialog = self.open({('body', 0)})
+        dialog.color.setText(RED)
+        dialog.apply_button.click()
+        self.assertEqual(dialog.faces, before)
+        dialog.clear_faces.setChecked(True)
+        dialog.apply_button.click()
+        self.assertEqual(len(dialog.faces), 1)
+        self.assertEqual(self.browser.face_appearance_snapshot(), before)
+        dialog.reject()
+        self.assertEqual(self.browser.face_appearance_snapshot(), before)
+        dialog = self.open({('body', 0)})
+        dialog.color.setText(RED)
+        dialog.clear_faces.setChecked(True)
+        dialog.apply_button.click()
+        dialog.accept()
+        self.assert_colors({0: RED})
+        remaining = self.browser.face_appearance_snapshot()
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(remaining[0]['body'], self.browser._current_body_ids()[1])
+
+    def test_face_palette_drag_updates_usage_and_explicit_saved_swatch_recolor(self):
+        face = int(np.flatnonzero(self.browser.body_topology().owners == 0)[0])
+        dialog = self.open({('face', face)})
+
+        class PaletteDrop(QtGui.QDropEvent):
+            def __init__(self, source):
+                self.origin = source
+                self.payload = QtCore.QMimeData()
+                self.payload.setData(COLOR_MIME, RED.encode('ascii'))
+                super().__init__(QtCore.QPointF(5, 5), QtCore.Qt.CopyAction, self.payload,
+                                 QtCore.Qt.LeftButton, QtCore.Qt.NoModifier)
+
+            def source(self):
+                return self.origin
+
+        with patch.object(dialog, '_drop_target', wraps=lambda surface, point: dialog._target_from_face(face)):
+            paint = PaletteDrop(dialog.library)
+            self.assertTrue(dialog.eventFilter(self.owner.plotter, paint))
+            self.assertTrue(paint.isAccepted())
+        dialog.accept()
+        self.browser.set_appearance_palette([{'name': 'Stripe', 'color': RED}])
+        dialog = self.open({('face', face)})
+        self.assertIn('Faces: 1', dialog.in_design.item(1).toolTip())
+
+        def rename_and_recolor(prompt):
+            prompt.name.setText('Stripe blue')
+            prompt.hex.setText(BLUE)
+            prompt.update_bodies.setChecked(True)
+            return QtWidgets.QDialog.Accepted
+
+        with patch.object(AppearanceSwatchDialog, 'exec', rename_and_recolor):
+            self.assertTrue(dialog._edit_swatch(RED, 'Stripe', replaces=RED))
+        self.assertEqual(self.browser.face_appearance_snapshot()[0]['color'], RED)
+        dialog.accept()
+        self.assertEqual(self.browser.face_appearance_snapshot()[0]['color'], BLUE)
+        self.assertEqual(self.browser.appearance_palette_snapshot(), [{'name': 'Stripe blue', 'color': BLUE}])
+
     def test_graph_rebuild_attaches_new_actor_to_saved_colors(self):
         dialog = self.open({('body', 0)})
         dialog.color.setText(RED)

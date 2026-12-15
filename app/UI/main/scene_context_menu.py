@@ -198,6 +198,9 @@ def build_scene_context_menu(owner, position):
         command('split_face')
         command('inspect')
         add('Look at face', owner.look_at_selection, 'view_menu')
+        add('Face Appearance…', lambda: owner.open_appearance(
+            {('face', index) for index in manager.selected_face_ids} or {('face', manager.selected_face_id)}),
+            'appearance')
         if manager.current_part.faces()[manager.selected_face_id].geom_type.name == 'PLANE':
             add('Create Sketch on Face', owner.open_sketch_command, 'sketch')
             add('Hole', commands['hole'], 'hole')
