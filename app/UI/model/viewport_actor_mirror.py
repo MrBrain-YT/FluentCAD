@@ -14,7 +14,7 @@ _TEXTURED_PROPERTIES = (
     'SpecularPower', 'Opacity', 'Lighting', 'Interpolation', 'Representation', 'Shading',
     'Metallic', 'Roughness', 'OcclusionStrength', 'BaseIOR', 'NormalScale',
     'EmissiveFactor', 'ShowTexturesOnBackface', 'FrontfaceCulling', 'BackfaceCulling',
-    'EdgeVisibility', 'EdgeColor', 'EdgeOpacity', 'EdgeWidth', 'UseLineWidthForEdgeThickness',
+    'EdgeVisibility', 'EdgeColor', 'EdgeOpacity',
     'VertexVisibility', 'VertexColor', 'LineWidth', 'PointSize', 'RenderLinesAsTubes',
     'RenderPointsAsSpheres',
 )
@@ -27,6 +27,13 @@ def copy_viewport_property(target, source):
         return
     for name in _TEXTURED_PROPERTIES:
         getattr(target, f'Set{name}')(getattr(source, f'Get{name}')())
+    # The shipped VTK 9.3 uses LineWidth for polygon edge thickness. Preserve
+    # the separate controls only on newer releases exposing both accessors.
+    for name in ('EdgeWidth', 'UseLineWidthForEdgeThickness'):
+        setter = getattr(target, f'Set{name}', None)
+        getter = getattr(source, f'Get{name}', None)
+        if setter is not None and getter is not None:
+            setter(getter())
     old = target.GetTexture('materialTex')
     if old != texture:
         if old is not None:

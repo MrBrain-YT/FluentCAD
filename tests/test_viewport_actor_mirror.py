@@ -9,7 +9,7 @@ import vtk
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from UI.model.multi_view_scene import MultiViewScene
-from UI.model.viewport_actor_mirror import ViewportActorMirror
+from UI.model.viewport_actor_mirror import ViewportActorMirror, copy_viewport_property
 
 
 class ViewportActorMirrorTest(unittest.TestCase):
@@ -47,6 +47,30 @@ class ViewportActorMirrorTest(unittest.TestCase):
         self.assertFalse(mirror.GetVisibility() or mirror.GetPickable())
         self.assertAlmostEqual(mirror.GetProperty().GetOpacity(), .2)
         self.assertTrue(self.renderer.HasViewProp(mirror))
+
+    def test_textured_property_copies_stock_edge_controls_on_pinned_vtk(self):
+        source, target = self.actor.GetProperty(), vtk.vtkActor().GetProperty()
+        texture = vtk.vtkTexture()
+        source.SetORMTexture(texture)
+        source.SetLineWidth(2.5)
+        source.SetEdgeOpacity(.4)
+        if hasattr(source, 'SetEdgeWidth'):
+            source.SetEdgeWidth(3.5)
+            source.SetUseLineWidthForEdgeThickness(False)
+        count = texture.GetReferenceCount()
+        for _ in range(2):
+            copy_viewport_property(target, source)
+            self.assertAlmostEqual(target.GetLineWidth(), 2.5)
+            self.assertAlmostEqual(target.GetEdgeOpacity(), .4)
+            self.assertEqual(target.GetTexture('materialTex'), texture)
+            self.assertEqual(texture.GetReferenceCount(), count + 1)
+            if hasattr(target, 'GetEdgeWidth'):
+                self.assertAlmostEqual(target.GetEdgeWidth(), 3.5)
+                self.assertFalse(target.GetUseLineWidthForEdgeThickness())
+        source.RemoveTexture('materialTex')
+        copy_viewport_property(target, source)
+        self.assertIsNone(target.GetTexture('materialTex'))
+        self.assertEqual(texture.GetReferenceCount(), count - 1)
 
     def test_swap_inputs_and_remove_expired_canonical_names(self):
         self.mirror.sync({'main_part': self.actor})
