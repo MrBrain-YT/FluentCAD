@@ -19,6 +19,8 @@ from UI.model.appearance_finish import validate_appearance_finish
 from UI.model.appearance_identity import validate_swatch_id
 from UI.model.body_appearance import validate_appearance_color
 
+from UI.model.planar_appearance_pattern import MAX_PATTERN_TILES, planar_pattern_frame, validate_planar_pattern
+
 MAX_FACE_OVERRIDES = 1024
 MAX_FACE_EDGES = 128
 MAX_BODY_FACES = 4096
@@ -31,8 +33,10 @@ def validate_face_appearances(entries):
     normalized = []
     seen = set()
     for entry in entries:
-        if (not isinstance(entry, dict) or not {'body', 'face', 'color'} <= entry.keys()
-                or set(entry) - {'body', 'face', 'color', 'swatch', 'finish'}):
+        if (not isinstance(entry, dict) or not {'body', 'face'} <= entry.keys()
+                or set(entry) - {'body', 'face', 'color', 'swatch', 'finish', 'pattern'}
+                or not {'color', 'pattern'} & entry.keys()
+                or ('color' not in entry and {'swatch', 'finish'} & entry.keys())):
             raise ValueError('Invalid face appearance.')
         body, face = entry['body'], entry['face']
         if (not isinstance(body, str) or not body.strip() or len(body) > 4096
@@ -43,18 +47,24 @@ def validate_face_appearances(entries):
         if key in seen:
             raise ValueError('Duplicate face appearance identity.')
         seen.add(key)
-        style = {'body': body, 'face': face, 'color': validate_appearance_color(entry['color'])}
+        style = {'body': body, 'face': face}
+        if 'color' in entry:
+            style['color'] = validate_appearance_color(entry['color'])
+        if 'pattern' in entry:
+            style['pattern'] = validate_planar_pattern(entry['pattern'])
         if 'finish' in entry:
             style['finish'] = validate_appearance_finish(entry['finish'])
         if 'swatch' in entry:
             style['swatch'] = validate_swatch_id(entry['swatch'])
         normalized.append(style)
+    if sum('pattern' in entry for entry in normalized) > MAX_PATTERN_TILES:
+        raise ValueError('Too many patterned faces.')
     return normalized
 
 
 def replace_face_appearance_color(entries, old, new):
     return validate_face_appearances([
-        {**entry, 'color': new} if entry['color'] == old and 'swatch' not in entry else entry for entry in entries
+        {**entry, 'color': new} if 'color' in entry and entry['color'] == old and 'swatch' not in entry else entry for entry in entries
     ])
 
 
@@ -63,7 +73,9 @@ def clear_body_face_appearances(entries, body_ids, targets):
     counts = Counter(body_ids)
     names = {body_ids[index] for index in targets
              if 0 <= index < len(body_ids) and counts[body_ids[index]] == 1}
-    return [entry for entry in entries if entry['body'] not in names]
+    return [entry if entry['body'] not in names else
+            {key: entry[key] for key in ('body', 'face', 'pattern')}
+            for entry in entries if entry['body'] not in names or 'pattern' in entry]
 
 
 def _length(value):
@@ -225,7 +237,35 @@ class FaceAppearanceIndex:
         return styles
 
     def resolve(self, entries):
-        return {index: entry['color'] for index, entry in self.resolve_styles(entries).items()}
+        return {index: entry['color'] for index, entry in self.resolve_styles(entries).items() if 'color' in entry}
+
+    def pattern_frame(self, index):
+        if self.key(index) is None:
+            raise ValueError('Select an unambiguous flat face on a modeled solid.')
+        return planar_pattern_frame(self._faces[index], self.bodies[self.owners[index]])
+
+    def edit_pattern(self, entries, targets, pattern):
+        if not targets:
+            raise ValueError('Select at least one face.')
+        pattern = None if pattern is None else validate_planar_pattern(pattern)
+        keys = set()
+        for index in targets:
+            if pattern is not None:
+                self.pattern_frame(index)
+            key = self.key(index)
+            if key is None:
+                raise ValueError('Select an unambiguous flat face on a modeled solid.')
+            keys.add(key)
+        result = {(entry['body'], entry['face']): entry.copy() for entry in entries}
+        for body, face in sorted(keys):
+            key = body, face
+            if pattern is not None:
+                result.setdefault(key, {'body': body, 'face': face})['pattern'] = pattern
+            elif key in result:
+                result[key].pop('pattern', None)
+                if 'color' not in result[key]:
+                    del result[key]
+        return validate_face_appearances(list(result.values()))
 
     def edit(self, entries, targets, color, *, swatch=None, finish=None):
         if not targets:
@@ -244,11 +284,15 @@ class FaceAppearanceIndex:
         result = {(entry['body'], entry['face']): entry for entry in entries}
         if color is None:
             for key in keys:
-                result.pop(key, None)
+                existing = result.pop(key, None)
+                if existing and 'pattern' in existing:
+                    result[key] = {'body': key[0], 'face': key[1], 'pattern': existing['pattern']}
         else:
             color = validate_appearance_color(color)
             for body, face in sorted(keys):
                 style = {'body': body, 'face': face, 'color': color}
+                if 'pattern' in result.get((body, face), {}):
+                    style['pattern'] = result[body, face]['pattern']
                 if finish is not None:
                     style['finish'] = finish
                 if swatch is not None:

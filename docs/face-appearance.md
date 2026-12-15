@@ -79,3 +79,21 @@ previous format rules. Slicer handoff is unchanged: where 3MF exports body RGB,
 it exports the same resolved color, not face colors or finish. No geometry,
 measurement, mass, opacity or manufacturing finish is changed. Procedural
 texture mapping and image textures are not part of this feature.
+
+## Planar patterns
+
+In Appearance, choose Faces, select one or more visible flat faces, then
+choose Set planar pattern. Stripes and Grid use a pitch in model millimeters,
+an angle in the face's body-local plane, and a contrast percentage. The result
+is previewed on the model; Done keeps it and Cancel restores the old surface.
+Remove pattern restores the unpatterned surface without removing its color or
+finish. A face with only a pattern continues to inherit the body's current
+color and finish.
+
+Patterns are resolved against the same exact face identity as face colors
+and move with the body. If an edit removes or changes the referenced face,
+the stored pattern does not jump to a neighboring face. Cylindrical faces and
+external images are not supported. To bound rendering memory, use up to 32
+patterned faces and increase pitch if a very dense texture is rejected.
+A design containing a pattern uses .fcad v79. The patterns do not change the
+solid, mass, or exported manufacturing geometry.

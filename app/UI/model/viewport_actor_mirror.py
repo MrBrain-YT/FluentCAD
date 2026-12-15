@@ -8,7 +8,7 @@ from UI.model.construction_display import extended_datum_frame, extend_datum_act
 
 # vtkProperty::DeepCopy in VTK 9.5 copies texture pointers without registering
 # references. Repeated pane refreshes can free a texture still in use. For our
-# textured solid actor copy its render settings and register its ORM explicitly.
+# textured solid actor copy its render settings and register its PBR maps explicitly.
 _TEXTURED_PROPERTIES = (
     'Ambient', 'AmbientColor', 'Diffuse', 'DiffuseColor', 'Specular', 'SpecularColor',
     'SpecularPower', 'Opacity', 'Lighting', 'Interpolation', 'Representation', 'Shading',
@@ -29,8 +29,8 @@ def same_vtk_texture(left, right):
 
 
 def copy_viewport_property(target, source):
-    texture = source.GetTexture('materialTex')
-    if texture is None:
+    maps = tuple((name, source.GetTexture(name)) for name in ('materialTex', 'albedoTex'))
+    if all(texture is None for _, texture in maps):
         target.DeepCopy(source)
         return
     for name in _TEXTURED_PROPERTIES:
@@ -42,11 +42,14 @@ def copy_viewport_property(target, source):
         getter = getattr(source, f'Get{name}', None)
         if setter is not None and getter is not None:
             setter(getter())
-    old = target.GetTexture('materialTex')
-    if not same_vtk_texture(old, texture):
+    for name, texture in maps:
+        old = target.GetTexture(name)
+        if same_vtk_texture(old, texture):
+            continue
         if old is not None:
-            target.RemoveTexture('materialTex')
-        target.SetORMTexture(texture)
+            target.RemoveTexture(name)
+        if texture is not None:
+            target.SetTexture(name, texture)
 
 
 @dataclass(frozen=True)

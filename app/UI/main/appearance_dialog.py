@@ -133,6 +133,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         self._populate_library()
         self._update_design()
         self._sync_targets()
+        if self.browser.appearance_pattern_warning:
+            self._status(self.browser.appearance_pattern_warning)
 
     def _build_ui(self):
         layout = QtWidgets.QVBoxLayout(self)
@@ -189,6 +191,15 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.clear_faces.setToolTip(self.translate('Paint the whole body without keeping individual face colors.'))
         self.clear_faces.toggled.connect(self._refresh_reset)
         layout.addWidget(self.clear_faces)
+
+        pattern_row = QtWidgets.QHBoxLayout()
+        self.pattern_button = QtWidgets.QPushButton(self.translate('Set planar pattern…'))
+        self.pattern_button.clicked.connect(self._edit_pattern)
+        self.remove_pattern_button = QtWidgets.QPushButton(self.translate('Remove pattern'))
+        self.remove_pattern_button.clicked.connect(lambda: self._preview_pattern(None))
+        pattern_row.addWidget(self.pattern_button, 1)
+        pattern_row.addWidget(self.remove_pattern_button)
+        layout.addLayout(pattern_row)
 
         design_heading = QtWidgets.QHBoxLayout()
         design_heading.addWidget(QtWidgets.QLabel('In This Design'), 1)
@@ -323,6 +334,93 @@ class AppearanceDialog(QtWidgets.QDialog):
         clear_faces = (not self._face_mode and self.clear_faces.isChecked()
                        and self.faces != clear_body_face_appearances(self.faces, self.names, self.targets))
         self.reset_button.setEnabled(clear_faces or any(index in colors for index in self.targets))
+        self.pattern_button.setVisible(self._face_mode)
+        self.remove_pattern_button.setVisible(self._face_mode)
+        self.pattern_button.setEnabled(bool(self.targets))
+        styles = self.browser.face_appearance_index(self.bodies).resolve_styles(self.faces) if self._face_mode else {}
+        self.remove_pattern_button.setEnabled(any('pattern' in styles.get(index, {}) for index in self.targets))
+
+    def _preview_pattern(self, pattern):
+        if not self._current_scene():
+            self._status('The model changed. Reopen Appearance to refresh the selection.')
+            return False
+        if not self._face_mode or any(self._body_from_face(face) is None for face in self.targets):
+            self._status('Select visible faces in the current view.')
+            return False
+        try:
+            index = self.browser.face_appearance_index(self.bodies)
+            targets = self.targets if pattern is not None else self.targets & {
+                face for face, style in index.resolve_styles(self.faces).items() if 'pattern' in style}
+            draft = index.edit_pattern(self.faces, targets, pattern)
+            if pattern is not None:
+                self.browser.preflight_face_patterns(draft)
+        except ValueError as error:
+            self._status(str(error))
+            return False
+        self.faces = draft
+        self.browser.preview_face_appearances(draft)
+        self._refresh_reset()
+        self._status(self.browser.appearance_pattern_warning or 'Pattern preview. Select Done to keep it.')
+        return True
+
+    def _edit_pattern(self):
+        try:
+            index = self.browser.face_appearance_index(self.bodies)
+            for face in self.targets:
+                index.pattern_frame(face)
+        except ValueError as error:
+            self._status(str(error))
+            return
+        existing = index.resolve_styles(self.faces)
+        values = [existing.get(face, {}).get('pattern') for face in sorted(self.targets)]
+        seed = (values[0] if values and all(value == values[0] for value in values) else None)
+        seed = seed or {'kind': 'stripes', 'pitch_mm': 4, 'angle_deg': 0, 'strength': 60}
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle(self.translate('Set planar pattern…'))
+        form = QtWidgets.QFormLayout(dialog)
+        kind = QtWidgets.QComboBox(dialog)
+        kind.addItem(self.translate('Stripes'), 'stripes')
+        kind.addItem(self.translate('Grid pattern'), 'grid')
+        kind.setCurrentIndex(kind.findData(seed['kind']))
+        form.addRow(self.translate('Pattern'), kind)
+        pitch = QtWidgets.QDoubleSpinBox(dialog)
+        pitch.setDecimals(3)
+        pitch.setRange(.05, 1000.)
+        pitch.setValue(seed['pitch_mm'])
+        pitch.setSuffix(' mm')
+        form.addRow(self.translate('Pattern pitch'), pitch)
+        angle = QtWidgets.QDoubleSpinBox(dialog)
+        angle.setRange(-180., 180.)
+        angle.setValue(seed['angle_deg'])
+        angle.setSuffix('°')
+        form.addRow(self.translate('Pattern angle'), angle)
+        strength = QtWidgets.QSpinBox(dialog)
+        strength.setRange(1, 100)
+        strength.setValue(seed['strength'])
+        strength.setSuffix('%')
+        form.addRow(self.translate('Pattern contrast'), strength)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        feedback = QtWidgets.QLabel(dialog)
+        feedback.setWordWrap(True)
+        feedback.setTextFormat(QtCore.Qt.PlainText)
+        feedback.hide()
+        form.addRow(feedback)
+        form.addRow(buttons)
+
+        def apply():
+            # Apply only into the outer dialog's draft so Cancel can restore the model.
+            if self._preview_pattern({'kind': kind.currentData(), 'pitch_mm': pitch.value(),
+                                      'angle_deg': angle.value(), 'strength': strength.value()}):
+                dialog.accept()
+            else:
+                feedback.setText(self.message.text())
+                feedback.show()
+
+        buttons.button(QtWidgets.QDialogButtonBox.Ok).setText(self.translate('Apply'))
+        buttons.button(QtWidgets.QDialogButtonBox.Cancel).setText(self.translate('Cancel'))
+        buttons.accepted.connect(apply)
+        buttons.rejected.connect(dialog.reject)
+        dialog.exec_()
 
     def _change_scope(self, index):
         if self._face_mode:

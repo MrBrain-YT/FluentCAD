@@ -1,0 +1,117 @@
+"""Validated, model-space procedural appearance on exactly planar faces."""
+from dataclasses import dataclass
+import math
+
+import build123d as cad
+import numpy as np
+
+MAX_PATTERN_TILES = 32
+PATTERN_KINDS = ('stripes', 'grid')
+PATTERN_KEYS = ('kind', 'pitch_mm', 'angle_deg', 'strength')
+PX_PER_PERIOD = 20
+TILE_PADDING = 2
+MAX_PATTERN_AXIS_PX = 1024
+
+
+def validate_planar_pattern(value):
+    """The texture is procedural; never load paths or user scripts."""
+    if not isinstance(value, dict) or set(value) != set(PATTERN_KEYS):
+        raise ValueError('Invalid planar appearance pattern.')
+    kind = value['kind']
+    if not isinstance(kind, str) or kind not in PATTERN_KINDS:
+        raise ValueError('Select a supported surface pattern.')
+    pitch, angle, strength = (value[key] for key in PATTERN_KEYS[1:])
+    if type(pitch) not in (int, float) or not .05 <= pitch <= 1000.:
+        raise ValueError('Pattern pitch must be between 0.05 and 1000 mm.')
+    if type(angle) not in (int, float) or not -180. <= angle <= 180.:
+        raise ValueError('Pattern angle must be between −180° and 180°.')
+    if type(strength) is not int or not 1 <= strength <= 100:
+        raise ValueError('Pattern contrast must be a whole percentage between 1 and 100.')
+    return {'kind': kind, 'pitch_mm': float(pitch), 'angle_deg': float(angle), 'strength': strength}
+
+
+@dataclass(frozen=True)
+class PlanarPatternFrame:
+    origin: tuple[float, float, float]
+    across: tuple[float, float, float]
+    along: tuple[float, float, float]
+
+    def project(self, world_points):
+        return (np.asarray(world_points, dtype=np.float64) - self.origin) @ np.array([self.across, self.along]).T
+
+
+def planar_pattern_frame(face, body):
+    """Use analytic plane orientation in body-local axes, not viewport axes."""
+    if face.geom_type != cad.GeomType.PLANE:
+        raise ValueError('Apply a planar pattern to a flat face.')
+    from UI.model.face_appearance import _body_frame
+
+    neutral, _ = _body_frame(body)
+    local = face.moved(neutral)
+    normal = np.asarray(tuple(local.normal_at()), dtype=np.float64)
+    normal /= np.linalg.norm(normal)
+    # Choose a body-local axis far from parallel to the face normal. Round
+    # only the comparison, so near-ties do not jump after a rigid transform.
+    preferred = int(np.argmin(np.round(np.abs(normal), decimals=11)))
+    axis = np.eye(3)[preferred]
+    across = axis - normal * np.dot(axis, normal)
+    across /= np.linalg.norm(across)
+    along = np.cross(normal, across)
+    transform = cad.Matrix(neutral.inverse().wrapped.Transformation())
+    # The native face centre provides a stable rotation anchor even when the
+    # same physical face is viewed at a different angle or screen zoom.
+    origin = local.center(cad.CenterOf.MASS)
+    world_origin = tuple(origin.transform(transform))
+    world_across = tuple(cad.Vector(*across).transform(transform, is_direction=True))
+    world_along = tuple(cad.Vector(*along).transform(transform, is_direction=True))
+    return PlanarPatternFrame(world_origin, world_across, world_along)
+
+
+@dataclass(frozen=True)
+class PatternSampling:
+    minimum: tuple[float, float]
+    maximum: tuple[float, float]
+    resolution: tuple[int, int]
+
+    @property
+    def padded_shape(self):
+        return tuple(size + 2 * TILE_PADDING for size in self.resolution)
+
+    def local_pixels(self, points):
+        lo = np.asarray(self.minimum)
+        span = np.asarray(self.maximum) - lo
+        return (np.asarray(points) - lo) / span * self.resolution + TILE_PADDING
+
+
+def plan_pattern_sampling(uv, pattern, *, max_axis=MAX_PATTERN_AXIS_PX):
+    """Bound texture memory and fail instead of silently increasing the pitch."""
+    uv = np.asarray(uv, dtype=np.float64)
+    if uv.ndim != 2 or uv.shape[0] < 3 or uv.shape[1] != 2 or not np.isfinite(uv).all():
+        raise ValueError('Pattern projection has no finite planar extent.')
+    lower, upper = uv.min(axis=0), uv.max(axis=0)
+    size = upper - lower
+    if np.min(size) <= 1.e-8 or not np.isfinite(size).all():
+        raise ValueError('Pattern projection has no finite planar extent.')
+    raw = size / pattern['pitch_mm'] * PX_PER_PERIOD
+    if not np.isfinite(raw).all() or np.max(raw) > max_axis - 2 * TILE_PADDING:
+        raise ValueError('This face is too large for the chosen pattern pitch. Increase the pitch.')
+    return PatternSampling(tuple(lower), tuple(upper), tuple(max(2, math.ceil(a)) for a in raw))
+
+
+def sample_planar_pattern(plan, settings):
+    """Sample a grayscale albedo motif, including color-safe tile gutters."""
+    width, height = plan.padded_shape
+    x = (np.arange(width) - TILE_PADDING + .5) / plan.resolution[0]
+    y = (np.arange(height) - TILE_PADDING + .5) / plan.resolution[1]
+    x = plan.minimum[0] + x * (plan.maximum[0] - plan.minimum[0])
+    y = plan.minimum[1] + y * (plan.maximum[1] - plan.minimum[1])
+    rad = math.radians(settings['angle_deg'])
+    k = math.tau / settings['pitch_mm']
+    c, s = math.cos(rad), math.sin(rad)
+    u = np.cos(k * (x[None, :] * c + y[:, None] * s))
+    value = .5 + .5 * u
+    if settings['kind'] == 'grid':
+        v = np.cos(k * (-x[None, :] * s + y[:, None] * c))
+        value = value * (.5 + .5 * v)
+    strength = settings['strength'] * .006
+    return np.rint(255 * (1 - strength * (1 - value))).astype(np.uint8)

@@ -1,0 +1,160 @@
+"""Construct aligned VTK base-color and PBR maps without changing triangle IDs."""
+from dataclasses import dataclass
+
+import numpy as np
+import pyvista as pv
+
+from UI.model.appearance_finish import DEFAULT_FINISH
+from UI.model.planar_appearance_pattern import MAX_PATTERN_TILES, plan_pattern_sampling, sample_planar_pattern
+
+
+ATLAS_SIDE_LIMIT = 2048
+_BUDGET_ERROR = 'Too many planar pattern pixels. Increase pitch or reduce the number of patterned faces.'
+
+
+@dataclass(frozen=True)
+class _PatternTile:
+    face: int
+    frame: object
+    plan: object
+    settings: dict
+    finish: tuple
+
+    @property
+    def size(self):
+        return self.plan.padded_shape
+
+
+def _native_texture(image, *, srgb, smooth):
+    texture = pv.numpy_to_texture(image[::-1].copy())
+    texture.SetUseSRGBColorSpace(srgb)
+    texture.SetInterpolate(smooth)
+    texture.RepeatOff()
+    texture.EdgeClampOn()
+    return texture
+
+
+def _pack(dimensions, *, limit=ATLAS_SIDE_LIMIT):
+    """Small deterministic shelf atlas, with fixed graphics and memory bounds."""
+    if not dimensions or any(not 0 < w <= limit or not 0 < h <= limit for w, h in dimensions):
+        raise ValueError(_BUDGET_ERROR)
+    ranked = sorted(range(len(dimensions)), key=lambda i: (-dimensions[i][1], -dimensions[i][0], i))
+    min_width = max(w for w, _h in dimensions)
+    trials = []
+    width = min_width
+    while True:
+        x = y = height = 0
+        slots = {}
+        for index in ranked:
+            w, h = dimensions[index]
+            if x + w > width:
+                x, y, height = 0, y + height, 0
+            slots[index] = (x, y)
+            x += w
+            height = max(height, h)
+        actual_height = y + height
+        if actual_height <= limit:
+            actual_width = max(slots[i][0]+w for i, (w, _h) in enumerate(dimensions))
+            trials.append((actual_width * actual_height, max(actual_width, actual_height),
+                           actual_width, actual_height, slots))
+        if width == limit:
+            break
+        width = min(limit, width * 2)
+    if not trials:
+        raise ValueError(_BUDGET_ERROR)
+    _, _, width, height, slots = min(trials, key=lambda trial: trial[:4])
+    return (width, height), slots
+
+
+def _orm_rgb(settings):
+    roughness, metalness = settings
+    return 255, (roughness * 255 + 50) // 100, (metalness * 255 + 50) // 100
+
+
+def _display_layer(mesh, points, tile_ids):
+    """Each conflicting (point, atlas tile) pair gets an additional vertex."""
+    tile_count = int(np.max(tile_ids)) + 1
+    pair_keys, inverse = np.unique(points.ravel() * tile_count + np.repeat(tile_ids, 3), return_inverse=True)
+    ids, tiles = divmod(pair_keys, tile_count)
+    _, first = np.unique(ids, return_index=True)
+    extra = np.ones(len(pair_keys), dtype=bool)
+    extra[first] = False
+    remapped = ids.copy()
+    remapped[extra] = mesh.n_points + np.arange(np.count_nonzero(extra))
+    if np.any(extra):
+        indices = np.concatenate((np.arange(mesh.n_points), ids[extra]))
+        faces = pv.CellArray.from_regular_cells(remapped[inverse].reshape((-1, 3)), deep=True)
+        layer = pv.PolyData(np.asarray(mesh.points)[indices], faces=faces)
+        source, target = mesh.GetPointData(), layer.GetPointData()
+        for name, values in mesh.point_data.items():
+            layer.point_data[name] = np.asarray(values)[indices]
+        # Keep the native roles used by the stock renderer. Active texture
+        # coordinates become the projection coordinates below.
+        for role in range(source.NUM_ATTRIBUTES):
+            if (array := source.GetAttribute(role)) is not None and array.GetName():
+                target.SetActiveAttribute(array.GetName(), role)
+        layer.GetCellData().ShallowCopy(mesh.GetCellData())
+        layer.GetFieldData().ShallowCopy(mesh.GetFieldData())
+    else:
+        layer = mesh.copy(deep=False)
+    return layer, ids, tiles, remapped
+
+
+def build_planar_pattern_layer(mesh, finishes, patterns):
+    """Return display mesh and aligned ORM/albedo maps, or no texture layer.
+
+    patterns: per-face (model-space PlanarPatternFrame, validated settings).
+    Cell IDs are stable even where ray picking sees a projected face.
+    """
+    if not patterns or not mesh.n_cells:
+        return mesh, None, None
+    if not isinstance(mesh, pv.PolyData) or not mesh.is_all_triangles:
+        raise ValueError('A planar pattern requires a triangulated solid.')
+    faces = np.asarray(mesh.cell_data['face_id'])
+    points = mesh.faces.reshape((-1, 4))[:, 1:].astype(np.intp, copy=False)
+    coords = np.asarray(mesh.points)
+    unique_faces, indices = np.unique(faces, return_inverse=True)
+    present = set(unique_faces)
+    use = sorted(present & patterns.keys())
+    if not use:
+        return mesh, None, None
+    if len(use) > MAX_PATTERN_TILES:
+        raise ValueError(_BUDGET_ERROR)
+
+    neutral = sorted(({finishes.get(i, DEFAULT_FINISH) for i in present - set(use)} |
+                      {DEFAULT_FINISH}))
+    neutral_index = {finish: i for i, finish in enumerate(neutral)}
+    projection = []
+    for face in use:
+        frame, settings = patterns[face]
+        vs = np.unique(points[faces == face])
+        plan = plan_pattern_sampling(frame.project(coords[vs]), settings)
+        projection.append(_PatternTile(face, frame, plan, settings, finishes.get(face, DEFAULT_FINISH)))
+    index_for_face = {tile.face: i for i, tile in enumerate(projection, len(neutral))}
+    tile_ids = np.array([index_for_face[face] if face in index_for_face else
+                         neutral_index[finishes.get(face, DEFAULT_FINISH)] for face in unique_faces],
+                        dtype=np.intp)[indices]
+    dimensions = [(3, 3)] * len(neutral) + [tile.size for tile in projection]
+    (width,height), slots = _pack(dimensions)
+    layer, source, which, dest = _display_layer(mesh, points, tile_ids)
+    uv = np.zeros((layer.n_points, 2), dtype=np.float32)
+    albedo = np.full((height,width,3), 255, dtype=np.uint8)
+    orm = np.empty((height,width,3), dtype=np.uint8)
+    orm[:] = _orm_rgb(DEFAULT_FINISH)
+    # Linear ORM samples need uniform settings within each projected face;
+    # neutral albedo patches multiply the untouched cell colors by white.
+    for i, (w,h) in enumerate(dimensions):
+        x,y = slots[i]
+        mask = which == i
+        if i < len(neutral):
+            uv[dest[mask]] = ((x+1.5)/width,(y+1.5)/height)
+            finish = neutral[i]
+        else:
+            tile = projection[i-len(neutral)]
+            xy = tile.frame.project(coords[source[mask]])
+            uv[dest[mask]] = (tile.plan.local_pixels(xy) + (x,y)) / (width,height)
+            albedo[y:y+h,x:x+w] = sample_planar_pattern(tile.plan,tile.settings)[:,:,None]
+            finish = tile.finish
+        orm[y:y+h,x:x+w] = _orm_rgb(finish)
+    layer.active_texture_coordinates = uv
+    return layer, _native_texture(orm,srgb=False,smooth=False), _native_texture(albedo,srgb=True,smooth=True)

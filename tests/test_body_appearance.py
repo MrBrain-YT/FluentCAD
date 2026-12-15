@@ -245,6 +245,38 @@ class AppearancePanelTest(unittest.TestCase):
     def assert_colors(self, expected):
         self.assertEqual(self.browser._rendered_body_colors, expected)
 
+    def test_planar_pattern_preview_cancel_reapply_and_clear_without_changing_color(self):
+        face = next(i for i, owner in enumerate(self.browser.body_topology().owners) if owner == 0)
+        dialog = self.open([('face', face)])
+        self.assertEqual(dialog.targets, {face})
+        style = {'kind': 'stripes', 'pitch_mm': 4., 'angle_deg': 0., 'strength': 60}
+        baseline = self.browser._body_mesh
+        self.assertTrue(dialog._preview_pattern(style))
+        self.assertIsNotNone(self.browser.appearance_albedo_texture)
+        self.assertIsNotNone(self.actor.GetProperty().GetTexture('albedoTex'))
+        self.browser.set_appearance_display(False)
+        self.assertIsNone(self.actor.GetProperty().GetTexture('albedoTex'))
+        self.browser.set_appearance_display(True)
+        self.assertIsNotNone(self.actor.GetProperty().GetTexture('albedoTex'))
+        self.assertFalse(dialog._preview_pattern({**style, 'pitch_mm': -2.}))
+        self.assertEqual(self.browser.face_appearance_snapshot(), [])
+        dialog.finish_preview(QtWidgets.QDialog.Rejected)
+        self.assertIsNone(self.browser.appearance_albedo_texture)
+        self.assertIs(self.actor.GetMapper().GetInput(), baseline)
+        other = self.open([('face', face)])
+        self.assertTrue(other._paint({face}, BLUE))
+        self.assertTrue(other._preview_pattern({**style, 'angle_deg': 90.}))
+        other.finish_preview(QtWidgets.QDialog.Accepted)
+        styles = self.browser.face_appearance_snapshot()
+        self.assertEqual(styles[0]['color'], BLUE)
+        self.assertEqual(styles[0]['pattern']['angle_deg'], 90.)
+        remove = self.open([('face', face)])
+        self.assertTrue(remove._preview_pattern(None))
+        remove.finish_preview(QtWidgets.QDialog.Accepted)
+        self.assertIsNone(self.browser.appearance_albedo_texture)
+        self.assertEqual(self.browser.face_appearance_snapshot(), [{key: value for key, value in styles[0].items()
+                                                                    if key != 'pattern'}])
+
     def test_browser_shares_body_descriptors_between_labels_colors_and_visibility(self):
         refs = [describe_body(body) for body in self.part.solids()]
         self.browser.body_labels = [{'reference': refs[0], 'name': 'Legacy bracket'}]

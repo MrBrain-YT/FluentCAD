@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from build123d import GeomType
 from UI.main.body_coloring import BodyTopology, configure_body_coloring, set_body_coloring_enabled
 from UI.main.finish_rendering import build_finish_layer, face_finish_keys, set_finish_texture
+from UI.main.planar_pattern_layer import build_planar_pattern_layer
 from UI.main.icons import chrome_icon, tool_icon
 from UI.main.workspace_controls import set_chrome_glyph
 from UI.model.appearance_palette import validate_appearance_links, validate_appearance_palette
@@ -444,6 +445,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._body_actor = None
         self._body_mesh = self._body_display_mesh = None
         self.appearance_finish_texture = None
+        self.appearance_albedo_texture = None
+        self.appearance_pattern_warning = None
         self._body_appearances = []
         self._appearance_palette = []
         self._appearance_preview = None
@@ -1752,6 +1755,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 self._body_actor = actor
                 self._body_mesh = self._body_display_mesh = actor.mapper.dataset if actor is not None else None
                 self.appearance_finish_texture = None
+                self.appearance_albedo_texture = None
+                self.appearance_pattern_warning = None
                 self._resolve_hidden_bodies()
                 if self.hidden_bodies:
                     self._apply_body_visibility()
@@ -1780,6 +1785,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         else:
             self._body_actor = self._body_mesh = self._body_display_mesh = None
             self.appearance_finish_texture = None
+            self.appearance_albedo_texture = None
+            self.appearance_pattern_warning = None
             self._colored_actor = self._body_topology = self._body_id_cache = self._body_description_cache = None
             self._rendered_body_colors = {}
             self._rendered_body_opacities = {}
@@ -2318,7 +2325,25 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self._appearance_display_enabled = enabled
         if self._colored_actor is not None:
             set_body_coloring_enabled(self._colored_actor, enabled)
-            set_finish_texture(self._colored_actor, self.appearance_finish_texture, enabled=enabled)
+        self.set_actor_surface_textures(self._body_actor, enabled=enabled)
+
+    def set_actor_surface_textures(self, actor, *, enabled):
+        if actor is not None:
+            set_finish_texture(actor, self.appearance_finish_texture, enabled=enabled,
+                               albedo=self.appearance_albedo_texture)
+
+    @staticmethod
+    def _resolved_patterns(index, styles):
+        return {face: (index.pattern_frame(face), style['pattern'])
+                for face, style in styles.items() if 'pattern' in style}
+
+    def preflight_face_patterns(self, faces):
+        # Use full topology even when the current viewport hides some bodies.
+        if self._body_mesh is None:
+            raise ValueError('A planar pattern requires a triangulated solid.')
+        index = self.face_appearance_index()
+        patterns = self._resolved_patterns(index, index.resolve_styles(faces))
+        build_planar_pattern_layer(self._body_mesh, {}, patterns)
 
     def _update_body_coloring(self):
         entries = self._body_appearances if self._appearance_preview is None else self._appearance_preview
@@ -2328,6 +2353,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         colors, opacities, face_styles, finish_keys = {}, {}, {}, {}
         part = self.manager.current_part if self.manager is not None else None
         owners = None
+        face_index = None
         if (entries or faces) and actor is not None and part is not None:
             bodies = list(part.solids())
             descriptions = self._body_descriptions(bodies) if any(isinstance(entry['body'], dict) for entry in entries) else None
@@ -2335,20 +2361,35 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             colors = {index: style['color'] for index, style in styles.items() if 'color' in style}
             opacities = {index: style['opacity'] for index, style in styles.items() if 'opacity' in style}
             if faces:
-                face_styles = self.face_appearance_index(bodies).resolve_styles(faces)
+                face_index = self.face_appearance_index(bodies)
+                face_styles = face_index.resolve_styles(faces)
             if colors or opacities or face_styles:
                 owners = self.body_topology(bodies).owners
             body_finishes = {index: style['finish'] for index, style in styles.items() if 'finish' in style}
             if body_finishes or any('finish' in style for style in face_styles.values()):
                 finish_keys = face_finish_keys(owners, body_finishes, face_styles)
-        face_colors = {index: style['color'] for index, style in face_styles.items()}
+        face_colors = {index: style['color'] for index, style in face_styles.items() if 'color' in style}
+        pattern_count = sum('pattern' in entry for entry in faces)
         had_texture = self.appearance_finish_texture is not None
-        if actor is not None and self._body_display_mesh is not None and (finish_keys or had_texture):
-            mesh, texture = build_finish_layer(self._body_display_mesh, finish_keys)
+        self.appearance_pattern_warning = None
+        if actor is not None and self._body_display_mesh is not None and (finish_keys or had_texture or pattern_count):
+            mesh, texture, albedo = self._body_display_mesh, None, None
+            if pattern_count:
+                try:
+                    patterns = self._resolved_patterns(face_index, face_styles)
+                    if len(patterns) < pattern_count:
+                        self.appearance_pattern_warning = 'Some saved patterns no longer match a flat face.'
+                    mesh, texture, albedo = build_planar_pattern_layer(mesh, finish_keys, patterns)
+                except ValueError as error:
+                    # Keep saved settings and restore ordinary shading rather
+                    # than blocking a refresh when later topology changes.
+                    self.appearance_pattern_warning = str(error)
+            if texture is None:
+                mesh, texture = build_finish_layer(self._body_display_mesh, finish_keys)
             if actor.GetMapper().GetInput() is not mesh:
                 actor.mapper.SetInputData(mesh)
-            self.appearance_finish_texture = texture
-            set_finish_texture(actor, texture, enabled=self._appearance_display_enabled)
+            self.appearance_finish_texture, self.appearance_albedo_texture = texture, albedo
+            self.set_actor_surface_textures(actor, enabled=self._appearance_display_enabled)
         if actor is not None and (colors or opacities or face_colors or actor is self._colored_actor):
             configure_body_coloring(actor, owners, colors, enabled=self._appearance_display_enabled,
                                     opacities=opacities, face_colors=face_colors)

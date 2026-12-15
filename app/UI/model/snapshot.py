@@ -691,6 +691,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 77
     if has_appearance_finish_manifest(manifest):
         manifest['version'] = 78
+    if _has_face_pattern_manifest(manifest):
+        manifest['version'] = 79
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -866,6 +868,12 @@ def validate_visibility(value):
     return result
 
 
+def _has_face_pattern_manifest(manifest):
+    view = manifest.get('view')
+    entries = view.get('face_appearances') if isinstance(view, dict) else None
+    return isinstance(entries, list) and any(isinstance(entry, dict) and 'pattern' in entry for entry in entries)
+
+
 @contextmanager
 def _snapshot_archive(path):
     try:
@@ -884,11 +892,13 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 79)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 80)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             view = manifest.get('view')
-            if (version == 78) != has_appearance_finish_manifest(manifest):
+            if (version == 79) != _has_face_pattern_manifest(manifest):
+                raise ValueError('Invalid face pattern data version in snapshot.')
+            if version < 79 and (version == 78) != has_appearance_finish_manifest(manifest):
                 raise ValueError('Invalid appearance finish data version in snapshot.')
             if version < 78 and (version == 77) != has_appearance_asset_manifest(manifest):
                 raise ValueError('Invalid appearance swatch data version in snapshot.')

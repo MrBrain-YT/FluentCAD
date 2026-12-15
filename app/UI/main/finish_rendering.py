@@ -7,14 +7,16 @@ from UI.model.viewport_actor_mirror import same_vtk_texture
 
 
 ORM_TEXTURE = 'materialTex'
+ALBEDO_TEXTURE = 'albedoTex'
 
 
 def face_finish_keys(owners, body_finishes, face_styles):
     """Resolve per-face finish; a direct face color without a finish uses defaults."""
     result = {}
     for index, owner in enumerate(owners):
-        if index in face_styles:
-            finish = finish_key(face_styles[index].get('finish'))
+        style = face_styles.get(index, {})
+        if 'color' in style or 'finish' in style:
+            finish = finish_key(style.get('finish'))
         else:
             finish = finish_key(body_finishes.get(owner))
         if finish != DEFAULT_FINISH:
@@ -100,15 +102,18 @@ def build_finish_layer(mesh, by_face):
     return decorated, texture
 
 
-def set_finish_texture(actor, texture, *, enabled):
+def set_finish_texture(actor, texture, *, enabled, albedo=None):
     prop = actor.GetProperty()
     active = texture is not None and enabled
-    current = prop.GetTexture(ORM_TEXTURE)
-    same_texture = same_vtk_texture(current, texture)
-    if current is not None and (not active or not same_texture):
-        prop.RemoveTexture(ORM_TEXTURE)
-    if active and not same_texture:
-        prop.SetORMTexture(texture)
+    for name, requested, attach in ((ORM_TEXTURE, texture, prop.SetORMTexture),
+                                    (ALBEDO_TEXTURE, albedo, prop.SetBaseColorTexture)):
+        want = requested if active else None
+        current = prop.GetTexture(name)
+        same_texture = same_vtk_texture(current, want)
+        if current is not None and not same_texture:
+            prop.RemoveTexture(name)
+        if want is not None and not same_texture:
+            attach(want)
     roughness, metalness = (100, 100) if active else DEFAULT_FINISH
     prop.SetRoughness(roughness / 100)
     prop.SetMetallic(metalness / 100)

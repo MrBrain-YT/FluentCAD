@@ -34,6 +34,41 @@ def face_at(part, normal, *, x=None):
 
 
 class FaceIdentityTest(unittest.TestCase):
+    def test_pattern_only_is_versioned_independently_from_color(self):
+        part = cad.Cylinder(3, 6)
+        native = index(part, ['base'])
+        top = face_at(part, (0, 0, 1))
+        side = next(i for i, face in enumerate(part.faces()) if face.geom_type == cad.GeomType.CYLINDER)
+        pattern = {'kind': 'grid', 'pitch_mm': 2., 'angle_deg': 18., 'strength': 40}
+        draft = native.edit_pattern([], {top}, pattern)
+        self.assertEqual(native.resolve(draft), {})
+        self.assertEqual(native.resolve_styles(draft)[top]['pattern'], pattern)
+        painted = native.edit(draft, {top}, BLUE)
+        self.assertEqual(native.edit(painted, {top}, None), draft)
+        self.assertEqual(native.resolve(native.edit_pattern(painted, {top}, None)), {top: BLUE})
+        self.assertEqual(native.edit_pattern(draft, {top}, None), [])
+        with self.assertRaisesRegex(ValueError, 'flat face'):
+            native.edit_pattern([], {top, side}, pattern)
+        with self.assertRaises(ValueError):
+            validate_face_appearances([{**draft[0], 'finish': {'roughness': 1, 'metalness': 2}}])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'pattern.fcad'
+            save_snapshot(path, part, [], [], view={'face_appearances': draft})
+            with zipfile.ZipFile(path) as archive:
+                files = {key: archive.read(key) for key in archive.namelist()}
+            manifest = json.loads(files['manifest.json'])
+            self.assertEqual(manifest['version'], 79)
+            restored, _, _, view = load_snapshot(path, include_view=True)
+            self.assertEqual(view['face_appearances'], draft)
+            self.assertEqual(index(restored, ['base']).resolve_styles(draft)[face_at(restored, (0, 0, 1))]['pattern'],
+                             pattern)
+            manifest['version'] = 78
+            with zipfile.ZipFile(path, 'w') as archive:
+                for key, data in files.items():
+                    archive.writestr(key, json.dumps(manifest) if key == 'manifest.json' else data)
+            with self.assertRaisesRegex(ValueError, 'pattern data version'):
+                load_snapshot(path)
+
     def test_reordering_and_whole_body_rigid_location_preserve_only_owner_face(self):
         base = cad.Box(4, 5, 6)
         other = cad.Pos(16, 0, 0) * cad.Box(4, 5, 6)
