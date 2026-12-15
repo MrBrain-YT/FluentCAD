@@ -766,6 +766,24 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 editable = False
         action.setEnabled(editable and graph is not None)
 
+    def _add_rigid_position_action(self, menu, item, graph, editable):
+        selected = self.selectedItems()
+        rows = selected if item in selected else [item]
+        roles = [row.data(0, self.COMPONENT_ROLE) for row in rows]
+        if not 1 <= len(roles) <= MAX_POSITION_COMPONENTS or not all(roles):
+            return
+        occurrences = tuple(role[0] for role in roles)
+        action = menu.addAction(self._translate('Position and Rotate…'),
+                                lambda: self.command_requested.emit('orient_components:' + ':'.join(occurrences)))
+        if editable:
+            try:
+                plan = prepare_position_set(graph, occurrences, allow_single=True)
+                editable = not any(self.hidden_bodies.intersection(member.indices) for member in plan.members)
+            except ValueError as exc:
+                action.setToolTip(self._translate(str(exc)))
+                editable = False
+        action.setEnabled(editable)
+
     def _component_placement_menu(self, item):
         graph = self.manager.parametric_graph if self.manager is not None else None
         records, _ = component_projection(graph)
@@ -801,6 +819,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                 lambda: self.command_requested.emit('translate_component:' + role[0]))
         editable_bodies = self.visibility_editable() and item.childCount() > 0 and active is None
         self._add_position_set_action(menu, item, graph, editable_bodies)
+        self._add_rigid_position_action(menu, item, graph, editable_bodies and graph is not None)
         action.setEnabled(editable_bodies and not shared and not external and not detached)
         if linked:
             edit = menu.addAction(self._translate('Edit Linked Position…'),

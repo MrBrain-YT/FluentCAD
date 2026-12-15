@@ -5,7 +5,6 @@ from time import perf_counter
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.interference_overlay import InterferenceOverlay
-from UI.model.component_placement import has_offset
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.interference import InterferenceBody
 from UI.model.position_interference import PositionOverlapScan
@@ -121,9 +120,7 @@ class PositionOverlapPanel(QtWidgets.QWidget):
                         label = f'{participants[index]} / {label}'
                     yield InterferenceBody(index, label, body)
 
-            moved = {slot for slot, (prior, offset) in enumerate(zip(
-                self.dialog.initial, self.stamp, strict=True))
-                if has_offset(tuple(a - b for a, b in zip(prior, offset, strict=True)))}
+            moved = {slot for slot, changed in enumerate(self.dialog.changed_positions(self.stamp)) if changed}
             self.scan = PositionOverlapScan(inputs(installed), inputs(self.candidate), groups, moved)
         except (ValueError, RuntimeError) as exc:
             self.clear()

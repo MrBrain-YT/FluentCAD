@@ -56,7 +56,7 @@ from UI.model.sketch_pipe import PIPE_KIND
 from UI.model.sketch_sweep import has_v45_sweep_options
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
                                       DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_MEMBER_KIND, SLIDER_JOINT_KIND, has_component_manifest)
-from UI.model.component_placement import PLACEMENT_KIND, POSITION_SET_KIND
+from UI.model.component_placement import PLACEMENT_KIND, POSITION_SET_KIND, RIGID_POSITION_SET_KIND
 from UI.model.joint_center_basis import validate_body_x
 from UI.model.joint_direction import valid_direction_spec
 from UI.model.rigid_joint import (JOINT_TARGET_ANGLE, JOINT_TARGET_KEYS, JOINT_TARGET_OFFSET,
@@ -679,6 +679,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 72
     if has_component_manifest(manifest, (POSITION_SET_KIND,)):
         manifest['version'] = 73
+    if has_component_manifest(manifest, (RIGID_POSITION_SET_KIND,)):
+        manifest['version'] = 74
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -872,10 +874,12 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 74)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 75)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == 73) != has_component_manifest(manifest, (POSITION_SET_KIND,)):
+            if (version == 74) != has_component_manifest(manifest, (RIGID_POSITION_SET_KIND,)):
+                raise ValueError('Invalid rigid component position data version in snapshot.')
+            if version < 74 and (version == 73) != has_component_manifest(manifest, (POSITION_SET_KIND,)):
                 raise ValueError('Invalid component position set version in snapshot.')
             if version < 73 and (version == 72) != _uses_scalar_motion_links(manifest):
                 raise ValueError('Invalid Motion Link or dual scalar joint version in snapshot.')

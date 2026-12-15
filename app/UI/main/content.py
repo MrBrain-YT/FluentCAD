@@ -2205,7 +2205,7 @@ class LayoutManager:
         self.show_scene_operation(dialog, dialog.windowTitle())
 
     def can_edit_feature(self, feature):
-        if feature.kind == 'component_position_set':
+        if feature.kind in ('component_position_set', 'component_rigid_position_set'):
             from UI.main.component_position_set import position_set_is_editable
             return position_set_is_editable(self.action_manager.parametric_graph, feature)
         return (feature.id in self.action_manager.parametric_graph.results
@@ -2216,7 +2216,7 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
-        if feature.kind == 'component_position_set':
+        if feature.kind in ('component_position_set', 'component_rigid_position_set'):
             from UI.main.component_position_set import position_components
             return position_components(self, editing=feature)
         if feature.kind == 'motion_link_scalar_pair':
@@ -5517,7 +5517,8 @@ class LayoutManager:
         if action is not None and action.property('ribbonControl') is not None:
             self.set_ribbon_action(action, dialog)
         manager.interaction_locked = True
-        scene_pick = type(dialog) is ExtrudeDialog or isinstance(dialog, (RevolveDialog, SweepDialog, PipeDialog, LoftDialog,
+        scene_pick = (isinstance(dialog, PositionSetDialog) and hasattr(dialog, 'scene_click'))
+        scene_pick = scene_pick or type(dialog) is ExtrudeDialog or isinstance(dialog, (RevolveDialog, SweepDialog, PipeDialog, LoftDialog,
                                                                            CombineDialog, SplitBodyDialog, SplitFaceDialog))
         scene_pick = scene_pick or (isinstance(dialog, TransformDialog)
                                     and dialog.kind in ('move', 'mirror', 'circular', 'rectangular')
@@ -6567,6 +6568,9 @@ class LayoutManager:
         if command.startswith('remove_component:'):
             from UI.main.remove_objects import remove_from_model
             return remove_from_model(self, occurrence=command.removeprefix('remove_component:'))
+        if command.startswith('orient_components:'):
+            from UI.main.component_position_set import position_components
+            return position_components(self, tuple(command.split(':')[1:]), rigid=True)
         if command.startswith('position_components:'):
             from UI.main.component_position_set import position_components
             return position_components(self, tuple(command.split(':')[1:]))
