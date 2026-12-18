@@ -37,7 +37,7 @@ from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.edge_selection import nearest_screen_edge, nearest_screen_polyline, ScreenEdgeCache
 from UI.model.selection_window import LassoWindow, SelectionWindow
 from UI.model.project_selection import ProjectSelection
-from UI.model.object_visibility import OBJECT_CATEGORIES, ObjectVisibility
+from UI.model.object_visibility import ObjectVisibility, project_object_category
 from UI.model.look_at import LookTarget
 from UI.model.incremental_move import validate_move_increments
 from UI.model.sketch_constraints import (
@@ -67,6 +67,8 @@ class ActionManager():
         self.document_units = 'mm'
         self.dimension_precision = (3, 3)
         self.auto_look_at_sketch = True
+        self.auto_project_reference_edges = False
+        self.auto_project_coplanar_geometry = False
         self.scene_filters = {'profile', 'plane', 'curve', 'point', 'vertex', 'edge', 'face', 'constraint', 'text'}
         self.selection_through = True
         self.selection_shape = 'window'
@@ -270,7 +272,7 @@ class ActionManager():
             keys.add(picked[actor])
         if len(keys) == 1:
             key, = keys
-            if key in names and self.object_visibility.visible(OBJECT_CATEGORIES.get(key[0])):
+            if key in names and self.object_visibility.visible(project_object_category(self, key)):
                 plane = self._look_at_plane(key)
                 if plane is not None:
                     return 'plane', plane
@@ -395,7 +397,7 @@ class ActionManager():
                             if (actor := actors.get(name)) is not None and actor in self.selected_scene_actors)
             if len(selected) == 1:
                 key, = selected
-                if self.object_visibility.visible(OBJECT_CATEGORIES.get(key[0])):
+                if self.object_visibility.visible(project_object_category(self, key)):
                     return self._look_at_plane(key)
         return None
 
@@ -508,6 +510,11 @@ class ActionManager():
                                        self.parametric_graph.body_names.get(source_id), anchor=point)
             self.sketch_plane_support = (source_id, reference)
         self._start_sketch(np.asarray(tuple(face.normal_at())), center)
+        if self.auto_project_reference_edges and self.parametric_graph is not None:
+            draft, identifier = self.new_sketch_candidate(allow_empty=True)
+            if projected := self._auto_project_face_sketch(draft, identifier):
+                self.promote_current_sketch(allow_empty=True, draft=(projected, identifier))
+                self.status_callback('Reference face edges projected into the new sketch.')
 
     def _select_profile(self, toggle=False, picked_actor=None, *, occlude_with_solid=False):
         actors = [self.plotter.actors.get(profile["name"]) for profile in self.profiles]
@@ -745,11 +752,16 @@ class ActionManager():
             forward = np.asarray(camera.GetDirectionOfProjection())
             depth = np.dot(center - origin, forward)
             radius = np.dot(half_size, abs(forward))
+            reflection_far = (self.reflection_far_depth(camera)
+                              if getattr(self, 'reflection_far_depth', None) is not None else None)
             if camera.GetParallelProjection():
                 padding = max(radius * .05, 1e-6)
                 # Orthographic projection can include geometry behind the
                 # eye position while preserving screen scale and framing.
-                camera.SetClippingRange(depth - radius - padding, depth + radius + padding)
+                far = depth + radius
+                if reflection_far is not None:
+                    far = max(far, reflection_far)
+                camera.SetClippingRange(depth - radius - padding, far + padding)
                 return
             renderer.ResetCameraClippingRange()
             near, far = camera.GetClippingRange()
@@ -760,6 +772,8 @@ class ActionManager():
                 # the nearest bounds or a camera inside the model need room.
                 nearest = depth - radius
                 safe_near = nearest * .9 if nearest > 0 else far * 1e-5
+                if reflection_far is not None:
+                    far = max(far, reflection_far)
                 camera.SetClippingRange(max(1e-8, min(near, safe_near)), far * 1.2)
         finally:
             self._adjusting_clipping = False
@@ -1561,6 +1575,12 @@ class ActionManager():
         self.delete_snapshot_body(index)
 
     def delete_snapshot_body(self, index):
+        publish = getattr(self, 'record_graph_edit', None)
+        if publish is not None:
+            return publish('Delete body', lambda: self._delete_snapshot_body(index))
+        return self._delete_snapshot_body(index)
+
+    def _delete_snapshot_body(self, index):
         previous = self.current_part
         solids = list(previous.solids())
         if not 0 <= index < len(solids):
@@ -1701,6 +1721,12 @@ class ActionManager():
             self.plotter.render()
     
     def exit_sketch_mode(self):
+        publish = getattr(self, 'record_sketch_finish', None)
+        if publish is not None:
+            return publish(lambda: self._exit_sketch_mode())
+        return self._exit_sketch_mode()
+
+    def _exit_sketch_mode(self):
         if not self.sketch_editing:
             return
         if self.history_edit_id is not None:
@@ -1773,8 +1799,21 @@ class ActionManager():
         graph = self.parametric_graph
         sketch = Feature.create('Sketch', 'planar_sketch', {'entities': []}, plane.id)
         candidate = graph.inserting(step, (plane, sketch))
+        projected = self._auto_project_face_sketch(candidate, sketch.id)
+        if projected:
+            candidate = projected
         solid = graph.results.get(graph.solid_id_at(step))
         self.start_history_sketch(sketch.id, draft_graph=candidate, is_new=True, reference_solid=solid)
+        if projected:
+            self.status_callback('Reference face edges projected into the new sketch.')
+
+    def _auto_project_face_sketch(self, candidate, sketch_id):
+        if not self.auto_project_reference_edges:
+            return False
+        from UI.model.sketch_automatic_projection import project_reference_face_edges
+        sketch = candidate.feature_step(sketch_id)
+        plane = candidate.feature_step(sketch.input_id)
+        return project_reference_face_edges(candidate, sketch_id, plane) if plane is not None else False
 
     def start_history_sketch(self, feature_id, *, draft_graph=None, is_new=False, reference_solid=None):
         if self.active_component_occurrence is not None:
@@ -1839,14 +1878,18 @@ class ActionManager():
         self.status_callback('Drag sketch points, add geometry, then finish. Esc cancels when no tool is active.')
 
     def rename_parametric_feature(self, feature_id, name):
+        from dataclasses import replace
+
         graph = self.parametric_graph
-        previous = graph.to_data()
-        graph.edit(feature_id, name=name)
-        if previous != graph.to_data():
-            self.graph_undo.append(previous)
-            self.graph_redo.clear()
+        feature = graph.feature_step(feature_id)
+        if feature is None:
+            raise ValueError('The selected step is unavailable.')
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError('Feature name must not be empty.')
+        if feature.name != name:
+            candidate = graph.replacing(replace(feature, name=name))
+            self.install_parametric_graph(candidate, preserve_camera=True)
             self.datum_plane_labels.rename(feature_id, name)
-            self.timeline_callback()
 
     def new_sketch_candidate(self, *, allow_empty=False):
         from UI.model.sketch_capture import capture_sketch
@@ -1873,12 +1916,12 @@ class ActionManager():
         graph, sketch_id = self.new_sketch_candidate(allow_empty=True)
         return {'graph': graph.to_data(), 'sketch_id': sketch_id, 'is_new': True}
 
-    def promote_current_sketch(self, allow_empty=False):
+    def promote_current_sketch(self, allow_empty=False, *, draft=None):
         if not self.sketch_editing or self.history_edit_id is not None:
             raise ValueError('Start a new sketch first.')
         if self.parametric_graph is None and self.current_part is not None:
             raise ValueError('Convert the legacy model to parametric before using this command.')
-        candidate, feature_id = self.new_sketch_candidate(allow_empty=allow_empty)
+        candidate, feature_id = draft if draft is not None else self.new_sketch_candidate(allow_empty=allow_empty)
         sketch_data = self.get_current_sketch_data()
         self.history_edit_id, self.history_edit_graph = feature_id, candidate
         self.history_selection = None
@@ -2165,7 +2208,38 @@ class ActionManager():
     def preselected_sketch_link_source(self, kind, single=False):
         return self._preselected_sketch_link(kind, single)[0]
 
-    def start_sketch_surface_projection(self, source_id, target_id, settings):
+    def project_sketch_component_origin(self, source_id, occurrence, pose):
+        from UI.model.sketch_component_origin import KIND, make_origin_link, origin_choices
+
+        if not self.sketch_editing:
+            raise ValueError('Select a sketch plane first.')
+        if self.history_edit_id is None:
+            self.promote_current_sketch(allow_empty=True)
+        else:
+            self.flush_history_tools()
+        graph, key = self.history_edit_graph, self.history_edit_id
+        choice = origin_choices(graph, key, self.active_component_occurrence).get(source_id)
+        if choice is None or choice[1:3] != (occurrence, pose):
+            raise ValueError('The selected component origin has changed.')
+        step = next(item for item in graph.features if item.id == key)
+        params = dict(step.parameters)
+        links = list(params.get('links', []))
+        if any(link['kind'] == KIND and link['occurrence'] == occurrence for link in links):
+            raise ValueError('That component origin is already projected in this sketch.')
+        params['links'] = [*links, make_origin_link(source_id, occurrence, pose)]
+        candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
+        candidate.edit(key, parameters=params)
+        if (key not in candidate.results or candidate.blocked.keys() - graph.blocked.keys()
+                or candidate.link_issues.get(key, {}).keys() - graph.link_issues.get(key, {}).keys()):
+            raise ValueError('The selected origin would leave an unresolved sketch dependency.')
+        self.record_sketch_constraint_change(candidate)
+        self.history_edit_graph = candidate
+        self.history_selection = None
+        self.render_history_sketch()
+        self.status_callback('Component origin projected onto the sketch plane.')
+        return True
+
+    def start_sketch_surface_projection(self, source_id, target_id, settings, *, repair_id=None):
         from UI.model.sketch_surface_projection_session import SketchSurfaceProjectionSession
         if not self.sketch_editing:
             raise ValueError('Select a sketch plane first.')
@@ -2176,7 +2250,7 @@ class ActionManager():
             self.promote_current_sketch(allow_empty=True)
         else:
             self.flush_history_tools()
-        self.sketch_modifier = SketchSurfaceProjectionSession(self, source_id, target_id, settings)
+        self.sketch_modifier = SketchSurfaceProjectionSession(self, source_id, target_id, settings, repair_id=repair_id)
 
     def start_sketch_link(self, command, kind, source_id=None, replace_id=None, *, repair_lost=False):
         from UI.model.sketch_link_session import SketchLinkSession
@@ -2324,6 +2398,13 @@ class ActionManager():
             self._style_history_annotation(index, selected=('constraint', index) in selected)
         self.history_offset_badges.update_selection(selected)
         self.history_pattern_badges.update_selection(selected)
+        self._recolor_history_geometry(selected, active_segments, related)
+        if render:
+            self.plotter.render()
+        self.project_selection.changed()
+        self.sketch_activity_callback()
+
+    def _recolor_history_geometry(self, selected, active_segments, related):
         sketch = self.history_edit_graph.results[self.history_edit_id]
         tools = sketch.tools
         from UI.model.sketch_offset import offset_curve_id
@@ -2366,10 +2447,28 @@ class ActionManager():
             if ('link', link_id) in selected or actor in related:
                 color = SELECTION_COLOR
             actor.GetProperty().SetColor(*pv.Color(color).float_rgb)
+
+    def _linked_sketch_color(self):
+        return '#7736a6' if self._sketch_light else '#bd83fa'
+
+    def refresh_sketch_curve_palette(self, *, render=True):
+        if (self.history_edit_graph is None
+                or self.history_edit_id not in self.history_edit_graph.results):
+            return False
+        light = self._light_sketch_canvas()
+        if light == self._sketch_light:
+            return False
+        old_link = self._linked_sketch_color()
+        self._sketch_light = light
+        new_link = self._linked_sketch_color()
+        for actor, (link_id, color) in self.history_link_actors.items():
+            if color == old_link:
+                self.history_link_actors[actor] = link_id, new_link
+        self._recolor_history_geometry(set(self.history_selection_items), set(self._history_segment_selection()),
+                                       self._selected_history_annotation_sources())
         if render:
             self.plotter.render()
-        self.project_selection.changed()
-        self.sketch_activity_callback()
+        return True
 
     def sketch_input_changed(self, tool):
         if (self.active_tool is tool and not tool.is_drawing
@@ -2421,7 +2520,7 @@ class ActionManager():
         if selected:
             return SELECTION_COLOR
         if fixed:
-            return '#54bc79'
+            return '#24754a' if self._sketch_light else '#70d38f'
         if tool.is_construction:
             return '#43889d'
         if getattr(tool, 'is_centerline', False):
@@ -2796,7 +2895,7 @@ class ActionManager():
             actor = self.draw_sketch_edge(edge, color, 3)
             self.history_edit_actors.append(actor)
             self.history_segment_actors[actor] = (-1, name, edge, False)
-        for edges, points, color, linked in ((sketch.linked_edges, sketch.linked_points, '#8c4ac0', True),
+        for edges, points, color, linked in ((sketch.linked_edges, sketch.linked_points, self._linked_sketch_color(), True),
                                              (sketch.detached_edges, sketch.detached_points, '#2663a0', False),
                                              (sketch.offset_edges, (), '#087f84', False),
                                              (sketch.mirror_edges, (), '#087f84', False),
@@ -2804,7 +2903,7 @@ class ActionManager():
             for name, edge in edges:
                 off_plane = name in sketch.off_plane_edge_names
                 link_id = edge_links.get(name) if linked else None
-                edge_color = '#087f84' if off_plane else color
+                edge_color = '#087f84' if off_plane and not linked else color
                 construction = name in sketch.mirror_construction_edges or name in sketch.pattern_construction_edges
                 if construction:
                     edge_color = '#43889d'
@@ -3242,6 +3341,12 @@ class ActionManager():
             self._insert_sketch_body = None
 
     def finish_history_sketch(self, candidate=None):
+        publish = getattr(self, 'record_sketch_finish', None)
+        if publish is not None:
+            return publish(lambda: self._finish_history_sketch(candidate))
+        return self._finish_history_sketch(candidate)
+
+    def _finish_history_sketch(self, candidate=None):
         self.stop_sketch_modifier()
         feature_id = self.history_edit_id
         if candidate is None:
@@ -3531,7 +3636,7 @@ class ActionManager():
             self.clear_scene_hover(render=False)
             selection = self.project_selection
             for key, outline in list(selection.outlines.items()):
-                if OBJECT_CATEGORIES.get(key[0]) in suppressed:
+                if project_object_category(self, key) in suppressed:
                     self.highlight_renderer.RemoveActor(outline)
                     del selection.outlines[key]
             for actor, color in list(self.selected_scene_actors.items()):
@@ -3599,6 +3704,12 @@ class ActionManager():
         return changed
 
     def delete_auxiliary_project_object(self, key, visible):
+        publish = getattr(self, 'record_graph_edit', None)
+        if publish is not None:
+            return publish('Delete project geometry', lambda: self._delete_auxiliary_project_object(key, visible))
+        return self._delete_auxiliary_project_object(key, visible)
+
+    def _delete_auxiliary_project_object(self, key, visible):
         kind, identity = key
         self.clear_scene_selection(render=False)
         if self.parametric_graph is not None:
@@ -3714,7 +3825,7 @@ class ActionManager():
                 actor = self.plotter.add_mesh(mesh, opacity=.3 if isinstance(geometry, cad_core.Plane) and not user_frame else 1.,
                                               line_width=3, point_size=10, name=name, pickable=True,
                                               reset_camera=False, render=False, **style)
-                self.object_visibility.set(actor, 'construction', True)
+                self.object_visibility.set(actor, 'joint_origin' if joint else 'construction', True)
                 self.visible_datum_planes.add(feature_id)
                 if isinstance(geometry, cad_core.Plane) and (label := self.parametric_graph.feature_name(feature_id)):
                     center = np.asarray(mesh.center)
@@ -3845,7 +3956,26 @@ class ActionManager():
         self.active_center = np.array(central_point)
         self.update_grid_lod()
         self.status_callback("Sketch active. Choose a drawing tool.")
-        
+        if self.auto_project_coplanar_geometry and not self.sketch_plane_support:
+            self._auto_project_displayed_coplanar_face()
+
+    def _auto_project_displayed_coplanar_face(self):
+        graph = self.parametric_graph
+        body = self.plotter.actors.get('main_part')
+        if (graph is None or body is None or not body.GetVisibility()
+                or self.current_part is None or graph.latest_solid is not self.current_part
+                or len(self.current_part.solids()) != 1):
+            return
+        mesh = getattr(getattr(body, 'mapper', None), 'dataset', None)
+        if not isinstance(mesh, pv.PolyData) or 'face_id' not in mesh.cell_data:
+            return
+        from UI.model.sketch_automatic_projection import project_coplanar_face_edges
+        draft, identifier = self.new_sketch_candidate(allow_empty=True)
+        faces = np.unique(mesh.cell_data['face_id'])
+        if projected := project_coplanar_face_edges(draft, identifier, graph.latest_solid_id, faces):
+            self.promote_current_sketch(allow_empty=True, draft=(projected, identifier))
+            self.status_callback('Visible coplanar face edges projected into the new sketch.')
+
     def update_grid_lod(self, *args, render=True):
         """Extend the grid on zoom without changing its model-space spacing."""
         if self.sketch_editing:
@@ -4561,8 +4691,14 @@ class ActionManager():
         from UI.model.legacy_conversion import convert_snapshot
         graph = convert_snapshot(self.current_part, self.undo_stack, self.redo_stack,
                                  {'entries': self.timeline.entries, 'cursor': self.timeline.cursor})
-        self.install_parametric_graph(graph, reset_history=True)
-        self.legacy_migration_redo = None
+        def apply():
+            self.install_parametric_graph(graph, reset_history=True)
+            self.legacy_migration_redo = None
+
+        if (publish := getattr(self, 'record_graph_edit', None)) is None:
+            apply()
+        else:
+            publish('Convert legacy model', apply)
         self.status_callback('Model converted; existing solid is a frozen base. Undo restores the snapshot history.')
 
     def commit_component_primitive(self, graph, occurrence, kind, dimensions, position):
@@ -4575,11 +4711,34 @@ class ActionManager():
         self.install_parametric_graph(candidate, preserve_camera=self.current_part is not None, component_new_body=True)
 
     def install_parametric_graph(self, graph, record=True, reset_history=False, allow_empty=False,
-                                 *, preserve_camera=False, component_new_body=False):
+                                 *, preserve_camera=False, component_new_body=False, initial_undo=None):
+        if initial_undo is not None and (self.parametric_graph is not None or not record or reset_history):
+            raise ValueError('An initial Undo baseline requires a new recorded parametric history.')
+        baseline = initial_undo.to_data() if initial_undo is not None else None
+
+        def apply():
+            result = self._install_parametric_graph(graph, record, reset_history, allow_empty,
+                                                    preserve_camera=preserve_camera,
+                                                    component_new_body=component_new_body)
+            if baseline is not None:
+                self.graph_undo.append(baseline)
+            return result
+
+        hook = getattr(self, 'record_graph_edit', None)
+        if hook is None or not record or reset_history:
+            return apply()
+        previous = self.parametric_graph
+        known = {f.id: f for f in previous.features} if previous is not None else {}
+        changed = [f for f in graph.features if known.get(f.id) != f]
+        return hook(changed[-1].name if changed else 'Edit parametric model', apply)
+
+    def _install_parametric_graph(self, graph, record=True, reset_history=False, allow_empty=False,
+                                  *, preserve_camera=False, component_new_body=False):
         from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED, active_component_creation
 
         active = self.active_component_occurrence
-        if active is not None and record and not reset_history and not component_new_body:
+        if (active is not None and record and not reset_history and not component_new_body
+                and not graph.is_material_only_edit_of(self.parametric_graph)):
             raise ValueError(COMPONENT_CONTEXT_UNSUPPORTED)
         solid = graph.latest_solid
         if solid is None and self.current_part is not None and not allow_empty:
@@ -4678,6 +4837,12 @@ class ActionManager():
         self.timeline_callback()
 
     def commit_result(self, part, title="Solid operation", parameters=None):
+        publish = getattr(self, 'record_legacy_result', None) or getattr(self, 'record_graph_edit', None)
+        if publish is not None:
+            return publish(title, lambda: self._commit_result(part, title, parameters))
+        return self._commit_result(part, title, parameters)
+
+    def _commit_result(self, part, title="Solid operation", parameters=None):
         if self.parametric_graph is not None:
             raise ValueError('This operation is not yet supported in parametric mode; use the Timeline editor.')
         # Validate metadata before modifying the model.
@@ -4862,6 +5027,10 @@ class ActionManager():
         if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch:
             self.status_callback('Finish or cancel the current sketch before undo.')
             return False
+        if (chronological := getattr(self, 'chronological_step', None)) is not None:
+            result = chronological()
+            if result is not None:
+                return result
         if self.parametric_graph is not None:
             if not self.graph_undo:
                 if len(self.parametric_graph.features) == 1 and self.parametric_graph.features[0].kind == 'frozen_body' and 'legacy_backup' in self.parametric_graph.features[0].parameters:
@@ -4919,6 +5088,10 @@ class ActionManager():
         if self.sketch_editing or self.selecting_sketch_plane or self.pending_sketch:
             self.status_callback('Finish or cancel the current sketch before redo.')
             return False
+        if (chronological := getattr(self, 'chronological_step', None)) is not None:
+            result = chronological(redo=True)
+            if result is not None:
+                return result
         if self.parametric_graph is not None:
             if not self.graph_redo:
                 self.status_callback("Nothing to redo.")

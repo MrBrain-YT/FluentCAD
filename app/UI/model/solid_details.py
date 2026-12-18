@@ -11,6 +11,9 @@ from UI.model.solid_operations import build_extrusion, combine_solid, _extrude_t
 from UI.model.surface_operations import _positive, _validate
 from UI.model.transforms import body_index_for_face
 
+THREAD_BAND_SCOPE = 'thread_band_scope'
+CYLINDRICAL_FACE_OFFSET = 'exact_cylindrical_offset'
+
 
 def _planar_face(geometry):
     if not isinstance(geometry, cad.Face) or geometry.geom_type != cad.GeomType.PLANE:
@@ -130,12 +133,23 @@ def thread_span(face, pitch, depth, offset=0., length=None, *, designation=None,
 
 
 def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, modeled=True, *,
-                designation=None, tolerance=None, end_plane=None, reverse=False, standard='iso_metric'):
+                designation=None, tolerance=None, end_plane=None, reverse=False, standard='iso_metric',
+                band_scope=False):
     axis, start, radius, original_radius, internal, pitch, depth, length = thread_span(
         face, pitch, depth, offset, length, designation=designation, tolerance=tolerance, reverse=reverse,
         standard=standard)
     if not modeled:
         return shape
+    before_volume = shape.volume
+    if band_scope:
+        from UI.model.cylindrical_surface_offset import cylindrical_rectangle
+
+        try:
+            _, _, full_band, _, _ = cylindrical_rectangle(face)
+        except ValueError as exc:
+            raise ValueError('Modeled Thread needs a complete cylindrical band without holes or irregular edges.') from exc
+        if not full_band:
+            raise ValueError('Modeled Thread needs a complete cylindrical band without holes or irregular edges.')
     if radius < original_radius:
         plane = cad.Plane(start, z_dir=axis.direction)
         outer = cad.Solid.make_cylinder(original_radius + pitch, length, plane)
@@ -152,6 +166,8 @@ def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, m
     if designation is not None:
         root = pitch / 16
         opening = root + (depth + allowance) / math.sqrt(3)
+    if band_scope and 2 * opening >= pitch - 1.e-6:
+        raise ValueError('Reduce thread depth to keep neighboring turns apart.')
     corners = [point - radial * allowance - axis.direction * opening,
                point + radial * depth - axis.direction * root,
                point + radial * depth + axis.direction * root,
@@ -170,7 +186,11 @@ def thread_face(shape, face, pitch, depth, offset=0., length=None, left=False, m
             if tool is not None and end_plane is not None:
                 tool = _solid_result(tool.split(end_plane, keep=cad.Keep.BOTTOM))
             if tool is not None and tool.solids():
-                return combine_solid(tool, 'cut', shape)
+                changed = combine_solid(tool, 'cut', shape)
+                if band_scope and (len(changed.solids()) != 1 or not changed.is_valid or not math.isfinite(changed.volume)
+                                   or not 1.e-9 < shape.volume - changed.volume < before_volume):
+                    raise ValueError('The modeled helix must remove material without splitting the selected body.')
+                return changed
         except (ValueError, RuntimeError) as exc:
             error = exc
     raise ValueError('The thread could not cut the selected cylinder at this pitch and depth.') from error
@@ -271,6 +291,14 @@ def rebuild_detail(kind, args, shape, source_id, results, names, number):
         return rebuild_draft(shape, args, source_id, results, names, number)
     face_refs = args.get('faces', [])
     selection = [resolve_operation_geometry(ref, shape, source_id, names)[0] for ref in face_refs]
+    if kind == 'press_pull' and CYLINDRICAL_FACE_OFFSET in args:
+        from UI.model.offset_face_chain import TangentFaceGraph
+        from UI.model.replace_cylindrical_face import offset_exact_cylindrical_faces
+
+        if args[CYLINDRICAL_FACE_OFFSET] is not True:
+            raise ValueError('Invalid exact cylindrical Offset Face configuration.')
+        selected = TangentFaceGraph(shape).chain(selection) if args.get('tangent_chain', False) else selection
+        return offset_exact_cylindrical_faces(shape, selected, number(args['distance']))
     if kind == 'press_pull' and args.get('tangent_chain', False):
         from UI.model.offset_face_chain import offset_tangent_faces
         return offset_tangent_faces(shape, selection, number(args['distance']))
@@ -297,12 +325,16 @@ def rebuild_detail(kind, args, shape, source_id, results, names, number):
         from UI.model.transforms import apply_to_body
         body_index = body_index_for_face(shape, selection[0])
         designation = args.get('designation')
+        if THREAD_BAND_SCOPE in args and (args[THREAD_BAND_SCOPE] != 'full_band_v1' or
+                                          args.get('modeled', True) is not True):
+            raise ValueError('Invalid modeled thread band setting.')
         return apply_to_body(shape, body_index, lambda body: thread_face(
             body, face, number(args['pitch']) if designation is None else None,
             number(args['depth']) if designation is None else None, number(args.get('offset', 0)),
             number(args['length']) if args.get('length') is not None else None, bool(args.get('left')),
             bool(args.get('modeled', True)), designation=designation, tolerance=args.get('tolerance'),
-            reverse=bool(args.get('thread_reverse_start')), standard=args.get('thread_standard', 'iso_metric')))
+            reverse=bool(args.get('thread_reverse_start')), standard=args.get('thread_standard', 'iso_metric'),
+            band_scope=THREAD_BAND_SCOPE in args))
     if kind == 'emboss':
         from UI.model.feature_graph import sketch_profile_index
         from UI.model.transforms import apply_to_body

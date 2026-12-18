@@ -83,16 +83,27 @@ class OperationPanel(QtWidgets.QFrame):
 
     def host_buttons(self, widget):
         layout = widget.layout()
-        if self.footer is None or not isinstance(layout, QtWidgets.QBoxLayout):
+        if self.footer is None or not isinstance(layout, (QtWidgets.QBoxLayout, QtWidgets.QFormLayout)):
             return
-        buttons = next((layout.itemAt(i).widget() for i in range(layout.count())
-                        if isinstance(layout.itemAt(i).widget(), QtWidgets.QDialogButtonBox)), None)
-        if buttons is None:
+        if self.hosted_buttons is not None:
+            self.return_buttons(self.hosted_buttons[0])
+        for i in range(layout.count()):
+            buttons = layout.itemAt(i).widget()
+            if not isinstance(buttons, QtWidgets.QDialogButtonBox):
+                continue
+            if isinstance(layout, QtWidgets.QFormLayout):
+                row, role = layout.getWidgetPosition(buttons)
+                if role != QtWidgets.QFormLayout.SpanningRole:
+                    continue
+                layout.takeRow(row)
+            else:
+                row = i
+                layout.removeWidget(buttons)
+            self.hosted_buttons = widget, row, buttons
+            self.footer.layout().addWidget(buttons)
+            buttons.show()
+            self.footer.show()
             return
-        self.hosted_buttons = widget, layout.indexOf(buttons), buttons
-        layout.removeWidget(buttons)
-        self.footer.layout().addWidget(buttons)
-        self.footer.show()
 
     def return_buttons(self, widget):
         if self.hosted_buttons is None or self.hosted_buttons[0] is not widget:
@@ -100,7 +111,11 @@ class OperationPanel(QtWidgets.QFrame):
         _, index, buttons = self.hosted_buttons
         self.hosted_buttons = None
         self.footer.layout().removeWidget(buttons)
-        widget.layout().insertWidget(index, buttons)
+        buttons.setParent(widget)
+        if isinstance(layout := widget.layout(), QtWidgets.QFormLayout):
+            layout.insertRow(index, buttons)
+        else:
+            layout.insertWidget(index, buttons)
         self.footer.hide()
 
     def queue_reposition(self):

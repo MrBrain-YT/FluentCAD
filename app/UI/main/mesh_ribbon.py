@@ -9,13 +9,18 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.icons import tool_icon
 from UI.main.mesh_export import save_mesh_command
 from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
+from UI.main.mesh_publication import publish_mesh_collection
+from UI.main.mesh_remesh_dialog import RemeshMeshCopyDialog
+from UI.main.panel_inputs import run_viewport_tool
 from UI.main.mesh_section_dialog import MeshSectionDialog
 from UI.main.ribbon_group import RibbonGroup
 from UI.main.slicer_preferences import BackgroundTask
-from UI.model.document_mesh import MeshBody
+from UI.model.document_mesh import MAX_MESHES, MeshBody
 from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
-from UI.model.document_mesh_cut import DatumCutFrame, cut_mesh_copy
+from UI.model.document_mesh_cut import INDEXED_FILL, DatumCutFrame, cut_mesh_document_copy
+from UI.model.document_mesh_remesh import MAX_REMESH_TRIANGLES, remesh_edge_length_copy
+from UI.model.mesh_surface_error import MAX_CERTIFIED_TRIANGLES
 from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, convert_faceted_mesh
 from UI.model.document_mesh_groups import combine_face_groups, generate_face_groups
 from UI.model.document_mesh_tessellate import tessellate_solid_groups
@@ -69,7 +74,7 @@ class MoveMeshCopyDialog(QtWidgets.QDialog):
 
 
 class ReduceMeshDialog(QtWidgets.QDialog):
-    def __init__(self, source, parent=None, *, translate=lambda value: value):
+    def __init__(self, source, parent=None, *, unit='mm', translate=lambda value: value):
         super().__init__(parent)
         self.setWindowTitle(translate('Reduce Mesh as Copy'))
         self.source_count = source.geometry.triangle_count
@@ -91,12 +96,31 @@ class ReduceMeshDialog(QtWidgets.QDialog):
         layout.addRow(translate('Reduction target'), self.kind)
         layout.addRow(translate('Proportion'), self.proportion)
         layout.addRow(translate('Face Count'), self.count)
+        self.unit_factor = LENGTH_UNITS[unit]
+        self.verify_error = QtWidgets.QCheckBox(translate('Limit surface deviation'))
+        self.verify_error.setObjectName('meshReduceVerifyError')
+        self.error_limit = QtWidgets.QDoubleSpinBox(self)
+        self.error_limit.setObjectName('meshReduceErrorLimit')
+        self.error_limit.setDecimals(10)
+        self.error_limit.setRange(1.e-6 / self.unit_factor, 1.e6 / self.unit_factor)
+        self.error_limit.setValue(.25 / self.unit_factor)
+        self.error_limit.setSuffix(' ' + unit)
+        self.error_limit.setEnabled(False)
+        self.verify_error.setEnabled(self.source_count <= MAX_CERTIFIED_TRIANGLES)
+        if not self.verify_error.isEnabled():
+            self.verify_error.setToolTip(translate('Surface deviation certification supports up to 25,000 triangles per mesh.'))
+        self.verify_error.toggled.connect(self.error_limit.setEnabled)
+        layout.addRow(self.verify_error, self.error_limit)
         self.kind.currentIndexChanged.connect(self._mode_changed)
         self._mode_changed()
         note = QtWidgets.QLabel(translate('The copy may need more faces than requested to keep its topology and boundary. The original stays unchanged.'), self)
         note.setWordWrap(True)
         note.setMinimumWidth(270)
         layout.addRow(note)
+        if source.face_groups:
+            group_note = QtWidgets.QLabel(translate('The reduced copy does not retain face groups.'))
+            group_note.setWordWrap(True)
+            layout.addRow(group_note)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel, self)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -106,6 +130,11 @@ class ReduceMeshDialog(QtWidgets.QDialog):
         count = self.kind.currentData() == 'count'
         self.count.setEnabled(count)
         self.proportion.setEnabled(not count)
+
+    def maximum_deviation(self):
+        if not self.verify_error.isChecked():
+            return None
+        return min(1.e6, max(1.e-6, self.error_limit.value() * self.unit_factor))
 
     def target(self):
         if self.kind.currentData() == 'count':
@@ -147,6 +176,7 @@ class CutMeshDialog(QtWidgets.QDialog):
         self.fill = QtWidgets.QComboBox(self)
         self.fill.addItem(translate('No fill'), False)
         self.fill.addItem(translate('Close cut contours'), True)
+        self.fill.addItem(translate('Close without new cap vertices'), INDEXED_FILL)
         layout.addRow(translate('Fill Type'), self.fill)
         note = QtWidgets.QLabel(translate('Fill closes simple cut contours on a closed mesh. The original stays unchanged.'), self)
         note.setWordWrap(True)
@@ -199,7 +229,7 @@ class MeshCommands:
     SOURCE_COMMANDS = frozenset((
         'mesh_properties_ribbon', 'mesh_repair_ribbon', 'mesh_generate_face_groups',
         'mesh_combine_face_groups', 'mesh_clear_face_groups', 'mesh_move_ribbon',
-        'mesh_reduce_ribbon', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_export_obj', 'mesh_section_sketch',
+        'mesh_reduce_ribbon', 'mesh_remesh_adaptive', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_export_obj', 'mesh_section_sketch',
     ))
 
     def __init__(self, owner):
@@ -243,12 +273,17 @@ class MeshCommands:
             return ''
         if not meshes:
             return self.text('Insert a mesh first.')
+        if key in ('mesh_remesh_adaptive', 'mesh_reduce_ribbon', 'mesh_plane_cut') and len(meshes) >= MAX_MESHES:
+            return self.text('The document mesh limit has been reached.')
         if selected_ids:
             matching = tuple(mesh for mesh in meshes if mesh.identity in selected_ids)
             if len(selected_ids) != 1 or len(matching) != 1:
                 return self.text('Select exactly one mesh in the Browser.')
             meshes = matching
-        if key == 'mesh_convert_faceted':
+        if key == 'mesh_remesh_adaptive' and not any(
+                mesh.visible and mesh.geometry.triangle_count < MAX_REMESH_TRIANGLES for mesh in meshes):
+            return self.text('Show a mesh with fewer than 50,000 triangles for Adaptive Remesh.')
+        if key in ('mesh_convert_faceted', 'mesh_fit_analytic_tube'):
             if getattr(manager, 'active_component_occurrence', None) is not None:
                 return self.text('Activate the root component before converting a mesh.')
             if not any(4 <= mesh.geometry.triangle_count <= MAX_FACETED_TRIANGLES for mesh in meshes):
@@ -317,18 +352,12 @@ class MeshCommands:
             return False
         try:
             grouped = replace(source, face_groups=labels)
-            scene.install(grouped if mesh.identity == source.identity else mesh for mesh in before)
+            publish_mesh_collection(owner, scene, before,
+                                    (grouped if mesh.identity == source.identity else mesh for mesh in before),
+                                    display=owner.plotter.render, label='Edit Mesh Face Groups')
         except (ValueError, RuntimeError) as error:
             owner.report_status(self.text(str(error)))
             return False
-        owner.model_browser.set_mesh_rows(scene.meshes)
-        # Replacing a Browser row must not make the user hunt for the body.
-        tree = owner.model_browser
-        group = tree.groups['Mesh Bodies']
-        index = next(i for i, mesh in enumerate(scene.meshes) if mesh.identity == source.identity)
-        if item := group.child(index):
-            tree.setCurrentItem(item)
-        owner.plotter.render()
         if (documents := getattr(owner, 'documents', None)) is not None:
             documents.refresh()
         owner.report_status(self.text('Face groups: {count}. Mesh geometry unchanged.').format(count=grouped.group_count))
@@ -415,7 +444,9 @@ class MeshCommands:
         scene, before, source = selected
         dialog = MoveMeshCopyDialog(source, owner.action_manager.document_units, owner.window, translate=self.text)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
+            panel = getattr(owner, 'panel_inputs', None)
+            result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
+            if result != QtWidgets.QDialog.Accepted:
                 return False
             if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
                     or not owner._direct_model_allowed()):
@@ -432,6 +463,50 @@ class MeshCommands:
         owner.report_status(self.text('Moved copy added under Mesh Bodies. The source mesh was not changed.'))
         return True
 
+    def remesh_adaptive(self):
+        title = 'Adaptive Remesh as Copy…'
+        choice = self.choose(title)
+        if choice is None:
+            return False
+        scene, before, source = choice
+        owner = self.owner
+        manager = owner.action_manager
+        docs = getattr(owner, 'documents', None)
+        document = getattr(docs, 'current', None)
+        unit = manager.document_units
+
+        def unchanged():
+            return (owner.mesh_scene is scene and scene.meshes is before
+                    and owner.action_manager is manager and manager.document_units == unit
+                    and getattr(docs, 'current', None) is document and owner._direct_model_allowed())
+
+        if not source.visible or source.geometry.triangle_count >= MAX_REMESH_TRIANGLES:
+            owner.report_status(self.text('Show a mesh with fewer than 50,000 triangles for Adaptive Remesh.'))
+            return False
+        dialog = RemeshMeshCopyDialog(source, unit, owner.window, translate=self.text)
+        try:
+            if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
+                return False
+            if not unchanged():
+                raise ValueError('The mesh collection changed. No copy was created.')
+            target, group = dialog.options()
+            result = self.run_mesh_task(title, 'Remeshing…',
+                                        lambda cancelled: remesh_edge_length_copy(
+                                            source, target, group=group, cancelled=cancelled))
+            if result is None:
+                return False
+            if not unchanged():
+                raise ValueError('The mesh collection changed. No copy was created.')
+            geometry, labels = result
+            self.append_copy(scene, before, source, geometry, 'Remeshed copy', face_groups=labels)
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(self.text(str(exc)))
+            return False
+        finally:
+            dialog.deleteLater()
+        owner.report_status(self.text('Remeshed copy added. The original mesh was not changed.'))
+        return True
+
     def reduce(self):
         owner = self.owner
         selected = self.choose('Reduce Mesh as Copy')
@@ -441,22 +516,26 @@ class MeshCommands:
         if source.geometry.triangle_count <= 4:
             owner.report_status(self.text('A mesh needs more than four faces to reduce.'))
             return False
-        dialog = ReduceMeshDialog(source, owner.window, translate=self.text)
+        unit = owner.action_manager.document_units
+        dialog = ReduceMeshDialog(source, owner.window, unit=unit, translate=self.text)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
+            panel = getattr(owner, 'panel_inputs', None)
+            result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
+            if result != QtWidgets.QDialog.Accepted:
                 return False
             if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
-                    or not owner._direct_model_allowed()):
+                    or owner.action_manager.document_units != unit or not owner._direct_model_allowed()):
                 owner.report_status(self.text('The mesh collection changed. No copy was created.'))
                 return False
-            target = dialog.target()
+            target, maximum = dialog.target(), dialog.maximum_deviation()
             original = source.geometry
             result = self.run_mesh_task('Reduce Mesh as Copy', 'Reducing mesh…',
-                                        lambda cancelled: reduce_mesh_copy(original, target, cancelled=cancelled))
+                                        lambda cancelled: reduce_mesh_copy(original, target, max_deviation=maximum,
+                                                                             cancelled=cancelled))
             if result is None:
                 return False
             if (getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before
-                    or not owner._direct_model_allowed()):
+                    or owner.action_manager.document_units != unit or not owner._direct_model_allowed()):
                 owner.report_status(self.text('The mesh collection changed. No copy was created.'))
                 return False
             geometry = result
@@ -497,7 +576,9 @@ class MeshCommands:
                     and manager.current_part is part and owner._direct_model_allowed())
 
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
+            panel = getattr(owner, 'panel_inputs', None)
+            result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
+            if result != QtWidgets.QDialog.Accepted:
                 return False
             if not context_unchanged():
                 owner.report_status(self.text('The model changed. No mesh was added.'))
@@ -560,7 +641,9 @@ class MeshCommands:
         dialog = MeshSectionDialog(owner.window, source, manager.document_units, self.text, calculate,
                                    datum_planes=datums, selected_face=selected_face, show_world_preview=show_world_preview)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
+            panel = getattr(owner, 'panel_inputs', None)
+            result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
+            if result != QtWidgets.QDialog.Accepted:
                 return False
             scene.preview_section(())
             options = dialog.options()
@@ -639,6 +722,77 @@ class MeshCommands:
         owner.report_status(self.text('Faceted solid added. Hide the original under Mesh Bodies to inspect the solid.'))
         return True
 
+    def convert_analytic_tube(self):
+        from UI.main.model_change_review import review_hosted_model_change
+        from UI.model.document_mesh_tube import fit_mesh_tube
+
+        owner = self.owner
+        manager = owner.action_manager
+        if getattr(manager, 'active_component_occurrence', None) is not None:
+            owner.report_status(self.text('Activate the root component before converting a mesh.'))
+            return False
+        choice = self.choose('Fit Hollow Tube')
+        if choice is None:
+            return False
+        scene, before, source = choice
+        graph, original = manager.parametric_graph, manager.current_part
+        document = getattr(getattr(owner, 'documents', None), 'current', None)
+        revision = graph.to_data() if graph is not None else None
+        units = manager.document_units
+        factor = LENGTH_UNITS[units]
+
+        def unchanged():
+            return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and manager.parametric_graph is graph and manager.current_part is original
+                    and (graph is None or graph.to_data() == revision) and manager.document_units == units
+                    and getattr(getattr(owner, 'documents', None), 'current', None) is document
+                    and getattr(manager, 'active_component_occurrence', None) is None
+                    and owner._direct_model_allowed())
+
+        panel = QtWidgets.QDialog(owner.window)
+        title = self.text('Fit Hollow Tube')
+        panel.setWindowTitle(title)
+        fields = QtWidgets.QFormLayout(panel)
+        taper = QtWidgets.QCheckBox(self.text('Fit a tapered tube'))
+        fields.addRow(taper)
+        limit = QtWidgets.QDoubleSpinBox()
+        limit.setDecimals(9)
+        limit.setRange(1.e-6 / factor, 1.e6 / factor)
+        limit.setValue(.1 / factor)
+        limit.setSuffix(' ' + units)
+        fields.addRow(self.text('Maximum surface deviation'), limit)
+        ok = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        ok.accepted.connect(panel.accept)
+        ok.rejected.connect(panel.reject)
+        fields.addRow(ok)
+        try:
+            if owner.exec_viewport_tool(panel) != QtWidgets.QDialog.Accepted:
+                return False
+            allowed, tapered = limit.value() * factor, taper.isChecked()
+        finally:
+            panel.deleteLater()
+        try:
+            if not unchanged():
+                raise ValueError('The source mesh or document changed.')
+            candidate = fit_mesh_tube(source, allowed, tapered=tapered)
+            if not unchanged():
+                raise ValueError('The source mesh or document changed.')
+            summary = self.text('Verified surface deviation bound: {value:.6g} {unit}.').format(
+                value=candidate.surface_bound / factor, unit=units)
+            accepted = review_hosted_model_change(owner, identity='tubeFitReview', title=title, prompt=summary,
+                                                  explanation=self.text('The original mesh is kept.'),
+                                                  action=self.text('Create solid'))
+            if accepted is not True:
+                return False
+            if not unchanged():
+                raise ValueError('The source mesh or document changed.')
+            append_frozen_solids(manager, candidate.solid, self.text('Hollow tube fit: {name}').format(name=source.name)[:128])
+        except (ValueError, RuntimeError) as error:
+            owner.report_status(self.text(str(error)))
+            return False
+        owner.report_status(summary)
+        return True
+
     def _available_plane_frames(self, graph, part, manager):
         datums = []
         if graph is not None:
@@ -670,34 +824,42 @@ class MeshCommands:
         scene, before, source = choice
         manager = owner.action_manager
         graph, part = manager.parametric_graph, manager.current_part
+        unit = manager.document_units
+        docs = getattr(owner, 'documents', None)
+        document = getattr(docs, 'current', None)
+        revision = graph.to_data() if graph is not None else None
 
         def unchanged():
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and owner.action_manager is manager and getattr(docs, 'current', None) is document
                     and manager.parametric_graph is graph and manager.current_part is part
+                    and manager.document_units == unit and (graph is None or graph.to_data() == revision)
                     and owner._direct_model_allowed())
 
         datums, selected_face = self._available_plane_frames(graph, part, manager)
-        dialog = CutMeshDialog(manager.document_units, owner.window, translate=self.text,
+        dialog = CutMeshDialog(unit, owner.window, translate=self.text,
                                datum_planes=datums, selected_face=selected_face)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
+            panel = getattr(owner, 'panel_inputs', None)
+            result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
+            if result != QtWidgets.QDialog.Accepted:
                 return False
             if not unchanged():
                 owner.report_status(self.text('The mesh or construction plane changed. No copy was created.'))
                 return False
             settings = dialog.options()
             fill = dialog.fill.currentData()
-            original = source.geometry
             result = self.run_mesh_task('Plane Cut as Copy', 'Cutting mesh…',
-                                        lambda cancelled: cut_mesh_copy(original, *settings, fill=fill,
-                                                                         cancelled=cancelled))
+                                        lambda cancelled: cut_mesh_document_copy(
+                                            source, *settings, fill=fill, cancelled=cancelled))
             if result is None:
                 return False
             if not unchanged():
                 owner.report_status(self.text('The mesh or construction plane changed. No copy was created.'))
                 return False
             self.append_copies(scene, before, source.name, tuple(
-                (geometry, 'Positive side' if sign > 0 else 'Negative side') for sign, geometry in result))
+                (geometry, 'Positive side' if sign > 0 else 'Negative side', labels)
+                for sign, geometry, labels in result))
         except (ValueError, RuntimeError) as error:
             owner.report_status(self.text(str(error)))
             return False
@@ -740,7 +902,7 @@ class MeshCommands:
 
         QtCore.QTimer.singleShot(0, progress, lambda: task.start(work))
         try:
-            if progress.exec() == QtWidgets.QDialog.Accepted and result:
+            if run_viewport_tool(self.owner, progress) == QtWidgets.QDialog.Accepted and result:
                 return result[0]
             if errors:
                 raise ValueError(errors[0])
@@ -757,7 +919,9 @@ class MeshCommands:
         owner = self.owner
         used = {mesh.name.casefold() for mesh in before}
         copies = []
-        for geometry, label in items:
+        for item in items:
+            geometry, label = item[:2]
+            labels = item[2] if len(item) == 3 else face_groups
             suffix = ' · ' + self.text(label)
             count = 1
             while True:
@@ -767,11 +931,15 @@ class MeshCommands:
                     break
                 count += 1
             used.add(name.casefold())
-            copies.append(MeshBody(uuid4().hex, name, geometry, face_groups=face_groups))
-        scene.install((*before, *copies))
-        owner.model_browser.set_mesh_rows(scene.meshes)
-        owner.action_manager.refresh_camera_clipping()
-        owner.plotter.render()
+            copies.append(MeshBody(uuid4().hex, name, geometry, face_groups=labels))
+
+        def draw():
+            owner.action_manager.refresh_camera_clipping()
+            owner.plotter.render()
+
+        label = items[0][1] if len(items) == 1 else 'Create Mesh Copies'
+        publish_mesh_collection(owner, scene, before, (*before, *copies), display=draw,
+                                append_only=True, label=label)
         if (documents := getattr(owner, 'documents', None)) is not None:
             documents.refresh()
 
@@ -786,7 +954,8 @@ class MeshCommands:
         if not path or getattr(owner, 'mesh_scene', None) is not scene or scene.meshes is not before:
             return False
         try:
-            target = export_mesh_obj(path if path.casefold().endswith('.obj') else path + '.obj', source.geometry)
+            target = export_mesh_obj(path if path.casefold().endswith('.obj') else path + '.obj',
+                                     source.geometry, face_groups=source.face_groups)
         except (OSError, ValueError) as error:
             owner.report_status(str(error))
             return False
@@ -815,8 +984,10 @@ def create_mesh_tab(owner):
         ('modify', 'Modify', (
             ('mesh_move_ribbon', 'Move Mesh as Copy…', commands.move, 'move'),
             ('mesh_reduce_ribbon', 'Reduce Mesh as Copy…', commands.reduce, 'mesh_reduce_ribbon'),
+            ('mesh_remesh_adaptive', 'Adaptive Remesh as Copy…', commands.remesh_adaptive, 'mesh_generate_face_groups'),
             ('mesh_plane_cut', 'Plane Cut as Copy…', commands.cut, 'mesh_plane_cut'),
             ('mesh_convert_faceted', 'Convert Mesh…', commands.convert_faceted, 'mesh_convert_faceted'),
+            ('mesh_fit_analytic_tube', 'Fit Hollow Tube…', commands.convert_analytic_tube, 'mesh_convert_faceted'),
         )),
         ('export', 'Export', (
             ('mesh_export_obj', 'Export Mesh Body as OBJ…', commands.export, 'export'),

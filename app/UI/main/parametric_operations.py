@@ -83,13 +83,20 @@ def commit_parametric_operation(manager, dialog):
             params = {'asymmetric_fillet': {**selection, 'first_setback': first,
                                             'second_setback': second, 'flip': flip}}
     elif kind == 'fillet_selected':
+        from build123d import GeomType
+        from UI.model.fillet_chord import CLOSED_RIM_CHORD
+
         kind = 'fillet'
         groups = []
+        closed_rim = False
+        shape_edges = tuple(shape.edges())
         for indices, radius, end, *points in dialog.fillet_values():
             group = {'edges': [make_reference(source.id, shape, 'edge', i, body_names) for i in indices],
                      'radius': radius}
             if len(points) > 1 and points[1]:
                 group['chord_length'] = group.pop('radius')
+                closed_rim |= any(shape_edges[i].geom_type == GeomType.CIRCLE and shape_edges[i].is_closed
+                                  for i in indices)
             if len(points) > 2 and points[2]:
                 group['reviewed_edges'] = True
             if end is not None:
@@ -100,6 +107,8 @@ def commit_parametric_operation(manager, dialog):
             groups.append(group)
         params = (groups[0] if len(groups) == 1 and {'end_radius', 'chord_length'}.isdisjoint(groups[0])
                   else {'edge_groups': groups})
+        if closed_rim:
+            params[CLOSED_RIM_CHORD] = True
     elif kind == 'chamfer_selected':
         kind = 'chamfer'
         groups = []

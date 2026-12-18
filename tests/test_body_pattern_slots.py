@@ -209,3 +209,40 @@ class BodyPatternSlotsTest(unittest.TestCase):
                     archive.writestr(name, blob)
             with self.assertRaisesRegex(ValueError, 'body pattern slot data version'):
                 load_snapshot(altered)
+
+    def test_closed_circle_wraps_without_copying_the_seed_and_retains_slot_ids(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        path = Feature.create('Pitch circle', 'planar_sketch', {'points': {'c': [0., 0.]},
+            'entities': [{'type': 'circle', 'center': 'c', 'radius': 12.}]}, plane.id)
+        seed = cube()
+        source = FeatureGraph([plane, path, seed])
+        (_, refs, wire), = eligible_sketch_paths(source.features, source.results, include_closed_circles=True)
+        self.assertTrue(wire.is_closed)
+        anchor = wire.position_at(.9)
+        for follow in (False, True):
+            locations = path_instance_locations(wire, 5, 'full_path', 0., follow=follow,
+                                                start_fraction=.9, symmetric=True)
+            for slot, pose in zip((1, -1, 2, -2), locations, strict=True):
+                actual = cad.Vector((pose * cad.Pos(*anchor)).position)
+                self.assertLess((actual - wire.position_at((.9 + slot / 5.) % 1.)).length, 1.e-7)
+                self.assertGreater((actual - anchor).length, 1.)
+        with self.assertRaisesRegex(ValueError, 'short of a full lap'):
+            path_instance_locations(wire, 3, 'extent', wire.length)
+        target, = source.body_names[seed.id]
+        args = {'path': refs, 'body_targets': [target], 'count': 5, 'reverse': True,
+                'path_distribution': 'full_path', 'distance': 0.,
+                BODY_PATTERN_OPTIONS: {'closed_circle': True, 'path_start_percent': 90.,
+                                       'symmetric_path': True, 'suppressed_slots': ['-1']}}
+        step = Feature.create('Pattern on complete circle', 'path_direction_pattern', args, seed.id)
+        graph = source.inserting(len(source.features), (step,))
+        saved_names = graph.body_names[step.id]
+        self.assertEqual(len(saved_names), 4)
+        self.assertEqual([identity.rsplit(':', 1)[-1] for identity in saved_names[1:]], ['1', '2', '-2'])
+        self.assertTrue(graph.latest_solid.solids()[0].is_same(source.latest_solid.solids()[0]))
+        with TemporaryDirectory() as temp:
+            project = Path(temp) / 'closed-circle.fcad'
+            save_snapshot(project, graph.latest_solid, [], [], feature_graph=graph)
+            with ZipFile(project) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 160)
+            loaded = load_snapshot(project, include_feature_graph=True)[-1]
+            self.assertEqual(loaded.body_names[step.id], saved_names)

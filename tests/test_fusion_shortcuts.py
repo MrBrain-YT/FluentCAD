@@ -174,5 +174,69 @@ class FusionShortcutsTest(unittest.TestCase):
             self.assertEqual(popup.call_args.args[3], 'sketch')
 
 
+    def test_command_search_docks_keyboard_and_runs_only_on_current_document(self):
+        from types import SimpleNamespace
+        from UI.model.ActionManager import ActionManager
+        from test_parts_list import host_viewport_forms
+
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = self.window
+        owner.settings = self.settings
+        owner.documents = SimpleNamespace(current=object(), tab_bar=None)
+        host_viewport_forms(owner)
+        manager = owner.action_manager = ActionManager(Mock(actors={}))
+        owner._active_command_catalog = Mock(return_value=('solid', self.entries))
+        owner.command_unavailable = Mock(return_value='')
+        escape = QtGui.QShortcut(QtGui.QKeySequence('Escape'), self.window)
+        owner.shortcuts = (escape,)
+        owner.escape_shortcut = escape
+        escape.activated.connect(owner.cancel_selection)
+        self.window.activateWindow()
+        self.app.processEvents()
+        calls = []
+        self.entries['extrude'].triggered.connect(lambda: calls.append(manager.interaction_locked))
+        errors = []
+
+        def run(*, cancel=False, stale=False):
+            def drive():
+                dialog = owner.panel_inputs.active_dialog
+                try:
+                    self.assertIsInstance(dialog, CommandPalette)
+                    self.assertFalse(dialog.isWindow())
+                    self.assertIs(dialog.parentWidget(), owner.operation_content)
+                    owner.operation_panel.reposition()
+                    self.assertGreaterEqual(owner.operation_panel.y(), 130)
+                    self.assertTrue(manager.interaction_locked)
+                    self.assertIs(QtWidgets.QApplication.focusWidget(), dialog.query)
+                    QtTest.QTest.keyClicks(dialog.query, 'extrude')
+                    self.assertEqual(dialog.results.count(), 2)
+                    if stale:
+                        owner.documents.current = object()
+                    QtTest.QTest.keyClick(dialog.query, QtCore.Qt.Key_Escape if cancel else QtCore.Qt.Key_Return)
+                except BaseException as exc:
+                    errors.append(exc)
+                    if dialog is not None:
+                        dialog.reject()
+
+            timer = QtCore.QTimer(self.window)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: owner.panel_inputs.active_dialog and owner.panel_inputs.active_dialog.reject())
+            timer.start(2000)
+            QtCore.QTimer.singleShot(0, self.window, drive)
+            try:
+                owner.show_command_search()
+            finally:
+                timer.stop()
+            self.assertEqual(errors, [])
+            self.assertFalse(manager.interaction_locked)
+            self.assertIsNone(owner.panel_inputs.active_dialog)
+
+        run(cancel=True)
+        run(stale=True)
+        self.assertEqual(calls, [])
+        run()
+        self.assertEqual(calls, [False])
+
+
 if __name__ == '__main__':
     unittest.main()

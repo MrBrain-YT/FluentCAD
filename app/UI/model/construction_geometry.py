@@ -284,6 +284,30 @@ def perpendicular_plane_through_edge(support, edge):
     return cad.Plane(start + line * .5, x_dir=n, z_dir=transverse.normalized())
 
 
+PERPENDICULAR_PLANE_AXIS = 'perpendicular_plane_axis'
+
+
+def perpendicular_plane_through_axis(support, axis):
+    """Use the full analytic axis only if it is contained in the support."""
+    if not isinstance(support, cad.Plane) or not isinstance(axis, cad.Axis):
+        raise ValueError('Select a planar support and a straight construction axis or sketch curve.')
+    origin, direction, normal = axis.position, axis.direction, support.z_dir
+    if not all(math.isfinite(value) for value in (*origin, *direction, *support.origin)):
+        raise ValueError('The support plane or selected axis is unavailable.')
+    relative = origin - support.origin
+    threshold = max(1.e-7, 16 * np.finfo(float).eps * max(map(abs, (*origin, *support.origin))))
+    if abs(direction.dot(normal)) > 1.e-10 or abs(relative.dot(normal)) > threshold:
+        raise ValueError('The selected axis must lie entirely in the support plane.')
+    # Use the foot of the support origin on the axis: the plane frame is
+    # unchanged if the same infinite axis is authored in either direction.
+    station = origin - direction * relative.dot(direction)
+    dx, dy = direction.dot(support.x_dir), direction.dot(support.y_dir)
+    transverse = direction.cross(normal)
+    if (dx if abs(dx) >= abs(dy) else dy) < 0.:
+        transverse = -transverse
+    return cad.Plane(station, x_dir=normal, z_dir=transverse.normalized())
+
+
 ANGLE_PLANE = 'native_angle_plane'
 OFFSET_TO_OBJECT = 'offset_to_object'
 OFFSET_OBJECT_KINDS = frozenset(('vertex', 'sketch_point', 'spatial_point', 'datum_point'))
@@ -334,6 +358,16 @@ def build_construction(kind, args, results, names, number):
         return build_user_frame(kind, args, results, names, number)
     if method == FRAME_AXIS:
         return build_frame_axis(kind, args, results)
+    if method == PERPENDICULAR_PLANE_AXIS:
+        if (kind != 'datum_plane' or set(args) - {'method', 'references', 'display_extent'}
+                or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) for ref in refs)
+                or refs[0].get('kind') not in ('plane', 'face')
+                or refs[1].get('kind') not in ('datum_axis', 'sketch_curve')):
+            raise ValueError('Select a planar support and a straight construction axis or sketch curve.')
+        support_ref, axis_ref = refs
+        return perpendicular_plane_through_axis(plane_from_selection(support_ref, results, names),
+                                               axis_from_selection(axis_ref, results, names))
     if method == 'perpendicular_plane':
         if (kind != 'datum_plane' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) for ref in refs)
@@ -393,16 +427,35 @@ def build_construction(kind, args, results, names, number):
         index = resolve_reference(edge_ref, shape, ref_id, body_names=names.get(ref_id))
         return point_at_edge_and_plane(list(shape.edges())[index], plane_from_selection(plane_ref, results, names))
     if method in ('plane_along_path', 'point_along_path'):
-        from UI.model.plane_along_path import object_station, plane_along_edge, point_along_edge, resolve_path_frame
+        from UI.model.plane_along_path import (
+            PATH_CHAIN, chain_object_station, object_station, path_chain_station, plane_along_edge, point_along_edge,
+            resolve_path_frame, resolve_path_chain,
+        )
 
         expected_kind = 'datum_plane' if method == 'plane_along_path' else 'datum_point'
         version2 = args.get('path_v2') is True
         modes = set(args) & {'relative', 'distance', 'object_offset'}
+        chain = args.get(PATH_CHAIN) is True
         if (kind != expected_kind or len(modes) != 1 or ('path_v2' in args and not version2)
-                or set(args) - {'method', 'references', 'path_v2', *modes}
+                or (PATH_CHAIN in args and not chain) or chain and version2
+                or set(args) - {'method', 'references', 'path_v2', PATH_CHAIN, *modes}
                 or not isinstance(refs, (list, tuple))):
             raise ValueError('Choose exactly one extent along the path.')
         mode, = modes
+        if chain:
+            if mode == 'object_offset':
+                if len(refs) < 4 or not isinstance(refs[-1], dict) or refs[-1].get('kind') not in OFFSET_OBJECT_KINDS:
+                    raise ValueError('Select an associative point on the path.')
+                edges, frame = resolve_path_chain(refs[:-1], results, names)
+                target = point_from_selection(refs[-1], results, names)
+                value = chain_object_station(edges, target) + number(args[mode])
+                mode = 'distance'
+                if abs(value) <= 1.e-8:
+                    value = 0.
+            else:
+                edges, frame = resolve_path_chain(refs, results, names)
+                value = number(args[mode])
+            return path_chain_station(edges, frame, mode, value, plane=expected_kind == 'datum_plane')
         if mode == 'object_offset':
             if (not version2 or len(refs) != 3 or not isinstance(refs[-1], dict)
                     or refs[-1].get('kind') not in OFFSET_OBJECT_KINDS):

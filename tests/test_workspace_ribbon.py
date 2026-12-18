@@ -547,6 +547,27 @@ class WorkspaceRibbonTest(unittest.TestCase):
             _, _, reopened, _ = open_ribbon()
             self.assertEqual(list(reopened.buttons), ['spline', 'line', 'project'])
 
+    def test_sketch_intersection_curve_is_a_distinct_project_include_action(self):
+        owner = self.workspace()
+        sketch = owner.tool_tabs_widgets['sketch']
+        create = next(group for group in sketch.findChildren(RibbonGroup) if 'intersection_curve' in group.commands)
+        action = create.commands['intersection_curve']
+        self.assertIsNot(action, create.commands['project_surface'])
+        self.assertIsNot(action, create.commands['intersect'])
+        owner.start_sketch_surface_projection = Mock()
+        action.trigger()
+        owner.start_sketch_surface_projection.assert_called_once_with(intersection=True)
+
+    def test_sketch_component_origin_command_routes_to_layout_manager(self):
+        from unittest.mock import patch
+        with patch.object(LayoutManager, 'project_sketch_component_origin', autospec=True) as command:
+            owner = self.workspace()
+            sketch = owner.tool_tabs_widgets['sketch']
+            create = next(group for group in sketch.findChildren(RibbonGroup)
+                          if 'project_component_origin' in group.commands)
+            create.commands['project_component_origin'].trigger()
+            command.assert_called_once_with(owner)
+
     def test_sketch_dimension_pin_default_and_explicit_empty_legacy_group(self):
         owner = self.workspace()
         sketch = owner.tool_tabs_widgets['sketch']
@@ -610,13 +631,13 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner = self.workspace(width=620)
         tabs = owner.tool_tabs
         mapping = owner.tool_tabs_widgets
-        expected = ['solid', 'surface', 'mesh', 'sheet_metal', 'plastic', 'manage', 'utilities', 'sketch']
+        expected = ['solid', 'surface', 'mesh', 'sheet_metal', 'plastic', 'manage', 'utilities', 'sketch', 'form']
         self.assertEqual(list(mapping), expected)
         self.assertTrue(tabs.tabBar().usesScrollButtons())
         self.assertTrue(all(mapping[key].findChildren(RibbonGroup) for key in expected))
         owner.shell_language = language = ShellLanguage(owner)
         language.configure('Russian', True)
-        labels = ['ТЕЛА', 'ПОВЕРХНОСТЬ', 'СЕТКА', 'ЛИСТОВОЙ МЕТАЛЛ', 'ПЛАСТИК', 'УПРАВЛЕНИЕ', 'ИНСТРУМЕНТЫ', 'ЭСКИЗ']
+        labels = ['ТЕЛА', 'ПОВЕРХНОСТЬ', 'СЕТКА', 'ЛИСТОВОЙ МЕТАЛЛ', 'ПЛАСТИК', 'УПРАВЛЕНИЕ', 'ИНСТРУМЕНТЫ', 'ЭСКИЗ', 'ФОРМА']
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], labels)
         surface = mapping['surface']
         tabs.setCurrentWidget(surface)
@@ -633,6 +654,29 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner.leave_sketch_workspace()
         self.assertIs(tabs.currentWidget(), surface)
         self.assertFalse(tabs.isTabVisible(tabs.indexOf(mapping['sketch'])))
+
+    def test_form_tools_are_contextual_and_return_to_the_previous_design_tab(self):
+        owner = self.workspace()
+        tabs, mapping = owner.tool_tabs, owner.tool_tabs_widgets
+        form, surface = mapping['form'], mapping['surface']
+        form_index = tabs.indexOf(form)
+        self.assertFalse(tabs.isTabVisible(form_index))
+        tabs.setCurrentWidget(surface)
+        self.assertTrue(owner.enter_form_workspace())
+        self.assertIs(tabs.currentWidget(), form)
+        workspace, catalog = owner._active_command_catalog()
+        self.assertEqual(workspace, 'form')
+        self.assertTrue({'form_plane', 'form_box', 'form_bridge', 'form_edit', 'form_return'} <= catalog.keys())
+        self.assertNotIn('surface_thicken', catalog)
+        self.assertEqual(owner._last_design_tab, 'surface')
+        self.assertTrue(owner.leave_form_workspace())
+        self.assertIs(tabs.currentWidget(), surface)
+        self.assertFalse(tabs.isTabVisible(form_index))
+        self.assertTrue(owner.enter_form_workspace())
+        tabs.setCurrentWidget(mapping['mesh'])
+        self.assertFalse(tabs.isTabVisible(form_index))
+        owner.action_manager.selecting_sketch_plane = True
+        self.assertFalse(owner.enter_form_workspace())
 
     def test_mesh_context_is_shared_by_s_panel_and_more_in_russian(self):
         from types import SimpleNamespace

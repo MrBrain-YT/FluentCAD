@@ -5,7 +5,7 @@ import unittest
 import build123d as cad
 import numpy as np
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-from OCP.gp import gp_Ax3, gp_Cylinder, gp_Dir, gp_Pln, gp_Pnt
+from OCP.gp import gp_Ax3, gp_Cone, gp_Cylinder, gp_Dir, gp_Pln, gp_Pnt
 from PySide6 import QtCore, QtWidgets
 
 from test_planar_patch_surface import _brep
@@ -88,6 +88,52 @@ class IsocurveModelTest(unittest.TestCase):
         for count in (-1, True, 17):
             with self.assertRaisesRegex(ValueError, '0–16'):
                 face_isocurves(native, count, 2)
+
+
+    def test_exact_conical_circles_and_trimmed_arcs_have_variable_radius_and_comb(self):
+        frame = gp_Ax3(gp_Pnt(2., 4., 8.), gp_Dir(1., 0., 2.), gp_Dir(0., 1., 0.))
+        tilt = math.radians(25.)
+        cone = gp_Cone(frame, tilt, 4.)
+        for final in (math.tau, 1.7):
+            with self.subTest(final=final):
+                face = cad.Face(BRepBuilderAPI_MakeFace(cone, 0., final, 0., 8.).Face())
+                before = _brep(face)
+                native = face_isocurves(face, 3, 3)
+                self.assertIsNone(native.radius_mm)
+                for edge in native.constant_u:
+                    self.assertEqual(edge.geom_type, cad.GeomType.LINE)
+                    self.assertAlmostEqual(edge.length, 8.)
+                    self.assertTrue(all(tooth.magnitude_per_mm == 0. for tooth in edge_comb(edge, 8)))
+                for edge, v, radius in zip(native.constant_v, (2., 4., 6.), native.circular_radii_mm, strict=True):
+                    self.assertEqual(edge.is_closed, final == math.tau)
+                    self.assertAlmostEqual(radius, 4. + v * math.sin(tilt))
+                    self.assertAlmostEqual(edge.length, radius * final)
+                    self.assertTrue(all(abs(tooth.magnitude_per_mm - 1. / radius) < 1.e-8
+                                        for tooth in edge_comb(edge, 8)))
+                    for fraction in (0., .37, .91, 1.):
+                        self.assertLess(face.distance_to(cad.Vertex(*edge.position_at(fraction))), 1.e-7)
+                self.assertEqual(_brep(face), before)
+
+
+    def test_closed_torus_supplies_two_native_circular_families_without_changing_geometry(self):
+        frame = cad.Plane((7., -3., 11.), x_dir=(1., 0., 0.), z_dir=(0., 2., 1.))
+        torus = cad.Solid.make_torus(9., 2., frame)
+        face, = torus.faces()
+        before = _brep(face)
+        curves = face_isocurves(face, 3, 4)
+        self.assertEqual(len(curves.constant_u), 3)
+        self.assertEqual(len(curves.constant_v), 4)
+        self.assertEqual(len(curves.circular_edges), 7)
+        for edge in curves.constant_u:
+            self.assertAlmostEqual(edge.radius, 2.)
+            self.assertTrue(all(abs(tooth.magnitude_per_mm - .5) < 1.e-8 for tooth in edge_comb(edge, 8)))
+        for edge in curves.constant_v:
+            self.assertTrue(7. <= edge.radius <= 11.)
+        for edge in curves.circular_edges:
+            self.assertTrue(edge.is_closed)
+            for t in (0., .13, .55, .97):
+                self.assertLess(face.distance_to(cad.Vertex(*edge.position_at(t))), 1.e-7)
+        self.assertEqual(_brep(face), before)
 
 
 class IsocurveViewportTest(unittest.TestCase):

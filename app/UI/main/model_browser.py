@@ -1,5 +1,6 @@
 """Project tree and visibility controls."""
 from collections import Counter
+from contextlib import contextmanager
 from copy import deepcopy
 from html import escape
 
@@ -12,7 +13,7 @@ from UI.main.icons import chrome_icon, tool_icon
 from UI.main.workspace_controls import set_chrome_glyph
 from UI.model.appearance_palette import validate_appearance_links, validate_appearance_palette
 from UI.model.face_appearance import FaceAppearanceIndex, validate_face_appearances
-from UI.model.object_visibility import OBJECT_CATEGORIES
+from UI.model.object_visibility import project_object_category
 from UI.model.body_appearance import (DEFAULT_BODY_OPACITY, bind_legacy_body_appearances, edit_body_appearances,
                                      resolve_body_styles, validate_body_appearances)
 from UI.model.body_visibility import describe_body, resolve_body_reference
@@ -26,9 +27,10 @@ from UI.model.component_graph import MOTION_JOINT_KINDS, RIGID_JOINT_KIND
 from UI.model.rigid_joint import MOTION_LINK_KIND
 from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_joint_frame
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
+from UI.model.conical_surface_offset import conical_sector
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.restore_outer_trim import restorable_outer_trim_parent
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
                                    SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
@@ -40,6 +42,7 @@ _SURFACE_EDIT_COMMANDS = {
     SURFACE_KIND: ('Edit Offset Surface…', 'edit'),
     CYLINDER_EXTEND_KIND: ('Edit Cylindrical Extension…', 'edit_extend_cylinder'),
     CYLINDER_OFFSET_KIND: ('Edit Cylindrical Offset…', 'edit_cylinder_offset'),
+    CONE_OFFSET_KIND: ('Edit Conical Offset…', 'edit_cone_offset'),
     EXTRUDE_SURFACE_KIND: ('Edit Extrude Surface…', 'edit_extrude'),
     REVOLVE_SURFACE_KIND: ('Edit Revolve Surface…', 'edit_revolve'),
     SWEEP_SURFACE_KIND: ('Edit Sweep Surface…', 'edit_sweep'),
@@ -353,6 +356,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     command_requested = QtCore.Signal(str)
     object_command_requested = QtCore.Signal(str, object)
     mesh_visibility_requested = QtCore.Signal(str, bool)
+    mesh_group_visibility_requested = QtCore.Signal(object, bool)
     surface_body_visibility_requested = QtCore.Signal(str, bool)
     GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'folder'), ('Origin', 'folder'),
               ('Bodies', 'folder'), ('Components', 'folder'), ('Surface Bodies', 'folder'),
@@ -532,6 +536,13 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                     if full:
                         entries.extend((('Extend Cylindrical Surface…', 'extend_cylinder'), ('Thicken…', 'thicken'),
                                         ('Isocurve Analysis…', 'isocurve')))
+            elif face is not None and face.geom_type == GeomType.CONE:
+                try:
+                    conical_sector(face)
+                except ValueError:
+                    entries = []
+                else:
+                    entries = [('Offset Conical Surface…', 'offset_cone'), ('Isocurve Analysis…', 'isocurve')]
             elif face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
             elif face is not None:
@@ -573,6 +584,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             repair = menu.addAction('Repair Mesh as Copy…')
             repair.setEnabled(self.visibility_editable())
             repair.triggered.connect(lambda: self.command_requested.emit(f'mesh_repair_copy:{mesh[1]}'))
+            delete = menu.addAction(self._translate('Delete Mesh Body…'))
+            delete.setEnabled(self.visibility_editable())
+            delete.triggered.connect(lambda: self.command_requested.emit(f'mesh_delete:{mesh[1]}'))
             return menu
         if item is self.groups['Bodies']:
             from UI.main.components_from_bodies import can_create_components
@@ -682,7 +696,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             command('Appearance…', 'appearance', 'appearance')
             if component_projection(graph)[0]:
                 command('Move to Component…', 'move_to_component', 'folder')
-            command('Physical Material…', 'physical_material', 'physical_material', graph is not None)
+            command('Physical Material…', 'physical_material', 'physical_material', self.manager.current_part is not None)
             command('Body Properties', 'body_properties', 'inspect_body')
             if graph is not None:
                 ids = self._current_body_ids()
@@ -812,7 +826,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             independent.setEnabled(can_paste)
             return menu
         role = item.data(0, self.COMPONENT_ROLE) if item is not None else None
-        if role is None:
+        if role is None or graph is None:
             return None
         menu = QtWidgets.QMenu(self)
         active = getattr(self.manager, 'active_component_occurrence', None)
@@ -823,6 +837,29 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         linked = step is not None and step.kind == LINKED_KIND
         external = step is not None and step.kind == EXTERNAL_KIND
         detached = step is not None and step.kind == DETACHED_KIND
+        from UI.model.component_graph import ASSEMBLY_JOINT_KINDS, descendant_components
+        from UI.model.component_ground import active_grounds
+        from UI.model.component_pin import active_pins
+
+        pinned = role[0] in active_pins(graph.features, graph.results)
+        grounded = key in active_grounds(graph.features, graph.results)
+        if step is not None and step.kind == 'component_create':
+            child = records[key].occurrence.owner_definition_id is not None
+            new_child = menu.addAction(self._translate('New Child Component…'),
+                                       lambda: self.command_requested.emit('new_child_component:' + role[0]))
+            new_child.setEnabled(self.visibility_editable() and active is None and not shared and not pinned)
+            if child:
+                title = 'Unground From Parent' if grounded else 'Ground To Parent'
+                command = 'unground_child:' if grounded else 'ground_child:'
+            else:
+                title = 'Unpin Component' if pinned else 'Pin Component'
+                command = 'unpin_component:' if pinned else 'pin_component:'
+            lock = menu.addAction(self._translate(title),
+                                  lambda: self.command_requested.emit(command + role[0]))
+            lock.setEnabled(self.visibility_editable() and active is None and not shared
+                            and (child or not descendant_components(records, role[1]))
+                            and not any(saved.kind in ASSEMBLY_JOINT_KINDS and saved.id in graph.results
+                                        for saved in graph.features))
         activate.setEnabled(self.visibility_editable() and active != role[0] and not shared and not external)
         root = menu.addAction(self._translate('Activate Root'), lambda: self.command_requested.emit('activate_root'))
         root.setEnabled(self.visibility_editable() and active is not None)
@@ -832,9 +869,17 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         editable_bodies = self.visibility_editable() and item.childCount() > 0 and active is None
         self._add_position_set_action(menu, item, graph, editable_bodies)
         self._add_rigid_position_action(menu, item, graph, editable_bodies and graph is not None)
-        action.setEnabled(editable_bodies and not shared and not external and not detached)
+        action.setEnabled(editable_bodies and not shared and not external and not detached and not pinned and not grounded)
+        if step is not None and step.kind == 'component_create':
+            mirror = menu.addAction(self._translate('Mirror Component'),
+                                    lambda: self.command_requested.emit('mirror_component:' + role[0]))
+            mirror.setEnabled(editable_bodies and not shared and records[key].occurrence.owner_definition_id is None
+                              and not descendant_components(records, role[1]))
         if linked:
-            edit = menu.addAction(self._translate('Edit Linked Position…'),
+            caption = ('Edit Circular Component Pattern' if 'component_axis_pattern' in step.parameters else
+                       'Edit Component Pattern on Path' if 'component_path' in step.parameters else
+                       'Edit Linked Position…')
+            edit = menu.addAction(self._translate(caption),
                                   lambda: self.command_requested.emit('edit_linked_position:' + role[0]))
             edit.setEnabled(editable_bodies)
         copy = menu.addAction(self._translate('Copy Component'),
@@ -863,6 +908,20 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         properties = menu.addAction(tool_icon('inspect_body'), self._translate('Component Properties'))
         properties.setEnabled(self.visibility_editable())
         properties.triggered.connect(lambda: self.command_requested.emit('component_properties:' + role[0]))
+        mesh = menu.addAction(self._translate('Save Component As Mesh…'))
+        mesh.triggered.connect(lambda: self.command_requested.emit('component_mesh_export:' + role[0]))
+        from UI.main.mesh_export import component_mesh_scope
+
+        try:
+            component_mesh_scope(graph, role[0])
+            mesh.setEnabled(self.visibility_editable() and active is None)
+        except ValueError as exc:
+            mesh.setEnabled(False)
+            mesh.setToolTip(self._translate(str(exc)))
+        material = menu.addAction(tool_icon('physical_material'), self._translate('Physical Material…'))
+        material.setEnabled(self.visibility_editable() and step is not None
+                            and step.kind == 'component_create' and not shared)
+        material.triggered.connect(lambda: self.command_requested.emit('component_material:' + role[0]))
         remove = menu.addAction(tool_icon('delete_body'), self._translate('Remove'))
         remove.setEnabled(self.visibility_editable() and active is None and not shared and not external)
         remove.triggered.connect(lambda: self.command_requested.emit('remove_component:' + role[0]))
@@ -1192,22 +1251,121 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.sync_scene_selection(preserve=joint_rows)
         self.tree_changed.emit()
 
-    def set_mesh_rows(self, meshes):
+    def _mesh_row(self, mesh):
+        row = QtWidgets.QTreeWidgetItem([mesh.name])
+        row.setIcon(0, tool_icon('box'))
+        # Mesh preselection is separate from solid selection (OBJECT_ROLE).
+        row.setData(0, QtCore.Qt.UserRole, ('mesh', mesh.identity))
+        row.setData(0, QtCore.Qt.UserRole + 1, f'mesh_properties:{mesh.identity}')
+        tip = f'{mesh.geometry.triangle_count:,} triangles'
+        if mesh.face_groups:
+            tip += f' · {mesh.group_count:,} face groups'
+        row.setToolTip(0, tip)
+        row.setCheckState(0, QtCore.Qt.Checked if mesh.visible else QtCore.Qt.Unchecked)
+        return row
+
+    def _mesh_tree_rows(self, meshes):
         group = self.groups['Mesh Bodies']
+        rows = tuple(group.child(i) for i in range(group.childCount()))
+        if tuple(row.data(0, QtCore.Qt.UserRole) for row in rows) != tuple(
+                ('mesh', mesh.identity) for mesh in meshes):
+            raise RuntimeError('The Mesh Bodies Browser changed; the operation was not applied.')
+        return group, rows
+
+    @contextmanager
+    def mesh_visibility_rows_transaction(self, before, after):
+        group, rows = self._mesh_tree_rows(before)
+
+        def sync(meshes):
+            for row, mesh in zip(rows, meshes, strict=True):
+                row.setCheckState(0, QtCore.Qt.Checked if mesh.visible else QtCore.Qt.Unchecked)
+            self._sync_group_visibility(group)
+
+        with QtCore.QSignalBlocker(self):
+            try:
+                sync(after)
+                yield
+            except Exception:
+                # Qt may already show the clicked value at entry. Use model
+                # state rather than the clicked checkbox to roll back.
+                sync(before)
+                raise
+
+    def append_mesh_rows_transaction(self, before, added):
+        return self.replace_mesh_rows_transaction(before, (*before, *added), append_only=True)
+
+    @contextmanager
+    def replace_mesh_rows_transaction(self, before, after, *, append_only=False):
+        group, rows = self._mesh_tree_rows(before)
+        previous = {mesh.identity: (mesh, row) for mesh, row in zip(before, rows, strict=True)}
+        pending = []
+        for mesh in after:
+            old = previous.get(mesh.identity)
+            pending.append(old[1] if old and old[0] is mesh else self._mesh_row(mesh))
+        after_by_id = {mesh.identity: row for mesh, row in zip(after, pending, strict=True)}
+        ids_by_row = {id(row): identity for identity, (_, row) in previous.items()}
+        hidden = tuple(row.isHidden() for row in rows)
+        folder = group.isHidden(), group.isExpanded(), group.data(0, QtCore.Qt.CheckStateRole)
+        selected, current, column = tuple(self.selectedItems()), self.currentItem(), self.currentColumn()
+        bars = self.horizontalScrollBar(), self.verticalScrollBar()
+        scroll = tuple(bar.value() for bar in bars)
+        words = self.query.casefold().split()
+        section = f"Mesh Bodies {group.text(0)}".casefold()
+
+        def restore_selection(active, items):
+            self.setCurrentItem(active, max(0, column), QtCore.QItemSelectionModel.NoUpdate)
+            for row in self.selectedItems():
+                if row not in items:
+                    row.setSelected(False)
+            for row in items:
+                row.setSelected(True)
+            for bar, value in zip(bars, scroll, strict=True):
+                bar.setValue(value)
+
+        def replacement(row):
+            return after_by_id.get(ids_by_row[id(row)]) if id(row) in ids_by_row else row
+
+        with QtCore.QSignalBlocker(self):
+            try:
+                if append_only:
+                    group.addChildren(pending[len(rows):])
+                else:
+                    group.takeChildren()
+                    group.addChildren(pending)
+                for row in pending:
+                    entry = f'{section} {row.text(0).casefold()}'
+                    row.setHidden(not all(word in entry for word in words))
+                self._sync_group_visibility(group)
+                visible = bool(pending) and (all(word in section for word in words)
+                                             or any(not row.isHidden() for row in pending))
+                group.setHidden(not visible)
+                group.setExpanded(visible and (folder[1] or not rows or bool(words)))
+                restore_selection(replacement(current), tuple(new for row in selected
+                                                               if (new := replacement(row)) is not None))
+                yield
+            except Exception:
+                if append_only:
+                    while group.childCount() > len(rows):
+                        group.takeChild(group.childCount() - 1)
+                else:
+                    group.takeChildren()
+                    group.addChildren(rows)
+                for row, state in zip(rows, hidden, strict=True):
+                    row.setHidden(state)
+                group.setHidden(folder[0])
+                group.setExpanded(folder[1])
+                group.setData(0, QtCore.Qt.CheckStateRole, folder[2])
+                restore_selection(current, selected)
+                raise
+
+    def set_mesh_rows(self, meshes):
+        meshes = tuple(meshes)
+        group = self.groups['Mesh Bodies']
+        pending = tuple(self._mesh_row(mesh) for mesh in meshes)
         with QtCore.QSignalBlocker(self):
             empty = not group.childCount()
             group.takeChildren()
-            for mesh in meshes:
-                row = self._add_item(group, mesh.name, 'box')
-                # Mesh commands accept preselection in the Browser. This
-                # deliberately does not assign OBJECT_ROLE (solid selection).
-                row.setData(0, QtCore.Qt.UserRole, ('mesh', mesh.identity))
-                row.setData(0, QtCore.Qt.UserRole + 1, f'mesh_properties:{mesh.identity}')
-                tip = f'{mesh.geometry.triangle_count:,} triangles'
-                if mesh.face_groups:
-                    tip += f' · {mesh.group_count:,} face groups'
-                row.setToolTip(0, tip)
-                row.setCheckState(0, QtCore.Qt.Checked if mesh.visible else QtCore.Qt.Unchecked)
+            group.addChildren(pending)
             self._sync_group_visibility(group)
             group.setHidden(not meshes)
             if empty and meshes:
@@ -1493,7 +1651,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if (keys or not self.selectedItems()) and self.manager is not None:
             self.manager.project_selection.select([key for key in keys if key[0] not in ('joint', 'motion_link')])
             visibility = self.manager.object_visibility
-            gated = [key for key in keys if key[0] in ('joint', 'motion_link') or not visibility.visible(OBJECT_CATEGORIES.get(key[0]))]
+            gated = [key for key in keys if key[0] in ('joint', 'motion_link')
+                     or not visibility.visible(project_object_category(self.manager, key))]
             self.sync_scene_selection(preserve=gated)
             self._highlight_joint(next((key[1] for key in keys if key[0] == 'joint'), None))
 
@@ -1909,9 +2068,32 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 hint = self._translate('{first} ↔ {second}: +{angle}° → {length} {units}').format(
                     first=first, second=second, angle=f'{link.angle_unit:.8g}', length=f'{length:+.8g}', units=units)
             row.setToolTip(0, '<qt>' + escape(hint) + '</qt>')
+        from UI.model.document_units import LENGTH_UNITS
+        from UI.model.tangent_relationship import TANGENT_RELATIONSHIP_KIND
+
+        group = self.groups['Relationships']
+        for index in reversed(range(group.childCount())):
+            item = group.child(index)
+            command = item.data(0, QtCore.Qt.UserRole + 1)
+            if isinstance(command, str) and command.startswith('reveal_tangent:'):
+                group.takeChild(index)
+        tangent_steps = graph.steps_of_kind(TANGENT_RELATIONSHIP_KIND) if graph is not None else ()
+        for step in tangent_steps:
+            row = self._add_item(group, self._translate(step.name), 'slider_joint_axis')
+            row.setData(0, QtCore.Qt.UserRole + 1, f'reveal_tangent:{step.id}')
+            proof = graph.results.get(step.id)
+            if step.suppressed or proof is None:
+                row.setForeground(0, self.palette().color(QtGui.QPalette.PlaceholderText))
+                hint = self._translate('Suppressed Tangency') if step.suppressed else self._translate(graph.blocked.get(step.id, ''))
+            else:
+                unit = getattr(manager, 'document_units', 'mm')
+                scale = LENGTH_UNITS[unit]
+                hint = self._translate('Certified Slider contact: {low:g} to {high:g} {unit}').format(
+                    low=proof.minimum / scale, high=proof.maximum / scale, unit=unit)
+            row.setToolTip(0, '<qt>' + escape(hint) + '</qt>')
         has_rows = bool(self.joint_symbols.rows)
         has_links = bool(self.motion_link_group.childCount())
-        self.groups['Relationships'].setHidden(not (has_rows or has_links))
+        group.setHidden(not (has_rows or has_links or tangent_steps))
         self.joint_group.setHidden(not has_rows)
         self.motion_link_group.setHidden(not has_links)
         if was_empty and has_rows and not self.query:
@@ -2109,13 +2291,22 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if self.manager is None or item.data(0, QtCore.Qt.CheckStateRole) is None:
             return
         visible = item.checkState(0) == QtCore.Qt.Checked
+        if item is self.groups['Mesh Bodies']:
+            identities = tuple(child.data(0, QtCore.Qt.UserRole)[1] for child in self._visibility_children(item))
+            if identities:
+                self.mesh_group_visibility_requested.emit(identities, visible)
+            return
+        role = item.data(0, QtCore.Qt.UserRole)
+        if role and role[0] == 'mesh':
+            self.mesh_visibility_requested.emit(role[1], visible)
+            return
         target_state = QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked
         bodies_changed = False
         separate_changes = []
 
         def apply(row):
             role = row.data(0, QtCore.Qt.UserRole)
-            if role and role[0] in ('mesh', 'surface_body'):
+            if role and role[0] == 'surface_body':
                 separate_changes.append(tuple(role))
                 return False
             return self._set_geometry_visibility(row, visible, apply_body=False)
@@ -2138,11 +2329,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                 self._apply_body_visibility()
         if bodies_changed:
             self.body_visibility_changed.emit()
-        for kind, identity in separate_changes:
-            if kind == 'mesh':
-                self.mesh_visibility_requested.emit(identity, visible)
-            else:
-                self.surface_body_visibility_requested.emit(identity, visible)
+        for _, identity in separate_changes:
+            self.surface_body_visibility_requested.emit(identity, visible)
         if any(kind == 'surface_body' for kind, _ in separate_changes):
             self._surface_body_rows = tuple(
                 (key, name, visible if ('surface_body', key) in separate_changes else shown)
@@ -2254,7 +2442,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                       targets, opacity=opacity)
         if draft == self._body_appearances:
             return False
-        self.set_body_appearances(draft)
+        self.finish_appearance_preview(bodies=draft)
         return True
 
     def body_appearance_snapshot(self):
@@ -2318,8 +2506,14 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         new_faces = self._face_appearances if faces is None else validate_face_appearances(faces)
         new_palette = self._appearance_palette if palette is None else validate_appearance_palette(palette)
         validate_appearance_links(new_palette, new_bodies, new_faces)
+        previous = self._body_appearances, self._face_appearances, self._appearance_palette
         self._body_appearances, self._face_appearances, self._appearance_palette = new_bodies, new_faces, new_palette
-        self.preview_appearance(bodies=None, faces=None)
+        try:
+            self.preview_appearance(bodies=None, faces=None)
+        except (ValueError, RuntimeError):
+            self._body_appearances, self._face_appearances, self._appearance_palette = previous
+            self.preview_appearance(bodies=None, faces=None)
+            raise
 
     def set_appearance_display(self, enabled):
         self._appearance_display_enabled = enabled

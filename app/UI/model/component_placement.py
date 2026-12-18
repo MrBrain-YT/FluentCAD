@@ -38,9 +38,19 @@ def has_offset(vector):
     return any(abs(value) > 1.e-8 for value in vector)
 
 
-def placement_arguments(args, *, allow_stationary=False):
-    if not isinstance(args, dict) or set(args) != {'component', 'occurrence', 'members', 'prior', 'translation'}:
+def placement_arguments(args, *, allow_stationary=False, allow_local=False):
+    keys = {'component', 'occurrence', 'members', 'prior', 'translation'}
+    if (not isinstance(args, dict) or not keys <= args.keys()
+            or args.keys() - keys and not allow_local
+            or args.keys() - keys - {'space', 'contact'}
+            or 'space' in args and args['space'] != 'component'):
         raise ValueError('Invalid component placement.')
+    if 'contact' in args:
+        contact = args['contact']
+        if not isinstance(contact, dict) or set(contact) != {'settings', 'requested'} or not _identity(contact['settings']):
+            raise ValueError('Invalid saved contact motion.')
+        if not has_offset(_offset_vector(contact['requested'])):
+            raise ValueError('A contact motion needs a nonzero requested offset.')
     component, occurrence, members, prior, vector = (
         args['component'], args['occurrence'], args['members'], args['prior'], args['translation'])
     if (not _identity(component) or not _identity(occurrence) or prior is not None and not _identity(prior)
@@ -109,7 +119,8 @@ def placement_dependencies(args):
 
 
 def _single_dependencies(args):
-    fields = (args.get('component'), args.get('prior'))
+    contact = args.get('contact')
+    fields = (args.get('component'), args.get('prior'), contact.get('settings') if isinstance(contact, dict) else None)
     witnesses = args.get('members')
     return {value for value in (*fields, *(witnesses.values() if isinstance(witnesses, dict) else ()))
             if _identity(value)}
@@ -136,13 +147,26 @@ def _component(results, creation_id):
     return creation
 
 
-def _members(features, results, definition, body_names):
+def _members(features, results, definition, body_names, *, descendants=None):
+    from types import SimpleNamespace
+    from UI.model.component_graph import descendant_components
+    from UI.model.component_ground import active_grounds, grounded_descendants
+
+    records, _ = component_projection(SimpleNamespace(features=features, results=results))
+    actual = descendant_components(records, definition)
+    if descendants is not None:
+        if not set(descendants) <= set(actual):
+            raise ValueError('The child component hierarchy changed.')
+        selected = {key: actual[key] for key in descendants}
+    else:
+        selected = grounded_descendants(records, active_grounds(features, results), definition)
+    accepted = {definition, *(record.definition.identity for record in selected.values())}
     witnesses = {}
     for feature in features:
         result = results.get(feature.id)
         if isinstance(result, ComponentAssignment):
             for identity in result.body_ids:
-                if result.definition_id == definition:
+                if result.definition_id in accepted:
                     witnesses[identity] = feature.id
                 else:
                     witnesses.pop(identity, None)
@@ -158,7 +182,7 @@ def placement_world_transform(features, results, source, occurrence):
     """Compose authored motions only; this does not infer a definition origin."""
     definitions = {feature.id: feature for feature in features}
     previous = None
-    pose = cad.Location()
+    motions = []
     seen = set()
     while source is not None:
         if source in seen:
@@ -173,14 +197,18 @@ def placement_world_transform(features, results, source, occurrence):
             row = next((row for row in rows if row['occurrence'] == occurrence), None)
             if row is not None:
                 previous = previous or source
-                pose = pose * (RootRigidMotion.from_data(row['motion']).location()
-                               if kind == RIGID_POSITION_SET_KIND else cad.Pos(*row['translation']))
+                motion = (RootRigidMotion.from_data(row['motion']).location()
+                          if kind == RIGID_POSITION_SET_KIND else cad.Pos(*row['translation']))
+                motions.append((motion, kind == PLACEMENT_KIND and row.get('space') == 'component'))
         if kind in _INPUT_PARENT:
             source = feature.input_id
         elif kind in _PROFILE_PARENT:
             source = args.get('base_id')
         else:
             raise ValueError(f'Translate Component does not yet support {kind} in the aggregate history.')
+    pose = cad.Location()
+    for motion, local in reversed(motions):
+        pose = pose * motion if local else motion * pose
     if not all(isfinite(value) for value in pose.position):
         raise ValueError('The component placement is outside the supported range.')
     return previous, pose
@@ -191,7 +219,19 @@ def placement_pose(features, results, source, occurrence):
     return previous, tuple(pose.position)
 
 
-def prepare_placement(graph, creation_id, translation):
+def rotate_component_offset(frame, offset, *, inverse=False):
+    """Rotate a vector without adding the component frame's translation."""
+    from OCP.gp import gp_Vec
+
+    matrix = frame.wrapped.Transformation()
+    if inverse:
+        matrix.Invert()
+    vector = gp_Vec(*offset)
+    vector.Transform(matrix)
+    return vector.Coord()
+
+
+def prepare_placement(graph, creation_id, translation, *, local=False, use_contact=True):
     features, source = graph.features, graph.latest_solid_id
     if source is None:
         raise ValueError('The component has no active solid aggregate.')
@@ -201,13 +241,33 @@ def prepare_placement(graph, creation_id, translation):
         raise ValueError('Translate is not yet supported for a shared component definition.')
     members = _members(features, graph.results, creation.definition.identity, graph.body_names.get(source, ()))
     occurrence = creation.occurrence.identity
-    previous, _ = placement_pose(features, graph.results, source, occurrence)
-    return source, {'component': creation_id, 'occurrence': occurrence, 'members': members,
-                    'prior': previous, 'translation': list(translation)}
+    from UI.model.component_pin import require_not_pinned
+
+    require_not_pinned(features, graph.results, (occurrence,))
+    previous, frame = placement_world_transform(features, graph.results, source, occurrence)
+    args = {'component': creation_id, 'occurrence': occurrence, 'members': members,
+            'prior': previous, 'translation': list(translation)}
+    if local:
+        args['space'] = 'component'
+    if use_contact:
+        from UI.model.component_contact import contact_plan
+
+        plan = contact_plan(features, graph.results, graph.latest_solid, graph.body_names.get(source, ()), creation_id)
+        if plan is not None:
+            checked = _offset_vector(translation)
+            world = rotate_component_offset(frame, checked) if local else checked
+            motion = plan.resolve(world)
+            actual = rotate_component_offset(frame, motion.displacement, inverse=True) if local else motion.displacement
+            if not has_offset(actual):
+                raise ValueError('The contact set stopped this component at its current position.')
+            args['translation'] = list(actual)
+            args['contact'] = {'settings': plan.witness, 'requested': list(checked)}
+    placement_arguments(args, allow_local=True)
+    return source, args
 
 
 def build_component_translation(feature, prefix, results, body_names, seen):
-    creation_id, occurrence, recorded, previous, offset = placement_arguments(feature.parameters)
+    creation_id, occurrence, recorded, previous, offset = placement_arguments(feature.parameters, allow_local=True)
     if not placement_dependencies(feature.parameters).issubset(seen - {feature.id}):
         raise ValueError('A component placement dependency is missing or occurs later in the Timeline.')
     source = feature.input_id
@@ -218,12 +278,33 @@ def build_component_translation(feature, prefix, results, body_names, seen):
     try:
         active, _ = component_projection(SimpleNamespace(features=prefix, results=results))
         creation = _component(active, creation_id)
+        from UI.model.component_pin import require_not_pinned
+
+        require_not_pinned(prefix, results, (occurrence,))
         if creation.occurrence.identity != occurrence:
             raise ValueError('The destination occurrence changed.')
         if _members(prefix, results, creation.definition.identity, names) != recorded:
             raise ValueError('Component ownership changed. No bodies were moved.')
-        if placement_pose(prefix, results, source, occurrence)[0] != previous:
+        prior, frame = placement_world_transform(prefix, results, source, occurrence)
+        if prior != previous:
             raise ValueError('The previous component placement is no longer on this aggregate branch.')
+        local = feature.parameters.get('space') == 'component'
+        if local:
+            offset = _offset_vector(rotate_component_offset(frame, offset))
+        if (witness := feature.parameters.get('contact')) is not None:
+            from UI.model.component_contact import contact_plan
+
+            plan = contact_plan(prefix, results, original, names, creation_id)
+            if plan is None or plan.witness != witness['settings']:
+                raise ValueError('The original contact set is inactive. Capture the position again.')
+            requested = _offset_vector(witness['requested'])
+            if local:
+                requested = rotate_component_offset(frame, requested)
+            recomputed = plan.resolve(requested).displacement
+            from math import dist
+
+            if dist(offset, recomputed) > 1.e-7:
+                raise ValueError('Earlier geometry changes altered this contact stop. Capture the position again.')
     except ValueError as exc:
         return None, str(exc)
     indices = [index for index, identity in enumerate(names) if identity in recorded]
@@ -285,6 +366,9 @@ def _independent_member(records, features, results, source, names, creation_id):
     if sum(record.definition.identity == definition for record in records.values()) != 1:
         raise ValueError('Translate is not yet supported for a shared component definition.')
     occurrence = creation.occurrence.identity
+    from UI.model.component_pin import require_not_pinned
+
+    require_not_pinned(features, results, (occurrence,))
     witnesses = _members(features, results, definition, names)
     prior, origin = placement_pose(features, results, source, occurrence)
     return PositionMember(creation_id, occurrence, creation.definition.name, tuple(sorted(witnesses.items())),

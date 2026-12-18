@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 import json
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
@@ -183,7 +184,7 @@ class TolerantStitchRenderedTest(unittest.TestCase):
         refs = hinge_refs(graph.results[first.id], graph.results[second.id], first.id, second.id)
         previews = ('tolerant-stitch-edge-first', 'tolerant-stitch-edge-second')
 
-        def accept(gap, *, initial=False, cancel=False):
+        def accept(gap, *, initial=False, cancel=False, change_tab=False):
             def interact(dialog):
                 button = dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok)
                 if initial:
@@ -199,18 +200,39 @@ class TolerantStitchRenderedTest(unittest.TestCase):
                     actor = plotter.actors[name]
                     self.assertFalse(actor.GetPickable())
                     self.assertAlmostEqual(actor.GetMapper().GetInput().GetCenter()[2], z)
-                if cancel:
-                    return QtWidgets.QDialog.Rejected
                 dialog.gap.setText(gap)
+                if cancel:
+                    dialog.preview_button.click()
+                    self.assertIsNotNone(dialog.candidate, dialog.message.text())
+                    self.assertEqual(len(dialog.result_shell.free_edges), 6)
+                    free_edges = 'tolerant-stitch-unstitched-edges'
+                    self.assertFalse(plotter.actors[free_edges].GetPickable())
+                    self.assertIn('6 unstitched edges.', dialog.message.text())
+                    dialog.show_unstitched.setChecked(False)
+                    self.assertNotIn(free_edges, plotter.actors)
+                    dialog.show_unstitched.setChecked(True)
+                    self.assertIn(free_edges, plotter.actors)
+                    dialog.gap.setText('.03')
+                    self.assertIsNone(dialog.candidate)
+                    self.assertNotIn(free_edges, plotter.actors)
+                    return QtWidgets.QDialog.Rejected
                 button.click()
                 self.assertIsNotNone(dialog.candidate, dialog.message.text())
+                if change_tab:
+                    owner.documents = SimpleNamespace(current=object())
                 return dialog.result()
             return interact
 
         with patch.object(TolerantStitchDialog, 'exec', accept('.02', initial=True, cancel=True)):
             create.trigger()
         self.assertIs(manager.parametric_graph, graph)
-        self.assertFalse(any(name in plotter.actors for name in previews))
+        all_previews = (*previews, 'tolerant-stitch-unstitched-edges')
+        self.assertFalse(any(name in plotter.actors for name in all_previews))
+        with patch.object(TolerantStitchDialog, 'exec', accept('.02', initial=True, change_tab=True)):
+            self.assertFalse(owner.open_tolerant_stitch(surface_id=first.id))
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertFalse(any(name in plotter.actors for name in all_previews))
+        del owner.documents
         with patch.object(TolerantStitchDialog, 'exec', accept('.02', initial=True)):
             create.trigger()
         feature = manager.parametric_graph.features[-1]

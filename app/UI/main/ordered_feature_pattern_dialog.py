@@ -16,7 +16,7 @@ from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature
 from UI.model.feature_pattern import PATTERNABLE_FEATURES
 from UI.model.geometry_references import make_reference
-from UI.model.ordered_feature_pattern import (MAX_COPIES, ORDERED_FIELD, adjust_recipe, apply_ordered_changes,
+from UI.model.ordered_feature_pattern import (MAX_COPIES, ORDERED_FIELD, apply_pattern_mode,
                                                ordered_slots, review_sequence, seed_base_id)
 from UI.model.path_pattern import eligible_sketch_paths, open_path
 from UI.model.transforms import body_index_for_face
@@ -79,7 +79,7 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
         self.scope = QtWidgets.QLabel()
         self.scope.setWordWrap(True)
         self.form.addRow(tr('Target body'), self.scope)
-        self.calculation = self.combo('Compute Type', [('Identical', 'identical'), ('Adjust', 'adjust')],
+        self.calculation = self.combo('Compute Type', [('Identical', 'identical'), ('Adjust', 'adjust'), ('Optimized', 'optimized')],
                                       stored.get('mode', 'identical'))
         self.explanation = QtWidgets.QLabel()
         self.explanation.setWordWrap(True)
@@ -481,8 +481,10 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
         self.ok.setEnabled(False)
         self._show_fields()
         mode = self.calculation.currentData()
-        self.explanation.setText(self.translate('Adjust: recalculate one simple Hole to the same planar face.' if
-            mode == 'adjust' else 'Identical: repeat only the selected operations, in their original Timeline order.'))
+        descriptions = {'adjust': 'Adjust: recalculate one simple Hole to the same planar face.',
+                        'identical': 'Identical: repeat only the selected operations, in their original Timeline order.',
+                        'optimized': 'Optimized: copy non-touching cuts or additions in one geometry operation.'}
+        self.explanation.setText(self.translate(descriptions[mode]))
         layout_available = False
         try:
             steps = tuple(self.selected_steps())
@@ -514,9 +516,9 @@ class OrderedFeaturePatternDialog(QtWidgets.QDialog):
             if not copies:
                 raise ValueError('Keep at least one pattern instance besides the original.')
             if spec != self.preview_key:
-                adjusted = adjust_recipe(spec, reviewed, self.features, self.results, self.prefix.body_names,
-                                         self.read_numeric)
-                self.preview_geometry = apply_ordered_changes(self.source, owner, reviewed, copies, adjusted=adjusted)
+                self.preview_geometry = apply_pattern_mode(self.source, owner, spec, reviewed, copies,
+                                                           self.features, self.results, self.prefix.body_names,
+                                                           self.read_numeric)
                 self.preview_key, self.preview_mesh = spec, None
             if self.preview.isChecked():
                 if self.preview_mesh is None:

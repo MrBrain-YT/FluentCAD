@@ -1,5 +1,5 @@
 """Several documents in one viewport, each with its own model and history."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
@@ -17,6 +17,8 @@ class Document:
     state: dict | None = None
     baseline: object = None
     dirty: bool = False
+    edit_history: object = field(default=None, repr=False, compare=False)
+    mixed_history: bool = field(default=False, repr=False, compare=False)
 
 
 class StartPanel(QtWidgets.QFrame):
@@ -194,6 +196,9 @@ class DocumentTabBar(QtWidgets.QTabBar):
 
 class Documents:
     def __init__(self, owner, tabs):
+        from UI.main.document_edit_adapter import DocumentEditAdapter
+
+        self.edit_adapter = DocumentEditAdapter(self)
         self.owner = owner
         self.tabs = tabs
         self.documents = [Document()]
@@ -409,7 +414,8 @@ class Documents:
                 break  # Respect a cancelled save/close prompt.
 
     def can_switch(self):
-        return not self.owner.action_manager.interaction_locked and self.owner.panel_inputs.active_dialog is None
+        return (not self.owner.action_manager.interaction_locked and self.owner.panel_inputs.active_dialog is None
+                and not getattr(getattr(self, 'edit_adapter', None), 'publishing', False))
 
     def capture(self):
         owner = self.owner
@@ -435,6 +441,7 @@ class Documents:
                 self.tabs.setCurrentIndex(self.index)
             self.owner.report_status(str(exc))
             return
+        self.edit_adapter.before_switch(self.current)
         self.switching = True
         try:
             self.index = index
@@ -521,6 +528,27 @@ class Documents:
             self.tabs.removeTab(index)
             self.tabs.setCurrentIndex(self.index)
         self.refresh()
+
+    def reload_promoted_current(self, document, state):
+        if self.current is not document or document.path is None or document.dirty or not self.can_switch():
+            return False
+        owner = self.owner
+        previous = owner.capture_document_state()
+        self.switching = True
+        try:
+            owner.restore_document_state(state, document.path)
+            baseline = owner.document_fingerprint()
+        except (ValueError, RuntimeError, OSError):
+            owner.restore_document_state(previous, document.path)
+            raise
+        finally:
+            self.switching = False
+        self.edit_adapter.clear(document)
+        document.baseline = baseline
+        document.state = state
+        owner.recovery.saved()
+        self.refresh()
+        return True
 
     def open_recovery(self):
         directory = self.owner.recovery.directory

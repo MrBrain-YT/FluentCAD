@@ -1,4 +1,4 @@
-"""Rigid solid copies at exact arc-length stations of an open sketch path."""
+"""Rigid solid copies at exact arc-length stations of an open sketch path or one full circle."""
 import math
 
 import build123d as cad
@@ -13,7 +13,7 @@ PATH_DIRECTION_PATTERN_KIND = 'path_direction_pattern'
 PATH_PATTERN_KINDS = (PATH_PATTERN_KIND, PATH_DIRECTION_PATTERN_KIND)
 
 
-def open_path(path, results, reverse=False):
+def open_path(path, results, reverse=False, *, closed_circle=False):
     if type(reverse) is not bool:
         raise ValueError('Invalid path direction.')
     if (not isinstance(path, list) or not 1 <= len(path) <= 128
@@ -21,6 +21,29 @@ def open_path(path, results, reverse=False):
                    or not all(isinstance(key, str) and key for key in item) for item in path)
             or len({item[0] for item in path}) != 1):
         raise ValueError('Choose one open chain from a named sketch (up to 128 segments).')
+    if closed_circle:
+        if len(path) != 1 or path[0][0] not in results:
+            raise ValueError('Closed Pattern on Path needs one complete sketch circle.')
+        reference = tuple(path[0])
+        matches = [edge for ref, edge in sweep_curves({reference[0]: results[reference[0]]}) if ref == reference]
+        if len(matches) != 1 or matches[0].geom_type != cad.GeomType.CIRCLE or not matches[0].is_closed:
+            raise ValueError('Closed Pattern on Path needs one complete sketch circle.')
+        original = matches[0]
+        desired_origin = original.position_at(1. if reverse else 0.)
+        desired_tangent = original.tangent_at(1. if reverse else 0.) * (-1. if reverse else 1.)
+        directed = original.reversed() if reverse else original
+        wire = cad.Wire([directed])
+        radius = BRepAdaptor_Curve(original.wrapped).Circle().Radius()
+        if (not wire.is_valid or not wire.is_closed or len(wire.edges()) != 1
+                or not math.isfinite(radius) or radius <= 1.e-7
+                or not math.isclose(wire.length, math.tau * radius, rel_tol=1.e-8)):
+            raise ValueError('Closed Pattern on Path needs one complete sketch circle.')
+        if wire.tangent_at(0).dot(desired_tangent) < 0.:
+            wire = wire.reversed()
+        if ((wire.position_at(0) - desired_origin).length > 1.e-7
+                or (wire.tangent_at(0) - desired_tangent).length > 1.e-7):
+            raise ValueError('Could not orient the sketch path.')
+        return wire
     try:
         edges = sweep_chain(path, results)
     except ValueError as exc:
@@ -44,8 +67,8 @@ def open_path(path, results, reverse=False):
     return wire
 
 
-def eligible_sketch_paths(features, results):
-    """Bounded picker: the named curves of one planar sketch form one open chain."""
+def eligible_sketch_paths(features, results, *, include_closed_circles=False):
+    """Bounded picker: a named sketch forms an open chain or one opt-in circle."""
     for feature in features:
         if feature.kind != 'planar_sketch':
             continue
@@ -56,7 +79,12 @@ def eligible_sketch_paths(features, results):
         try:
             wire = open_path(path, results)
         except (ValueError, RuntimeError):
-            continue
+            if not include_closed_circles:
+                continue
+            try:
+                wire = open_path(path, results, closed_circle=True)
+            except (ValueError, RuntimeError):
+                continue
         yield feature.name, path, wire
 
 
@@ -71,7 +99,15 @@ def _path_pattern_stations(wire, quantity, distribution, distance, *, start_frac
         raise ValueError('A symmetric path pattern needs an odd count to keep the original in the center.')
     length = wire.length
     anchor = length * start_fraction
+    closed = wire.is_closed
+    if closed:
+        edges = wire.edges()
+        if len(edges) != 1 or edges[0].geom_type != cad.GeomType.CIRCLE or not edges[0].is_closed:
+            raise ValueError('Closed Pattern on Path needs one complete sketch circle.')
+        anchor %= length
     available = min(anchor, length - anchor) * 2. if symmetric else length - anchor
+    if closed:
+        available = length
     if distribution == 'full_path':
         extent = available
     elif distribution in ('extent', 'spacing'):
@@ -89,8 +125,13 @@ def _path_pattern_stations(wire, quantity, distribution, distance, *, start_frac
     origin = wire.position_at(anchor, cad.PositionMode.LENGTH)
     indices = ([slot for n in range(1, quantity // 2 + 1) for slot in (n, -n)]
                if symmetric else range(1, quantity))
-    travel = [min(length, max(0., anchor + min(available, extent) * slot / (quantity - 1))) for slot in indices]
-    offsets = [wire.position_at(station, cad.PositionMode.LENGTH) - origin for station in travel]
+    if closed:
+        divisor = quantity if distribution == 'full_path' else quantity - 1
+        travel = [anchor + extent * slot / divisor for slot in indices]
+        offsets = [wire.position_at(station % length, cad.PositionMode.LENGTH) - origin for station in travel]
+    else:
+        travel = [min(length, max(0., anchor + min(available, extent) * slot / (quantity - 1))) for slot in indices]
+        offsets = [wire.position_at(station, cad.PositionMode.LENGTH) - origin for station in travel]
     if any((offset - earlier).length <= 1e-7 for i, offset in enumerate(offsets)
            for earlier in (cad.Vector(0, 0, 0), *offsets[:i])):
         raise ValueError('Two stations land on the same point of the path.')
@@ -132,7 +173,7 @@ def _following_frames(wire, origin, stations, *, anchor=0.):
         # crossing 180°, without an arbitrary shortest-turn/twist choice.
         angle = sign * (station - anchor) / radius
         expected_radial = (origin + offset - center) / radius
-        tangent = wire.tangent_at(station, cad.PositionMode.LENGTH)
+        tangent = wire.tangent_at(station % wire.length if wire.is_closed else station, cad.PositionMode.LENGTH)
         if ((_rotate_about_normal(radial, normal, angle) - expected_radial).length > 1.e-8
                 or (_rotate_about_normal(start, normal, angle) - tangent).length > 1.e-8):
             raise ValueError('The circular path tangent or arc-length station is inconsistent.')
@@ -150,7 +191,10 @@ def path_instance_locations(wire, quantity, distribution, distance, *, follow=Fa
     """Rigid pose deltas measured from the selected arc-length anchor; the seed stays fixed."""
     origin, stations = _path_pattern_stations(wire, quantity, distribution, distance,
                                                start_fraction=start_fraction, symmetric=symmetric)
-    return (_following_frames(wire, origin, stations, anchor=wire.length * start_fraction) if follow
+    anchor = wire.length * start_fraction
+    if wire.is_closed:
+        anchor %= wire.length
+    return (_following_frames(wire, origin, stations, anchor=anchor) if follow
             else [cad.Pos(*offset) for _, offset in stations])
 
 

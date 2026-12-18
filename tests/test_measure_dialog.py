@@ -4,7 +4,7 @@ import os
 import sys
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import build123d as cad
 from PySide6 import QtWidgets
@@ -13,6 +13,9 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from UI.main.measure_dialog import MeasureDialog
+from UI.main.measure_overlay import measurement_segments
+from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.user_coordinate_system import USER_FRAME
 
 
 class MeasureDialogTest(unittest.TestCase):
@@ -57,6 +60,47 @@ class MeasureDialogTest(unittest.TestCase):
         self.assertEqual(self.app.clipboard().text(), '25.40 mm (1.00 in)')
         self.assertAlmostEqual(self.dialog.measurement.distance_mm, 25.4)
         self.assertEqual(self.dialog.display_options()['secondary_unit'], 'in')
+
+    def test_selecting_authored_frame_changes_only_xyz_values_and_their_scene_axes(self):
+        frame = Feature.create('Rotated inspection frame', 'datum_plane', {
+            'method': USER_FRAME, 'references': [{'kind': 'coordinates', 'point': [0., 0., 0.]}],
+            'angles': [0., 0., 90.], 'offsets': [30., 10., -5.],
+        })
+        graph = self.manager.parametric_graph = FeatureGraph([frame])
+        original = graph.to_data()
+        dialog = MeasureDialog(self.manager)
+        self.addCleanup(dialog.close)
+        self.assertTrue(dialog.scene_click())
+        self.manager._vertex_on_face.return_value = (4., 6., 15.)
+        self.assertTrue(dialog.scene_click())
+        world = dialog.measurement
+        with patch('UI.main.measure_dialog.measure_pair', side_effect=AssertionError('do not remeasure')):
+            dialog.frame.setCurrentIndex(dialog.frame.findData(frame.id))
+            self.assertEqual(dialog.measurement.distance_mm, world.distance_mm)
+            self.assertEqual(dialog.measurement.first_point, world.first_point)
+            self.assertEqual(dialog.measurement.second_point, world.second_point)
+            for actual, expected in zip(dialog.measurement.xyz_delta_mm, (4., -3., 12.), strict=True):
+                self.assertAlmostEqual(actual, expected)
+            self.assertIn('Rotated inspection frame', dialog._copy_text)
+            self.assertIn('Delta Y: -3.000 mm', dialog._copy_text)
+            segments = measurement_segments(dialog.measurement, xyz_delta=True)
+            self.assertEqual([part.key for part in segments], ['minimum', 'dx', 'dy', 'dz'])
+            for actual, expected in zip(segments[1].end, (1., 6., 3.), strict=True):
+                self.assertAlmostEqual(actual, expected)
+            for actual, expected in zip(segments[-1].end, world.second_point, strict=True):
+                self.assertAlmostEqual(actual, expected)
+            dialog.frame.setCurrentIndex(0)
+            self.assertIs(dialog.measurement, world)
+        self.assertEqual(graph.to_data(), original)
+        dialog.frame.setCurrentIndex(dialog.frame.findData(frame.id))
+        self.manager.parametric_graph = FeatureGraph([])
+        dialog.populate_results()
+        self.assertEqual(dialog.measurement.distance_mm, world.distance_mm)
+        self.assertIsNone(dialog.measurement.xyz_delta_mm)
+        self.assertNotIn('Delta X:', dialog._copy_text)
+        self.assertIn('unavailable', dialog.message.text())
+        dialog.frame.setCurrentIndex(0)
+        self.assertIs(dialog.measurement, world)
 
     def test_body_filter_preserves_selection_and_can_adopt_body_preselection(self):
         self.dialog.scene_click()

@@ -20,6 +20,7 @@ class SweepInspection:
         self.face_index = None
         self.sampled = False
         self.mode = 'none'
+        self.base_opacity = .42
 
     def bind(self, actor, mesh, source):
         self.clear()
@@ -28,6 +29,7 @@ class SweepInspection:
         mapper.ScalarVisibilityOff()
         actor.SetMapper(mapper)
         self.actor, self.mesh, self.source = actor, mesh, source
+        self.base_opacity = actor.GetProperty().GetOpacity()
 
     def _remove_lines(self):
         for actor in self.iso_actors:
@@ -43,7 +45,7 @@ class SweepInspection:
         mapper = self.actor.GetMapper()
         mapper.RemoveVertexAttributeMapping('inspectNormalMC')
         mapper.RemoveVertexAttributeMapping('inspectCurvatureMC')
-        self.actor.GetProperty().SetOpacity(.42)
+        self.actor.GetProperty().SetOpacity(self.base_opacity)
         self.actor.SetPickable(False)
 
     def clear(self):
@@ -83,7 +85,7 @@ class SweepInspection:
         self.actor.SetPickable(True)
         self.actor.GetProperty().SetOpacity(1.)
         if self.face_index is None:
-            return 'Click a rectangular face or a complete cylindrical side of the preview.'
+            return 'Click a supported planar, cylindrical, conical, or toroidal face of the preview.'
         try:
             face = self.source.faces()[self.face_index]
             curves = face_isocurves(face, detail, detail)

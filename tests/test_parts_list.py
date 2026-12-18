@@ -17,6 +17,54 @@ from UI.model.parts_list import assembly_parts_list
 from test_component_placement import fixture
 
 
+def host_viewport_forms(owner):
+    """Use the real operation overlay in a minimal, OpenGL-independent Qt frame."""
+    from UI.main.model_browser import ModelBrowser
+    from UI.main.operation_panel import OperationPanel
+    from UI.main.panel_inputs import PanelInputs
+
+    frame = QtWidgets.QFrame(owner.window)
+    owner.viewport = frame
+    owner.window.setCentralWidget(frame)
+    owner.window.resize(840, 470)
+    owner.navigation_cube = QtWidgets.QFrame(frame)
+    owner.navigation_cube.setGeometry(700, 12, 120, 118)
+    owner.navigation_cube.set_rotatable = lambda _enabled: None
+    panel = owner.operation_panel = OperationPanel(frame)
+    panel.navigation_size = lambda: (owner.navigation_cube.width(), owner.navigation_cube.height())
+    layout = QtWidgets.QVBoxLayout(panel)
+    layout.setContentsMargins(1, 1, 1, 1)
+    layout.setSpacing(0)
+    owner.operation_title = panel.title = QtWidgets.QToolButton(panel)
+    panel.title.setCheckable(True)
+    panel.title.setChecked(True)
+    panel.title.setText('Operation')
+    layout.addWidget(panel.title)
+    owner.operation_scroll = panel.scroll = QtWidgets.QScrollArea(panel)
+    panel.scroll.setWidgetResizable(True)
+    panel.scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+    panel.scroll.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored)
+    owner.operation_content = panel.content = QtWidgets.QWidget()
+    body_layout = QtWidgets.QVBoxLayout(panel.content)
+    body_layout.setContentsMargins(0, 0, 0, 0)
+    panel.scroll.setWidget(panel.content)
+    layout.addWidget(panel.scroll, 1)
+    panel.footer = QtWidgets.QWidget(panel)
+    QtWidgets.QVBoxLayout(panel.footer)
+    layout.addWidget(panel.footer)
+    panel.footer.hide()
+    panel.title.toggled.connect(panel.scroll.setVisible)
+    panel.title.toggled.connect(panel.queue_reposition)
+    panel.content.installEventFilter(panel)
+    panel.hide()
+    owner.panel_inputs = PanelInputs(owner)
+    owner.model_browser = ModelBrowser(frame)
+    owner.model_browser.hide()
+    owner.shortcuts = []
+    owner.window.show()
+    return frame
+
+
 class PartsListTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

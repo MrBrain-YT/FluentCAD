@@ -6,11 +6,12 @@ from UI.main.material_library_dialog import MaterialLibraryDialog, material_entr
 
 
 class PhysicalMaterialDialog(QtWidgets.QDialog):
-    def __init__(self, selection_count, current=None, parent=None, *, translate=None, settings=None):
+    def __init__(self, selection_count, current=None, parent=None, *, translate=None, settings=None, run_tool=None, legacy_base=False):
         super().__init__(parent)
         self.text = translate or (lambda value: value)
         self.material = None
         self.settings = settings
+        self.run_tool = run_tool or (lambda dialog: dialog.exec())
         self.setWindowTitle(self.text('Physical Material'))
         form = QtWidgets.QFormLayout(self)
         self.name = QtWidgets.QLineEdit()
@@ -32,6 +33,13 @@ class PhysicalMaterialDialog(QtWidgets.QDialog):
         note.setWordWrap(True)
         note.setTextFormat(QtCore.Qt.PlainText)
         form.addRow(note)
+        if legacy_base:
+            conversion = QtWidgets.QLabel(self.text(
+                'This model has no body IDs. Applying creates a frozen base with stable IDs. '
+                'The solid geometry and old history are retained. Undo restores the old model.'))
+            conversion.setWordWrap(True)
+            conversion.setTextFormat(QtCore.Qt.PlainText)
+            form.addRow(conversion)
         self.error = QtWidgets.QLabel()
         self.error.setTextFormat(QtCore.Qt.PlainText)
         self.error.setWordWrap(True)
@@ -39,6 +47,7 @@ class PhysicalMaterialDialog(QtWidgets.QDialog):
         self.buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.remove = self.buttons.addButton(self.text('Remove Assignment'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.remove.setVisible(not legacy_base)
         self.remove.clicked.connect(self.clear_assignment)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
@@ -50,9 +59,9 @@ class PhysicalMaterialDialog(QtWidgets.QDialog):
         super().accept()
 
     def choose_from_library(self):
-        dialog = MaterialLibraryDialog(self.settings, self, choose=True, translate=self.text)
+        dialog = MaterialLibraryDialog(self.settings, self, choose=True, translate=self.text, run_tool=self.run_tool)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.material is None:
+            if self.run_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.material is None:
                 return False
             self.name.setText(dialog.material['name'])
             self.density.setText(format(dialog.material['density_kg_m3'], '.15g'))

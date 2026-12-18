@@ -155,3 +155,66 @@ class MaterialLibraryWorkflowTest(unittest.TestCase):
         self.assertFalse(old.error.isHidden())
         self.assertIn('changed', old.error.text())
         self.assertEqual(self.db.load(), [{'name': 'Newer', 'density_kg_m3': 2000.}])
+
+    def test_reference_and_local_favorites_reopen_and_fill_editor_without_applying(self):
+        local = {'name': 'Copper (element)', 'density_kg_m3': 1080.}
+        self.db.save([local], previous=[])
+        dialog = self.dialog(choose=True)
+        for scope in (0, 1):
+            dialog.scope.setCurrentIndex(scope)
+            dialog.search.setText('copper')
+            self.assertEqual(dialog.table.topLevelItemCount(), 1)
+            dialog.table.setCurrentItem(dialog.table.topLevelItem(0))
+            dialog.favorite_button.click()
+            self.assertEqual(dialog.favorite_button.text(), 'Remove from Favorites')
+        self.assertIsNone(dialog.material)
+        dialog.reject()
+        self.assertEqual(self.db.load(), [local])
+
+        editor = PhysicalMaterialDialog(1, settings=self.settings)
+        self.addCleanup(editor.close)
+
+        def choose(browser):
+            browser.scope.setCurrentIndex(2)
+            self.assertEqual(browser.table.topLevelItemCount(), 2)
+            browser.search.setText('1080')
+            self.assertEqual(browser.table.topLevelItemCount(), 1)
+            browser.table.setCurrentItem(browser.table.topLevelItem(0))
+            browser.action.click()
+            return browser.result()
+
+        with patch.object(MaterialLibraryDialog, 'exec', choose):
+            self.assertTrue(editor.choose_from_library())
+        self.assertIsNone(editor.material)
+        self.assertEqual(editor.density.text(), '1080')
+
+        reopened = self.dialog(choose=True)
+        reopened.scope.setCurrentIndex(2)
+        reopened.search.setText('1080')
+        reopened.table.setCurrentItem(reopened.table.topLevelItem(0))
+        reopened.favorite_button.click()
+        self.assertEqual(reopened.table.topLevelItemCount(), 0)
+        final = self.dialog(choose=True)
+        final.scope.setCurrentIndex(2)
+        self.assertEqual(final.table.topLevelItemCount(), 1)
+        self.assertEqual(final.table.topLevelItem(0).text(2), '8960')
+        self.assertEqual(self.db.load(), [local])
+
+    def test_draft_local_material_requires_library_save_before_favoriting(self):
+        dialog = self.dialog()
+        dialog.draft = [{'name': 'Unsaved material', 'density_kg_m3': 123.}]
+        dialog.scope.setCurrentIndex(1)
+        dialog.table.setCurrentItem(dialog.table.topLevelItem(0))
+        self.assertFalse(dialog.favorite_button.isEnabled())
+        self.assertEqual(self.db.favorites(), set())
+
+    def test_stale_local_favorite_cannot_pin_changed_density(self):
+        old = {'name': 'My polymer', 'density_kg_m3': 1300.}
+        self.db.save([old], previous=[])
+        dialog = self.dialog(choose=True)
+        dialog.scope.setCurrentIndex(1)
+        dialog.table.setCurrentItem(dialog.table.topLevelItem(0))
+        self.db.save([{**old, 'density_kg_m3': 1350.}], previous=[old])
+        dialog.favorite_button.click()
+        self.assertIn('material changed', dialog.error.text())
+        self.assertEqual(self.db.favorites(), set())

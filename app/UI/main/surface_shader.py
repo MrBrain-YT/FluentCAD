@@ -151,7 +151,8 @@ _CURVATURE = """
         float angle = inspectCurvature.z;
         if (inspectMode == 1) { angle = inspectCurvature.x; }
         if (inspectMode == 2) { angle = inspectCurvature.y; }
-        if (inspectMode == 0) {
+        if (inspectMode == 3) { angle = .5 * inspectCurvature.x + .5 * inspectCurvature.y; }
+        if (inspectMode == 0 || inspectMode == 3) {
             float ratio = clamp(abs(angle) / inspectLimit, 0.0, 1.0);
             if (inspectBands == 1) { ratio = floor(ratio * 7.0 + .5) / 7.0; }
             vec3 cool = mix(vec3(.18, .63, .93), vec3(.30, .11, .65), ratio);
@@ -172,7 +173,7 @@ def curvature_ink(actor, settings, *, install=True):
     if install:
         uniforms.RemoveAllUniforms()
         _replace(actor, _CURVATURE, curvature=True)
-    uniforms.SetUniformi('inspectMode', ('gaussian', 'minimum', 'maximum').index(settings.mode))
+    uniforms.SetUniformi('inspectMode', ('gaussian', 'minimum', 'maximum', 'mean').index(settings.mode))
     uniforms.SetUniformi('inspectBands', int(settings.bands))
     uniforms.SetUniformf('inspectLimit', settings.limit)
 

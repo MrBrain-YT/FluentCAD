@@ -32,13 +32,14 @@ def measurement_segments(result, *, xyz_delta):
     if result.center_points is not None and result.center_distance_mm > 1e-10:
         parts.append(MeasurementSegment('center_distance', *result.center_points, _CENTER))
     if xyz_delta and result.xyz_delta_mm is not None:
-        cursor = list(a)
-        for index, (key, color) in enumerate(_DELTA):
+        cursor = np.asarray(a, dtype=float)
+        axes = result.delta_axes if result.delta_axes is not None else np.eye(3)
+        for (key, color), travel, axis in zip(_DELTA, result.xyz_delta_mm, axes, strict=True):
+            if abs(travel) <= 1.e-10:
+                continue
             before = tuple(cursor)
-            cursor[index] = b[index]
-            after = tuple(cursor)
-            if before != after:
-                parts.append(MeasurementSegment(key, before, after, color))
+            cursor = cursor + travel * np.asarray(axis)
+            parts.append(MeasurementSegment(key, before, tuple(cursor), color))
     return tuple(parts)
 
 

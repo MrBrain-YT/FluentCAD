@@ -233,9 +233,8 @@ def insert_external_component(owner):
             raise ValueError('The assembly changed. Open the external component command again.')
         baseline = graph if graph is not None else FeatureGraph()
         candidate, _ = prepare_external_insert(baseline, revision, *dialog.values())
-        manager.install_parametric_graph(candidate, preserve_camera=True)
-        if graph is None:
-            manager.graph_undo.append(baseline.to_data())
+        manager.install_parametric_graph(candidate, preserve_camera=True,
+                                         initial_undo=baseline if graph is None else None)
         manager.plotter.reset_camera()
         return True
     except (OSError, ValueError, RuntimeError) as exc:

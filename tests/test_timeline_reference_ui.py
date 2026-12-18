@@ -64,7 +64,10 @@ class TimelineReferenceTest(unittest.TestCase):
         for text in ('#232b33', '#f1f4f7'):
             icon = timeline_control_icon('play', text)
             pixmap = icon.pixmap(16, 16)
-            self.assertEqual(pixmap.toImage().pixelColor(6, 8).name(), text)
+            ratio = pixmap.devicePixelRatioF()
+            interior = pixmap.toImage().pixelColor(int(6.5 * ratio), int(8.5 * ratio))
+            self.assertEqual(interior.alpha(), 255)
+            self.assertEqual(interior.name(), text)
             self.assertNotEqual(timeline_control_icon('first', text).pixmap(16, 16).toImage(),
                                 timeline_control_icon('previous', text).pixmap(16, 16).toImage())
 
@@ -304,6 +307,40 @@ class TimelineReferenceTest(unittest.TestCase):
             owner.parametric_context_menu(1, QtCore.QPoint())
         owner.select_project_objects.assert_called_once_with([key])
         owner.selection_sets.save_selected.assert_called_once_with()
+
+    def test_timeline_delete_rejects_stale_menu_and_stale_review(self):
+        owner, manager, graph, boundary, suffix = self._direct_model_layout()
+        document = object()
+        owner.documents = type('Documents', (), {})()
+        owner.documents.current = document
+        review = owner.confirm_browser_deletion = Mock(return_value=True)
+        actions = tuple(manager.graph_undo)
+        index = graph.features.index(boundary)
+
+        def select(menu, _position):
+            return next(action for action in menu.actions() if action.text() == 'Delete')
+
+        def select_stale(menu, position):
+            owner.documents.current = object()
+            return select(menu, position)
+
+        with patch.object(owner, 'execute_timeline_menu', select_stale):
+            owner.parametric_context_menu(index, QtCore.QPoint())
+        review.assert_not_called()
+        self.assertIs(manager.parametric_graph, graph)
+        owner.documents.current = document
+
+        def confirm(*_):
+            owner.documents.current = object()
+            return True
+
+        review.side_effect = confirm
+        with patch.object(owner, 'execute_timeline_menu', select):
+            owner.parametric_context_menu(index, QtCore.QPoint())
+        review.assert_called_once_with(boundary.name, [suffix.name], 'These dependent steps will also be deleted.')
+        owner.report_status.assert_called_with('The model changed. Review Delete again.')
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertEqual(tuple(manager.graph_undo), actions)
 
     def _direct_model_layout(self):
         import pyvista as pv

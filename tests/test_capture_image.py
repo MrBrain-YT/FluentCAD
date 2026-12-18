@@ -19,6 +19,34 @@ class CaptureImageTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
+    def _hosted_owner(self):
+        from unittest.mock import Mock
+
+        from UI.main.content import LayoutManager
+        from UI.main.surface_body_scene import SurfaceBodyScene
+        from UI.model.ActionManager import ActionManager
+        from test_parts_list import host_viewport_forms
+        from test_sketch_scene_constraints import dispose_viewport_test_widget
+
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(dispose_viewport_test_widget, owner.window)
+        host_viewport_forms(owner)
+        owner.plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+        self.addCleanup(owner.plotter.close)
+        owner.action_manager = ActionManager(owner.plotter)
+        owner.report_status = Mock()
+        owner.update_tool_state = Mock()
+        owner.settings = None
+        owner.surface_body_scene = SurfaceBodyScene(owner.plotter)
+
+        def refresh():
+            owner.model_browser.refresh(owner.action_manager)
+            owner.surface_body_scene.sync(owner.action_manager.parametric_graph)
+
+        owner.action_manager.timeline_callback = refresh
+        return owner
+
     def test_scaled_transparent_png_keeps_camera_canvas_and_background(self):
         plotter = pv.Plotter(off_screen=True, window_size=(242, 180))
         self.addCleanup(plotter.close)

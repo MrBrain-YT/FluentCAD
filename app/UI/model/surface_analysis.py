@@ -187,6 +187,16 @@ def has_custom_zebra_manifest(manifest):
                                              and 'angle' in entry['settings'] for entry in entries)
 
 
+def has_mean_curvature_manifest(manifest):
+    view = manifest.get('view')
+    book = view.get('surface_analyses') if isinstance(view, dict) else None
+    entries = book.get('entries') if isinstance(book, dict) else None
+    return isinstance(entries, list) and any(
+        isinstance(entry, dict) and entry.get('kind') == 'curvature'
+        and isinstance(entry.get('settings'), dict) and entry['settings'].get('mode') == 'mean'
+        for entry in entries)
+
+
 @dataclass(frozen=True)
 class CurvatureSettings:
     mode: str = 'gaussian'
@@ -195,9 +205,9 @@ class CurvatureSettings:
     bands: bool = False
 
     def __post_init__(self):
-        if self.mode not in ('gaussian', 'minimum', 'maximum'):
+        if self.mode not in ('gaussian', 'minimum', 'maximum', 'mean'):
             raise ValueError('Choose a supported curvature map.')
-        minimum = 1.e-9 if self.mode == 'gaussian' else -1.e6
+        minimum = 1.e-9 if self.mode in ('gaussian', 'mean') else -1.e6
         object.__setattr__(self, 'limit', _number(self.limit, minimum, 1.e6))
         _boolean(self.bands)
         object.__setattr__(self, 'opacity', _number(self.opacity, 0., 1.))

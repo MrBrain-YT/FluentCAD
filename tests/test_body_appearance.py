@@ -637,6 +637,41 @@ class AppearancePanelTest(unittest.TestCase):
         next(a for a in menu().actions() if a.text() == 'Custom Opacity…').trigger()
         self.assertEqual([self.browser.body_opacity(i) for i in range(2)], [64, 64])
 
+    def test_only_accepted_appearance_and_opacity_enter_document_history(self):
+        from UI.main.document_edit_adapter import DocumentEditAdapter
+        from UI.main.document_tabs import Document
+
+        owner, browser = self.owner, self.browser
+        document = Document()
+        docs = owner.documents = SimpleNamespace(owner=owner, current=document, switching=False,
+                                                  can_switch=lambda: True, refresh=Mock())
+        docs.edit_adapter = DocumentEditAdapter(docs)
+        owner.capture_document_state = lambda: {
+            'current': self.part, 'graph': self.graph, 'meshes': (),
+            'view': {'body_appearances': browser.body_appearance_snapshot(),
+                     'face_appearances': browser.face_appearance_snapshot(),
+                     'appearance_palette': browser.appearance_palette_snapshot()},
+        }
+        dialog = self.open({('body', 0)})
+        self.assertTrue(dialog._paint({0}, RED))
+        dialog.reject()
+        self.assertIsNone(document.edit_history)
+        dialog = self.open({('body', 0)})
+        self.assertTrue(dialog._paint({0}, BLUE))
+        dialog.accept()
+        self.assertEqual(document.edit_history.undo_label, 'Appearance')
+        self.assertTrue(owner.change_body_opacity(('body', 0), 50))
+        self.assertEqual(document.edit_history.undo_label, 'Opacity Control')
+        self.assertTrue(docs.edit_adapter.step())
+        self.assertEqual(browser.body_opacity(0), 100)
+        self.assert_colors({0: BLUE})
+        self.assertTrue(docs.edit_adapter.step())
+        self.assert_colors({})
+        self.assertTrue(docs.edit_adapter.step(redo=True))
+        self.assert_colors({0: BLUE})
+        self.assertTrue(docs.edit_adapter.step(redo=True))
+        self.assertEqual(browser.body_opacity(0), 50)
+
     def test_saved_swatches_and_explicit_recolor_are_part_of_the_same_transaction(self):
         def choose(prompt, name, color, update):
             prompt.name.setText(name)

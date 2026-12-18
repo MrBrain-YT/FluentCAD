@@ -3,6 +3,7 @@ from functools import partial
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.panel_inputs import viewport_notice
 from UI.main.expression_spinbox import ExpressionSpinBox
 from UI.model.sketch_offset import OFFSET_JOINS
 from UI.model.sketch_corners import CHAMFER_MODES
@@ -212,7 +213,7 @@ class SketchToolSettings:
         try:
             start()
         except (ValueError, RuntimeError) as exc:
-            QtWidgets.QMessageBox.warning(owner.window, panel.windowTitle(), str(exc))
+            viewport_notice(owner, panel.windowTitle(), str(exc), warning=True)
             return
         owner.show_sketch_modifier_panel(panel)
 

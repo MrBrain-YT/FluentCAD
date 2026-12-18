@@ -16,14 +16,40 @@ import numpy as np
 import pyvista as pv
 from OCP.BRep import BRep_Tool
 from OCP.TopLoc import TopLoc_Location
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from vtkmodules.util.numpy_support import vtk_to_numpy
 
 from test_mesh_export import binary_facets
-from UI.main.mesh_export import MeshExportDialog, _mesh_preview_pool, save_mesh_command
+from UI.main.mesh_export import MeshExportDialog, MeshPreviewImage, _mesh_preview_pool, save_mesh_command
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.mesh_export import prepare_mesh, save_mesh
+
+
+class DockedMeshPreviewSizingTest(unittest.TestCase):
+    def test_cached_preview_fits_narrow_dock_and_can_be_invalidated(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        preview = MeshPreviewImage()
+        self.addCleanup(preview.close)
+        source = QtGui.QImage(720, 440, QtGui.QImage.Format_RGB888)
+        source.fill(QtGui.QColor('#32475c'))
+        preview.resize(232, 220)
+        preview.show()
+        preview.show_image(source)
+        app.processEvents()
+        for width in (232, 315, 181):
+            preview.resize(width, 220)
+            app.processEvents()
+            shown = preview.pixmap()
+            self.assertFalse(shown.isNull())
+            logical = shown.deviceIndependentSize()
+            self.assertLessEqual(logical.width(), preview.contentsRect().width())
+            self.assertLessEqual(logical.height(), preview.contentsRect().height())
+            self.assertAlmostEqual(logical.width() / logical.height(), 720 / 440, places=1)
+        preview.clear()
+        preview.resize(240, 220)
+        app.processEvents()
+        self.assertTrue(preview.pixmap().isNull())
 
 
 class MeshPreviewTest(unittest.TestCase):

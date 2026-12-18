@@ -7,7 +7,7 @@ from uuid import uuid4
 import build123d as cad
 
 from UI.model.component_graph import (
-    DETACHED_KIND, REMOVE_KIND, REMOVE_KINDS, REMOVE_MEMBER_KIND, component_projection, root_body_sources,
+    DETACHED_KIND, REMOVE_KIND, REMOVE_KINDS, REMOVE_MEMBER_KIND, component_projection, descendant_components, root_body_sources,
     valid_component_identity,
 )
 
@@ -45,11 +45,22 @@ def build_removal(feature, prefix, results, body_names):
     creations, owners = component_projection(SimpleNamespace(features=prefix, results=results))
     if component is not None:
         creation = creations.get(component)
-        if (creation is None or creation.occurrence.identity != occurrence
-                or creation.occurrence.owner_definition_id is not None):
-            return None, (), 'The original root occurrence is not available.'
+        if creation is None or creation.occurrence.identity != occurrence:
+            return None, (), 'The original occurrence is not available.'
+        if descendant_components(creations, creation.definition.identity):
+            return None, (), 'Remove the child components first.'
         if sum(entry.definition.identity == creation.definition.identity for entry in creations.values()) != 1:
             return None, (), 'Remove is not yet supported for a shared component definition.'
+        from UI.model.component_ground import guard_grounded_removal
+        from UI.model.component_pin import active_pins
+
+        try:
+            guard_grounded_removal(occurrence, prefix, results)
+        except ValueError as exc:
+            return None, (), str(exc)
+
+        if occurrence in active_pins(prefix, results):
+            return None, (), 'Unpin the component before removing it.'
         if ids != {body for body, owner in owners.items() if owner == creation.definition.identity}:
             return None, (), 'Component membership changed. No objects were removed.'
     elif ids.intersection(owners):

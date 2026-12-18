@@ -16,7 +16,7 @@ import pyvista as pv
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from test_component_placement import fixture, placed
-from UI.main.component_position_set import position_set_edit_plan, position_set_is_editable
+from UI.main.component_position_set import position_selected_components, position_set_edit_plan, position_set_is_editable
 from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
 from UI.main.view_controls import cube_navigation_allowed
@@ -27,6 +27,25 @@ from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.snapshot import load_snapshot, save_snapshot
 from UI.model.timeline_component_scope import timeline_components
 from UI.model.timeline_move import insert_timeline_move
+
+
+class MoveComponentRoutingTest(unittest.TestCase):
+    def test_move_routing_requires_an_unambiguous_component_scope(self):
+        from types import SimpleNamespace
+
+        selection = Mock()
+        owner = SimpleNamespace(action_manager=SimpleNamespace(project_selection=selection), report_status=Mock())
+        selection.keys.return_value = {('body', 0)}
+        with patch('UI.main.component_position_set.position_components') as position:
+            self.assertIsNone(position_selected_components(owner))
+            selection.keys.return_value = {('component', 'c1'), ('body', 0)}
+            self.assertFalse(position_selected_components(owner))
+            position.assert_not_called()
+            owner.report_status.assert_called_once()
+            selection.keys.return_value = {('component', 'c2'), ('component', 'c1')}
+            position.return_value = object()
+            self.assertIs(position_selected_components(owner), position.return_value)
+            position.assert_called_once_with(owner, ('c1', 'c2'), rigid=True)
 
 
 def set_fixture():

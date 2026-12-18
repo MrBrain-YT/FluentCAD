@@ -289,6 +289,31 @@ class SketchSceneConstraintsTest(unittest.TestCase):
         self.assertAlmostEqual(solved.radii['r'], 3.)
         self.assertEqual(solved.movable_radii, frozenset({'r'}))
 
+    def test_theme_change_recolors_live_sketch_curves_without_rebuilding_actors(self):
+        import pyvista as pv
+
+        plane = Feature.create('Plane', 'datum_plane', {})
+        sketch = Feature.create('Sketch', 'planar_sketch', {
+            'points': {'a': [-5, -2], 'b': [-3, -2], 'c': [2, 0], 'd': [5, 0]},
+            'entities': [{'type': 'line', 'points': ['a', 'b']}, {'type': 'line', 'points': ['c', 'd']}],
+            'constraints': [{'kind': 'fixed', 'entities': [name], 'value': coord}
+                            for name, coord in (('a', [-5, -2]), ('b', [-3, -2]))],
+        }, plane.id)
+        manager, _ = self.viewport(sketch, FeatureGraph([plane, sketch]))
+        graph = manager.history_edit_graph
+        before = {i: actor for actor, (i, *_rest) in manager.history_segment_actors.items()}
+        for canvas, expected in (('#efefef', ('#242424', '#155291')), ('#22242a', ('#d0dbe7', '#5597f3'))):
+            manager.plotter.set_background(canvas)
+            manager.refresh_sketch_curve_palette(render=False)
+            self.assertIs(manager.history_edit_graph, graph)
+            for i, actor in before.items():
+                self.assertIn(actor, manager.history_segment_actors)
+                np.testing.assert_allclose(actor.GetProperty().GetColor(), pv.Color(expected[i]).float_rgb)
+            g = pv.Color(manager._history_curve_color(graph.results[sketch.id].tools[0], False, fixed=True)).float_rgb
+            r = pv.Color(manager._linked_sketch_color()).float_rgb
+            self.assertGreater(g[1], max(g[0], g[2]))
+            self.assertGreater(min(r[0], r[2]), r[1])
+
     def test_find_underconstrained_includes_free_radius_but_not_solved_edges(self):
         plane = Feature.create('Plane', 'datum_plane', {})
         sketch = Feature.create('Sketch', 'planar_sketch', {

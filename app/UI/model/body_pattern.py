@@ -12,6 +12,7 @@ from UI.model.transforms import MAX_PATTERN_BODIES, rectangular_options, rectang
 
 BODY_PATTERN_KINDS = ('rectangular_pattern', 'circular_pattern', 'path_pattern', 'path_direction_pattern')
 PATH_DIRECTION_PATTERN_KIND = BODY_PATTERN_KINDS[-1]
+PATH_CLOSED_CIRCLE = 'closed_circle'
 BODY_PATTERN_OPTIONS = 'body_pattern_options'
 
 
@@ -21,7 +22,7 @@ def uses_instance_slots(feature):
 
 def validate_options(args, kind):
     options = args.get(BODY_PATTERN_OPTIONS)
-    if not isinstance(options, dict) or set(options) - {'suppressed_slots', 'circular_distribution', 'path_start_percent', 'symmetric_path'}:
+    if not isinstance(options, dict) or set(options) - {'suppressed_slots', 'circular_distribution', 'path_start_percent', 'symmetric_path', PATH_CLOSED_CIRCLE}:
         raise ValueError('Invalid solid body pattern options.')
     disabled = options.get('suppressed_slots', [])
     if (not isinstance(disabled, list) or len(disabled) >= MAX_PATTERN_BODIES
@@ -36,6 +37,8 @@ def validate_options(args, kind):
         raise ValueError('Invalid circular body pattern distribution.')
     if {'path_start_percent', 'symmetric_path'} & options.keys() and kind not in BODY_PATTERN_KINDS[2:]:
         raise ValueError('A start point or symmetric travel requires a body pattern on a path.')
+    if PATH_CLOSED_CIRCLE in options and (kind not in BODY_PATTERN_KINDS[2:] or options[PATH_CLOSED_CIRCLE] is not True):
+        raise ValueError('Invalid closed circular path option.')
     if 'symmetric_path' in options and type(options['symmetric_path']) is not bool:
         raise ValueError('Invalid symmetric path setting.')
     return set(disabled), distribution
@@ -139,8 +142,8 @@ def body_pattern_slots(kind, args, shape, source_id, names, results, number, cou
         reverse = args.get('reverse', False)
         if type(reverse) is not bool:
             raise ValueError('Invalid pattern path direction.')
-        wire = open_path(args.get('path'), results, reverse)
         options = args[BODY_PATTERN_OPTIONS]
+        wire = open_path(args.get('path'), results, reverse, closed_circle=options.get(PATH_CLOSED_CIRCLE, False))
         quantity = count(args['count'])
         symmetric = options.get('symmetric_path', False)
         start = number(options.get('path_start_percent', 0.)) / 100.

@@ -273,6 +273,77 @@ class TimelineRollbackEditTest(unittest.TestCase):
         self.assertFalse(manager.sketch_editing)
         self.assertFalse(manager.graph_undo)
 
+    def test_reference_face_auto_projection_is_opt_in_and_cancel_keeps_the_model(self):
+        owner, base, final = self.layout()
+        manager = owner.action_manager
+        graph = manager.parametric_graph
+        faces = graph.results[base.id].faces()
+        face = max(range(len(faces)), key=lambda i: faces[i].center().Z)
+        original = graph.to_data()
+
+        self.assertFalse(manager.auto_project_reference_edges)
+        manager.insert_face_sketch(1, face)
+        self.assertFalse(manager.history_edit_graph.results[manager.history_edit_id].linked_edges)
+        manager.cancel_history_sketch()
+
+        manager.auto_project_reference_edges = True
+        manager.insert_face_sketch(1, face)
+        draft, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        sketch = draft.results[sketch_id]
+        keys = {name for name, _ in sketch.linked_edges}
+        self.assertEqual(len(keys), 4)
+        self.assertEqual(len(sketch.profiles), 1)
+        self.assertEqual(len(manager.history_link_actors), 4)
+        draft.edit(base.id, parameters={'type': 'box', 'dimensions': [2, 3, 5]})
+        updated = draft.results[sketch_id]
+        self.assertEqual({name for name, _ in updated.linked_edges}, keys)
+        self.assertGreater(updated.plane.origin.Z, sketch.plane.origin.Z)
+        self.assertIn(final.id, draft.results)
+        manager.cancel_history_sketch()
+        self.assertEqual(manager.parametric_graph.to_data(), original)
+        self.assertFalse(manager.graph_undo)
+
+        manager.insert_origin_sketch(1, 'XY')
+        self.assertFalse(manager.history_edit_graph.results[manager.history_edit_id].linked_edges)
+        manager.cancel_history_sketch()
+
+    def test_coplanar_auto_projection_uses_displayed_geometry_only_in_new_drafts(self):
+        owner, _, final = self.layout()
+        manager = owner.action_manager
+        graph = manager.parametric_graph
+        original = graph.to_data()
+        level = max(face.center().Z for face in graph.latest_solid.faces())
+
+        self.assertFalse(manager.auto_project_coplanar_geometry)
+        manager._start_sketch((0, 0, 1), (0, 0, level))
+        self.assertIsNone(manager.history_edit_id)
+        manager.cancel_history_sketch()
+
+        manager.auto_project_coplanar_geometry = True
+        manager._start_sketch((0, 0, 1), (0, 0, level + 1.))
+        self.assertIsNone(manager.history_edit_id)
+        manager.cancel_history_sketch()
+
+        actor = manager.plotter.actors['main_part']
+        actor.SetVisibility(False)
+        manager._start_sketch((0, 0, 1), (0, 0, level))
+        self.assertIsNone(manager.history_edit_id)
+        manager.cancel_history_sketch()
+        manager.plotter.actors['main_part'].SetVisibility(True)
+
+        manager._start_sketch((0, 0, 1), (0, 0, level))
+        model, sketch_id = manager.history_edit_graph, manager.history_edit_id
+        self.assertIsNotNone(model)
+        sketch = model.feature_step(sketch_id)
+        support = model.feature_step(sketch.input_id)
+        self.assertNotIn('face', support.parameters)
+        link, = sketch.parameters['links']
+        self.assertEqual(link['source_id'], final.id)
+        self.assertEqual(len(model.results[sketch_id].linked_edges), 4)
+        manager.cancel_history_sketch()
+        self.assertEqual(manager.parametric_graph.to_data(), original)
+        self.assertFalse(manager.graph_undo)
+
     def test_insertion_rejects_references_to_future_steps(self):
         base = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': [2, 3, 4]})
         graph = FeatureGraph([base])

@@ -1539,6 +1539,19 @@ class PrimitiveDialog(ExtrudeDialog):
             control.set_length_unit(unit)
             self.dimensions.append(control)
             self._add_primitive_field(form, label, control, unit)
+        self.diameter_mode = None
+        self._diameter_active = False
+        self._diameter_formula_drafts = {}
+        if kind in ('cylinder', 'sphere'):
+            self.diameter_mode = QtWidgets.QCheckBox('Enter diameter instead of radius')
+            self.diameter_mode.setAccessibleName('Use diameter')
+            self._radial_form_item = self.inline_fields[0] if self.inline_fields else self.dimensions[0]
+            self._radial_label = form.labelForField(self._radial_form_item)
+            if self.inline_fields:
+                self.inline_fields[0].toggle.toggled.connect(
+                    lambda enabled: self.diameter_mode.setEnabled(not enabled))
+            self.diameter_mode.toggled.connect(self._change_primitive_diameter_mode)
+            form.addRow(self.diameter_mode)
         for label in ('Center X', 'Center Y', 'Center Z'):
             control = self.number(0., -1000000., 1000000.)
             control.set_length_unit(unit)
@@ -1591,6 +1604,32 @@ class PrimitiveDialog(ExtrudeDialog):
         self.inline_fields.append(inline)
         form.addRow(label, inline)
 
+    def _change_primitive_diameter_mode(self, checked):
+        if self._diameter_active == checked:
+            return
+        old = self._diameter_active
+        field = self.dimensions[0]
+        factor = 2. if checked else .5
+        value, expression = field.value(), field.stored_expression()
+        inline = self.inline_fields[0] if self.inline_fields else None
+        if inline is not None:
+            self._diameter_formula_drafts[old] = inline.expression.text()
+            with QtCore.QSignalBlocker(inline.expression):
+                inline.expression.setText(self._diameter_formula_drafts.get(checked, ''))
+            label = 'Diameter' if checked else 'Radius'
+            inline.expression.setAccessibleName(f'{label} formula')
+            inline.toggle.setAccessibleName(f'{label} formula mode')
+        self._diameter_active = checked
+        field.setProperty('geometryValueFactor', .5 if checked else 1.)
+        with QtCore.QSignalBlocker(field):
+            field.setMaximum(2000000. if checked else 1000000.)
+            if expression:
+                field.load_parameter(f'({expression}) * {factor:g}', field.variables)
+            else:
+                field.setValue(value * factor)
+        self._radial_label.setText('Diameter' if checked else 'Radius')
+        self.request_preview()
+
     def _prepare_inline_primitive(self):
         from UI.model.inline_parameters import prepare_inline_parameters, reserved_reference_names
 
@@ -1599,12 +1638,22 @@ class PrimitiveDialog(ExtrudeDialog):
             return None
         parameters = self.graph.parameters
         measurements = {name: value for name, value in self.graph.values_for().items() if name not in parameters}
-        return prepare_inline_parameters(parameters, [field.input() for field in self.inline_fields],
+        plan = prepare_inline_parameters(parameters, [field.input() for field in self.inline_fields],
                                          scoped_values=measurements | self.model_dimension_scope,
                                          reserved_names=reserved_reference_names(self.graph))
+        if self._diameter_active:
+            from dataclasses import replace
+
+            first, *arguments = plan.arguments
+            radius = f'({first}) / 2' if isinstance(first, str) else first / 2.
+            plan = replace(plan, arguments=(radius, *arguments), values=(plan.values[0] / 2., *plan.values[1:]))
+        return plan
 
     def primitive_parameters(self):
-        return ([control.value() for control in self.dimensions], [control.value() for control in self.position])
+        sizes = [control.value() for control in self.dimensions]
+        if self._diameter_active:
+            sizes[0] /= 2.
+        return sizes, [control.value() for control in self.position]
 
     def build_shape(self):
         self._inline_plan = None
@@ -1798,6 +1847,15 @@ class TransformDialog(ExtrudeDialog):
                 button.clicked.connect(lambda checked=False, role=key: self.select_move_anchor(role))
                 allow_clear(button, lambda role=key: self.clear_move_anchor(role))
                 form.addRow(self.translate(title), button)
+            if not align:
+                self.move_fixed_target = QtWidgets.QComboBox()
+                self.move_fixed_target.addItem(self.translate('Pick a solid vertex'), None)
+                graph = self.manager.parametric_graph
+                if graph is not None:
+                    for label, selection in fixed_target_options('vertex', graph.features, graph.results, include_world=False):
+                        self.move_fixed_target.addItem(label, selection)
+                self.move_fixed_target.currentIndexChanged.connect(self.change_move_fixed_target)
+                form.addRow(self.translate('Destination construction point'), self.move_fixed_target)
             for axis in 'XYZ':
                 number('t' + axis, self.translate('Destination ' + axis))
             for index, axis in enumerate('XYZ'):
@@ -2081,8 +2139,17 @@ class TransformDialog(ExtrudeDialog):
         self.move_anchor_pick = None if self.move_anchor_pick == role else role
         self.update_preview()
 
+    def change_move_fixed_target(self):
+        self.move_anchors['destination'] = self.move_fixed_target.currentData()
+        if self.move_anchor_pick == 'destination':
+            self.move_anchor_pick = None
+        self.update_preview()
+
     def clear_move_anchor(self, role):
         self.move_anchors[role] = None
+        if role == 'destination' and not self.align_command:
+            with QtCore.QSignalBlocker(self.move_fixed_target):
+                self.move_fixed_target.setCurrentIndex(0)
         self.move_anchor_pick = role if self.move_target_indices() and not self.picking_geometry else None
         self.update_preview()
 
@@ -2179,7 +2246,10 @@ class TransformDialog(ExtrudeDialog):
         self.pivot_button.setEnabled(bool(self.move_target_indices()) and not self.picking_geometry)
         self.pivot_button.setText(self.translate('Cancel pivot pick' if self.move_anchor_pick == 'pivot' else
                                                 'Change Pivot…' if self.move_pivot_set else 'Set Pivot…'))
-        fixed_destination = mode == 'align' and is_fixed_align_reference(self.move_anchors['destination'])
+        fixed_destination = mode in ('align', 'points') and is_fixed_align_reference(self.move_anchors['destination'])
+        if not self.align_command:
+            self.form.setRowVisible(self.move_fixed_target, mode == 'points' and self.move_fixed_target.count() > 1)
+            self.move_fixed_target.setEnabled(bool(self.move_target_indices()) and not self.picking_geometry)
         if mode == 'align':
             self.form.setRowVisible(self.align_fixed_target, self.align_fixed_target.count() > 1)
             self.form.setRowVisible(self.align_fixed_source, self._align_mode() == 'frame')
@@ -2204,6 +2274,15 @@ class TransformDialog(ExtrudeDialog):
                 self.form.setRowVisible(self.controls[key], oriented)
                 self.controls[key].setEnabled(oriented)
         marks = tuple((key, self.move_anchors[key]) for key in roles if type(self.move_anchors[key]) is int)
+        if mode == 'points' and fixed_destination:
+            graph = self.manager.parametric_graph
+            try:
+                point = resolve_fixed_target(self.move_anchors['destination'], 'vertex',
+                                             graph.results if graph is not None else {})
+            except ValueError:
+                pass
+            else:
+                marks += (('destination', tuple(point)),)
         if marks != self.move_anchor_markers:
             self._clear_move_anchor_actors()
             vertices = (list(self.manager.current_part.vertices())
@@ -2217,7 +2296,7 @@ class TransformDialog(ExtrudeDialog):
                     mesh = self.manager._face_mesh({index})
                     actor = self.manager._highlight_geometry(mesh, color, opacity=.55)
                 else:
-                    point = list(vertices[index].center())
+                    point = list(vertices[index].center()) if type(index) is int else index
                     actor = self.manager._highlight_geometry(pv.PolyData(np.asarray([point])), color, size=13)
                 self.move_anchor_actors.append(actor)
             self.move_anchor_markers = marks
@@ -2282,6 +2361,9 @@ class TransformDialog(ExtrudeDialog):
         if len(candidates) != 1:
             raise ValueError('The selected vertex is ambiguous.')
         self.move_anchors[role] = candidates[0]
+        if role == 'destination' and not self.align_command:
+            with QtCore.QSignalBlocker(self.move_fixed_target):
+                self.move_fixed_target.setCurrentIndex(0)
         return candidates[0]
 
     def _edit_move_offset(self, index):
@@ -2755,6 +2837,9 @@ class TransformDialog(ExtrudeDialog):
             return (*placement, False)
         destination = (self.move_anchors['destination'] if mode == 'points' else
                        tuple(self.controls['t' + axis].value() for axis in 'XYZ'))
+        if mode == 'points' and is_fixed_align_reference(destination):
+            graph = self.manager.parametric_graph
+            destination = tuple(resolve_fixed_target(destination, 'vertex', graph.results if graph is not None else {}))
         delta = point_translation(self.manager.current_part, self.move_target_indices(),
                                   self.move_anchors['origin'], destination, copy=copying)
         return delta, (0., 0., 0.), (0., 0., 0.), copying
@@ -4007,7 +4092,7 @@ class SolidFeatureDialog(ExtrudeDialog):
             cache = getattr(self, '_fillet_shape_cache', None)
             if cache is not None and cache[0] is shape and cache[1:3] == (groups, strict_rule):
                 return cache[3]
-            result = op.fillet_edge_groups(shape, groups, strict_scope=strict_rule)
+            result = op.fillet_edge_groups(shape, groups, strict_scope=strict_rule, allow_closed_chord_rims=True)
             self._fillet_shape_cache = shape, groups, strict_rule, result
             return result
         if self.kind == 'chamfer_selected':

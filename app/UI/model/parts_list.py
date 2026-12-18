@@ -1,4 +1,4 @@
-"""Read-only local parts list for the current root assembly."""
+"""Read-only flat parts list of all active assembly occurrences."""
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -32,8 +32,6 @@ def assembly_parts_list(graph, legacy_shape=None):
     active = defaultdict(dict)
     for record in records.values():
         occurrence = record.occurrence
-        if occurrence.owner_definition_id is not None:
-            raise ValueError('The local parts list supports root component occurrences only.')
         active[occurrence.definition_id][occurrence.identity] = record.definition
 
     shape = graph.latest_solid

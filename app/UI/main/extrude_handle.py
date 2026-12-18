@@ -71,12 +71,14 @@ def move_gizmo_unit(plotter, center):
     return world_per_pixel(plotter.camera, pane_height, center) * ratio
 
 
-def move_gizmo_signs(plotter, center):
+def move_gizmo_signs(plotter, center, basis=None):
     """Put the two horizontal handles on the camera-facing half of the part."""
     camera = plotter.camera
     origin = camera.focal_point if camera.GetParallelProjection() else center
     view = np.asarray(camera.position) - origin
     threshold = .06 * np.linalg.norm(view)
+    if basis is not None:
+        view = basis @ view
     return np.array([-1. if view[0] < -threshold else 1.,
                      -1. if view[1] < -threshold else 1., 1.])
 
@@ -474,8 +476,9 @@ class ExtrudeHandle:
 
 
 class MoveAxisHandles:
-    """World-space arrow and plane handles for Move/Copy translation."""
-    def __init__(self, dialog):
+    """Native arrows and plane handles in a fixed orthonormal translation frame."""
+    def __init__(self, dialog, *, basis=None):
+        self.basis = self._validated_basis(basis)
         self.dialog, self.plotter = dialog, dialog.manager.plotter
         self.widgets, self.representations = {}, {}
         self.hit_filter = None
@@ -506,14 +509,30 @@ class MoveAxisHandles:
         self.sync()
         observe_arrow_camera(self)
 
+    @staticmethod
+    def _validated_basis(basis):
+        matrix = np.eye(3) if basis is None else np.asarray(basis, dtype=float).copy()
+        if (matrix.shape != (3, 3) or not np.isfinite(matrix).all()
+                or not np.allclose(matrix @ matrix.T, np.eye(3), rtol=0., atol=1e-8)
+                or np.linalg.det(matrix) < 0.):
+            raise ValueError('Translation handles require a right-handed orthonormal frame.')
+        return matrix
+
+    def set_basis(self, basis):
+        self.basis = self._validated_basis(basis)
+        self.drag_start = self.plane_drag = None
+        if self.hit_filter is not None:
+            self.hit_filter.active = None
+        self._pointer_position = None
+
     def sync(self, render=True):
         if self.updating:
             return
         center = self.dialog.move_handle_center()
         length = max(move_gizmo_unit(self.plotter, center) * 49, 1e-6)
-        signs = move_gizmo_signs(self.plotter, center)
+        signs = move_gizmo_signs(self.plotter, center, self.basis)
         for i, axis in enumerate('XYZ'):
-            direction = np.eye(3)[i] * signs[i]
+            direction = self.basis[i] * signs[i]
             point = center + direction * length
             self.representations[axis].SetWorldPosition(tuple(point))
             name = 'move_axis_' + axis
@@ -530,8 +549,8 @@ class MoveAxisHandles:
             direction = np.linalg.norm(to_camera)
             for key in MOVE_PLANES:
                 first, second = plane_axes(key)
-                normal = np.cross(np.eye(3)[first], np.eye(3)[second])
-                corners = center + (plane_quad(center, length, key) - center) * signs
+                normal = np.cross(self.basis[first], self.basis[second])
+                corners = center + (plane_quad(np.zeros(3), length, key) * signs) @ self.basis
                 shown = direction > 1e-9 and abs(np.dot(normal, to_camera)) >= .12 * direction
                 if shown:
                     self.hit_filter.quads[key] = corners
@@ -543,7 +562,7 @@ class MoveAxisHandles:
     def start_drag(self, axis):
         if axis in MOVE_PLANES:
             first, second = plane_axes(axis)
-            normal = np.cross(np.eye(3)[first], np.eye(3)[second])
+            normal = np.cross(self.basis[first], self.basis[second])
             origin = self.plane_center.copy()
             point = pointer_on_plane(self.plotter.renderer, cursor_position(self), origin, normal)
             if point is None:
@@ -552,7 +571,7 @@ class MoveAxisHandles:
             self.plane_drag = axis, origin, normal, point, initial
             return True
         point = np.asarray(self.representations[axis].GetWorldPosition())
-        direction = np.eye(3)['XYZ'.index(axis)]
+        direction = self.basis['XYZ'.index(axis)]
         self.drag_start = (axis, tuple(cursor_position(self)),
                            self.dialog.controls['d' + axis].value(), axis_drag_projection(self.plotter, point, direction))
 
@@ -565,7 +584,7 @@ class MoveAxisHandles:
             if point is not None:
                 delta = point - start
                 for field, component, value in zip(axis, plane_axes(axis), initial):
-                    apply_handle_drag(self, self.dialog.controls['d' + field], value, float(delta[component]))
+                    apply_handle_drag(self, self.dialog.controls['d' + field], value, float(np.dot(delta, self.basis[component])))
             return
         if self.drag_start is None or self.drag_start[0] != axis:
             return
@@ -911,7 +930,8 @@ class OperationHandle:
         dialog = getattr(self, 'dialog', None)
         if getattr(dialog, 'kind', None) == 'rectangular':
             return dialog.rectangular_handle_distance_factor(self.axis)
-        return 1.
+        value_factor = self.field.property('geometryValueFactor')
+        return value_factor if isinstance(value_factor, (int, float)) and value_factor > 0. else 1.
 
     def sync(self, render=True):
         if self.updating:

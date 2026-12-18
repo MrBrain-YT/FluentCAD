@@ -25,7 +25,9 @@ from UI.model.align_faces import align_datum_dependencies, referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.body_pattern import build_body_pattern, dependencies as body_pattern_dependencies, uses_instance_slots
 from UI.model.timeline_timing import record_feature_timing
-from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_KINDS, assign_result, same_component_geometry, validate_component_registry
+from UI.model.component_graph import (COMPONENT_MIRROR_KIND, DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND,
+                                      REMOVE_KINDS, assign_result, same_component_geometry,
+                                      validate_component_registry)
 from UI.model.external_component import build_external_component, external_material, same_component_placement_geometry
 from UI.model.derive_solid import DERIVED_KINDS, build_derived_solid, derive_arguments, derived_material, same_derived_geometry
 from UI.model.derive_sketch import (DERIVE_SKETCH_KIND, build_derive_sketch, derive_sketch_arguments,
@@ -194,6 +196,13 @@ def feature_dependencies(feature):
         if isinstance(refs, list):
             dependencies.update(ref[id_key] for ref in refs if isinstance(ref, dict)
                                 and isinstance(ref.get(id_key), str))
+    if feature.kind == 'form_bridge' and isinstance(end := args.get('end'), str):
+        dependencies.add(end)
+    if feature.kind == 'sheet_edge_flange' and isinstance(plane_id := args.get('target_plane_id'), str):
+        dependencies.add(plane_id)
+    if feature.kind == 'planar_sketch' and isinstance(args.get('links'), list):
+        dependencies.update(link['pose_source'] for link in args['links'] if isinstance(link, dict)
+                            and link.get('kind') == 'component_origin' and isinstance(link.get('pose_source'), str))
     for field in ('guides', 'path', 'guide', 'curves'):
         refs = args.get(field)
         if isinstance(refs, list):
@@ -231,6 +240,10 @@ def feature_dependencies(feature):
         from UI.model.boundary_fill_feature import boundary_tool_dependencies
 
         dependencies.update(boundary_tool_dependencies(args))
+    if feature.kind == 'linear_solid_sweep':
+        from UI.model.solid_sweep_linear import linear_solid_sweep_source
+
+        dependencies.add(linear_solid_sweep_source(args))
     if feature.kind == 'coil' and isinstance(axis := args.get('coil_axis'), dict):
         dependencies.add(axis.get('feature_id'))
     if feature.kind == 'loft' and isinstance(tips := args.get('loft_point_tips'), dict):
@@ -266,6 +279,8 @@ def feature_dependencies(feature):
         dependencies.add(second)
     if feature.kind == 'unstitch_surface_face' and isinstance(source_face := args.get('source_face_id'), str):
         dependencies.add(source_face)
+    if feature.kind == 'patch_rectangular_bezier_rail' and isinstance(rail := args.get('rail_source'), str):
+        dependencies.add(rail)
     if feature.kind == 'patch_interior_point' and isinstance(point := args.get('point_id'), str):
         dependencies.add(point)
     if feature.kind == 'stitch_closed_solid' and isinstance(surfaces := args.get('surface_ids'), list):
@@ -274,12 +289,34 @@ def feature_dependencies(feature):
         dependencies.add(ancestor)
     if feature.kind == 'patch_two_interior_points' and isinstance(points := args.get('point_ids'), list):
         dependencies.update(point for point in points if isinstance(point, str))
+    if feature.kind == 'component_create' and isinstance(parent := args.get('parent_component'), str):
+        dependencies.add(parent)
+    if feature.kind == 'component_ground_to_parent':
+        dependencies.update(args.get(key) for key in ('parent', 'child') if isinstance(args.get(key), str))
+    if feature.kind == 'component_pose_pin' and isinstance(component := args.get('component'), str):
+        dependencies.add(component)
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
-    if feature.kind in (REMOVE_KIND, LINKED_KIND) and isinstance(component := args.get('component'), str):
+    if feature.kind == LINKED_KIND:
+        from UI.model.component_axis_pattern import COMPONENT_AXIS_PATTERN, component_axis_dependency
+        from UI.model.component_path_pattern import COMPONENT_PATH, component_path_dependency
+
+        if COMPONENT_AXIS_PATTERN in args:
+            dependencies.add(component_axis_dependency(args[COMPONENT_AXIS_PATTERN]))
+        if COMPONENT_PATH in args:
+            dependencies.add(component_path_dependency(args[COMPONENT_PATH]))
+    if feature.kind == COMPONENT_MIRROR_KIND:
+        from UI.model.entity_mirror import support_dependencies
+
+        dependencies.update(support_dependencies(args.get('support')))
+    if feature.kind in (REMOVE_KIND, LINKED_KIND, COMPONENT_MIRROR_KIND) and isinstance(component := args.get('component'), str):
         dependencies.add(component)
     if feature.kind in COMPONENT_PLACEMENT_KINDS:
         dependencies.update(placement_dependencies(args))
+    if feature.kind == 'component_contact_settings':
+        from UI.model.component_contact import contact_settings
+
+        dependencies.update(key for row in contact_settings(args).sets for key in row.components)
     if feature.kind in ASSEMBLY_JOINT_KINDS:
         dependencies.update(rigid_dependencies(args))
     if feature.kind == MOTION_LINK_KIND:
@@ -615,11 +652,16 @@ class FeatureGraph:
             if feature.input_id:
                 if feature.input_id == feature.id or feature.input_id not in seen:
                     raise RebuildError('Dependency is missing or occurs later in the timeline.', feature.id)
-                if feature.input_id not in results:
+                input_id = feature.input_id
+                if input_id not in results and feature.kind == LINKED_KIND:
+                    from UI.model.linked_occurrence import linked_input_after_suppression
+
+                    input_id = linked_input_after_suppression(feature, features[:index], results)
+                if input_id not in results:
                     blocked[feature.id] = f'Dependency {feature.input_id} is suppressed or blocked.'
                     record_feature_timing(timings, feature, started, 'blocked')
                     continue
-                source = results[feature.input_id]
+                source = results[input_id]
             failed = False
             extrusion_origins = reviewed_pattern_names = None
             try:
@@ -638,12 +680,40 @@ class FeatureGraph:
                     source = list(source.solids())[body_index]
                 if feature.kind == 'component_create':
                     result = component_registry[feature.id]
+                elif feature.kind in ('component_ground_to_parent', 'component_pose_pin'):
+                    from UI.model.component_ground import GROUND_KIND, build_parent_ground
+                    from UI.model.component_pin import build_component_pin
+
+                    if feature.kind == GROUND_KIND:
+                        result, issue = build_parent_ground(feature, features[:index], results)
+                    else:
+                        result, issue = build_component_pin(feature, features[:index], results, body_names)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
                 elif feature.kind == 'component_assign':
+                    from UI.model.component_pin import guard_pinned_assignment
+
                     guard_linked_assignment(active_links, args)
+                    guard_pinned_assignment(features[:index], results, args.get('body_ids', ()), args.get('destination'))
                     result, issue = assign_result(feature, body_names, results, seen, features[:index])
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
+                elif feature.kind == 'tangent_slider_relationship':
+                    from UI.model.tangent_relationship import build_tangent_relationship
+
+                    try:
+                        result = build_tangent_relationship(feature, features[:index], results, body_names)
+                    except (ValueError, RuntimeError) as exc:
+                        blocked[feature.id] = str(exc)
+                        continue
+                elif feature.kind == 'component_contact_settings':
+                    from UI.model.component_contact import contact_settings
+
+                    if feature.input_id is not None:
+                        raise ValueError('Contact settings must not have a solid input.')
+                    result = contact_settings(args)
                 elif feature.kind in COMPONENT_PLACEMENT_KINDS:
                     builder = build_component_translation if feature.kind == PLACEMENT_KIND else build_component_position_set
                     result, issue = builder(feature, features[:index], results, body_names, seen)
@@ -681,6 +751,10 @@ class FeatureGraph:
                     from UI.model.surface_body import rebuild_surface_body
                     result = rebuild_surface_body(source, feature.input_id, args,
                                                   body_names.get(feature.input_id, ()), number)
+                elif feature.kind == 'offset_conical_surface':
+                    from UI.model.conical_surface_offset import rebuild_conical_offset
+                    result = rebuild_conical_offset(source, feature.input_id, args,
+                                                     body_names.get(feature.input_id, ()), number)
                 elif feature.kind == 'offset_cylindrical_surface':
                     from UI.model.cylindrical_surface_offset import rebuild_cylindrical_offset
                     result = rebuild_cylindrical_offset(source, feature.input_id, args,
@@ -748,6 +822,50 @@ class FeatureGraph:
                         blocked[feature.id] = 'The trim sketch is suppressed or blocked.'
                         continue
                     result = trim_planar_surface(source, results[sketch_id], args)
+                elif feature.kind == 'form_bridge':
+                    from UI.model.form_bridge import bridge_options, build_form_bridge
+
+                    end_id, _axis, _refine = bridge_options(args)
+                    prefix = features[:index]
+                    if feature.input_id is None or end_id == feature.input_id or not {
+                            feature.input_id, end_id}.issubset(
+                                item.id for item in prefix if item.kind == 'form_plane'):
+                        raise ValueError('Choose two different earlier Form Planes for the bridge.')
+                    if end_id not in results:
+                        blocked[feature.id] = 'The end Form Plane is suppressed or blocked.'
+                        continue
+                    try:
+                        result = build_form_bridge(replace(feature, parameters=args), prefix, results)
+                    except ValueError as error:
+                        # Keep the saved step when a valid upstream edit makes
+                        # the seam incompatible, but never publish stale geometry.
+                        blocked[feature.id] = str(error)
+                        continue
+                elif feature.kind == 'form_plane':
+                    from UI.model.form_plane import build_form_plane
+
+                    if feature.input_id is not None and (
+                            not isinstance(source, cad.Plane) or not any(
+                                item.id == feature.input_id and item.kind == 'datum_plane'
+                                for item in features[:index])):
+                        raise ValueError('Select a valid earlier construction plane for the form.')
+                    result = build_form_plane(args, source)
+                elif feature.kind == 'bezier_surface':
+                    from UI.model.bezier_surface import bezier_surface
+
+                    if feature.input_id is not None:
+                        raise ValueError('This Bézier surface must have no input feature.')
+                    result = bezier_surface(args)
+                elif feature.kind == 'patch_rectangular_bezier_rail':
+                    from UI.model.rail_patch import rail_arguments, rectangular_rail_patch
+
+                    rail_id, side = rail_arguments(args)
+                    if rail_id == feature.id or rail_id == feature.input_id or rail_id not in seen:
+                        raise ValueError('The Bézier rail must come from a distinct earlier surface.')
+                    if rail_id not in results:
+                        blocked[feature.id] = 'The source Bézier rail is suppressed or blocked.'
+                        continue
+                    result = rectangular_rail_patch(source, results[rail_id], side)
                 elif feature.kind == 'patch_two_interior_points':
                     from UI.model.surface_body import interior_patch_two_ids, patch_two_interior_points
                     point_ids = interior_patch_two_ids(args)
@@ -837,7 +955,7 @@ class FeatureGraph:
                         raise ValueError('Base Flange no longer matches the active solid at this Timeline position.')
                     result = build_base_flange(source, args, results.get(base_id), number)
                 elif feature.kind == 'sheet_edge_flange':
-                    from UI.model.sheet_edge_flange import build_edge_flange
+                    from UI.model.sheet_edge_flange import FLANGE_TARGET_PLANE, build_edge_flange
 
                     sheet = next((item for item in features[:index] if item.id == feature.input_id
                                   and item.kind == 'sheet_base_flange'), None)
@@ -846,35 +964,106 @@ class FeatureGraph:
                     if sheet.input_id not in results:
                         blocked[feature.id] = 'The Base Flange sketch is suppressed or blocked.'
                         continue
-                    result = build_edge_flange(results[sheet.input_id], sheet.parameters, source, args, number)
-                elif feature.kind == 'sheet_flat_pattern':
-                    from UI.model.sheet_flat_pattern import rebuild_flat_pattern
+                    target_plane = None
+                    if FLANGE_TARGET_PLANE in args:
+                        target_id = args[FLANGE_TARGET_PLANE]
+                        if not isinstance(target_id, str) or not any(
+                                item.id == target_id and item.kind == 'datum_plane' for item in features[:index]):
+                            raise ValueError('Choose an earlier construction plane for the flange end.')
+                        if target_id not in results:
+                            blocked[feature.id] = 'The flange target plane is suppressed or blocked.'
+                            continue
+                        target_plane = results[target_id]
 
-                    prior = {item.id: item for item in features[:index]}
-                    edge = prior.get(feature.input_id)
-                    base = prior.get(edge.input_id) if edge is not None else None
-                    if edge is None or edge.kind != 'sheet_edge_flange' or base is None or base.kind != 'sheet_base_flange':
-                        raise ValueError('Flat Pattern needs a prior Edge Flange and Base Flange.')
-                    if base.input_id not in results:
-                        blocked[feature.id] = 'The Base Flange sketch is suppressed or blocked.'
-                        continue
-                    if any(item.kind == 'sheet_flat_pattern' and item.input_id == edge.id and item.id in results
-                           for item in features[:index]):
-                        raise ValueError('This Edge Flange already has a saved Flat Pattern.')
+                    base_scope = resolve_parameters(parameters)
+                    for item in features[:index]:
+                        if item.id == sheet.id:
+                            break
+                        base_scope.update(measurements.get(item.id, {}))
 
-                    def numbers_before(identity):
+                    def base_number(value):
+                        return evaluate_expression(value, base_scope) if isinstance(value, str) else float(value)
+
+                    result = build_edge_flange(results[sheet.input_id], sheet.parameters, source, args, number,
+                                               target_plane=target_plane, base_number=base_number)
+                elif feature.kind in ('sheet_unfold', 'sheet_unfold_hole', 'sheet_refold'):
+                    from UI.model.sheet_unfold import rebuild_unfold_operation
+
+                    if feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('The sheet operation must follow the active sheet.')
+
+                    def sheet_values_before(identity):
                         scope = resolve_parameters(parameters)
                         for item in features[:index]:
                             if item.id == identity:
                                 break
                             scope.update(measurements.get(item.id, {}))
-                        return lambda value: evaluate_expression(value, scope) if isinstance(value, str) else float(value)
+                        return scope
 
-                    result = rebuild_flat_pattern(results[base.input_id], base.parameters, edge.parameters, args,
-                                                  numbers_before(base.id), numbers_before(edge.id))
+                    result = rebuild_unfold_operation(feature, features[:index], results, sheet_values_before)
+                elif feature.kind == 'sheet_flat_pattern':
+                    from UI.model.sheet_flat_pattern import flat_pattern_parameters, pattern_input_from_history
+
+                    if set(args) != {'k', 'centerline', 'extents'}:
+                        raise ValueError('Invalid Flat Pattern settings.')
+                    if any(item.kind == 'sheet_flat_pattern' and item.input_id == feature.input_id
+                           and item.id in results for item in features[:index]):
+                        raise ValueError('This sheet already has a saved Flat Pattern.')
+
+                    def values_before_sheet_feature(identity):
+                        scope = resolve_parameters(parameters)
+                        for item in features[:index]:
+                            if item.id == identity:
+                                break
+                            scope.update(measurements.get(item.id, {}))
+                        return scope
+
+                    options = flat_pattern_parameters(**args)
+                    spec = pattern_input_from_history(features[:index], results, feature.input_id,
+                                                      values_before_sheet_feature)
+                    result = spec.develop(options['k'])
+                elif feature.kind == 'drawing_base_view':
+                    from UI.model.drawing_base_view import rebuild_drawing_base_view
+
+                    result = rebuild_drawing_base_view(source, body_names.get(feature.input_id, ()), args)
+                elif feature.kind == 'drawing_overall_dimensions':
+                    from UI.model.drawing_dimensions import rebuild_overall_dimensions
+
+                    if any(step.kind == feature.kind and step.input_id == feature.input_id
+                           and not step.suppressed and step.id in results for step in features[:index]):
+                        raise ValueError('This view already has overall dimensions. Edit the existing dimensions.')
+                    result = rebuild_overall_dimensions(source, args)
+                elif feature.kind == 'drawing_projected_view':
+                    from UI.model.drawing_projected_view import DUPLICATE_PLACEMENT, rebuild_projected_view
+
+                    parent = next((step for step in features[:index]
+                                   if step.id == feature.input_id and step.kind == 'drawing_base_view'), None)
+                    if parent is None:
+                        raise ValueError('Choose an earlier drawing base view.')
+                    if any(step.kind == feature.kind and not step.suppressed and step.id in results
+                           and step.input_id == parent.id and step.parameters.get('placement') == args.get('placement')
+                           for step in features[:index]):
+                        raise ValueError(DUPLICATE_PLACEMENT)
+                    result = rebuild_projected_view(source, results.get(parent.input_id),
+                                                    body_names.get(parent.input_id, ()), args)
+                elif feature.kind in ('drawing_section_view', 'drawing_detail_view'):
+                    from UI.model.drawing_detail_view import rebuild_detail_view
+                    from UI.model.drawing_section_view import rebuild_section_view
+
+                    parent = next((step for step in features[:index]
+                                   if step.id == feature.input_id and step.kind == 'drawing_base_view'), None)
+                    if parent is None:
+                        raise ValueError('Choose an earlier drawing base view.')
+                    if any(step.kind == feature.kind and not step.suppressed and step.id in results
+                           and step.input_id == parent.id for step in features[:index]):
+                        raise ValueError('The drawing already has this type of view.')
+                    build = rebuild_section_view if feature.kind == 'drawing_section_view' else rebuild_detail_view
+                    result = build(source, results.get(parent.input_id), body_names.get(parent.input_id, ()), args)
                 elif feature.kind == 'stitch_closed_solid':
                     from UI.model.closed_surface_stitch import closed_stitch_surface_ids, stitch_closed_rectangular_solid
                     from UI.model.solid_operations import combine_solid
+                    from UI.model.convex_surface_stitch import CONVEX_PLANAR_STITCH, stitch_convex_planar_solid
+                    from UI.model.capped_surface_stitch import CAPPED_ROTATIONAL_STITCH, stitch_capped_rotational_solid
 
                     surface_ids = closed_stitch_surface_ids(feature.input_id, args)
                     base_id = args['base_id']
@@ -882,13 +1071,16 @@ class FeatureGraph:
                                                  or base_id == feature.id or base_id not in seen)):
                         raise ValueError('The Closed Stitch solid baseline is missing or comes later in the Timeline.')
                     if any(identity == feature.id or identity not in seen for identity in surface_ids):
-                        raise ValueError('All six Closed Stitch surfaces must be earlier in the Timeline.')
+                        raise ValueError('All Closed Stitch surfaces must be earlier in the Timeline.')
                     if any(identity not in results for identity in surface_ids) or (base_id is not None and base_id not in results):
                         blocked[feature.id] = 'A Closed Stitch source or its solid baseline is suppressed or blocked.'
                         continue
                     if base_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('Closed Stitch no longer matches the active solid at this Timeline position.')
-                    sewn = stitch_closed_rectangular_solid([results[identity] for identity in surface_ids])
+                    sew = {CONVEX_PLANAR_STITCH: stitch_convex_planar_solid,
+                           CAPPED_ROTATIONAL_STITCH: stitch_capped_rotational_solid}.get(
+                               args.get('mode'), stitch_closed_rectangular_solid)
+                    sewn = sew([results[identity] for identity in surface_ids])
                     result = combine_solid(sewn, 'new_body', results.get(base_id))
                 elif feature.kind in ('thicken_surface', 'thicken_cylindrical_surface', 'thicken_cylindrical_surface_symmetric',
                                       'thicken_cylindrical_surface_cut'):
@@ -933,6 +1125,20 @@ class FeatureGraph:
                 elif feature.kind in (EXTERNAL_KIND, DETACHED_KIND):
                     result, reviewed_pattern_names, issue = build_external_component(
                         feature, features[:index], results, body_names)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
+                elif feature.kind == COMPONENT_MIRROR_KIND:
+                    from UI.model.component_mirror import build_component_mirror
+                    from UI.model.entity_mirror import support_dependencies
+
+                    support_ids = support_dependencies(args['support'])
+                    if not support_ids.issubset(item.id for item in features[:index] if item.kind == 'datum_plane'):
+                        raise ValueError('The mirror plane must be an earlier construction plane.')
+                    if args['component'] not in {item.id for item in features[:index] if item.kind == 'component_create'}:
+                        raise ValueError('The component mirror requires an earlier original component.')
+                    result, reviewed_pattern_names, issue = build_component_mirror(
+                        replace(feature, parameters=args), features[:index], results, body_names, number)
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
@@ -1071,6 +1277,7 @@ class FeatureGraph:
                     dependencies = {link['source_id'] for link in links}
                     dependencies.update(link['target_face']['feature_id'] for link in links
                                         if link['operation'] == 'project_surface')
+                    dependencies.update(link['pose_source'] for link in links if link['kind'] == 'component_origin')
                     if feature.id in dependencies or (dependencies & all_ids) - seen:
                         raise ValueError('A sketch link points to a later feature or creates a cycle.')
                     inactive = {link['source_id'] for link in links
@@ -1086,12 +1293,29 @@ class FeatureGraph:
                     for link in links:
                         source_id = link['source_id']
                         if link['operation'] == 'project_surface':
-                            from UI.model.project_to_surface import rebuild_surface_projection
+                            from UI.model.project_to_surface import (
+                                SurfaceProjectionReferenceLost, rebuild_surface_projection,
+                            )
                             target_id = link['target_face']['feature_id']
-                            geometry = rebuild_surface_projection(
-                                link, results.get(source_id), results.get(target_id), body_names.get(target_id))
-                            # Cache only for an explicit future Break Link. A failed rebuild must
-                            # never substitute stale geometry that is no longer on the face.
+                            try:
+                                geometry = rebuild_surface_projection(
+                                    link, results.get(source_id), results.get(target_id), body_names.get(target_id))
+                            except SurfaceProjectionReferenceLost as exc:
+                                if 'fallback' not in link:
+                                    raise
+                                geometry = restore_sketch_geometry(link['fallback'], source, link['id'])
+                                if not geometry.spatial or geometry.points or not geometry.edges:
+                                    raise ValueError('Invalid saved surface projection geometry.') from exc
+                                # Keep the last model-space curves visibly unresolved. Do not
+                                # hide invalid new geometry (e.g. projection outside a trim).
+                                link_issues.setdefault(feature.id, {})[link['id']] = str(exc)
+                            else:
+                                link['fallback'] = freeze_sketch_geometry(geometry, source)
+                            linked.append(geometry)
+                            continue
+                        if link['kind'] == 'component_origin':
+                            from UI.model.sketch_component_origin import rebuild_origin_link
+                            geometry = rebuild_origin_link(link, features[:index], results, source)
                             link['fallback'] = freeze_sketch_geometry(geometry, source)
                             linked.append(geometry)
                             continue
@@ -1317,6 +1541,16 @@ class FeatureGraph:
                             raise ValueError('The Pipe base has no solid bodies.')
                     result, extrusion_origins = rebuild_pipe(
                         args, results, results.get(base_id), body_names.get(base_id), number, body_names)
+                elif feature.kind == 'linear_solid_sweep':
+                    from UI.model.solid_sweep_linear import build_linear_solid_sweep, linear_solid_sweep_source
+
+                    path_id = linear_solid_sweep_source(args)
+                    if path_id == feature.id or path_id not in seen:
+                        raise ValueError('The Solid Sweep path must occur earlier in the Timeline.')
+                    if path_id not in results:
+                        blocked[feature.id] = 'The Solid Sweep path is suppressed or blocked.'
+                        continue
+                    result = build_linear_solid_sweep(source, feature.input_id, results, body_names, args, number)
                 elif feature.kind == 'sweep':
                     from UI.model.sketch_sweep import build_sketch_sweep
                     face_profile = args.get('face_profile')
@@ -1553,6 +1787,22 @@ class FeatureGraph:
                             target=limit, reverse=bool(args.get('reverse', False)),
                             affected=affected_bodies(args.get('affected'), base, base_id, body_names.get(base_id)),
                             project_axis=bool(args.get('project_axis', False)))
+                elif feature.kind == 'form_box':
+                    from UI.model.form_box import build_form_box
+
+                    if feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Form Box must follow the active solid model at this Timeline position.')
+                    stock = tuple(source.solids()) if source is not None else ()
+                    previous_names = body_names.get(feature.input_id, ())
+                    if len(previous_names) != len(stock):
+                        raise ValueError('The prior bodies could not be preserved by Form Box.')
+                    solid = build_form_box(args)
+                    result = cad.Part([*stock, solid])
+                    output = tuple(result.solids())
+                    if len(output) != len(stock) + 1 or any(
+                            not a.is_same(b) for a, b in zip(output, (*stock, solid), strict=True)):
+                        raise ValueError('Form Box could not preserve the exact previous bodies.')
+                    reviewed_pattern_names = (*previous_names, f'body:{feature.id}')
                 elif feature.kind == 'primitive':
                     result = build_primitive(args['type'], [number(x, 'length') for x in args['dimensions']],
                         [number(x, 'length') for x in args.get('position', (0, 0, 0))],
@@ -1565,11 +1815,21 @@ class FeatureGraph:
                     rotation = [number(x) for x in args.get('rotation', (0, 0, 0))]
                     pivot = [number(x) for x in args.get('pivot', (0, 0, 0))]
                     copying = bool(args.get('copy', False))
+                    from UI.model.component_ground import guard_grounded_body_move
+                    from UI.model.component_pin import guard_pinned_body_move
+
+                    def guard_move(indices):
+                        if not copying:
+                            names = body_names.get(feature.input_id, ())
+                            guard_pinned_body_move(features[:index], results, names, indices)
+                            guard_grounded_body_move(features[:index], results, names, indices)
+
                     if 'body_targets' in args:
                         if body_index is not None:
                             raise ValueError('Choose a single body-selection method for Move.')
                         names = body_names.get(feature.input_id, ())
                         indices = resolve_body_targets(args['body_targets'], list(source.solids()), names)
+                        guard_move(indices)
                         if 'move_origin' in args or 'align_origin' in args:
                             if any(key in args for key in ('translation', 'rotation', 'pivot')):
                                 raise ValueError('An anchored transform cannot include a free transform.')
@@ -1590,6 +1850,7 @@ class FeatureGraph:
                     else:
                         if 'move_origin' in args or 'align_origin' in args:
                             raise ValueError('An anchored transform requires explicit body targets.')
+                        guard_move((body_index,) if body_index is not None else tuple(range(len(source.solids()))))
                         result = move_copy(source, translation, rotation, pivot, copying)
                 elif feature.kind == 'scale':
                     if source is None: raise ValueError('Scale requires an input feature.')
@@ -1739,7 +2000,12 @@ class FeatureGraph:
                                                      feature.input_id, body_names.get(feature.input_id),
                                                      graph=SimpleNamespace(features=features[:index], results=results))
                     elif feature.kind == 'fillet' and 'edge_groups' in args:
+                        from UI.model.fillet_chord import CLOSED_RIM_CHORD
+
                         groups = args['edge_groups']
+                        rim_chord = args.get(CLOSED_RIM_CHORD, False)
+                        if type(rim_chord) is not bool:
+                            raise ValueError('Invalid closed-rim chord setting.')
                         if not isinstance(groups, list) or not groups or any(
                                 not isinstance(group, dict) for group in groups):
                             raise ValueError('A fillet needs at least one selection set.')
@@ -1761,7 +2027,8 @@ class FeatureGraph:
                                     number(group['end_radius']) if group.get('end_radius') is not None else None,
                                     radius_points(group), chord, reviewed)
 
-                        result = fillet_edge_groups(source, [fillet_group(group) for group in groups])
+                        result = fillet_edge_groups(source, [fillet_group(group) for group in groups],
+                                                    allow_closed_chord_rims=rim_chord)
                     elif feature.kind == 'fillet':
                         end = number(args['end_radius']) if args.get('end_radius') is not None else None
                         indices, radius = selected_edges(args['edges']), number(args['radius'])

@@ -21,6 +21,42 @@ from UI.model.snapshot import load_snapshot, save_snapshot
 
 
 class MaterialValidationTest(unittest.TestCase):
+    def test_demo_cut_retains_material_targets(self):
+        path = Path(__file__).resolve().parents[1] / 'example' / 'FluentCAD-Euro-Socket-Demo.fcad'
+        graph = load_snapshot(path, include_feature_graph=True)[-1]
+        names = graph.body_names[graph.latest_solid_id]
+        self.assertTrue(names)
+        self.assertTrue(all(names))
+        self.assertEqual(len(names), len(set(names)))
+        material = {'name': 'Steel', 'density_kg_m3': 7850}
+        updated = graph.edit_body_material(range(len(names)), material)
+        self.assertTrue(updated.is_material_only_edit_of(graph))
+        self.assertTrue(all(updated.body_material(i) == material for i in range(len(names))))
+
+    def test_legacy_multibody_conversion_preserves_the_reviewed_target(self):
+        import build123d as cad
+
+        from UI.model.legacy_material import prepare_legacy_material
+        from UI.model.legacy_conversion import restore_snapshot
+
+        left = cad.Solid.make_box(4, 2, 3)
+        right = cad.Solid.make_box(4, 2, 3).moved(cad.Pos(20, 0, 0))
+        part = cad.Compound([left, right])
+        selected = max(range(2), key=lambda index: part.solids()[index].center().X)
+        saved, (index,) = prepare_legacy_material(part, (), (), {'entries': [], 'cursor': 0}, (selected,))
+        material = {'name': 'Copper', 'density_kg_m3': 8960.}
+        assigned = saved.edit_body_material((index,), material)
+        self.assertEqual(assigned.body_material(index), material)
+        self.assertIsNone(assigned.body_material(1 - index))
+        self.assertGreater(assigned.latest_solid.solids()[index].center().X, 20.)
+        restored, undo, redo, timeline = restore_snapshot(assigned)
+        self.assertEqual(sorted(s.center().X for s in restored.solids()), [2., 22.])
+        self.assertEqual((undo, redo, timeline), ([], [], {'entries': [], 'cursor': 0}))
+
+        duplicate = cad.Compound([left, cad.Solid.make_box(4, 2, 3)])
+        with self.assertRaisesRegex(ValueError, 'cannot be matched uniquely'):
+            prepare_legacy_material(duplicate, (), (), {'entries': [], 'cursor': 0}, (0,))
+
     def test_duplicates_and_bad_density_cannot_attach_to_a_different_body(self):
         value = {'name': 'Stone', 'density_kg_m3': 2400}
         for names in ((), (None,), ('repeated', 'repeated')):
@@ -38,6 +74,39 @@ class PhysicalMaterialWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def test_legacy_material_cancel_apply_undo_and_redo(self):
+        import build123d as cad
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.report_status = Mock()
+        owner.action_manager = manager = ActionManager(plotter)
+        manager.display_result(cad.Solid.make_box(8, 4, 2))
+        original = manager.current_part
+
+        def choose(dialog):
+            self.assertTrue(dialog.remove.isHidden())
+            dialog.name.setText('Copper')
+            dialog.density.setText('8900')
+            dialog.accept()
+            return dialog.result()
+
+        with patch.object(PhysicalMaterialDialog, 'exec', return_value=QtWidgets.QDialog.Rejected):
+            self.assertFalse(owner.open_physical_material({('body', 0)}))
+        self.assertIs(manager.current_part, original)
+        self.assertIsNone(manager.parametric_graph)
+        with patch.object(PhysicalMaterialDialog, 'exec', choose):
+            self.assertTrue(owner.open_physical_material({('body', 0)}))
+        self.assertEqual(manager.parametric_graph.body_material(0)['density_kg_m3'], 8900.)
+        self.assertTrue(manager.undo_solid())
+        self.assertIsNone(manager.parametric_graph)
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(manager.parametric_graph.body_material(0)['density_kg_m3'], 8900.)
 
     def test_browser_assignment_undo_redo_and_reopen_use_density_without_geometry_changes(self):
         plotter = pv.Plotter(off_screen=True, window_size=(600, 400))

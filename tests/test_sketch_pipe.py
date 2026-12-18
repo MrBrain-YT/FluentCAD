@@ -392,3 +392,40 @@ class PipeViewportTest(unittest.TestCase):
         self.assertEqual(feature.input_id, self.stock.id)
         self.assertNotIn('path', feature.parameters)
         self.assertAlmostEqual(actual.latest_solid.solids()[-1].volume, math.pi * 4., places=8)
+
+
+class ClosedSolidPipeTest(unittest.TestCase):
+    def test_complete_stock_rim_has_stable_seam_and_partial_directions(self):
+        from dataclasses import replace
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from UI.model.sketch_pipe import PIPE_CLOSED_EDGE, pipe_input_edges, pipe_solid_references
+        from UI.model.snapshot import load_snapshot, save_snapshot
+
+        stock = Feature.create('Round stock', 'primitive', {'type': 'cylinder', 'dimensions': [12., 8.]})
+        model = FeatureGraph([stock])
+        solid, names = model.latest_solid, model.body_names[stock.id]
+        index = next(i for i, edge in enumerate(solid.edges()) if edge.geom_type == cad.GeomType.CIRCLE and edge.is_closed)
+        refs, flow = pipe_solid_references(solid, stock.id, names, index)
+        self.assertEqual([ref['kind'] for ref in refs], ['edge', 'vertex'])
+        args = {'solid_path': refs, PIPE_CLOSED_EDGE: flow, 'base_id': stock.id,
+                'size': 2., 'thickness': .25, 'percent': 25., 'operation': 'new_body'}
+        step = Feature.create('Pipe along full rim', 'pipe', args, stock.id)
+        graph = model.inserting(1, (step,))
+        forward, = pipe_input_edges(args, graph.results, graph.body_names)
+        reverse, = pipe_input_edges({**args, 'reverse': True}, graph.results, graph.body_names)
+        self.assertLess((forward.position_at(0.) - reverse.position_at(0.)).length, 1.e-7)
+        self.assertLess(forward.tangent_at(0.).dot(reverse.tangent_at(0.)), -.999)
+        self.assertGreater((forward.position_at(.25) - reverse.position_at(.25)).length, 20.)
+        self.assertAlmostEqual(graph.latest_solid.solids()[-1].volume,
+                               math.pi * (1. - .75**2) * 6. * math.pi, places=6)
+        self.assertTrue(graph.latest_solid.solids()[0].is_same(solid.solids()[0]))
+        full = graph.replacing(replace(step, parameters={**args, 'percent': 100.}))
+        self.assertAlmostEqual(full.latest_solid.solids()[-1].volume, graph.latest_solid.solids()[-1].volume * 4., places=6)
+        with self.assertRaisesRegex(ValueError, 'direction is invalid'):
+            pipe_input_edges({**args, PIPE_CLOSED_EDGE: [0., 0., 0.]}, graph.results, graph.body_names)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'pipe.fcad'
+            save_snapshot(path, full.latest_solid, [], [], feature_graph=full)
+            reopened = load_snapshot(path, include_feature_graph=True)[-1]
+            self.assertEqual(reopened.to_data(), full.to_data())

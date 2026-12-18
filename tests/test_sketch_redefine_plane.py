@@ -13,7 +13,7 @@ from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph, sketch_profile_witness
-from UI.model.sketch_links import make_sketch_link
+from UI.model.sketch_links import LinkedSketchGeometry, freeze_sketch_geometry, make_sketch_link
 from UI.model.sketch_redefine_plane import compatible_redefine_planes, redefine_sketch_plane
 from UI.model.snapshot import load_snapshot, save_snapshot
 
@@ -112,6 +112,38 @@ class SketchRedefinePlaneTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'spatial, included'):
             redefine_sketch_plane(linked_sketch, sketch.id, moved.id)
         self.assertEqual(linked_sketch.to_data(), before)
+
+    def test_exact_detached_3d_curve_stays_fixed_and_cannot_become_a_profile_boundary(self):
+        _, moved, _, _, _, sketch, extrude, baseline = model()
+        coplanar = Feature.create('Support through fixed curve', 'datum_plane', {'origin': [0, 0, 7.]})
+        insert = next(i for i, step in enumerate(baseline.features) if step.id == sketch.id)
+        graph = baseline.inserting(insert, [coplanar])
+        expected = cad.Edge.make_line((1, -2, 7), (3, 2, 7))
+        curve = ('detached:line', expected)
+        snapshot = freeze_sketch_geometry(LinkedSketchGeometry((curve,), (), spatial=True),
+                                          graph.results[sketch.id].plane)
+        graph.edit(sketch.id, parameters={**sketch.parameters, 'detached_links': [
+            {'id': 'detached', 'geometry': snapshot},
+        ]})
+        original = graph.to_data()
+        with self.assertRaisesRegex(ValueError, 'fixed 3D curve into a planar profile boundary'):
+            redefine_sketch_plane(graph, sketch.id, coplanar.id)
+        self.assertEqual(graph.to_data(), original)
+
+        result = redefine_sketch_plane(graph, sketch.id, moved.id)
+        self.assertEqual(result.fixed_curves, ('detached:line',))
+        self.assertEqual(result.extrusions, ('Isolated extrusion',))
+        restored = FeatureGraph.from_data(result.graph.to_data())
+        relocated = restored.results[sketch.id]
+        (name, edge), = relocated.detached_edges
+        self.assertEqual(name, curve[0])
+        self.assertIn(name, relocated.off_plane_edge_names)
+        self.assertEqual(graph.results[sketch.id].profile_keys, relocated.profile_keys)
+        for station in (0., .5, 1.):
+            np.testing.assert_allclose(tuple(edge.position_at(station)),
+                                       tuple(expected.position_at(station)), atol=1e-8)
+        self.assertEqual(graph.body_names[extrude.id], restored.body_names[extrude.id])
+        self.assertAlmostEqual(restored.latest_solid.volume, graph.latest_solid.volume)
 
     def test_open_named_sketch_redefines_without_a_solid(self):
         old = Feature.create('XY', 'datum_plane', {})

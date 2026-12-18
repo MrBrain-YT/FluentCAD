@@ -10,6 +10,7 @@ from vtkmodules.vtkFiltersCore import vtkDecimatePro
 
 from UI.model.document_mesh import TriangleGeometry
 from UI.model.mesh_diagnostics import diagnose_mesh
+from UI.model.mesh_surface_error import certify_surface_deviation
 
 
 def _invalid(report):
@@ -35,7 +36,7 @@ def _boundary_segments(geometry, expected):
     return rows[np.lexsort(rows.T[::-1])]
 
 
-def reduce_mesh_copy(geometry, target, *, cancelled=None):
+def reduce_mesh_copy(geometry, target, *, max_deviation=None, cancelled=None):
     """Aim for a triangle count without topology changes or moving open-boundary vertices.
 
     The output may exceed the target; detail/topology take precedence.
@@ -89,4 +90,6 @@ def reduce_mesh_copy(geometry, target, *, cancelled=None):
             (after.boundary_edges and not np.array_equal(_boundary_segments(geometry, report.boundary_edges),
                                                         _boundary_segments(reduced, after.boundary_edges)))):
         raise ValueError('Reduction changed the open boundary or created invalid triangles.')
+    if max_deviation is not None and certify_surface_deviation(geometry, reduced, max_deviation, cancelled=cancelled) is None:
+        return None
     return reduced

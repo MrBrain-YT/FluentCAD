@@ -11,6 +11,7 @@ from OCP.ElSLib import ElSLib
 from OCP.TopAbs import TopAbs_IN, TopAbs_ON
 from OCP.gp import gp_Pnt2d
 
+from UI.model.conical_surface_offset import conical_sector
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.surface_body import SurfaceBody, rectangular_surface_edges
 
@@ -23,6 +24,14 @@ class FaceIsocurves:
     constant_u: tuple
     constant_v: tuple
     radius_mm: float | None
+
+    @property
+    def circular_edges(self):
+        return tuple(edge for edge in (*self.constant_u, *self.constant_v) if edge.geom_type == cad.GeomType.CIRCLE)
+
+    @property
+    def circular_radii_mm(self):
+        return tuple(float(edge.radius) for edge in self.circular_edges)
 
 
 def _axis_trim(edges, plane, index, fixed):
@@ -47,28 +56,43 @@ def face_isocurves(face, count_u, count_v):
     for count in (count_u, count_v):
         if type(count) is not int or not 0 <= count <= _MAX_CURVES:
             raise ValueError('Choose 0–16 isocurves in each parameter direction.')
-    if not isinstance(face, cad.Face) or face.geom_type not in (cad.GeomType.PLANE, cad.GeomType.CYLINDER):
-        raise ValueError('Isocurve Analysis supports rectangular planar faces and complete cylindrical sides.')
+    kinds = (cad.GeomType.PLANE, cad.GeomType.CYLINDER, cad.GeomType.CONE, cad.GeomType.TORUS)
+    if not isinstance(face, cad.Face) or face.geom_type not in kinds:
+        raise ValueError('Isocurve Analysis supports rectangular planar faces, full cylinders and tori, and simple conical sides.')
+    planar_edges, radius, full = None, None, False
+    toroidal = face.geom_type == cad.GeomType.TORUS
     if face.geom_type == cad.GeomType.PLANE:
         try:
             planar_edges = rectangular_surface_edges(SurfaceBody(face))
         except ValueError as exc:
             raise ValueError('Planar Isocurve Analysis requires a rectangular face without holes.') from exc
-        radius = None
-    else:
+    elif face.geom_type == cad.GeomType.CYLINDER:
         try:
             cylinder, _, full, _, _ = cylindrical_rectangle(face)
         except ValueError as exc:
             raise ValueError('Cylindrical Isocurve Analysis needs a cylindrical side without holes or irregular trims.') from exc
         if not full:
             raise ValueError('Cylindrical Isocurve Analysis requires a complete 360° side, not a sector.')
-        planar_edges, radius = None, cylinder.Radius()
+        radius = cylinder.Radius()
+    elif face.geom_type == cad.GeomType.CONE:
+        try:
+            _, _, _, _, full, _ = conical_sector(face)
+        except ValueError as exc:
+            raise ValueError('Conical Isocurve Analysis needs two circular trims away from the apex, without holes.') from exc
 
     adaptor = BRepAdaptor_Surface(face.wrapped, True)
     bounds = ((adaptor.FirstUParameter(), adaptor.LastUParameter()),
               (adaptor.FirstVParameter(), adaptor.LastVParameter()))
     if any(not math.isfinite(lo) or not math.isfinite(hi) or hi - lo <= _TOL for lo, hi in bounds):
         raise ValueError('The face does not have a finite nondegenerate parameter domain.')
+    if toroidal:
+        torus = adaptor.Torus()
+        a, b = torus.MajorRadius(), torus.MinorRadius()
+        if (not face.is_valid or face.inner_wires() or not 1.e-7 < b < a - 1.e-7
+                or any(not math.isclose(high - low, math.tau, rel_tol=0., abs_tol=1.e-9) for low, high in bounds)
+                or not math.isclose(face.area, 4. * math.pi ** 2 * a * b, rel_tol=1.e-8, abs_tol=1.e-8)):
+            raise ValueError('Toroidal Isocurve Analysis needs a complete untrimmed regular torus.')
+        full = True
     support = BRep_Tool.Surface_s(face.wrapped)  # global native surface, including TopLoc
     result = []
     for index, count in enumerate((count_u, count_v)):
@@ -83,8 +107,8 @@ def face_isocurves(face, count_u, count_v):
             if not builder.IsDone():
                 raise ValueError('OCC could not build a finite native isocurve on this face.')
             edge = cad.Edge(builder.Edge())
-            circle = radius is not None and index == 1
-            if (not edge.is_valid or edge.is_closed != circle
+            circle = toroidal or planar_edges is None and index == 1
+            if (not edge.is_valid or edge.is_closed != (circle and full)
                     or edge.geom_type != (cad.GeomType.CIRCLE if circle else cad.GeomType.LINE)):
                 raise ValueError('The native isocurve has an invalid line or circle topology.')
             for fraction in (0., .25, .5, .75, 1.):

@@ -1,6 +1,6 @@
 """Coaxial sleeve replacement for fully supported native cylinders."""
-from dataclasses import dataclass
-from math import isclose, pi, tau
+from dataclasses import dataclass, replace
+from math import isclose, isfinite, pi, tau
 
 import build123d as cad
 from OCP.BRepAdaptor import BRepAdaptor_Surface
@@ -68,10 +68,20 @@ def _replace_one(body, face, replacement, extend):
         if (not _full(new, replacement) or coverage[0] > original.first + 1e-6
                 or coverage[1] < original.last - 1e-6):
             raise ValueError('The trimmed cylinder does not cover the full wall; extend it or choose a larger surface.')
+    return _resize_sleeve(body, face, original, new)
+
+
+def _outward_radius_sign(face, sleeve):
     sample = face.position_at(.43, .52)
-    radial = sample - original.origin
-    radial -= original.axis * radial.dot(original.axis)
-    sign = 1. if face.normal_at(sample).dot(radial.normalized()) > 0 else -1.
+    radial = sample - sleeve.origin
+    radial -= sleeve.axis * radial.dot(sleeve.axis)
+    if radial.length < 1.e-7:
+        raise ValueError('The cylindrical wall orientation cannot be resolved.')
+    return 1. if face.normal_at(sample).dot(radial.normalized()) > 0. else -1.
+
+
+def _resize_sleeve(body, face, original, new):
+    sign = _outward_radius_sign(face, original)
     add = (new.radius - original.radius) * sign > 0.
     radii = sorted((original.radius, new.radius))
     base = cad.Plane(origin=original.origin + original.axis * original.first, z_dir=original.axis)
@@ -86,17 +96,27 @@ def _replace_one(body, face, replacement, extend):
     observed = (rebuilt.volume - body.volume) * (1. if add else -1.)
     if not isclose(observed, expected, rel_tol=5e-8, abs_tol=1e-7):
         raise ValueError('Moving the cylindrical support would affect other features of the body.')
-    matching = []
-    for patch in rebuilt.faces():
-        if patch.geom_type != cad.GeomType.CYLINDER:
-            continue
-        moved = _sleeve(patch)
-        if _coaxial(moved, new) and isclose(moved.radius, new.radius, rel_tol=1e-8, abs_tol=1e-7):
-            matching.append((patch, moved))
-    if (len(matching) != 1 or not _full(matching[0][1], matching[0][0])
-            or not isclose(matching[0][1].length, original.length, rel_tol=1e-8)):
-        raise ValueError('The requested exact cylindrical support could not be verified.')
+    _match_sleeve(rebuilt, new, interval=original)
     return rebuilt.solids()[0]
+
+
+def _match_sleeve(body, desired, *, interval=None):
+    interval = desired if interval is None else interval
+    matching = []
+    for face in body.faces():
+        if face.geom_type != cad.GeomType.CYLINDER:
+            continue
+        current = _sleeve(face)
+        if not _coaxial(current, desired) or not isclose(current.radius, desired.radius, rel_tol=1.e-8, abs_tol=1.e-7):
+            continue
+        stations = sorted((current.origin + current.axis * x - interval.origin).dot(interval.axis)
+                          for x in (current.first, current.last))
+        if (all(abs(x - y) <= 1.e-6 for x, y in zip(stations, (interval.first, interval.last), strict=True))
+                and _full(current, face) and _planar_ends(body, face, current)):
+            matching.append(face)
+    if len(matching) != 1:
+        raise ValueError('The requested exact cylindrical support could not be verified.')
+    return matching[0]
 
 
 def replace_cylindrical_faces(shape, indices, replacement, *, extend=False):
@@ -119,3 +139,53 @@ def replace_cylindrical_faces(shape, indices, replacement, *, extend=False):
     output = [_replace_one(body, job[0], replacement, extend) if job else body
               for body, job in zip(bodies, jobs, strict=True)]
     return cad.Part(output)
+
+
+
+def offset_exact_cylindrical_faces(shape, indices, distance):
+    """Offset a complete outside or bore wall without translating its axis."""
+    if (type(distance) not in (float, int) or not isfinite(distance) or abs(distance) <= 1.e-6
+            or shape is None or not hasattr(shape, 'solids') or not shape.is_valid):
+        raise ValueError('Select cylindrical walls and enter a non-zero finite offset.')
+    indices = tuple(indices)
+    faces, solids = list(shape.faces()), list(shape.solids())
+    if (not 1 <= len(indices) <= 48 or any(type(i) is not int or not 0 <= i < len(faces) for i in indices)
+            or len(set(indices)) != len(indices)):
+        raise ValueError('Select distinct cylindrical faces.')
+    selected = [faces[i] for i in indices]
+    if any(face.geom_type != cad.GeomType.CYLINDER for face in selected):
+        raise ValueError('Exact cylindrical Offset Face needs cylindrical selections.')
+    jobs = [[face for face in solid.faces() if any(face.is_same(old) for old in selected)] for solid in solids]
+    if (any(len(job) > 8 for job in jobs)
+            or any(sum(old.is_same(then) for job in jobs for then in job) != 1 for old in selected)):
+        raise ValueError('Offset Face supports up to eight uniquely identified complete walls per solid body.')
+    output = []
+    for body, job in zip(solids, jobs, strict=True):
+        plan = []
+        for face in job:
+            original = _sleeve(face)
+            if not _full(original, face) or not _planar_ends(body, face, original):
+                raise ValueError('Offset Face needs a complete cylindrical wall between two planar ends.')
+            direction = _outward_radius_sign(face, original)
+            radius = original.radius + distance * direction
+            if not 1.e-5 <= radius <= 1.e8:
+                raise ValueError('The offset would collapse the cylindrical wall or exceed its supported radius.')
+            plan.append((original, replace(original, radius=radius), direction))
+        current = body
+        for original, requested, direction in plan:
+            # Re-resolve after a preceding Boolean only by complete support
+            # radius, axis, axial interval and orientation, never index/proximity.
+            face = _match_sleeve(current, original)
+            if _outward_radius_sign(face, original) != direction:
+                raise ValueError('A preceding offset changed another selected wall.')
+            current = _resize_sleeve(current, face, original, requested)
+        for _, requested, direction in plan:
+            final = _match_sleeve(current, requested)
+            if _outward_radius_sign(final, requested) != direction:
+                raise ValueError('A requested cylindrical wall changed orientation.')
+        output.append(current)
+    result = cad.Part(output)
+    if (not result.is_valid or len(result.solids()) != len(output)
+            or any(not recorded.is_same(installed) for recorded, installed in zip(output, result.solids(), strict=True))):
+        raise ValueError('The exact offset could not preserve the unaffected bodies.')
+    return result

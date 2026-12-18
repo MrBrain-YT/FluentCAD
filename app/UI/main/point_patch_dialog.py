@@ -5,6 +5,7 @@ from PySide6 import QtCore, QtWidgets
 class PointPatchDialog(QtWidgets.QDialog):
     title = 'Patch Rectangle to Interior Point'
     labels = ('Construction point',)
+    placeholder = 'Select an interior construction point'
     description = ('Fits a separate B-spline face to the four straight edges and one '
                    'off-plane point. The boundary stays unchanged. The verified fitting '
                    'tolerance is 0.0001 mm; other boundaries and rails are not supported.')
@@ -23,7 +24,7 @@ class PointPatchDialog(QtWidgets.QDialog):
         self.selectors = []
         for label in self.labels:
             selector = QtWidgets.QComboBox()
-            selector.addItem(text('Select an interior construction point'), None)
+            selector.addItem(text(self.placeholder), None)
             for name, identity in points:
                 selector.addItem(name, identity)
             form.addRow(text(label), selector)
@@ -79,3 +80,11 @@ class TwoPointPatchDialog(PointPatchDialog):
                    'Both point distances are checked independently to 0.0001 mm. '
                    'Their projections must be separated by at least 15% of the shorter side. '
                    'The boundary stays unchanged; rails are not supported.')
+
+
+class RailPatchDialog(PointPatchDialog):
+    title = 'Patch Rectangle to Interior Rail'
+    labels = ('Bézier boundary rail',)
+    placeholder = 'Select a compatible cubic rail'
+    description = ('Creates a separate surface through the exact selected cubic rail. The selected rail '
+                   'must span two opposite sides of the rectangular boundary.')

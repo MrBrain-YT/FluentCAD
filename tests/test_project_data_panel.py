@@ -15,6 +15,8 @@ from build123d import Box
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from UI.main.content import LayoutManager
 from UI.main.document_tabs import Documents
+from UI.main.panel_inputs import PanelInputs
+from UI.main.operation_panel import PANEL_MARGIN
 from UI.main.preferences import preference_values
 from UI.main.project_workspaces import ExampleWorkspace, project_filename, rename_project_file
 from UI.main.theme import apply_theme
@@ -375,6 +377,68 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.assertIs(docs.current, keep)
         self.assertTrue(second.is_file())
 
+    def test_real_tab_close_hosts_cancel_stale_and_discard_under_cube(self):
+        from UI.main.panel_inputs import PanelInputs
+
+        owner = self.owner
+        docs = owner.documents
+        first, second = self.snapshot('kept', 2), self.snapshot('closing', 4)
+        original = second.read_bytes()
+        self.assertTrue(docs.open_file(path=first))
+        self.assertTrue(docs.open_file(path=second))
+        closing = docs.current
+        closing.baseline = False
+        with patch('UI.main.content.QtInteractor', side_effect=lambda parent, **_kw: QtWidgets.QWidget(parent)):
+            owner.add_3d_viewport()
+        owner.panel_inputs = PanelInputs(owner)
+        owner.operation_panel.navigation_size = lambda: (130, 130)
+        self.app.processEvents()
+        errors = []
+
+        def run(button, stale=False):
+            def drive():
+                dialog = owner.panel_inputs.active_dialog
+                try:
+                    self.assertIsNotNone(dialog)
+                    self.assertEqual(dialog.objectName(), 'closeProjectReview')
+                    self.assertFalse(dialog.isWindow())
+                    owner.operation_panel.reposition()
+                    self.assertGreaterEqual(owner.operation_panel.y(), 130)
+                    self.assertTrue(owner.action_manager.interaction_locked)
+                    self.assertIs(docs.current, closing)
+                    buttons = owner.operation_panel.hosted_buttons[2]
+                    self.assertTrue(buttons.button(QtWidgets.QDialogButtonBox.Cancel).isDefault())
+                    if stale:
+                        closing.baseline = object()
+                    QtTest.QTest.mouseClick(buttons.button(button), QtCore.Qt.LeftButton)
+                except BaseException as exc:
+                    errors.append(exc)
+                    if dialog is not None:
+                        dialog.reject()
+
+            QtCore.QTimer.singleShot(0, drive)
+            owner.document_tabs.tabCloseRequested.emit(docs.index)
+            if errors:
+                raise errors[0]
+            self.assertFalse(owner.action_manager.interaction_locked)
+
+        owner.report_status.reset_mock()
+        with patch.object(docs, 'save', return_value=False) as save:
+            run(QtWidgets.QDialogButtonBox.Cancel)
+            self.assertEqual(len(docs.documents), 2)
+            run(QtWidgets.QDialogButtonBox.Discard, stale=True)
+            self.assertEqual(len(docs.documents), 2)
+            owner.report_status.assert_called_once_with('The project changed. Close the tab again.')
+            save.assert_not_called()
+            run(QtWidgets.QDialogButtonBox.Save)
+            save.assert_called_once_with()
+            self.assertEqual(len(docs.documents), 2)
+            run(QtWidgets.QDialogButtonBox.Discard)
+            save.assert_called_once_with()
+        self.assertEqual(len(docs.documents), 1)
+        self.assertEqual(docs.current.path, str(first))
+        self.assertEqual(second.read_bytes(), original)
+
     def test_home_is_hidden_on_blank_designs_after_upgrading_old_settings(self):
         owner = self.owner
         owner.document_fingerprint = lambda: None  # The actual shell has no fingerprint for a blank design.
@@ -440,7 +504,7 @@ class ProjectDataPanelTest(unittest.TestCase):
 
     def test_fixed_workspace_copies_bundle_only_once_and_lists_user_projects(self):
         panel, asset = self.example_panel()
-        self.assertEqual(panel.workspace.count(), 2)
+        self.assertEqual(panel.workspace.count(), 3)
         copied = panel.examples.directory / asset.name
         self.assertEqual(copied.read_bytes(), asset.read_bytes())
         self.assertEqual(panel.projects.item(0).data(QtCore.Qt.UserRole), str(copied))
@@ -490,6 +554,82 @@ class ProjectDataPanelTest(unittest.TestCase):
         self.assertEqual(owner.document_tabs.tabText(owner.documents.index), target.stem)
         self.assertEqual(owner.documents.read_paths('pinned'), [str(target)])
         self.assertEqual(owner.documents.read_paths('recent'), [str(target)])
+
+    def test_project_context_menu_hosts_rename_and_trash_under_cube_and_rechecks_source(self):
+        owner = self.owner
+        path = self.snapshot('hosted', 2)
+        original = path.read_bytes()
+        owner.data_panel_toggle.click()
+        panel = owner.data_panel
+        manager = owner.action_manager
+        del owner.action_manager
+        owner.view_menu = QtWidgets.QMenu(owner.render_container)
+        owner.command_actions.update({key: owner.view_menu.addAction(key) for key in ('fit', 'projection')})
+        owner.show_scene_context_menu = Mock()
+        try:
+            with patch('UI.main.content.QtInteractor', side_effect=lambda parent, **kw: QtWidgets.QWidget(parent)):
+                owner.add_3d_viewport()
+        finally:
+            owner.action_manager = manager
+        owner.panel_inputs = PanelInputs(owner)
+        owner.operation_panel.navigation_size = lambda: (130, 130)
+        self.app.processEvents()
+
+        def run_menu(source, index, identity, click, *, replace=False):
+            menu = panel.menu_for(str(source))
+            observed = []
+
+            def operate():
+                dialog = owner.panel_inputs.active_dialog
+                if dialog is None:
+                    return
+                try:
+                    owner.operation_panel.reposition()
+                    observed.append((dialog.objectName(), dialog.parentWidget() is owner.operation_content,
+                                     dialog.isWindow(), manager.interaction_locked,
+                                     owner.operation_panel.y() == PANEL_MARGIN + 130))
+                    if replace:
+                        other = source.with_suffix('.tmp')
+                        other.write_bytes(b'replacement')
+                        other.replace(source)
+                    if isinstance(dialog, QtWidgets.QInputDialog):
+                        dialog.setTextValue('Hosted Rename')
+                    buttons = owner.operation_panel.findChild(QtWidgets.QDialogButtonBox)
+                    if index == 2:
+                        observed.append(buttons.button(QtWidgets.QDialogButtonBox.Cancel).isDefault())
+                    QtTest.QTest.mouseClick(buttons.button(click), QtCore.Qt.LeftButton)
+                finally:
+                    if owner.panel_inputs.active_dialog is dialog and dialog.isVisible():
+                        dialog.reject()
+
+            QtCore.QTimer.singleShot(0, operate)
+            menu.actions()[index].trigger()
+            self.assertEqual(observed, [(identity, True, False, True, True)] + ([True] if index == 2 else []))
+            self.assertTrue(owner.operation_panel.isHidden())
+            self.assertFalse(manager.interaction_locked)
+
+        ok, cancel = QtWidgets.QDialogButtonBox.Ok, QtWidgets.QDialogButtonBox.Cancel
+        renamed = path.with_name('Hosted Rename.fcad')
+        run_menu(path, 1, 'rename-local-project', cancel)
+        self.assertEqual(path.read_bytes(), original)
+        run_menu(path, 1, 'rename-local-project', ok, replace=True)
+        self.assertEqual(path.read_bytes(), b'replacement')
+        self.assertFalse(renamed.exists())
+        path.write_bytes(original)
+        run_menu(path, 1, 'rename-local-project', ok)
+        self.assertFalse(path.exists())
+        self.assertEqual(renamed.read_bytes(), original)
+        trash = renamed.with_suffix('.trashed')
+        with patch('UI.main.project_data_panel.trash_project_file', side_effect=lambda p: p.rename(trash)) as move:
+            run_menu(renamed, 2, 'trash-local-project', cancel)
+            run_menu(renamed, 2, 'trash-local-project', ok, replace=True)
+            move.assert_not_called()
+            self.assertEqual(renamed.read_bytes(), b'replacement')
+            renamed.write_bytes(original)
+            run_menu(renamed, 2, 'trash-local-project', ok)
+            move.assert_called_once_with(renamed)
+        self.assertEqual(trash.read_bytes(), original)
+        self.assertFalse(renamed.exists())
 
     def test_delete_example_confirms_moves_to_trash_and_never_resurrects_it(self):
         panel, asset = self.example_panel()

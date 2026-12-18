@@ -1,6 +1,6 @@
 """Model-space measurement for actual OCC faces, edges, points and solids."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 
 import build123d as cad
@@ -22,6 +22,7 @@ class PairMeasurement:
     xyz_delta_mm: tuple[float, float, float] | None = None
     center_distance_mm: float | None = None
     center_points: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+    delta_axes: tuple[tuple[float, float, float], ...] | None = None
 
 
 def geometry_quantities(shape):
@@ -101,6 +102,18 @@ def measure_pair(first, second):
              if isinstance(first, cad.Vertex) and isinstance(second, cad.Vertex) else None)
     center_distance, centers = _center_distance(first, second)
     return PairMeasurement(float(distance), *points, _angle(first, second), delta, center_distance, centers)
+
+
+def express_delta_in_frame(world_measurement, plane):
+    """Re-express the existing point pair without re-running a CAD measurement."""
+    if world_measurement is None or world_measurement.xyz_delta_mm is None or plane is None:
+        return world_measurement
+    axes = tuple(tuple(axis) for axis in (plane.x_dir, plane.y_dir, plane.z_dir))
+    world_delta = tuple(q - p for p, q in zip(world_measurement.first_point, world_measurement.second_point))
+    delta = tuple(sum(value * component for value, component in zip(world_delta, axis)) for axis in axes)
+    if not all(math.isfinite(value) for value in delta):
+        raise ValueError('The selected coordinate system cannot express a finite XYZ delta.')
+    return replace(world_measurement, xyz_delta_mm=delta, delta_axes=axes)
 
 
 def format_geometry_quantity(quantity, unit, decimals):

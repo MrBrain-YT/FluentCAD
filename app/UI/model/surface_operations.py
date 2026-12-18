@@ -75,7 +75,7 @@ def fillet_edges(shape, indices, radius, end_radius=None):
     return fillet_edge_groups(shape, [(indices, radius, end_radius)])
 
 
-def fillet_edge_groups(shape, groups, *, strict_scope=False):
+def fillet_edge_groups(shape, groups, *, strict_scope=False, allow_closed_chord_rims=False):
     """Build all rounds against the same input; never remap edges on a partially rounded shape."""
     from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 
@@ -113,7 +113,8 @@ def fillet_edge_groups(shape, groups, *, strict_scope=False):
     # Work on each touched solid in source order so Browser body IDs stay stable.
     if len(body.solids()) == 1:
         _, edges = _selected_edges(shape, sorted(used))
-        return _fillet_solid(body, groups, dict(zip(sorted(used), edges)), BRepFilletAPI_MakeFillet, strict_scope)
+        return _fillet_solid(body, groups, dict(zip(sorted(used), edges)), BRepFilletAPI_MakeFillet,
+                             strict_scope, allow_closed_chord_rims)
     pending = set(used)
     output = []
     for solid in body.solids():
@@ -127,7 +128,8 @@ def fillet_edge_groups(shape, groups, *, strict_scope=False):
                         for indices, radius, end, points, chord, reviewed in groups
                         if (local := [i for i in indices if i in edges])]
         if local_groups:
-            result = _fillet_solid(cad.Part([solid]), local_groups, edges, BRepFilletAPI_MakeFillet, strict_scope)
+            result = _fillet_solid(cad.Part([solid]), local_groups, edges, BRepFilletAPI_MakeFillet,
+                                   strict_scope, allow_closed_chord_rims)
             output.append(result.solids()[0])
         else:
             output.append(solid)
@@ -136,7 +138,7 @@ def fillet_edge_groups(shape, groups, *, strict_scope=False):
     return _validate(cad.Part(output))
 
 
-def _fillet_solid(body, groups, edges, make_fillet, strict_scope):
+def _fillet_solid(body, groups, edges, make_fillet, strict_scope, allow_closed_chord_rims):
     if not strict_scope and len(groups) == 1 and not any(groups[0][3:]) and groups[0][2] in (None, groups[0][1]):
         result = _validate(body.fillet(groups[0][1], list(edges.values())))
         if len(result.solids()) != 1:
@@ -156,7 +158,8 @@ def _fillet_solid(body, groups, edges, make_fillet, strict_scope):
                 chosen = [edges[i].wrapped for i in indices]
                 local_indices = [next(j for j, candidate in enumerate(local_edges)
                                       if candidate.wrapped.IsSame(edge)) for edge in chosen]
-                chord_radii = list(zip(chosen, planar_chord_radii(body, local_indices, radius)))
+                measures = planar_chord_radii(body, local_indices, radius, allow_closed_rim=allow_closed_chord_rims)
+                chord_radii = list(zip(chosen, measures, strict=True))
             variable = end is not None and (end != radius or points)
             for index in sorted(set(indices)):
                 edge = edges[index].wrapped

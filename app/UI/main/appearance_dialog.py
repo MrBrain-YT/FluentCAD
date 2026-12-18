@@ -4,6 +4,7 @@ import pyvista as pv
 
 from UI.main.appearance_favorites import AppearanceFavorites, favorite_key
 from UI.main.appearance_swatch_dialog import AppearanceSwatchDialog
+from UI.main.document_edit_adapter import recorded_edit
 from UI.model.appearance_finish import FINISH_KEYS, finish_key
 from UI.model.appearance_identity import validate_swatch_id
 from UI.model.appearance_palette import (
@@ -104,6 +105,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.browser = owner.model_browser
         self.part = self.manager.current_part
         self.graph = self.manager.parametric_graph
+        self.documents = getattr(owner, 'documents', None)
+        self.document = getattr(self.documents, 'current', None)
         self.bodies = list(self.part.solids())
         self.names = self.browser._current_body_ids()
         self.face_owners = self.browser.body_topology(self.bodies).owners
@@ -634,7 +637,8 @@ class AppearanceDialog(QtWidgets.QDialog):
         self.message.setVisible(bool(message))
 
     def _current_scene(self):
-        return self.manager.current_part is self.part and self.manager.parametric_graph is self.graph
+        return (self.manager.current_part is self.part and self.manager.parametric_graph is self.graph
+                and getattr(self.documents, 'current', None) is self.document)
 
     def _paint(self, targets, color, *, identity=None, finish=None):
         if not self._current_scene():
@@ -814,10 +818,17 @@ class AppearanceDialog(QtWidgets.QDialog):
             actor.SetVisibility(visible)
         self.previous_highlights.clear()
         self.browser.sync_scene_selection()
-        if result == QtWidgets.QDialog.Accepted and self._current_scene():
+        if result != QtWidgets.QDialog.Accepted or not self._current_scene():
+            self.browser.finish_appearance_preview()
+            return
+
+        def apply():
             self.browser.finish_appearance_preview(
                 bodies=self.draft if self.draft != self.original else None,
                 faces=self.faces if self.faces != self.original_faces else None,
                 palette=self.palette if self.palette != self.original_palette else None)
-        else:
-            self.browser.finish_appearance_preview()
+
+        try:
+            recorded_edit(self.owner, 'Appearance', apply)
+        except (ValueError, RuntimeError) as exc:
+            self.owner.report_status(str(exc))

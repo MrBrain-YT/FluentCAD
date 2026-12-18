@@ -4,6 +4,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.panel_inputs import viewport_notice
 from UI.main.sketch_import_preview import VectorImportPreview, VectorPlacementFields, vector_import_busy
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.sketch_import_placement import (
@@ -91,10 +92,9 @@ def insert_svg_command(owner):
         sketch = Feature.create(Path(path).stem[:128].strip() or 'SVG Sketch', 'planar_sketch', params, plane_id)
         additions.append(sketch)
         candidate = graph.inserting(len(features), additions) if graph is not None else FeatureGraph(additions)
-        manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
-        if graph is None:
-            manager.graph_undo.append(FeatureGraph().to_data())
+        manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True,
+                                         initial_undo=FeatureGraph() if graph is None else None)
         manager.show_parametric_profiles(sketch.id, append=True)
         owner.report_status(f'Inserted SVG sketch: {sketch.name}')
     except (ValueError, RuntimeError, OSError) as exc:
-        QtWidgets.QMessageBox.warning(owner.window, 'Insert SVG', str(exc))
+        viewport_notice(owner, 'Insert SVG', str(exc), warning=True)

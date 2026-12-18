@@ -8,6 +8,7 @@ from UI.model.sketch_offset import order_offset_chain
 from UI.model.thin_tangent_chain import candidate_curves, resolve_tangent_plan
 
 PIPE_KIND = 'pipe'
+PIPE_CLOSED_EDGE = 'closed_circle_tangent'
 PIPE_OPERATIONS = ('new_body', 'join', 'cut', 'intersect')
 PIPE_SECTIONS = ('circular', 'square', 'triangular')
 PIPE_CURVE_TYPES = (cad.GeomType.LINE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE)
@@ -236,11 +237,82 @@ def apply_pipe(tool, operation, base, names=(), body_ids=None):
     return result, tuple(range(len(output)))
 
 
+def _closed_solid_circle(edge):
+    if edge.geom_type != cad.GeomType.CIRCLE or not edge.is_closed:
+        raise ValueError('Choose a complete circular edge for a closed solid Pipe path.')
+    radius = edge.radius
+    if not math.isfinite(radius) or radius <= _PATH_TOLERANCE or not math.isclose(
+            native_path_length(edge), math.tau * radius, rel_tol=1.e-8):
+        raise ValueError('Choose a complete circular edge for a closed solid Pipe path.')
+
+
+def _local_circle_flow(edge, body):
+    frame = cad.Plane(body.location)
+    direction = edge.tangent_at(0).normalized()
+    return tuple(max(-1., min(1., direction.dot(axis))) for axis in (frame.x_dir, frame.y_dir, frame.z_dir))
+
+
+def pipe_solid_references(shape, identity, names, edge_index):
+    from UI.model.geometry_references import make_reference
+    from UI.model.plane_along_path import path_plane_references
+
+    edges = list(shape.edges())
+    if type(edge_index) is not int or not 0 <= edge_index < len(edges):
+        raise ValueError('The selected Pipe path edge is unavailable.')
+    edge = edges[edge_index]
+    if not edge.is_closed:
+        return path_plane_references(shape, identity, names, edge_index, extended=True), None
+    _closed_solid_circle(edge)
+    seam = [vertex for vertex in edge.vertices() if
+            (vertex.center() - edge.position_at(0)).length <= _PATH_TOLERANCE]
+    vertices = [i for i, vertex in enumerate(shape.vertices()) if any(vertex.is_same(v) for v in seam)]
+    if len(vertices) != 1:
+        raise ValueError('The solid circle has no stable seam to start the Pipe.')
+    refs = [make_reference(identity, shape, 'edge', edge_index, names, body_frame=True),
+            make_reference(identity, shape, 'vertex', vertices[0], names, body_frame=True)]
+    body_id = refs[0].get('body_id')
+    if (body_id is None or names.count(body_id) != 1
+            or any(ref.get('version') != 3 or ref.get('body_id') != body_id
+                   or ref.get('body_frame') is not True for ref in refs)):
+        raise ValueError('The solid circle has no stable seam to start the Pipe.')
+    return refs, list(_local_circle_flow(edge, shape.solids()[names.index(body_id)]))
+
+
+def _resolve_closed_pipe(refs, flow, results, body_names):
+    from UI.model.geometry_references import resolve_reference
+
+    identity = refs[0]['feature_id']
+    source, names = results.get(identity), body_names.get(identity, ())
+    body_id = refs[0].get('body_id')
+    if (source is None or not hasattr(source, 'solids') or not isinstance(body_id, str)
+            or names.count(body_id) != 1 or len(source.solids()) != len(names)
+            or any(ref.get('version') != 3 or ref.get('body_frame') is not True
+                   or ref.get('body_id') != body_id for ref in refs)):
+        raise ValueError('The solid circle has no stable seam to start the Pipe.')
+    if (not isinstance(flow, list) or len(flow) != 3
+            or any(type(value) not in (int, float) or not -1. <= value <= 1. for value in flow)
+            or abs(math.hypot(*flow) - 1.) > 1.e-8):
+        raise ValueError('The saved Pipe direction is invalid. Select the circle again.')
+    edge = source.edges()[resolve_reference(refs[0], source, identity, body_names=names)]
+    seam = source.vertices()[resolve_reference(refs[1], source, identity, body_names=names)]
+    _closed_solid_circle(edge)
+    if (not any(v.is_same(seam) for v in edge.vertices())
+            or (edge.position_at(0) - seam.center()).length > _PATH_TOLERANCE):
+        raise ValueError('The solid circle seam changed. Select the circle again.')
+    body = source.solids()[names.index(body_id)]
+    score = math.fsum(a * b for a, b in zip(_local_circle_flow(edge, body), flow, strict=True))
+    if abs(score) < 1. - 1.e-8:
+        raise ValueError('The saved Pipe direction changed. Select the circle again.')
+    return edge.reversed() if score < 0 else edge
+
+
 def pipe_input_id(args):
     has_sketch, has_edge = 'path' in args, 'solid_path' in args
     if has_sketch == has_edge:
         raise ValueError('Choose a sketch chain or a solid edge for Pipe, not both.')
     if has_sketch:
+        if PIPE_CLOSED_EDGE in args:
+            raise ValueError('A solid circle direction requires a solid Pipe path.')
         return pipe_path_source(args['path'])
     refs = args['solid_path']
     if (not isinstance(refs, list) or len(refs) != 2 or any(not isinstance(ref, dict) for ref in refs)
@@ -260,6 +332,9 @@ def pipe_input_edges(args, results, body_names):
         raise ValueError('Choose a valid pipe direction.')
     if 'path' in args:
         return pipe_path(args['path'], results, reverse=reverse)
+    if PIPE_CLOSED_EDGE in args:
+        edge = _resolve_closed_pipe(args['solid_path'], args[PIPE_CLOSED_EDGE], results, body_names)
+        return [edge.reversed() if reverse else edge]
     edge, start, _ = resolve_path_frame(args['solid_path'], results, body_names, extended=True)
     if edge.geom_type not in PIPE_CURVE_TYPES:
         raise ValueError('Choose an open straight, circular or elliptical solid edge.')

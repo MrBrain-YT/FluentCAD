@@ -1,13 +1,16 @@
 """Preview and export one supported flat pattern without changing the model."""
+import math
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.main.panel_inputs import run_viewport_tool
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.sheet_edge_flange import EDGE_FLANGE_KIND
+from UI.model.sheet_unfold import REFOLD_KIND
 from UI.model.sheet_flat_pattern import (SHEET_FLAT_PATTERN_KIND, export_flat_pattern_dxf, flat_pattern_input,
-                                         flat_pattern_parameters)
+                                         flat_pattern_parameters, dxf_destination_stamp, rectangle_corners, slot_profile)
 
 
 class FlatPatternView(QtWidgets.QWidget):
@@ -35,20 +38,69 @@ class FlatPatternView(QtWidgets.QWidget):
             scale = min(area.width() / result.length, area.height() / result.width)
             height, width = result.width * scale, result.length * scale
             left, top = area.center().x() - width / 2, area.center().y() - height / 2
-            outline = QtCore.QRectF(left, top, width, height)
-            # Draw at correct aspect ratio, preserve a distinct bend zone.
-            paint.fillRect(outline, QtGui.QColor('#b5cce6'))
-            paint.fillRect(QtCore.QRectF(left + result.bend_start * scale, top,
-                                         result.allowance * scale, height), QtGui.QColor('#86a8cc'))
+            def point(x, y):
+                return QtCore.QPointF(left + scale * x, top + height - scale * y)
+
+            vertices = result.outline
+            contour = QtGui.QPainterPath(point(*vertices[0]))
+            arcs = dict(result.outline_arcs)
+            for index, (x, y) in enumerate(vertices):
+                tx, ty = vertices[(index + 1) % len(vertices)]
+                if index in arcs:
+                    # The same quarter circle as in the native solid and DXF;
+                    # subdivision here is for the preview only.
+                    radius = result.relief[0]
+                    cx = result.bend_start - result.relief[1]
+                    cy = 0. if index == 1 else result.width
+                    start = math.atan2(y - cy, x - cx)
+                    for i in range(1, 13):
+                        angle = start - (math.pi / 2.) * i / 12.
+                        contour.lineTo(point(cx + radius * math.cos(angle), cy + radius * math.sin(angle)))
+                else:
+                    contour.lineTo(point(tx, ty))
+            contour.closeSubpath()
+            paint.fillPath(contour, QtGui.QColor('#b5cce6'))
+            lo, hi = result.bend_span
+            paint.fillRect(QtCore.QRectF(point(result.bend_start, hi), point(result.bend_end, lo)),
+                           QtGui.QColor('#86a8cc'))
             paint.setPen(QtGui.QPen(QtGui.QColor('#34495f'), 1.4))
-            paint.drawRect(outline)
+            paint.drawPath(contour)
+            for x, y, radius in result.holes:
+                hole = QtGui.QPainterPath()
+                hole.addEllipse(point(x, y), radius * scale, radius * scale)
+                paint.fillPath(hole, self.palette().base())
+                paint.drawPath(hole)
+            for rectangle in result.rectangles:
+                corners = rectangle_corners(*rectangle)
+                hole = QtGui.QPainterPath(point(*corners[0]))
+                for corner in corners[1:]:
+                    hole.lineTo(point(*corner))
+                hole.closeSubpath()
+                paint.fillPath(hole, self.palette().base())
+                paint.drawPath(hole)
+            for slot in result.slots:
+                vertices, arcs = slot_profile(*slot)
+                hole = QtGui.QPainterPath(point(*vertices[0]))
+                for i, start_vertex in enumerate(vertices):
+                    end_vertex = vertices[(i + 1) % len(vertices)]
+                    if i not in arcs:
+                        hole.lineTo(point(*end_vertex))
+                        continue
+                    cx, cy = ((a + b) * .5 for a, b in zip(start_vertex, end_vertex))
+                    radius = slot[3] * .5
+                    start_angle = math.atan2(start_vertex[1] - cy, start_vertex[0] - cx)
+                    for segment in range(1, 25):
+                        angle = start_angle + math.pi * segment / 24.
+                        hole.lineTo(point(cx + radius * math.cos(angle), cy + radius * math.sin(angle)))
+                hole.closeSubpath()
+                paint.fillPath(hole, self.palette().base())
+                paint.drawPath(hole)
             for x, visible, style in ((result.bend_center, self.centerline, QtCore.Qt.DashLine),
                                       (result.bend_start, self.extents, QtCore.Qt.DotLine),
                                       (result.bend_end, self.extents, QtCore.Qt.DotLine)):
                 if visible:
-                    at = left + x * scale
                     paint.setPen(QtGui.QPen(QtGui.QColor('#314d6b'), 1.1, style))
-                    paint.drawLine(QtCore.QPointF(at, top), QtCore.QPointF(at, top + height))
+                    paint.drawLine(point(x, lo), point(x, hi))
         finally:
             paint.end()
 
@@ -110,6 +162,30 @@ class FlatPatternDialog(QtWidgets.QDialog):
             allowance=f'{self.pattern.allowance / scale:.6g}', unit=self.unit))
 
 
+def confirm_dxf_replace(owner, destination, tr):
+    dialog = QtWidgets.QDialog(owner.window)
+    dialog.setWindowTitle(tr('Export Flat Pattern DXF'))
+    form = QtWidgets.QVBoxLayout(dialog)
+    label = QtWidgets.QLabel(dialog)
+    label.setTextFormat(QtCore.Qt.PlainText)
+    label.setWordWrap(True)
+    label.setText(tr('Replace the existing DXF file?') + '\n' + str(destination))
+    form.addWidget(label)
+    buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
+    replace_button = buttons.addButton(tr('Replace'), QtWidgets.QDialogButtonBox.AcceptRole)
+    replace_button.setAutoDefault(False)
+    cancel = buttons.button(QtWidgets.QDialogButtonBox.Cancel)
+    cancel.setDefault(True)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    form.addWidget(buttons)
+    cancel.setFocus()
+    try:
+        return run_viewport_tool(owner, dialog) == QtWidgets.QDialog.Accepted
+    finally:
+        dialog.deleteLater()
+
+
 def open_flat_pattern(owner, *, edit_id=None):
     if not owner._direct_model_allowed():
         return False
@@ -118,14 +194,14 @@ def open_flat_pattern(owner, *, edit_id=None):
     translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda value: value)
     feature = next((item for item in reversed(graph.features) if item.id == graph.latest_solid_id), None) if graph else None
     if (getattr(manager, 'active_component_occurrence', None) is not None
-            or feature is None or feature.kind != EDGE_FLANGE_KIND or graph.latest_solid is not manager.current_part):
-        owner.report_status(translate('Flat Pattern needs an active Edge Flange.'))
+            or feature is None or feature.kind not in (EDGE_FLANGE_KIND, REFOLD_KIND) or graph.latest_solid is not manager.current_part):
+        owner.report_status(translate('Flat Pattern needs an active Edge Flange or Refold step.'))
         return False
     existing = next((item for item in reversed(graph.features)
                      if item.input_id == feature.id and item.kind == SHEET_FLAT_PATTERN_KIND
                      and not item.suppressed), None)
     if edit_id is not None and (existing is None or existing.id != edit_id):
-        owner.report_status(translate('Flat Pattern needs an active Edge Flange.'))
+        owner.report_status(translate('Flat Pattern needs an active Edge Flange or Refold step.'))
         return False
     try:
         spec = flat_pattern_input(graph, feature.id)
@@ -136,7 +212,7 @@ def open_flat_pattern(owner, *, edit_id=None):
     dialog = FlatPatternDialog(owner, spec, manager.document_units, translate,
                                saved=existing.parameters if existing else None)
     try:
-        if dialog.exec() != QtWidgets.QDialog.Accepted:
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
             return False
         if manager.parametric_graph is not graph or graph.to_data() != original:
             owner.report_status(translate('The sheet changed. Reopen Flat Pattern to export the updated blank.'))
@@ -164,16 +240,20 @@ def open_flat_pattern(owner, *, edit_id=None):
         destination = Path(answer)
         if destination.suffix.casefold() != '.dxf':
             destination = destination.with_suffix('.dxf')
-        if destination.exists() and QtWidgets.QMessageBox.question(
-                owner.window, translate('Export Flat Pattern DXF'),
-                translate('Replace the existing DXF file?'), QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-                QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
+        stamp = dxf_destination_stamp(destination)
+        if stamp is not None and not confirm_dxf_replace(owner, destination, translate):
             return False
-        if manager.parametric_graph is not graph or graph.to_data() != original:
-            owner.report_status(translate('The sheet changed. Reopen Flat Pattern to export the updated blank.'))
-            return False
+
+        def before_write():
+            if (manager.parametric_graph is not graph or manager.current_part is not graph.latest_solid
+                    or graph.to_data() != original):
+                raise ValueError('The sheet changed. Reopen Flat Pattern to export the updated blank.')
+            if dxf_destination_stamp(destination) != stamp:
+                raise ValueError('The DXF destination changed. Review it and try again.')
+
+        before_write()
         export_flat_pattern_dxf(dialog.pattern, destination, centerline=dialog.centerline.isChecked(),
-                                extents=dialog.extents.isChecked())
+                                extents=dialog.extents.isChecked(), before_write=before_write)
     except (OSError, ValueError, RuntimeError) as exc:
         owner.report_status(translate(str(exc)))
         return False

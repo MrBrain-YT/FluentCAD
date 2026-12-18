@@ -187,8 +187,8 @@ def path_station(edge, start, mode, value, *, extended=False):
     return (distance if at_start else length - distance), at_start
 
 
-def object_station(edge, start, target):
-    """Require one exact contact with the finite curve and return arc length from the saved start."""
+def _object_stations(edge, start, target):
+    """Return every proven station for this target on one finite edge."""
     _, forward = path_station(edge, start, 'relative', 0., extended=True)
     curve, first, last = native_curve(edge)
     tolerance = max(1e-7, 1e-9 * edge.length)
@@ -201,16 +201,25 @@ def object_station(edge, start, target):
     for param in sorted(params):
         if not unique or abs(param - unique[-1]) > eps:
             unique.append(param)
-    if len(unique) != 1:
-        raise ValueError('The point must meet the path at exactly one station.')
-    param = min(last, max(first, unique[0]))
-    length = GCPnts_AbscissaPoint.Length_s(edge.geom_adaptor(), first, param, 1e-10)
     path_length = native_path_length(edge)
-    if not math.isfinite(length):
-        raise ValueError('The point has no finite arc-length station.')
     direction = edge.is_forward == forward
-    distance = length if direction else path_length - length
-    return min(path_length, max(0., distance))
+    stations = []
+    for value in unique:
+        param = min(last, max(first, value))
+        length = GCPnts_AbscissaPoint.Length_s(edge.geom_adaptor(), first, param, 1e-10)
+        if not math.isfinite(length):
+            raise ValueError('The point has no finite arc-length station.')
+        distance = length if direction else path_length - length
+        stations.append(min(path_length, max(0., distance)))
+    return tuple(stations)
+
+
+def object_station(edge, start, target):
+    """Require one exact contact with the finite curve from the saved start."""
+    stations = _object_stations(edge, start, target)
+    if len(stations) != 1:
+        raise ValueError('The point must meet the path at exactly one station.')
+    return stations[0]
 
 
 def point_along_edge(edge, start, mode, value, *, extended=False):
@@ -250,3 +259,226 @@ def plane_along_edge(edge, start, mode, value, *, body_frame=None, extended=Fals
             axis = min(axes, key=lambda candidate: round(abs(candidate.dot(direction)), 10))
             transverse = (axis - direction * axis.dot(direction)).normalized()
     return cad.Plane(point, x_dir=transverse, z_dir=direction)
+
+
+PATH_CHAIN = 'path_chain'
+
+
+def _chain_curves(sketch, tokens):
+    from UI.model.thin_tangent_chain import candidate_curves
+
+    if (not 2 <= len(tokens) <= 32 or any(not isinstance(token, str) or not token for token in tokens)
+            or len(set(tokens)) != len(tokens)):
+        raise ValueError('Select 2–32 different curves in one open planar sketch path.')
+    curves = candidate_curves(sketch, wanted=set(tokens))
+    if len(curves) != len(tokens):
+        raise ValueError('A path segment is hidden from the sketch topology, missing, or ambiguous.')
+    for edge in curves.values():
+        _require_path_edge(edge, extended=True)
+    return curves
+
+
+def _ordered_path_chain(sketch, tokens):
+    from UI.model.sketch_offset import order_offset_chain
+
+    curves = _chain_curves(sketch, tokens)
+    try:
+        ordered = order_offset_chain(curves, tokens[0])
+    except ValueError as exc:
+        raise ValueError('Select one connected open chain with no branches.') from exc
+    edges = tuple(curves[token].reversed() if reverse else curves[token] for token, reverse in ordered)
+    if (edges[0].position_at(0) - edges[-1].position_at(1)).length <= 1.e-7:
+        raise ValueError('A construction path chain must be open.')
+    return tuple(token for token, _ in ordered), edges
+
+
+def sketch_chain_references(sketch, feature_id, tokens):
+    ordered, edges = _ordered_path_chain(sketch, tokens)
+    state = getattr(sketch, 'constraint_status', None)
+    start = edges[0].position_at(0)
+    points = state.points if state is not None else {}
+    matching = [name for name, point in points.items()
+                if (sketch.plane.from_local_coords((*point, 0.)) - start).length <= 1.e-7]
+    if len(matching) != 1:
+        raise ValueError('The path chain needs one unique named start point.')
+    saved = [{'kind': 'sketch_curve', 'feature_id': feature_id, 'curve': token} for token in ordered]
+    return [*saved, {'kind': 'sketch_point', 'feature_id': feature_id, 'name': matching[0]}]
+
+
+def _resolve_sketch_path_chain(references, results):
+    if (not isinstance(references, (list, tuple)) or not 3 <= len(references) <= 33
+            or any(not isinstance(ref, dict) for ref in references)
+            or len({ref.get('feature_id') for ref in references if isinstance(ref.get('feature_id'), str)}) != 1
+            or any(not isinstance(ref.get('feature_id'), str) for ref in references)
+            or any(ref.get('kind') != 'sketch_curve' for ref in references[:-1])
+            or references[-1].get('kind') != 'sketch_point'
+            or not isinstance(references[-1].get('name'), str)):
+        raise ValueError('A chain requires named curves and one named endpoint from the same sketch.')
+    sketch = results.get(references[0]['feature_id'])
+    tokens = tuple(ref.get('curve') for ref in references[:-1])
+    ordered, edges = _ordered_path_chain(sketch, tokens)
+    state = getattr(sketch, 'constraint_status', None)
+    point = state.points.get(references[-1].get('name')) if state is not None else None
+    if point is None:
+        raise ValueError('The saved path chain start is unavailable.')
+    start = sketch.plane.from_local_coords((*point, 0.))
+    first = (edges[0].position_at(0) - start).length <= 1.e-7
+    last = (edges[-1].position_at(1) - start).length <= 1.e-7
+    if first == last:
+        raise ValueError('The saved path chain start is no longer one endpoint.')
+    if last:
+        ordered = ordered[::-1]
+        edges = tuple(edge.reversed() for edge in reversed(edges))
+    if ordered != tokens:
+        raise ValueError('The saved path chain segment order changed.')
+    return edges, sketch.plane
+
+
+def _solid_chain_order(named):
+    from UI.model.sketch_offset import order_offset_chain
+
+    for edge in named.values():
+        _require_path_edge(edge, extended=True)
+    ordered = order_offset_chain(named, next(iter(named)))
+    edges = tuple(named[key].reversed() if reverse else named[key] for key, reverse in ordered)
+    if (edges[0].position_at(0) - edges[-1].position_at(1)).length <= 1.e-7:
+        raise ValueError('A construction path chain must be open.')
+    return tuple(key for key, _ in ordered), edges
+
+
+def solid_chain_references(shape, feature_id, body_names, edge_indices):
+    edges = list(shape.edges())
+    indices = tuple(sorted(edge_indices))
+    if (not 2 <= len(indices) <= 32 or len(set(indices)) != len(indices)
+            or any(type(index) is not int or not 0 <= index < len(edges) for index in indices)):
+        raise ValueError('Select 2–32 different open solid edges from one body.')
+    keys, ordered = _solid_chain_order({str(index): edges[index] for index in indices})
+    start = ordered[0].position_at(0)
+    endpoints = [vertex for vertex in ordered[0].vertices() if (vertex.center() - start).length <= 1.e-7]
+    hits = [i for i, vertex in enumerate(shape.vertices()) if any(vertex.is_same(item) for item in endpoints)]
+    if len(hits) != 1:
+        raise ValueError('The path chain needs one unique start vertex.')
+    refs = [make_reference(feature_id, shape, 'edge', int(key), body_names, body_frame=True) for key in keys]
+    refs.append(make_reference(feature_id, shape, 'vertex', hits[0], body_names, body_frame=True))
+    resolve_path_chain(refs, {feature_id: shape}, {feature_id: body_names})
+    return refs
+
+
+def _solid_chain_frame(edges, location):
+    origin = edges[0].position_at(0)
+    direction = (edges[0].position_at(1) - origin).normalized()
+    zero = cad.Vertex(0., 0., 0.).moved(location).center()
+    axes = tuple(cad.Vertex(*axis).moved(location).center() - zero for axis in ((1, 0, 0), (0, 1, 0), (0, 0, 1)))
+    probe = next((normal for edge in edges for t in (0., .5, 1.)
+                  if (normal := direction.cross(edge.position_at(t) - origin)).length > 1.e-7), None)
+    if probe is None:
+        axis = min(axes, key=lambda basis: round(abs(basis.dot(direction)), 10))
+        probe = axis - direction * axis.dot(direction)
+    normal = probe.normalized()
+    facing = max(axes, key=lambda basis: round(abs(normal.dot(basis)), 10))
+    if normal.dot(facing) < 0.:
+        normal = -normal
+    frame = cad.Plane(origin, x_dir=direction, z_dir=normal)
+    for edge in edges:
+        bounds = frame.to_local_coords(edge).bounding_box()
+        if max(abs(bounds.min.Z), abs(bounds.max.Z)) > 1.e-6:
+            raise ValueError('Select solid edges lying in one plane for this path chain.')
+    return frame
+
+
+def _resolve_solid_path_chain(references, results, names):
+    shape_id = references[0].get('feature_id')
+    body_id = references[0].get('body_id')
+    if (not isinstance(shape_id, str) or not isinstance(body_id, str)
+            or any((ref.get('feature_id'), ref.get('body_id')) != (shape_id, body_id)
+                   or ref.get('version') != 3 or ref.get('body_frame') is not True for ref in references)
+            or any(ref.get('kind') != 'edge' for ref in references[:-1])
+            or references[-1].get('kind') != 'vertex'):
+        raise ValueError('A solid path chain needs stable edges and a start vertex from one body.')
+    shape, body_names = results.get(shape_id), tuple(names.get(shape_id, ()))
+    if shape is None or body_names.count(body_id) != 1:
+        raise ValueError('The solid path chain body is no longer available.')
+    all_edges, all_vertices = list(shape.edges()), list(shape.vertices())
+    indices = tuple(resolve_reference(ref, shape, shape_id, body_names=body_names) for ref in references[:-1])
+    if len(set(indices)) != len(indices):
+        raise ValueError('Solid path chain edges merged or became ambiguous.')
+    order, edges = _solid_chain_order({str(index): all_edges[index] for index in indices})
+    vertex = all_vertices[resolve_reference(references[-1], shape, shape_id, body_names=body_names)]
+    start = vertex.center()
+    first = (edges[0].position_at(0) - start).length <= 1.e-7
+    last = (edges[-1].position_at(1) - start).length <= 1.e-7
+    if first == last:
+        raise ValueError('The saved path chain start is no longer one endpoint.')
+    if last:
+        order = order[::-1]
+        edges = tuple(edge.reversed() for edge in reversed(edges))
+    if order != tuple(map(str, indices)) or not any(v.is_same(vertex) for v in edges[0].vertices()):
+        raise ValueError('The saved solid path chain topology or segment order changed.')
+    location = shape.solids()[body_names.index(body_id)].location
+    return edges, _solid_chain_frame(edges, location)
+
+
+def resolve_path_chain(references, results, names):
+    if not (isinstance(references, (list, tuple)) and 3 <= len(references) <= 33
+            and all(isinstance(ref, dict) for ref in references)):
+        raise ValueError('Select one open path chain of 2–32 curves and its saved start point.')
+    if references[0].get('kind') == 'edge':
+        return _resolve_solid_path_chain(references, results, names)
+    return _resolve_sketch_path_chain(references, results)
+
+
+def resolve_sketch_path_chain(references, results):
+    return _resolve_sketch_path_chain(references, results)
+
+
+def path_chain_length(edges):
+    length = math.fsum(native_path_length(edge) for edge in edges)
+    if not math.isfinite(length) or length <= 1.e-7:
+        raise ValueError('The path chain has no finite length.')
+    return length
+
+
+def chain_object_station(edges, target):
+    """Merge adjacent-edge witnesses only at the same global path station."""
+    offset, distinct = 0., []
+    threshold = max(1.e-8, path_chain_length(edges) * 1.e-10)
+    for edge in edges:
+        for value in _object_stations(edge, edge.position_at(0), target):
+            station = offset + value
+            if not any(abs(station - prior) <= threshold for prior in distinct):
+                distinct.append(station)
+        offset += native_path_length(edge)
+    if len(distinct) != 1:
+        raise ValueError('The point must meet the entire path chain at exactly one station.')
+    return distinct[0]
+
+
+def path_chain_station(edges, frame, mode, value, *, plane):
+    length = path_chain_length(edges)
+    if not math.isfinite(value) or mode not in ('relative', 'distance'):
+        raise ValueError('Choose a finite relative position or distance for the path chain.')
+    if mode == 'relative':
+        if not 0. <= value <= 1.:
+            raise ValueError('Relative position must be between 0 and 1.')
+        value *= length
+    if not 0. <= value <= length + 1.e-8 * max(length, 1.):
+        raise ValueError('Distance must lie within the selected path.')
+    value = min(value, length)
+    epsilon = max(1.e-9, 1.e-11 * length)
+    for i, edge in enumerate(edges):
+        span = native_path_length(edge)
+        if value <= span + epsilon or i == len(edges) - 1:
+            adaptor, parameter = _native_path_sample(edge, min(value, span))
+            if not plane:
+                return cad.Vector(adaptor.Value(parameter).Coord())
+            origin, tangent = _native_derivative(adaptor, parameter)
+            tangent = tangent if edge.is_forward else -tangent
+            if i < len(edges) - 1 and value >= span - epsilon:
+                following = edges[i + 1]
+                next_adaptor, next_parameter = _native_path_sample(following, 0.)
+                _, other = _native_derivative(next_adaptor, next_parameter)
+                other = other if following.is_forward else -other
+                if tangent.dot(other) < 1. - 1.e-9:
+                    raise ValueError('There is no unique normal plane at this sharp path corner.')
+            return cad.Plane(origin, x_dir=frame.z_dir, z_dir=tangent)
+        value -= span

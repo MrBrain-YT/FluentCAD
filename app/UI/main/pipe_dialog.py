@@ -12,9 +12,9 @@ from UI.model.expressions import model_expression
 from UI.model.feature_graph import Feature
 from UI.model.pipe_component import install_new_pipe
 from UI.model.sketch_pipe import (
-    PIPE_CURVE_TYPES, PIPE_KIND, pipe_input_edges, pipe_input_id, pipe_tangent_expansion,
+    PIPE_CLOSED_EDGE, PIPE_CURVE_TYPES, PIPE_KIND, pipe_input_edges, pipe_input_id, pipe_solid_references,
+    pipe_tangent_expansion,
 )
-from UI.model.plane_along_path import path_plane_references
 from UI.model.parametric_sketch import ParametricSketch
 from UI.model.thin_tangent_chain import candidate_curves
 
@@ -60,12 +60,13 @@ class PipeDialog(QtWidgets.QDialog):
             if curves:
                 self.curves[sketch_id] = curves
         self.solid_path = settings.get('solid_path')
+        self.solid_flow = settings.get(PIPE_CLOSED_EDGE)
         edge_source = self.solid_path[0]['feature_id'] if self.solid_path else self.base_id
         self.edge_source = edge_source
         self.stock = self.source.results.get(edge_source)
         self.stock_edges = self._eligible_stock_edges(hidden_body_ids)
         if not self.curves and not self.stock_edges:
-            raise ValueError('Create an open sketch path or select an open edge of a solid first.')
+            raise ValueError('Create a sketch path or select an open or circular edge of a solid first.')
         _, preselected = manager.selected_sketch_operation_inputs()
         self.path = list(map(tuple, settings.get('path', ()))) if editing else [
             ref for ref in preselected if ref in self.curves.get(ref[0], {})]
@@ -215,7 +216,7 @@ class PipeDialog(QtWidgets.QDialog):
                    if names[index] is not None and names.count(names[index]) == 1
                    and (names[index] not in hidden_body_ids or names[index] == saved_body) for edge in body.edges()}
         return {index: edge for index, edge in enumerate(stock_edges)
-                if edge.geom_type in PIPE_CURVE_TYPES and not edge.is_closed
+                if edge.geom_type in PIPE_CURVE_TYPES and (not edge.is_closed or edge.geom_type == cad.GeomType.CIRCLE)
                 and hash(edge.wrapped) in visible}
 
     def _using_solid_edge(self):
@@ -280,7 +281,7 @@ class PipeDialog(QtWidgets.QDialog):
 
     def _clear_path(self):
         if self._using_solid_edge():
-            self.solid_path = None
+            self.solid_path = self.solid_flow = None
         else:
             self.path.clear()
         self._redraw_path()
@@ -292,12 +293,15 @@ class PipeDialog(QtWidgets.QDialog):
             return
         if self._using_solid_edge():
             try:
-                refs = path_plane_references(self.stock, self.edge_source,
-                                             self.source.body_names[self.edge_source], ref, extended=True)
+                refs, flow = pipe_solid_references(self.stock, self.edge_source,
+                                                   self.source.body_names[self.edge_source], ref)
             except (ValueError, RuntimeError) as exc:
                 self.message.setText(self.translate(str(exc)))
                 return
-            self.solid_path = None if refs == self.solid_path else refs
+            if refs == self.solid_path:
+                self.solid_path = self.solid_flow = None
+            else:
+                self.solid_path, self.solid_flow = refs, flow
         elif ref in self.path:
             self.path.remove(ref)
         else:
@@ -349,6 +353,8 @@ class PipeDialog(QtWidgets.QDialog):
                       reverse=self.reverse.isChecked(), operation=self._model_operation())
         if self._using_solid_edge():
             params['solid_path'] = self.solid_path
+            if self.solid_flow is not None:
+                params[PIPE_CLOSED_EDGE] = self.solid_flow
         else:
             params['path'] = [list(ref) for ref in self.path]
         if self.base_id:
@@ -386,7 +392,7 @@ class PipeDialog(QtWidgets.QDialog):
         creating_component = self.operation.currentData() == 'new_component'
         self.form.setRowVisible(self.component_name, creating_component)
         if self._using_solid_edge() and not self.solid_path:
-            self.message.setText(self.translate('Click one open straight, circular or elliptical edge of the solid.'))
+            self.message.setText(self.translate('Click an open solid edge or a complete circular edge.'))
         elif not self._using_solid_edge() and not self.path:
             self.message.setText(self.translate('Choose a sketch and select its connected segments, or use the whole sketch.'))
         else:

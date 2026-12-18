@@ -280,7 +280,10 @@ class MultiViewScene:
         if sources is None:
             return
         self._sync_camera_centers()
-        actors = {key: actor for key, actor in sources.items() if key not in self.excluded_geometry}
+        # MeshScene may stage or retire hidden props until its draw succeeds.
+        # Only the canonical mesh names belong in the pane mirrors.
+        actors = {key: actor for key, actor in sources.items()
+                  if key not in self.excluded_geometry and not key.startswith('mesh-scene-transaction-')}
         actors.update(self.extra_geometry())
         # All panes read one source state; only the per-pane copies differ.
         props = capture_scene_props(actors)

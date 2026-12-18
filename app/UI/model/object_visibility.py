@@ -9,6 +9,7 @@ CATEGORY_LABELS = {
     'origin': 'Origins',
     'sketch': 'Sketches',
     'construction': 'Construction',
+    'joint_origin': 'Joint Origins',
 }
 
 OBJECT_CATEGORIES = {
@@ -18,6 +19,16 @@ OBJECT_CATEGORIES = {
     'construction': 'construction',
     'datum': 'construction',
 }
+
+
+def project_object_category(manager, key):
+    kind, identity = key
+    if kind == 'datum' and (graph := getattr(manager, 'parametric_graph', None)) is not None:
+        from UI.model.joint_origin import JOINT_ORIGIN_KINDS
+
+        if (feature := graph.feature_step(identity)) is not None and feature.kind in JOINT_ORIGIN_KINDS:
+            return 'joint_origin'
+    return OBJECT_CATEGORIES.get(kind)
 
 
 def validate_hidden_categories(value):

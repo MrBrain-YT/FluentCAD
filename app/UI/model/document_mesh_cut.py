@@ -10,6 +10,7 @@ from UI.model.document_mesh_cap import close_planar_cut
 from UI.model.mesh_diagnostics import diagnose_mesh
 
 
+INDEXED_FILL = 'indexed'
 _PLANE_AXIS = {'YZ': 0, 'XZ': 1, 'XY': 2}
 _STATES = tuple(itertools.product((-1, 0, 1), repeat=3))
 
@@ -68,14 +69,16 @@ def _shared_cut_edges(faces, states, points, axis, offset):
     return edge_ids, np.concatenate((points, cut_points))
 
 
-def _clip_side(faces, codes, edge_ids, points, original_count, sign, cancelled):
+def _clip_side(faces, codes, edge_ids, points, original_count, sign, cancelled, *, labels=None):
     pieces = []
+    piece_groups = []
     order = np.argsort(codes, kind='stable')
     limits = np.searchsorted(codes[order], np.arange(28))
     for code, states in enumerate(_STATES):
         if cancelled is not None and cancelled():
             return None
-        subset = faces[order[limits[code]:limits[code + 1]]]
+        selected = order[limits[code]:limits[code + 1]]
+        subset = faces[selected]
         if not len(subset):
             continue
         polygon = []
@@ -89,6 +92,8 @@ def _clip_side(faces, codes, edge_ids, points, original_count, sign, cancelled):
         # Clip against one plane, so triangles become at most quads.
         for index in range(1, len(polygon) - 1):
             pieces.append(np.column_stack((polygon[0], polygon[index], polygon[index + 1])))
+            if labels is not None:
+                piece_groups.append(labels[selected])
     if not pieces:
         raise ValueError('The plane did not create two nonempty mesh sides.')
     triangles = np.concatenate(pieces)
@@ -98,11 +103,24 @@ def _clip_side(faces, codes, edge_ids, points, original_count, sign, cancelled):
     after = diagnose_mesh(geometry)
     if after.non_manifold_edges or after.inconsistent_edges or after.degenerate_faces or after.duplicate_faces:
         raise ValueError('The cut produced invalid geometry. No mesh was added.')
-    return geometry, vertices
+    return geometry, vertices, np.concatenate(piece_groups) if labels is not None else None
 
 
 def cut_mesh_copy(geometry, plane, offset, mode='split', *, fill=False, cancelled=None):
-    """Return one or both independent sides; original geometry is immutable."""
+    """Return one or both independent geometry sides for legacy callers."""
+    result = _cut_mesh(geometry, plane, offset, mode, fill=fill, cancelled=cancelled)
+    return None if result is None else tuple((sign, side) for sign, side, _ in result)
+
+
+def cut_mesh_document_copy(source, plane, offset, mode='split', *, fill=False, cancelled=None):
+    """Retain each split triangle's source group and label entirely new caps."""
+    labels = source.group_labels if source.face_groups else None
+    return _cut_mesh(source.geometry, plane, offset, mode, fill=fill, cancelled=cancelled, labels=labels)
+
+
+def _cut_mesh(geometry, plane, offset, mode, *, fill, cancelled, labels=None):
+    if type(fill) is not bool and not (type(fill) is str and fill == INDEXED_FILL):
+        raise ValueError('Choose a supported cut fill type.')
     datum = isinstance(plane, DatumCutFrame)
     if (not datum and (not isinstance(plane, str) or plane not in _PLANE_AXIS)
             or mode not in ('positive', 'negative', 'split')):
@@ -153,12 +171,13 @@ def cut_mesh_copy(geometry, plane, offset, mode='split', *, fill=False, cancelle
     wanted = (1, -1) if mode == 'split' else ((1,) if mode == 'positive' else (-1,))
     outputs = []
     for sign in wanted:
-        clipped = _clip_side(faces, codes, edge_ids, output_points, len(points), sign, cancelled)
+        clipped = _clip_side(faces, codes, edge_ids, output_points, len(points), sign, cancelled, labels=labels)
         if clipped is None:
             return None
-        result, vertices = clipped
+        result, vertices, inherited = clipped
+        clipped_count = result.triangle_count
         if fill:
-            result = close_planar_cut(result, axis, offset, cancelled=cancelled)
+            result = close_planar_cut(result, axis, offset, indexed_only=fill == INDEXED_FILL, cancelled=cancelled)
             if result is None:
                 return None
         if datum:
@@ -170,5 +189,12 @@ def cut_mesh_copy(geometry, plane, offset, mode='split', *, fill=False, cancelle
             if (fill and report.issues or report.non_manifold_edges or report.inconsistent_edges
                     or report.degenerate_faces or report.duplicate_faces or report.coincident_vertices):
                 raise ValueError('The cut produced invalid geometry. No mesh was added.')
-        outputs.append((sign, result))
+        groups = b''
+        if inherited is not None:
+            if fill:
+                inherited = np.r_[inherited, np.full(result.triangle_count - clipped_count, int(labels.max()) + 1,
+                                                     dtype=np.uint32)]
+            _, compact = np.unique(inherited, return_inverse=True)
+            groups = compact.astype('<u4', copy=False).tobytes()
+        outputs.append((sign, result, groups))
     return tuple(outputs)

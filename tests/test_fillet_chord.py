@@ -10,7 +10,7 @@ import build123d as cad
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from UI.model.fillet_chord import planar_chord_radii
+from UI.model.fillet_chord import CLOSED_RIM_CHORD, planar_chord_radii
 from UI.model.surface_operations import fillet_edge_groups
 
 
@@ -92,3 +92,44 @@ class ChordFilletGeometryTests(unittest.TestCase):
                 archive.writestr('manifest.json', json.dumps(manifest))
             with self.assertRaisesRegex(ValueError, 'edge treatment data version'):
                 load_snapshot(downgraded)
+
+
+    def test_closed_cylinder_rim_uses_exact_meridional_chord_and_native_history(self):
+        from UI.model.feature_graph import Feature, FeatureGraph
+        from UI.model.geometry_references import make_reference
+        from UI.model.snapshot import load_snapshot, save_snapshot
+
+        stock_step = Feature.create('Cylinder', 'primitive', {'type': 'cylinder', 'dimensions': [12., 24.]})
+        prefix = FeatureGraph([stock_step])
+        stock = prefix.latest_solid
+        edges = tuple(stock.edges())
+        edge_id = max((i for i, edge in enumerate(edges) if edge.geom_type == cad.GeomType.CIRCLE),
+                      key=lambda i: edges[i].center().Z)
+        chord = 2. * math.sqrt(2.)
+        self.assertAlmostEqual(planar_chord_radii(stock, [edge_id], chord, allow_closed_rim=True)[0], 2.)
+        with self.assertRaisesRegex(ValueError, 'radius smaller than the rim'):
+            planar_chord_radii(stock, [edge_id], 19., allow_closed_rim=True)
+        ref = make_reference(stock_step.id, stock, 'edge', edge_id, prefix.body_names[stock_step.id])
+        fillet_step = Feature.create('Rim Chord', 'fillet', {
+            'edge_groups': [{'edges': [ref], 'chord_length': chord}],
+            CLOSED_RIM_CHORD: True,
+        }, stock_step.id)
+        graph = prefix.inserting(1, [fillet_step])
+        self.assertEqual(graph.latest_solid_id, fillet_step.id)
+        # Pappus/integral about the cylinder axis: missing material is the
+        # rim's r×r square minus a tangent quarter-disk in section.
+        removed = 2. * math.pi * (10. * (4. - math.pi) + 8./6.)
+        self.assertAlmostEqual(stock.volume - graph.latest_solid.volume, removed, places=5)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'rim.fcad'
+            save_snapshot(path, graph.latest_solid, [], [], feature_graph=graph)
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 165)
+            restored = load_snapshot(path, include_feature_graph=True)[-1]
+            self.assertEqual(restored.latest_solid_id, fillet_step.id)
+
+    def test_closed_chord_mode_does_not_accept_trimmed_arc(self):
+        stock = cad.extrude(cad.SlotOverall(10, 4), amount=5)
+        arc = next(i for i, edge in enumerate(stock.edges()) if edge.geom_type == cad.GeomType.CIRCLE)
+        with self.assertRaisesRegex(ValueError, 'closed rim'):
+            planar_chord_radii(stock, [arc], .5, allow_closed_rim=True)

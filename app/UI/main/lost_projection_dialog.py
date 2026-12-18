@@ -20,7 +20,8 @@ class LostProjectionDialog(QtWidgets.QDialog):
         for i, row in enumerate(rows, 1):
             kinds = {'edge': 'Edge', 'vertex': 'Vertex', 'sketch_curve': 'Sketch curve',
                      'face': 'Face', 'body': 'Body silhouette'}
-            item = QtWidgets.QTreeWidgetItem([f'{i}. {kinds.get(row.kind, row.kind)}', row.source_name])
+            kind = 'Surface projection' if row.surface_projection else kinds.get(row.kind, row.kind)
+            item = QtWidgets.QTreeWidgetItem([f'{i}. {kind}', row.source_name])
             item.setData(0, QtCore.Qt.UserRole, row.identifier)
             table.addTopLevelItem(item)
         table.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
@@ -60,7 +61,7 @@ class LostProjectionDialog(QtWidgets.QDialog):
             if not row.can_relink:
                 message += '\nRelink here supports single edges, vertices, sketch curves, and compatible rectangular faces.'
             if not row.can_break:
-                message += '\nThis projection does not have supported saved planar curves or points.'
+                message += '\nThis projection does not have supported saved curves or points.'
         elif rows:
             message = f'{len(rows)} projections selected. Select one to relink it.'
             if not self.break_link.isEnabled():

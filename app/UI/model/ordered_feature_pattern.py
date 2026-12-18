@@ -4,6 +4,8 @@ from math import isclose
 
 import build123d as cad
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCP.Standard import Standard_Failure
+from OCP.TopTools import TopTools_ListOfShape
 
 from UI.model.body_pattern import (BODY_PATTERN_OPTIONS, body_pattern_slots,
                                    dependencies as placement_dependencies)
@@ -98,7 +100,7 @@ def review_sequence(features, selected, results, all_names):
 def _records(spec):
     if not isinstance(spec, dict) or set(spec) != {'steps', 'target', 'mode', 'placement'}:
         raise ValueError('Invalid ordered feature pattern settings.')
-    if (spec.get('mode') not in ('identical', 'adjust') or not isinstance(spec.get('target'), str)
+    if (spec.get('mode') not in ('identical', 'adjust', 'optimized') or not isinstance(spec.get('target'), str)
             or not spec['target'] or len(spec['target']) > 4096):
         raise ValueError('Choose a named target body and a valid calculation mode.')
     return validate_material_records(spec.get('steps'))
@@ -207,6 +209,76 @@ def apply_ordered_changes(shape, owner, changes, slots, *, adjusted=None, transf
     return result
 
 
+def apply_optimized_changes(shape, owner, changes, slots):
+    """Copy disjoint native result regions in one non-destructive Boolean.
+
+    The volume total is a whole-batch certificate: disjoint cut regions
+    cannot remove more volume than they contain, so any clipped cut lowers
+    the total. Disjoint additive regions cannot contribute more than their
+    volume either, and the one-solid requirement proves attachment.
+    """
+    bodies = list(shape.solids())
+    if not 0 <= owner < len(bodies) or not changes:
+        raise ValueError('Choose the exact named target body.')
+    if (not slots or len(slots) > MAX_COPIES
+            or sum(len(change.regions) for change in changes) * len(slots) > MAX_REGION_PLACEMENTS):
+        raise ValueError(f'Choose at least one enabled instance and up to {MAX_REGION_PLACEMENTS} total material placements.')
+    directions = {change.kind for change in changes}
+    if len(directions) != 1:
+        raise ValueError('Optimized requires only additive or only subtractive operations. Use Identical for mixed operations.')
+    adding = directions == {'join'}
+    stock = bodies[owner]
+    neighbors = tuple(body for i, body in enumerate(bodies) if i != owner)
+    originals = [region for change in changes for region in change.regions]
+    occupied = list(originals)
+    copies = []
+    for slot, location in slots:
+        for seed in originals:
+            instance = seed.moved(location)
+            if not instance.wrapped.IsPartner(seed.wrapped) or not instance.is_valid:
+                raise ValueError(f'Instance {slot} could not copy the exact native faces.')
+            if any(_touching(instance, other) for other in occupied):
+                raise ValueError(f'Instance {slot} overlaps or touches an original or copied region.')
+            if any(_touching(instance, other) for other in neighbors):
+                raise ValueError(f'Instance {slot} touches an unrelated body.')
+            copies.append(instance)
+            occupied.append(instance)
+    arguments, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+    arguments.Append(stock.wrapped)
+    for copy in copies:
+        tools.Append(copy.wrapped)
+    try:
+        builder = (BRepAlgoAPI_Fuse if adding else BRepAlgoAPI_Cut)()
+        builder.SetArguments(arguments)
+        builder.SetTools(tools)
+        builder.SetNonDestructive(True)
+        builder.Build()
+        if not builder.IsDone() or builder.Shape().IsNull():
+            raise ValueError('The optimized feature pattern could not attach or remove all copied faces.')
+        native = _pieces(cad.Compound(builder.Shape()))
+    except (Standard_Failure, RuntimeError) as exc:
+        raise ValueError('The optimized feature pattern could not attach or remove all copied faces.') from exc
+    expected = sum(tool.volume for tool in copies)
+    if (len(native) != 1 or not native[0].is_valid
+            or not isclose((native[0].volume - stock.volume) * (1. if adding else -1.), expected,
+                           rel_tol=1.e-7, abs_tol=MINIMUM_VOLUME)):
+        raise ValueError('The optimized pattern would clip copied geometry or change the target solid count.')
+    bodies[owner] = native[0]
+    result = cad.Part(bodies)
+    actual = tuple(result.solids())
+    if (len(actual) != len(bodies) or not result.is_valid
+            or any(not before.is_same(after) for before, after in zip(bodies, actual, strict=True))):
+        raise ValueError('The optimized pattern did not preserve the reviewed body identities.')
+    return result
+
+
+def apply_pattern_mode(shape, owner, spec, changes, slots, features, results, all_names, number):
+    if spec['mode'] == 'optimized':
+        return apply_optimized_changes(shape, owner, changes, slots)
+    adjusted = adjust_recipe(spec, changes, features, results, all_names, number)
+    return apply_ordered_changes(shape, owner, changes, slots, adjusted=adjusted)
+
+
 def adjust_recipe(spec, changes, features, results, all_names, number):
     if spec['mode'] == 'identical':
         return None
@@ -228,6 +300,5 @@ def rebuild_ordered_pattern(shape, source_id, spec, features, results, all_names
     names = all_names.get(source_id, ())
     owner = resolve_solid_body_reference(spec['target'], list(shape.solids()), names)
     slots, disabled = ordered_slots(spec, shape, source_id, names, results, number, count)
-    adjusted = adjust_recipe(spec, changes, features, results, all_names, number)
-    return apply_ordered_changes(shape, owner, changes, [(key, location) for key, location in slots
-                                                        if key not in disabled], adjusted=adjusted), owner
+    enabled = [(key, location) for key, location in slots if key not in disabled]
+    return apply_pattern_mode(shape, owner, spec, changes, enabled, features, results, all_names, number), owner

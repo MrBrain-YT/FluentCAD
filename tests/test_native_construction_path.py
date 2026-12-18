@@ -11,7 +11,9 @@ import numpy as np
 
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.plane_along_path import (
-    native_path_length, object_station, plane_along_edge, point_along_edge, resolve_path_frame, sketch_path_references,
+    PATH_CHAIN, chain_object_station, native_path_length, object_station, path_chain_length, path_chain_station, plane_along_edge,
+    point_along_edge, resolve_path_chain, resolve_path_frame, resolve_sketch_path_chain, sketch_chain_references,
+    sketch_path_references, solid_chain_references,
 )
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 from UI.model.snapshot import load_snapshot, save_snapshot
@@ -32,6 +34,109 @@ def design():
 
 
 class NativeConstructionPathTest(unittest.TestCase):
+    def test_open_sketch_chain_uses_total_physical_length_and_declines_a_sharp_corner_plane(self):
+        datum = Feature.create('Tilted support', 'datum_plane', {'normal': [0., 1., 1.], 'x_dir': [1., 0., 0.]})
+        sketch = Feature.create('Bent path', 'planar_sketch', {
+            'points': {'a': [0., 0.], 'b': [4., 0.], 'c': [4., 'rise']},
+            'entities': [{'type': 'line', 'points': ['a', 'b', 'c']}],
+        }, datum.id)
+        graph = FeatureGraph([datum, sketch], {'rise': 6.})
+        curves = projectable_sketch_curves(graph.results[sketch.id])
+        refs = sketch_chain_references(graph.results[sketch.id], sketch.id, [name for name, _ in curves])
+        edges, frame = resolve_sketch_path_chain(refs, graph.results)
+        self.assertAlmostEqual(path_chain_length(edges), 10.)
+        self.assertEqual(refs[-1]['name'], 'a')
+        point = Feature.create('At bend', 'datum_point', {'method': 'point_along_path', PATH_CHAIN: True,
+                               'references': refs, 'distance': 4.})
+        plane = Feature.create('After bend', 'datum_plane', {'method': 'plane_along_path', PATH_CHAIN: True,
+                               'references': refs, 'relative': .7})
+        edited = graph.inserting(len(graph.features), [point, plane])
+        np.testing.assert_allclose(tuple(edited.results[point.id]), tuple(frame.from_local_coords((4., 0., 0.))))
+        self.assertAlmostEqual(edited.results[plane.id].z_dir.dot(frame.y_dir), 1.)
+        self.assertAlmostEqual(edited.results[plane.id].x_dir.dot(frame.z_dir), 1.)
+        with self.assertRaisesRegex(ValueError, 'sharp path corner'):
+            path_chain_station(edges, frame, 'distance', 4., plane=True)
+        with self.assertRaisesRegex(ValueError, 'within the selected path'):
+            path_chain_station(edges, frame, 'distance', 11., plane=False)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'chain.fcad'
+            save_snapshot(path, None, [], [], feature_graph=edited)
+            with ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 116)
+            reopened = load_snapshot(path, include_feature_graph=True)[-1]
+        reopened.set_parameters({'rise': 10.})
+        np.testing.assert_allclose(tuple(reopened.results[plane.id].origin),
+                                   tuple(frame.from_local_coords((4., 5.8, 0.))), atol=1.e-7)
+        self.assertIn(plane.id, reopened.replacing(replace(sketch, suppressed=True)).blocked)
+
+    def test_chain_to_object_accepts_one_joint_not_a_repeated_contact_and_reopens(self):
+        plane = Feature.create('XY', 'datum_plane', {})
+        sketch = Feature.create('Bent path', 'planar_sketch', {
+            'points': {'a': [0., 0.], 'b': ['first', 0.], 'c': ['first', 6.]},
+            'entities': [{'type': 'line', 'points': ['a', 'b', 'c']}],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch], {'first': 4.})
+        curves = projectable_sketch_curves(graph.results[sketch.id])
+        refs = sketch_chain_references(graph.results[sketch.id], sketch.id, [name for name, _ in curves])
+        target = {'kind': 'sketch_point', 'feature_id': sketch.id, 'name': 'b'}
+        plane_step = Feature.create('After corner', 'datum_plane', {'method': 'plane_along_path', PATH_CHAIN: True,
+                                    'references': [*refs, target], 'object_offset': 2.})
+        point_step = Feature.create('Before corner', 'datum_point', {'method': 'point_along_path', PATH_CHAIN: True,
+                                    'references': [*refs, target], 'object_offset': -1.})
+        graph = graph.inserting(len(graph.features), [plane_step, point_step])
+        np.testing.assert_allclose(tuple(graph.results[plane_step.id].origin), (4., 2., 0.))
+        np.testing.assert_allclose(tuple(graph.results[point_step.id]), (3., 0., 0.))
+        edges, _ = resolve_sketch_path_chain(refs, graph.results)
+        self.assertAlmostEqual(chain_object_station(edges, cad.Vector(4., 0., 0.)), 4.)
+        with self.assertRaisesRegex(ValueError, 'exactly one station'):
+            chain_object_station(edges, cad.Vector(4., 0., 1.))
+        crossing = (cad.Edge.make_line((-2, -2, 0), (2, 2, 0)),
+                    cad.Edge.make_line((2, 2, 0), (2, -2, 0)),
+                    cad.Edge.make_line((2, -2, 0), (-2, 2, 0)))
+        with self.assertRaisesRegex(ValueError, 'exactly one station'):
+            chain_object_station(crossing, cad.Vector(0., 0., 0.))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'chain-to-object.fcad'
+            save_snapshot(path, None, [], [], feature_graph=graph)
+            with ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 117)
+            reopened = load_snapshot(path, include_feature_graph=True)[-1]
+        reopened.set_parameters({'first': 5.})
+        np.testing.assert_allclose(tuple(reopened.results[plane_step.id].origin), (5., 2., 0.), atol=1.e-7)
+        np.testing.assert_allclose(tuple(reopened.results[point_step.id]), (4., 0., 0.), atol=1.e-7)
+
+    def test_solid_path_keeps_one_body_start_and_planarity_through_archive(self):
+        box = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': ['width', 8., 6.]})
+        graph = FeatureGraph([box], {'width': 10.})
+        solid, names = graph.latest_solid, graph.body_names[box.id]
+        targets = ((0., 4., 3.), (5., 0., 3.), (5., -4., 0.))
+        picks = [next(i for i, edge in enumerate(solid.edges())
+                      if (edge.center() - cad.Vector(*center)).length <= 1.e-7) for center in targets]
+        refs = solid_chain_references(solid, box.id, names, picks[:2])
+        self.assertEqual({ref['body_id'] for ref in refs}, {names[0]})
+        edges, frame = resolve_path_chain(refs, graph.results, graph.body_names)
+        self.assertAlmostEqual(path_chain_length(edges), 18.)
+        expected = path_chain_station(edges, frame, 'distance', 3., plane=True)
+        with self.assertRaisesRegex(ValueError, 'lying in one plane'):
+            solid_chain_references(solid, box.id, names, picks)
+        step = Feature.create('Solid chain plane', 'datum_plane', {
+            'method': 'plane_along_path', PATH_CHAIN: True, 'references': refs, 'distance': 3.,
+        })
+        graph = graph.inserting(len(graph.features), [step])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'solid-chain.fcad'
+            save_snapshot(path, graph.latest_solid, [], [], feature_graph=graph)
+            with ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 118)
+            reopened = load_snapshot(path, include_feature_graph=True)[-1]
+        actual = reopened.results[step.id]
+        np.testing.assert_allclose(tuple(actual.origin), tuple(expected.origin), atol=1.e-8)
+        np.testing.assert_allclose(tuple(actual.z_dir), tuple(expected.z_dir), atol=1.e-8)
+        reopened.set_parameters({'width': 12.})
+        updated, _ = resolve_path_chain(refs, reopened.results, reopened.body_names)
+        self.assertAlmostEqual(path_chain_length(updated), 20.)
+        self.assertIn(step.id, reopened.replacing(replace(box, suppressed=True)).blocked)
+
     def test_exact_signed_length_and_conic_normal_after_reversing_edge(self):
         ellipse = cad.Edge.make_ellipse(14., 6., start_angle=12., end_angle=154.)
         start = ellipse.position_at(0)

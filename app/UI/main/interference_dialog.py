@@ -121,8 +121,8 @@ class InterferenceDialog(QtWidgets.QDialog):
         self.units.currentIndexChanged.connect(self.refill_table)
         unit_row.addRow(self.text('Display units'), self.units)
         result_layout.addLayout(unit_row)
-        self.table = QtWidgets.QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels([self.text('Body pair'), self.text('Volume')])
+        self.table = QtWidgets.QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels([self.text('Body pair'), self.text('Volume'), self.text('Coincident area')])
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
@@ -130,6 +130,8 @@ class InterferenceDialog(QtWidgets.QDialog):
         self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
         self.table.horizontalHeader().setStretchLastSection(False)
         self.table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
+        self.table.setColumnHidden(2, True)
         self.table.horizontalHeader().setSortIndicator(1, QtCore.Qt.DescendingOrder)
         self.table.setSortingEnabled(True)
         self.table.setMinimumHeight(140)
@@ -392,6 +394,7 @@ class InterferenceDialog(QtWidgets.QDialog):
         try:
             self.table.setSortingEnabled(False)
             self.table.clearContents()
+            self.table.setColumnHidden(2, not self.contact.isChecked())
             self.table.setRowCount(len(self.records))
             for i, record in enumerate(self.records):
                 name = self.pair_name(record)
@@ -404,6 +407,12 @@ class InterferenceDialog(QtWidgets.QDialog):
                     volume.setToolTip(f'{self.text("Coincident area")}: {self.area_text(record.contact_area_mm2)}')
                 self.table.setItem(i, 0, pair)
                 self.table.setItem(i, 1, volume)
+                area = VolumeItem(record.contact_area_mm2, '—' if record.contact_issue else
+                                  self.area_text(record.contact_area_mm2))
+                if record.contact_issue:
+                    area.setToolTip(record.contact_issue)
+                area.setData(_KEY_ROLE, record.key)
+                self.table.setItem(i, 2, area)
             self.table.setSortingEnabled(True)
             for row in range(self.table.rowCount()):
                 if key is not None and tuple(self.table.item(row, 0).data(_KEY_ROLE)) == key:
@@ -424,10 +433,13 @@ class InterferenceDialog(QtWidgets.QDialog):
         self.zoom_button.setEnabled(record is not None)
         if record is None:
             self.details.clear()
-        elif record.kind == 'overlap':
-            self.details.setText(f'{self.pair_name(record)}\n{self.text("Interference volume")}: {self.volume_text(record.volume_mm3)}')
         else:
-            self.details.setText(f'{self.pair_name(record)}\n{self.text("Coincident area")}: {self.area_text(record.contact_area_mm2)}')
+            lines = [self.pair_name(record)]
+            if record.volume_mm3 > 0.:
+                lines.append(f'{self.text("Interference volume")}: {self.volume_text(record.volume_mm3)}')
+            if record.contact_area_mm2 > 0.:
+                lines.append(f'{self.text("Coincident area")}: {self.area_text(record.contact_area_mm2)}')
+            self.details.setText('\n'.join(lines))
         try:
             self.overlay.show(self.records, key, show_all=self.show_all.isChecked())
         except (ValueError, RuntimeError, Standard_Failure) as exc:

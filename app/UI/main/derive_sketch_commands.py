@@ -104,9 +104,8 @@ def insert_derived_sketch(owner):
             raise ValueError('The project changed. Open the Derive command again.')
         baseline = graph if graph is not None else FeatureGraph()
         candidate, key = prepare_derive_sketch_insert(baseline, source, identity)
-        manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=part is not None)
-        if graph is None:
-            manager.graph_undo.append(baseline.to_data())
+        manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=part is not None,
+                                         initial_undo=baseline if graph is None else None)
         manager.show_browser_sketch(key)
         if graph is None or not graph.features:
             manager.plotter.reset_camera()

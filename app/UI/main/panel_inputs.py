@@ -16,10 +16,10 @@ class PanelInputs:
         old_expanded = owner.operation_title.isChecked()
         was_open = not owner.operation_panel.isHidden()
         previous_dialog = self.active_dialog
-        footer = getattr(owner.operation_panel, 'footer', None)
-        restore_footer = footer is not None and not footer.isHidden()
-        if restore_footer:
-            footer.hide()
+        panel = owner.operation_panel
+        prior_buttons = getattr(panel, 'hosted_buttons', None)
+        if prior_buttons is not None:
+            panel.return_buttons(prior_buttons[0])
         self.active_dialog = dialog
         shortcuts = [(shortcut, shortcut.isEnabled()) for shortcut in getattr(owner, 'shortcuts', ())
                      if shortcut is not getattr(owner, 'escape_shortcut', None)]
@@ -36,35 +36,49 @@ class PanelInputs:
         for widget in previous:
             widget.hide()
         loop = QtCore.QEventLoop()
-        dialog.finished.connect(loop.quit)
-        owner.show_operation_panel(dialog)
-        loop.exec()
-        result = dialog.result()
-        layout.removeWidget(dialog)
-        dialog.hide()
-        dialog.setParent(None)
-        if was_open:
-            owner.operation_title.setText(old_title)
-            for widget in previous:
-                widget.show()
-            if restore_footer:
-                footer.show()
-            owner.operation_title.setChecked(old_expanded)
-            if hasattr(owner.operation_panel, 'queue_reposition'):
-                owner.operation_panel.queue_reposition()
-        else:
-            owner.operation_panel.hide()
-        if palette is not None:
-            palette.setEnabled(palette_enabled)
-        if tabs is not None:
-            tabs.setEnabled(tabs_enabled)
-        for shortcut, enabled in shortcuts:
-            shortcut.setEnabled(enabled)
-        self.active_dialog = previous_dialog
-        # The caller may release its modeling lock after exec_dialog returns.
-        if (sync := getattr(owner, 'sync_cube_navigation', None)) is not None:
-            QtCore.QTimer.singleShot(0, sync)
-        return result
+        ended = False
+
+        def done(_result):
+            nonlocal ended
+            ended = True
+            loop.quit()
+
+        dialog.finished.connect(done)
+        try:
+            owner.show_operation_panel(dialog)
+            if hasattr(panel, 'host_buttons'):
+                panel.host_buttons(dialog)
+                panel.queue_reposition()
+            if not ended:
+                loop.exec()
+            return dialog.result()
+        finally:
+            dialog.finished.disconnect(done)
+            if hasattr(panel, 'return_buttons'):
+                panel.return_buttons(dialog)
+            layout.removeWidget(dialog)
+            dialog.hide()
+            dialog.setParent(None)
+            self.active_dialog = previous_dialog
+            if was_open:
+                owner.operation_title.setText(old_title)
+                for widget in previous:
+                    widget.show()
+                if prior_buttons is not None:
+                    panel.host_buttons(prior_buttons[0])
+                owner.operation_title.setChecked(old_expanded)
+                if hasattr(owner.operation_panel, 'queue_reposition'):
+                    owner.operation_panel.queue_reposition()
+            else:
+                owner.operation_panel.hide()
+            if palette is not None:
+                palette.setEnabled(palette_enabled)
+            if tabs is not None:
+                tabs.setEnabled(tabs_enabled)
+            for shortcut, enabled in shortcuts:
+                shortcut.setEnabled(enabled)
+            if (sync := getattr(owner, 'sync_cube_navigation', None)) is not None:
+                QtCore.QTimer.singleShot(0, sync)
 
     def _input(self, title, label, mode):
         dialog = QtWidgets.QInputDialog()
@@ -110,3 +124,35 @@ class PanelInputs:
         dialog.setDoubleValue(value)
         accepted = self.exec_dialog(dialog) == QtWidgets.QDialog.Accepted
         return dialog.doubleValue(), accepted
+
+
+def run_viewport_tool(owner, dialog):
+    """Reuse the actual hosted panel, with a native fallback for embedded hosts."""
+    bridge = getattr(owner, 'panel_inputs', None)
+    if isinstance(bridge, PanelInputs):
+        return bridge.exec_dialog(dialog)
+    return dialog.exec()
+
+
+def viewport_notice(owner, title, message, *, warning=False):
+    tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
+    if not isinstance(getattr(owner, 'panel_inputs', None), PanelInputs):
+        show = QtWidgets.QMessageBox.warning if warning else QtWidgets.QMessageBox.information
+        return show(owner.window, tr(title), tr(message))
+    panel = QtWidgets.QDialog(owner.window)
+    panel.setObjectName('modelingViewportNotice')
+    panel.setWindowTitle(tr(title))
+    panel.setProperty('noticeSeverity', 'warning' if warning else 'information')
+    layout = QtWidgets.QVBoxLayout(panel)
+    body = QtWidgets.QLabel(tr(message))
+    body.setTextFormat(QtCore.Qt.PlainText)
+    body.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse | QtCore.Qt.TextSelectableByKeyboard)
+    body.setWordWrap(True)
+    layout.addWidget(body)
+    buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok, panel)
+    buttons.accepted.connect(panel.accept)
+    layout.addWidget(buttons)
+    try:
+        return run_viewport_tool(owner, panel)
+    finally:
+        panel.deleteLater()

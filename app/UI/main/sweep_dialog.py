@@ -166,7 +166,8 @@ class SweepDialog(QtWidgets.QDialog):
         self.analysis_detail.setValue(4)
         checks.addRow(self.translate('Count'), self.analysis_detail)
         self.analysis_curvature = QtWidgets.QComboBox(self)
-        for label, key in [('Gaussian', 'gaussian'), ('Minimum', 'minimum'), ('Maximum', 'maximum')]:
+        for label, key in [('Gaussian', 'gaussian'), ('Minimum', 'minimum'), ('Maximum', 'maximum'),
+                           ('Mean curvature', 'mean')]:
             self.analysis_curvature.addItem(self.translate(label), key)
         checks.addRow(self.translate('Curvature'), self.analysis_curvature)
         self.analysis_limit = QtWidgets.QDoubleSpinBox(self)

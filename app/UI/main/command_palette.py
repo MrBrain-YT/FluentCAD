@@ -57,8 +57,9 @@ _HEADINGS = {
 
 
 class CommandPalette(QtWidgets.QDialog):
-    def __init__(self, parent, entries, settings, workspace, available, *, translate=lambda value: value):
-        super().__init__(parent, QtCore.Qt.Popup | QtCore.Qt.FramelessWindowHint)
+    def __init__(self, parent, entries, settings, workspace, available, *, translate=lambda value: value, hosted=False):
+        super().__init__(parent, QtCore.Qt.Widget if hosted else QtCore.Qt.Popup | QtCore.Qt.FramelessWindowHint)
+        self.hosted = hosted
         self.settings = settings
         self.workspace = f'commands/{workspace}'
         self.available = available
@@ -71,8 +72,9 @@ class CommandPalette(QtWidgets.QDialog):
         self.setObjectName('commandPalette')
         self.setWindowTitle(translate('Shortcuts'))
         self.setAccessibleName(translate('Command shortcuts'))
-        self.setMinimumWidth(328)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
+        if not hosted:
+            self.setMinimumWidth(328)
+            self.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
         layout.setSpacing(5)
@@ -111,7 +113,8 @@ class CommandPalette(QtWidgets.QDialog):
         self.pin.setCheckable(True)
         row.addWidget(self.pin)
         layout.addWidget(self.footer)
-        layout.setSizeConstraint(QtWidgets.QLayout.SetFixedSize)
+        if not hosted:
+            layout.setSizeConstraint(QtWidgets.QLayout.SetFixedSize)
         for key, step in (('Up', -1), ('Down', 1)):
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), self.query)
             shortcut.setContext(QtCore.Qt.WidgetShortcut)
@@ -119,6 +122,11 @@ class CommandPalette(QtWidgets.QDialog):
         self.rebuild_favorites()
         self.refresh()
         self.query.setFocus()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.hosted:
+            self.query.setFocus(QtCore.Qt.OtherFocusReason)
 
     def open_at(self, anchor):
         self.anchor = QtCore.QPoint(anchor)
@@ -149,6 +157,7 @@ class CommandPalette(QtWidgets.QDialog):
             button.hide()
             button.deleteLater()
         shown = [key for key in dict.fromkeys(self.pinned) if key in self.entries]
+        columns = 7 if self.hosted else 9
         for index, key in enumerate(shown):
             action = self.entries[key]
             title = action.text().replace('&', '')
@@ -162,9 +171,9 @@ class CommandPalette(QtWidgets.QDialog):
             button.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
             button.customContextMenuRequested.connect(
                 lambda _position, command=key: self.change_pin(command, focus_search=True))
-            self.grid.addWidget(button, index // 9, index % 9)
-        for column in range(10):
-            self.grid.setColumnStretch(column, int(column == 9))
+            self.grid.addWidget(button, index // columns, index % columns)
+        for column in range(columns + 1):
+            self.grid.setColumnStretch(column, int(column == columns))
 
     def refresh(self):
         current = self.results.currentItem()

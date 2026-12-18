@@ -59,6 +59,7 @@ class MovePlaneHandlesTest(unittest.TestCase):
         view.renderer = plotter.renderer
 
         handle = MoveAxisHandles.__new__(MoveAxisHandles)
+        handle.basis = MoveAxisHandles._validated_basis(None)
         fields = {}
         for axis, value in zip('XYZ', (1., -2., 7.)):
             field = fields['d' + axis] = QtWidgets.QDoubleSpinBox()

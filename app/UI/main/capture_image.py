@@ -1,6 +1,9 @@
 """Export the rendered CAD canvas, not the application's chrome."""
 from pathlib import Path
 
+from UI.main.export_overwrite_review import review_export_targets
+from UI.main.panel_inputs import run_viewport_tool
+
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -8,7 +11,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 MAX_CAPTURE_PIXELS = 32_000_000
 
 
-def capture_canvas(plotter, path, *, scale=1, transparent=False):
+def capture_canvas(plotter, path, *, scale=1, transparent=False, before_replace=None):
     """Write a PNG without changing the model, camera, or live window size."""
     if type(scale) is not int or scale not in (1, 2, 3):
         raise ValueError('Choose a supported resolution.')
@@ -30,9 +33,14 @@ def capture_canvas(plotter, path, *, scale=1, transparent=False):
     output = QtCore.QSaveFile(str(path))
     if not output.open(QtCore.QIODevice.WriteOnly):
         raise OSError(output.errorString())
-    if not image.save(output, 'PNG'):
+    try:
+        if not image.save(output, 'PNG'):
+            raise OSError('Could not encode the canvas as PNG.')
+        if before_replace is not None:
+            before_replace()
+    except (OSError, RuntimeError, ValueError):
         output.cancelWriting()
-        raise OSError('Could not encode the canvas as PNG.')
+        raise
     if not output.commit():
         raise OSError(output.errorString())
 
@@ -59,27 +67,58 @@ class CaptureImageDialog(QtWidgets.QDialog):
 
 
 def capture_image_command(owner):
-    if not owner.plotter.isVisible():
-        owner.report_status('Open a design to capture the model view.')
-        return
-    dialog = CaptureImageDialog(owner)
-    accepted = dialog.exec() == QtWidgets.QDialog.Accepted
-    scale, transparent = dialog.scale.currentData(), dialog.transparent.isChecked()
-    dialog.deleteLater()
-    if not accepted:
-        return
-    chooser = QtWidgets.QFileDialog(owner.window, 'Save model image', 'FluentCAD.png', 'PNG image (*.png)')
+    tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
+    plotter = owner.plotter
+    if not plotter.isVisible():
+        owner.report_status(tr('Open a design to capture the model view.'))
+        return False
+
+    def pin():
+        manager = getattr(owner, 'action_manager', None)
+        return (getattr(getattr(owner, 'documents', None), 'current', None),
+                manager, getattr(manager, 'current_part', None), getattr(manager, 'parametric_graph', None))
+
+    expected = pin()
+    def verify():
+        if owner.plotter is not plotter or not plotter.isVisible() or any(
+                before is not after for before, after in zip(expected, pin(), strict=True)):
+            raise ValueError('The model changed. Reopen Capture Image.')
+
+    panel = CaptureImageDialog(owner)
+    try:
+        if run_viewport_tool(owner, panel) != QtWidgets.QDialog.Accepted:
+            return False
+        scale, transparent = panel.scale.currentData(), panel.transparent.isChecked()
+    finally:
+        panel.deleteLater()
+    chooser = QtWidgets.QFileDialog(owner.window, tr('Save model image'), 'FluentCAD.png', tr('PNG image (*.png)'))
     chooser.setAcceptMode(QtWidgets.QFileDialog.AcceptMode.AcceptSave)
     chooser.setDefaultSuffix('png')
-    accepted = chooser.exec() == QtWidgets.QDialog.Accepted
-    paths = chooser.selectedFiles() if accepted else ()
-    chooser.deleteLater()
-    if not paths:
-        return
-    path = Path(paths[0])
+    chooser.setOption(QtWidgets.QFileDialog.Option.DontConfirmOverwrite)
     try:
-        capture_canvas(owner.plotter, path, scale=scale, transparent=transparent)
+        paths = chooser.selectedFiles() if chooser.exec() == QtWidgets.QDialog.Accepted else ()
+    finally:
+        chooser.deleteLater()
+    if not paths:
+        return False
+    try:
+        verify()
+        path = Path(paths[0]).absolute()
+        if not path.suffix:
+            path = path.with_suffix('.png')
+        if path.suffix.casefold() != '.png':
+            raise ValueError('Choose a .png filename for the captured image.')
+        recheck = review_export_targets(owner, (path,), identity='capturePngOverwriteReview',
+                                        title='Save model image', prompt='Replace the existing PNG image?', translate=tr)
+        if recheck is None:
+            return False
+        def before_replace():
+            verify()
+            recheck()
+        before_replace()
+        capture_canvas(plotter, path, scale=scale, transparent=transparent, before_replace=before_replace)
     except (OSError, RuntimeError, ValueError) as exc:
-        QtWidgets.QMessageBox.warning(owner.window, 'Capture Image', str(exc))
-    else:
-        owner.report_status(f'Image saved: {path.name}')
+        owner.report_status(tr('Could not save model image: {error}').format(error=tr(str(exc))))
+        return False
+    owner.report_status(tr('Image saved: {name}').format(name=path.name))
+    return True

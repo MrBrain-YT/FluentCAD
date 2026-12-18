@@ -141,7 +141,7 @@ class ObjectVisibilityTest(unittest.TestCase):
         with patch.object(self.plotter, 'render', wraps=self.plotter.render) as render:
             for action in self.controls.visibility_actions.values():
                 action.trigger()
-            self.assertEqual(render.call_count, 3)
+            self.assertEqual(render.call_count, 4)
         self.assertEqual(self.browser.export_visibility(), before)
         self.browser.refresh(self.manager)
         self.assertTrue(all(self.checked(key) for key in keys))
@@ -189,6 +189,39 @@ class ObjectVisibilityTest(unittest.TestCase):
         self.assertEqual(manager.selected_face_ids, {0})
         selection.select([('sketch', self.sketch_id)])
         self.assertFalse(selection.outlines)
+
+    def test_joint_origin_mask_is_independent_preserves_browser_eye_and_reopens(self):
+        from UI.main.select_named import project_search_objects
+        from test_joint_origin import insert_origin
+
+        graph, origin, _ = insert_origin(self.manager.parametric_graph)
+        self.manager.install_parametric_graph(graph, preserve_camera=True)
+        self.manager.set_datum_plane_visible(origin.id, True)
+        self.browser.refresh(self.manager)
+        key = ('datum', origin.id)
+        actor = self.actor(self.manager.datum_actor_name(origin.id))
+        construction = self.actor(self.manager.datum_actor_name(self.datum_id))
+        self.manager.project_selection.select([key])
+        self.assertIn(actor, self.manager.selected_scene_actors)
+        self.controls.visibility_actions['joint_origin'].trigger()
+        self.assertTrue(self.checked(key))
+        self.assertFalse(actor.GetVisibility())
+        self.assertTrue(construction.GetVisibility())
+        self.assertNotIn(actor, self.manager.selected_scene_actors)
+        self.assertNotIn(key, self.manager.project_selection.outlines)
+        self.assertNotIn(key, {item.key for item in project_search_objects(self.owner, 'name')})
+        self.manager.project_selection.select([key])
+        self.assertNotIn(key, self.manager.project_selection.outlines)
+        saved = self.controls.snapshot()
+        self.assertIn('joint_origin', saved['hidden_categories'])
+        with tempfile.TemporaryDirectory() as loc:
+            path = Path(loc) / 'masked-joint.fcad'
+            save_snapshot(path, self.manager.current_part, [], [], feature_graph=graph, view=saved)
+            self.assertIn('joint_origin', load_snapshot(path, include_view=True)[-1]['hidden_categories'])
+        self.controls.visibility_actions['joint_origin'].trigger()
+        self.controls.visibility_actions['construction'].trigger()
+        self.assertTrue(actor.GetVisibility())
+        self.assertFalse(construction.GetVisibility())
 
     def test_selecting_a_plane_temporarily_reveals_work_planes_then_restores_state(self):
         manager = self.manager

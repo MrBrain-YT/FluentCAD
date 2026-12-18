@@ -52,6 +52,7 @@ class InterferenceResult:
     contact_area_mm2: float = 0.
     solid: object = None
     faces: tuple = ()
+    contact_issue: str | None = None
 
     @property
     def key(self):
@@ -162,12 +163,20 @@ class InterferenceProbe:
         volume = float(volume_geometry.volume) if volume_geometry is not None else 0.
         if not isfinite(volume) or volume < -self.tolerance ** 3:
             raise ValueError('The geometry kernel did not return a valid volume.')
+        contact_issue = None
+        try:
+            faces = self._intersect_faces(first, second) if self.include_coincident else ()
+        except (ValueError, RuntimeError, Standard_Failure) as exc:
+            if volume <= self.tolerance ** 3:
+                raise
+            faces = ()
+            contact_issue = f'Coincident faces could not be evaluated: {exc}'
+        contact_area = sum(face.area for face in faces)
         if volume > self.tolerance ** 3:
-            return InterferenceResult(bodies, volume, solid=volume_geometry)
-        if self.include_coincident:
-            faces = self._intersect_faces(first, second)
-            if faces:
-                return InterferenceResult(bodies, 0., contact_area_mm2=sum(face.area for face in faces), faces=faces)
+            return InterferenceResult(bodies, volume, contact_area, solid=volume_geometry, faces=faces,
+                                      contact_issue=contact_issue)
+        if faces:
+            return InterferenceResult(bodies, 0., contact_area_mm2=contact_area, faces=faces)
         return None
 
     def checks(self, *, pair_filter=None) -> Iterator[PairCheck]:
@@ -176,7 +185,10 @@ class InterferenceProbe:
             if pair_filter is not None and not pair_filter(*key):
                 continue
             try:
-                yield PairCheck(key, self._check(first, second))
+                result = self._check(first, second)
+                issue = (InterferenceIssue((first.target.name, second.target.name), result.contact_issue)
+                         if result is not None and result.contact_issue else None)
+                yield PairCheck(key, result, issue)
             except (ValueError, RuntimeError, Standard_Failure) as exc:
                 issue = InterferenceIssue((first.target.name, second.target.name), str(exc))
                 yield PairCheck(key, issue=issue)

@@ -1,4 +1,5 @@
 """One-bend developed blank, clean millimeter DXF, and ribbon export workflow."""
+from dataclasses import replace
 import math
 from pathlib import Path
 import tempfile
@@ -183,3 +184,24 @@ class FlatPatternWorkflowTest(unittest.TestCase):
         self.assertEqual(manager.parametric_graph.features[-1].id, linked.id)
         self.assertAlmostEqual(manager.parametric_graph.features[-1].parameters['k'], .36)
         self.assertIs(manager.current_part, folded)
+
+        live = manager.parametric_graph
+        before = live.to_data()
+        expected = live.results[linked.id]
+        stale = replace(expected, allowance=999.)
+        live.results[linked.id] = stale
+        history = tuple(manager.graph_undo)
+        camera = tuple(plotter.camera_position)
+        update = owner.command_actions['sheet_flat_pattern_update']
+        with patch('UI.main.sheet_flat_pattern_dialog.flat_pattern_input', side_effect=ValueError('bad source')):
+            update.trigger()
+        self.assertIn('bad source', owner.report_status.call_args.args[0])
+        self.assertIs(live.results[linked.id], stale)
+        update.trigger()
+        self.assertEqual(live.results[linked.id], expected)
+        self.assertIsNot(live.results[linked.id], stale)
+        self.assertEqual(owner.report_status.call_args.args[0], 'Flat patterns updated: 1')
+        self.assertEqual(live.to_data(), before)
+        self.assertEqual(tuple(manager.graph_undo), history)
+        self.assertIs(manager.current_part, folded)
+        self.assertEqual(tuple(plotter.camera_position), camera)

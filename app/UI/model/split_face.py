@@ -4,6 +4,7 @@ import math
 
 import build123d as cad
 from OCP.BOPAlgo import BOPAlgo_Splitter
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid
 from OCP.BRepLib import BRepLib
 from OCP.Standard import Standard_Failure
@@ -64,20 +65,102 @@ def _splitting_geometry(tool, source, source_id, names, results, target_bodies):
     raise ValueError('Select a face, sketch, plane or surface as the splitting tool.')
 
 
+def _plane_cutter(face, plane):
+    local = plane.to_local_coords(face.center())
+    center = plane.from_local_coords((local.X, local.Y, 0.))
+    frame = cad.Plane(center, x_dir=plane.x_dir, z_dir=plane.z_dir)
+    size = 2 * face.bounding_box().size.length + 1e-5
+    return cad.Face.make_rect(size, size, frame)
+
+
+def _closest_ring_plane(edge, face):
+    """Return the plane containing the exact projected ring, never a sampled fit."""
+    if edge.geom_type != cad.GeomType.CIRCLE or not edge.is_closed:
+        raise ValueError('Curved Closest Point requires complete sketch circles.')
+    curve = BRepAdaptor_Curve(edge.wrapped)
+    if not math.isclose(curve.LastParameter() - curve.FirstParameter(), math.tau, rel_tol=0., abs_tol=1e-9):
+        raise ValueError('Curved Closest Point requires complete sketch circles.')
+    circle = curve.Circle()
+    center = cad.Vector(circle.Location().Coord())
+    normal = cad.Vector(circle.Axis().Direction().Coord())
+    radius = circle.Radius()
+    if not math.isfinite(radius) or radius <= 1e-7:
+        raise ValueError('Curved Closest Point requires a nondegenerate circle.')
+
+    if face.geom_type == cad.GeomType.CYLINDER:
+        from UI.model.cylindrical_surface_offset import cylindrical_rectangle
+
+        cylinder, _, full, _, _ = cylindrical_rectangle(face)
+        if not full:
+            raise ValueError('Closest Point requires a complete cylindrical side.')
+        axis = cad.Vector(cylinder.Axis().Direction().Coord())
+        origin = cad.Vector(cylinder.Location().Coord())
+        delta = center - origin
+        height = delta.dot(axis)
+        transverse = delta - height * axis
+        tolerance = max(1e-7, cylinder.Radius() * 1e-9)
+        if transverse.length > tolerance or normal.cross(axis).length > 1e-9:
+            raise ValueError('The splitting circle must be coaxial with the cylinder.')
+        support = BRepAdaptor_Surface(face.wrapped, True)
+        if not support.FirstVParameter() + tolerance < height < support.LastVParameter() - tolerance:
+            raise ValueError('The splitting circle must project strictly between the cylindrical rims.')
+        return cad.Plane(origin + height * axis, z_dir=axis)
+
+    if face.geom_type == cad.GeomType.CONE:
+        support = BRepAdaptor_Surface(face.wrapped, True)
+        cone = support.Cone()
+        axis = cad.Vector(cone.Axis().Direction().Coord())
+        origin = cad.Vector(cone.Location().Coord())
+        lower, upper = support.FirstVParameter(), support.LastVParameter()
+        sine, cosine = math.sin(cone.SemiAngle()), math.cos(cone.SemiAngle())
+        radii = [cone.RefRadius() + v * sine for v in (lower, upper)]
+        tolerance = max(1e-7, max(radii) * 1e-9)
+        rims = [item for item in face.edges() if item.geom_type == cad.GeomType.CIRCLE and item.is_closed]
+        if (not face.is_valid or face.inner_wires() or lower >= upper or min(radii) <= tolerance
+                or not math.isclose(support.LastUParameter() - support.FirstUParameter(), math.tau,
+                                    rel_tol=0., abs_tol=1e-9)
+                or len(rims) != 2 or len(face.edges()) != 3
+                or not math.isclose(face.area, math.pi * sum(radii) * (upper - lower), rel_tol=1e-9)):
+            raise ValueError('Closest Point requires a complete conical band with two circular rims.')
+        delta = center - origin
+        height = delta.dot(axis)
+        if (delta - height * axis).length > tolerance or normal.cross(axis).length > 1e-9:
+            raise ValueError('The splitting circle must be coaxial with the cone.')
+        # Closest point on each radial generator, in its (axial, radial) plane.
+        foot = height * cosine + (radius - cone.RefRadius()) * sine
+        if not lower + tolerance < foot < upper - tolerance:
+            raise ValueError('The splitting circle must project strictly between the conical rims.')
+        return cad.Plane(origin + (foot * cosine) * axis, z_dir=axis)
+
+    if face.geom_type == cad.GeomType.SPHERE:
+        from UI.model.project_to_surface import _complete_sphere
+
+        center_array, sphere_radius = _complete_sphere(face)
+        origin = cad.Vector(tuple(center_array))
+        delta = center - origin
+        height = delta.dot(normal)
+        tolerance = max(1e-7, sphere_radius * 1e-9)
+        if (delta - height * normal).length > tolerance:
+            raise ValueError('The axis of the splitting circle must pass through the sphere center.')
+        distance = math.hypot(height, radius)
+        if sphere_radius * (radius / distance) <= tolerance:
+            raise ValueError('The splitting circle projects too close to a sphere pole.')
+        # All points of a centred ring have the same distance to the sphere center.
+        return cad.Plane(origin + (sphere_radius * (height / distance)) * normal, z_dir=normal)
+
+    raise ValueError('Curved Closest Point supports complete cylindrical, conical and spherical faces.')
+
+
 def _cutters(face, surface, edges, projection, vector):
     if isinstance(surface, (cad.Face, cad.Shell)):
         yield surface
     elif edges is None:
-        plane = surface
-        local = plane.to_local_coords(face.center())
-        center = plane.from_local_coords((local.X, local.Y, 0.))
-        plane = cad.Plane(center, x_dir=plane.x_dir, z_dir=plane.z_dir)
-        size = 2 * face.bounding_box().size.length + 1e-5
-        yield cad.Face.make_rect(size, size, plane)
+        yield _plane_cutter(face, surface)
+    elif projection == 'closest' and face.geom_type != cad.GeomType.PLANE:
+        for edge in edges:
+            yield _plane_cutter(face, _closest_ring_plane(edge, face))
     else:
         if projection == 'closest':
-            if face.geom_type != cad.GeomType.PLANE:
-                raise ValueError('Closest Point currently requires a planar target face.')
             axis = face.normal_at().normalized()
         elif projection == 'vector':
             axis = vector

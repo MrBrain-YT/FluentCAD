@@ -271,6 +271,23 @@ class PositionSetDialog(QtWidgets.QDialog):
             super().done(result)
 
 
+def position_selected_components(owner):
+    """Route Move/Copy by explicit Browser/viewport scope; never move the solid aggregate by mistake."""
+    manager = owner.action_manager
+    selector = getattr(manager, 'project_selection', None)
+    if selector is None:
+        return None
+    selected = selector.keys()
+    occurrences = tuple(sorted(key for kind, key in selected if kind == 'component'))
+    if not occurrences:
+        return None
+    if any(kind != 'component' for kind, _key in selected):
+        translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
+        owner.report_status(translate('Select only components or only bodies for Move / Copy.'))
+        return False
+    return position_components(owner, occurrences, rigid=True) or False
+
+
 def position_components(owner, occurrences=None, *, editing=None, rigid=False):
     manager = owner.action_manager
     graph = manager.parametric_graph

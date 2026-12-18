@@ -181,9 +181,8 @@ def insert_derive(owner):
             raise ValueError('The project changed. Open the Derive command again.')
         baseline = graph if graph is not None else FeatureGraph()
         candidate, _ = prepare_derive_insert(baseline, source, selected)
-        manager.install_parametric_graph(candidate, preserve_camera=part is not None)
-        if graph is None:
-            manager.graph_undo.append(baseline.to_data())
+        manager.install_parametric_graph(candidate, preserve_camera=part is not None,
+                                         initial_undo=baseline if graph is None else None)
         owner.report_status(tr('Inserted {count} linked derived bodies.').format(count=len(selected)))
         return True
     except (OSError, RuntimeError, ValueError) as exc:

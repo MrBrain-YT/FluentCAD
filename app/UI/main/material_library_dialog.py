@@ -85,10 +85,11 @@ class MaterialEntryDialog(QtWidgets.QDialog):
 class MaterialLibraryDialog(QtWidgets.QDialog):
     _MATERIAL_ROLE = QtCore.Qt.UserRole + 1
 
-    def __init__(self, settings, parent=None, *, choose=False, translate=None):
+    def __init__(self, settings, parent=None, *, choose=False, translate=None, run_tool=None):
         super().__init__(parent)
         self.text = translate or (lambda text: text)
         self.choose = choose
+        self.run_tool = run_tool or (lambda dialog: dialog.exec())
         self.book = LocalMaterialLibrary(settings)
         self.original = self.book.load()
         self.draft = [item.copy() for item in self.original]
@@ -210,7 +211,7 @@ class MaterialLibraryDialog(QtWidgets.QDialog):
 
         dialog = MaterialEntryDialog(self, initial=initial, translate=self.text, validate=validate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.edited is None:
+            if self.run_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.edited is None:
                 return False
             material, self.draft = dialog.edited
         finally:

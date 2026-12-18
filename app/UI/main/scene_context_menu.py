@@ -213,6 +213,7 @@ def build_scene_context_menu(owner, position):
     if len(manager.selected_face_ids) == 1 and manager.selected_edge_indices:
         command('seed_boundary')
     if kind == 'component':
+        add('Move / Copy', commands['move'], 'move', enabled=manager.active_component_occurrence is None)
         add('Component Properties', lambda: owner.show_component_properties(target[1]), 'inspect_body')
         add('Remove', lambda: owner.run_browser_command('remove_component:' + target[1]), 'delete_body',
             enabled=manager.active_component_occurrence is None)

@@ -1,8 +1,12 @@
 """Select individual solids and mesh tessellation settings before export."""
 
 
+from collections import Counter
+
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.main.export_overwrite_review import review_export_targets
+from UI.main.panel_inputs import run_viewport_tool, viewport_notice
 from UI.model.mesh_export import MESH_REFINEMENT, mesh_output_paths, prepare_mesh, save_mesh
 from UI.model.mesh_export_quality import MAX_ASPECT_RATIO, MAX_EDGE_LENGTH_MM, MIN_EDGE_LENGTH_MM
 
@@ -53,8 +57,47 @@ def _add_preview_meshes(viewer, result):
                         line_width=1, smooth_shading=False, reset_camera=False, render=False)
 
 
+class MeshPreviewImage(QtWidgets.QLabel):
+    """Scale a detached preview to the dock width without resizing the dock."""
+
+    def __init__(self):
+        super().__init__(alignment=QtCore.Qt.AlignCenter)
+        self._source = QtGui.QPixmap()
+        self.setMinimumSize(1, 150)
+        self.setMaximumHeight(240)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+
+    def sizeHint(self):
+        return QtCore.QSize(1, 220)
+
+    def show_image(self, image):
+        self._source = QtGui.QPixmap.fromImage(image)
+        self._scale()
+
+    def clear(self):
+        self._source = QtGui.QPixmap()
+        super().clear()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._scale()
+
+    def _scale(self):
+        if self._source.isNull():
+            return
+        available = self.contentsRect().size()
+        if available.width() <= 0 or available.height() <= 0:
+            return
+        ratio = self.devicePixelRatioF()
+        pixels = QtCore.QSize(max(1, int(available.width() * ratio)),
+                              max(1, int(available.height() * ratio)))
+        pixmap = self._source.scaled(pixels, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)
+        pixmap.setDevicePixelRatio(ratio)
+        self.setPixmap(pixmap)
+
+
 class MeshExportDialog(QtWidgets.QDialog):
-    def __init__(self, names, selection=(), parent=None, *, part=None):
+    def __init__(self, names, selection=(), parent=None, *, part=None, allowed_indices=None, source_name=None):
         super().__init__(parent)
         self.setWindowTitle('Save As Mesh')
         self.resize(430, 410)
@@ -66,11 +109,17 @@ class MeshExportDialog(QtWidgets.QDialog):
         self._closed = False
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(QtWidgets.QLabel('Bodies to export (world coordinates, millimeters)'))
+        if source_name:
+            scope = QtWidgets.QLabel(source_name)
+            scope.setTextFormat(QtCore.Qt.PlainText)
+            layout.addWidget(scope)
         self.bodies = QtWidgets.QListWidget()
         self.bodies.setAccessibleName('Bodies to export')
-        chosen = set(selection) or set(range(len(names)))
-        for index, name in enumerate(names):
-            item = QtWidgets.QListWidgetItem(name, self.bodies)
+        offered = tuple(range(len(names))) if allowed_indices is None else tuple(allowed_indices)
+        chosen = set(selection) or set(offered)
+        for index in offered:
+            item = QtWidgets.QListWidgetItem(names[index], self.bodies)
+            item.setData(QtCore.Qt.UserRole, index)
             item.setCheckState(QtCore.Qt.Checked if index in chosen else QtCore.Qt.Unchecked)
         layout.addWidget(self.bodies)
         checks = QtWidgets.QHBoxLayout()
@@ -110,8 +159,8 @@ class MeshExportDialog(QtWidgets.QDialog):
             'Subdivide the existing triangles without changing the approximated surfaces.')
         self.aspect_enabled, self.max_aspect = self._quality_row(
             form, 'Maximum aspect ratio', 1.155, MAX_ASPECT_RATIO, 10., '', 3,
-            'Reject over-stretched triangles (longest edge divided by shortest altitude). '
-            'Does not reshape or optimize the mesh.')
+            'Limit the longest edge divided by the shortest altitude. '
+            'May swap a diagonal between coplanar triangles without changing the surface.')
         layout.addLayout(form)
 
         self.preview_button = QtWidgets.QPushButton('Preview triangulation')
@@ -125,8 +174,7 @@ class MeshExportDialog(QtWidgets.QDialog):
         for title, orientation in (('Isometric', 'iso'), ('Front', 'xz'), ('Top', 'xy'), ('Right', 'yz')):
             self.preview_orientation.addItem(title, orientation)
         self.preview_layout.addWidget(self.preview_orientation)
-        self.preview_image = QtWidgets.QLabel(alignment=QtCore.Qt.AlignCenter)
-        self.preview_image.setMinimumHeight(220)
+        self.preview_image = MeshPreviewImage()
         self.preview_layout.addWidget(self.preview_image)
         self.preview_orientation.currentIndexChanged.connect(self._render_preview_view)
         self.preview_panel.hide()
@@ -183,8 +231,8 @@ class MeshExportDialog(QtWidgets.QDialog):
         self._invalidate_preview()
 
     def selected_indices(self):
-        return tuple(index for index in range(self.bodies.count())
-                     if self.bodies.item(index).checkState() == QtCore.Qt.Checked)
+        return tuple(self.bodies.item(row).data(QtCore.Qt.UserRole) for row in range(self.bodies.count())
+                     if self.bodies.item(row).checkState() == QtCore.Qt.Checked)
 
     def options(self):
         return dict(format_name=self.format.currentData(), separate=self.structure.currentData(),
@@ -279,9 +327,7 @@ class MeshExportDialog(QtWidgets.QDialog):
             rgb = np.ascontiguousarray(viewer.screenshot(return_img=True, transparent_background=False)[:, :, :3])
             height, width = rgb.shape[:2]
             image = QtGui.QImage(rgb.data, width, height, rgb.strides[0], QtGui.QImage.Format_RGB888)
-            thumbnail = QtGui.QPixmap.fromImage(image).scaled(
-                360, 220, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)
-            self.preview_image.setPixmap(thumbnail)
+            self.preview_image.show_image(image)
             self.preview_panel.show()
         except (ValueError, RuntimeError, TypeError) as exc:
             self._hide_preview()
@@ -312,64 +358,133 @@ class MeshExportDialog(QtWidgets.QDialog):
         self._quality_changed()
 
 
-def save_mesh_command(owner):
+def component_mesh_scope(graph, occurrence):
+    """Return body indices/identities from the picked occurrence only."""
+    from UI.model.component_graph import component_occurrence_projection
+
+    part = graph.latest_solid if graph is not None else None
+    if part is None:
+        raise ValueError('Choose a component with native solid bodies to export.')
+    records, _, owners = component_occurrence_projection(graph)
+    matches = [record for record in records.values() if record.occurrence.identity == occurrence]
+    if len(matches) != 1 or matches[0].occurrence.owner_definition_id is not None:
+        raise ValueError('Choose an available root component occurrence.')
+    record = matches[0]
+    if any(other.occurrence.owner_definition_id == record.definition.identity for other in records.values()):
+        raise ValueError('Mesh export of nested component groups is not supported.')
+    names = tuple(graph.body_names.get(graph.latest_solid_id, ()))
+    counts = Counter(names)
+    members = {identity for identity, owner in owners.items() if owner == occurrence}
+    if (not members or len(names) != len(part.solids())
+            or any(not identity or counts[identity] != 1 for identity in members)):
+        raise ValueError('The selected component has missing or ambiguous solid bodies.')
+    return record.definition.name, tuple((i, identity) for i, identity in enumerate(names) if identity in members)
+
+
+def save_mesh_command(owner, *, component=None):
     manager = owner.action_manager
+    tr = getattr(getattr(owner, 'shell_language', None), 'text', lambda text: text)
     part = manager.current_part
+    graph = getattr(manager, 'parametric_graph', None)
+    document = getattr(getattr(owner, 'documents', None), 'current', None)
+
+    def status(message):
+        notify = getattr(owner, 'report_status', None)
+        if notify is not None:
+            notify(tr(message))
+        else:
+            owner.window.statusBar().showMessage(tr(message), 5000)
+
     if part is None or not (bodies := tuple(part.solids())):
-        QtWidgets.QMessageBox.information(owner.window, 'Save As Mesh', 'Create a solid body first.')
-        return
+        status('Create a solid body first.')
+        return False
     if manager.interaction_locked or manager.sketch_editing:
-        QtWidgets.QMessageBox.information(owner.window, 'Save As Mesh', 'Finish the active operation first.')
-        return
-    keys = manager.project_selection.keys()
-    indices = {index for kind, index in keys if kind == 'body'}
-    faces = set(manager.selected_face_ids) | {manager.selected_face_id}
-    topology = manager._cached_solid_topology()
-    if topology is not None:
-        mapping = topology[1]
-        indices.update(int(mapping[face]) for face in faces if type(face) is int and 0 <= face < len(mapping))
-    indices.intersection_update(range(len(bodies)))
+        status('Finish the active operation first.')
+        return False
+    keys = tuple(manager.project_selection.keys())
+    picked = {identity for kind, identity in keys if kind == 'component'}
+    if component is None:
+        if len(picked) > 1:
+            status('Select one component at a time to export as mesh.')
+            return False
+        if picked:
+            component, = picked
+    title, scope, allowed = None, None, None
+    try:
+        if component is not None:
+            if graph is None or graph.latest_solid is not part:
+                raise ValueError('The component display no longer matches the source model.')
+            title, scope = component_mesh_scope(graph, component)
+            allowed = tuple(index for index, _ in scope)
+    except ValueError as exc:
+        status(str(exc))
+        return False
+
+    def verify_source():
+        if (owner.action_manager is not manager or manager.current_part is not part
+                or getattr(manager, 'parametric_graph', None) is not graph
+                or getattr(getattr(owner, 'documents', None), 'current', None) is not document):
+            raise ValueError('The source model changed. Reopen Save As Mesh to export it.')
+        if component is not None and component_mesh_scope(graph, component)[1] != scope:
+            raise ValueError('The component bodies changed. Reopen Save As Mesh to export them.')
+
+    if allowed is not None:
+        indices = set(allowed)
+    else:
+        indices = {index for kind, index in keys if kind == 'body'}
+        faces = set(manager.selected_face_ids) | {manager.selected_face_id}
+        topology = manager._cached_solid_topology()
+        if topology is not None:
+            mapping = topology[1]
+            indices.update(int(mapping[face]) for face in faces if type(face) is int and 0 <= face < len(mapping))
+        indices.intersection_update(range(len(bodies)))
     names = [f'Body {index + 1}' for index in range(len(bodies))]
     browser = getattr(owner, 'model_browser', None)
     if browser is not None:
         for index in range(len(bodies)):
             if (item := browser.object_rows.get(('body', index))) is not None:
                 names[index] = item.text(0)
-    dialog = MeshExportDialog(names, indices, owner.window, part=part)
-    if dialog.exec() != QtWidgets.QDialog.Accepted:
-        return
-    selected, options, prepared = dialog.selected_indices(), dialog.options(), dialog.prepared
-    if dialog._needs_quality_validation() and prepared is None:
-        return
-    if manager.current_part is not part:
-        return
-    file_dialog_options = (QtWidgets.QFileDialog.DontConfirmOverwrite if options['separate']
-                           else QtWidgets.QFileDialog.Option(0))
-    is_3mf = options['format_name'] == '3mf'
-    filter_name = '3MF model (*.3mf)' if is_3mf else 'STL mesh (*.stl)'
-    path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, 'Save As Mesh', '', filter_name,
-                                                    options=file_dialog_options)
-    if not path:
-        return
-    outputs = mesh_output_paths(path, selected, separate=options['separate'], format_name=options['format_name'])
-    # Prompts refer to actual files, not a base name that will never be written.
-    collisions = [output.name for output in outputs if output.exists() and
-                  (options['separate'] or str(output) != path)]
-    if collisions:
-        listed = ', '.join(collisions[:8]) + (', …' if len(collisions) > 8 else '')
-        if QtWidgets.QMessageBox.question(owner.window, 'Replace mesh files?',
-                                          f'Replace {len(collisions)} existing file(s)?\n{listed}',
-                                          QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-                                          QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
-            return
+    dialog = MeshExportDialog(names, indices, owner.window, part=part, allowed_indices=allowed, source_name=title)
     try:
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
+            return False
+        selected, options, prepared = dialog.selected_indices(), dialog.options(), dialog.prepared
+        if not selected or allowed is not None and not set(selected).issubset(allowed):
+            return False
+        if dialog._needs_quality_validation() and prepared is None:
+            return False
+        verify_source()
+        is_3mf = options['format_name'] == '3mf'
+        filter_name = '3MF model (*.3mf)' if is_3mf else 'STL mesh (*.stl)'
+        starter = ''.join('_' if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in (title or '')).strip(' .')[:100]
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, tr('Save As Mesh'), starter, filter_name,
+                                                        options=QtWidgets.QFileDialog.DontConfirmOverwrite)
+        if not path:
+            return False
+        verify_source()
+        outputs = mesh_output_paths(path, selected, separate=options['separate'], format_name=options['format_name'])
+        unchanged = review_export_targets(owner, outputs, identity='meshExportOverwriteReview',
+                                          title='Replace mesh files?', prompt='Replace these existing mesh files?',
+                                          translate=tr)
+        if unchanged is None:
+            return False
+
+        def before_replace():
+            verify_source()
+            unchanged()
+
         colors = None
         if is_3mf and browser is not None:
             from UI.model.body_appearance import resolve_body_appearances
+
             colors = resolve_body_appearances(browser.body_appearance_snapshot(), bodies, browser._current_body_ids())
-        if manager.current_part is not part:
-            return
-        save_mesh(part, path, selected, names=names, colors=colors, prepared=prepared, **options)
-        owner.window.statusBar().showMessage(f'Exported {len(outputs)} mesh file(s).', 5000)
+        before_replace()
+        save_mesh(part, path, selected, names=names, colors=colors, prepared=prepared,
+                  before_replace=before_replace, **options)
+        status(tr('Exported {count} mesh file(s).').format(count=len(outputs)))
+        return True
     except (ValueError, OSError, RuntimeError) as exc:
-        QtWidgets.QMessageBox.warning(owner.window, 'Save As Mesh', str(exc))
+        viewport_notice(owner, 'Save As Mesh', str(exc), warning=True)
+        return False
+    finally:
+        dialog.deleteLater()

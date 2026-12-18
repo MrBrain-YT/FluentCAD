@@ -107,7 +107,9 @@ def open_component_properties(owner, occurrence_id):
     dialog = ComponentPropertiesDialog(record.definition, measurements, manager.document_units, owner.window,
                                        editable=editable, translate=translate)
     try:
-        if dialog.exec() != QtWidgets.QDialog.Accepted or not editable:
+        from UI.main.panel_inputs import run_viewport_tool
+
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted or not editable:
             return False
         if (not owner._direct_model_allowed() or manager.parametric_graph is not graph
                 or manager.current_part is not graph.latest_solid or manager.active_component_occurrence is not None):

@@ -23,6 +23,7 @@ def delete_object(owner, *, key=None, indices=(), occurrence=None):
         owner.report_status('Activate Root before deleting original operations.')
         return False
     translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda value: value)
+    document = getattr(getattr(owner, 'documents', None), 'current', None)
     browser = owner.model_browser
     try:
         if key is not None:
@@ -43,8 +44,9 @@ def delete_object(owner, *, key=None, indices=(), occurrence=None):
             translate('These original steps will be deleted. No Remove step will be added.'),
         ):
             return False
-        if (manager.parametric_graph is not graph or manager.current_part is not part
-                or graph.to_data() != current_data or manager.active_component_occurrence is not None
+        if (owner.action_manager is not manager or manager.parametric_graph is not graph
+                or getattr(getattr(owner, 'documents', None), 'current', None) is not document
+                or manager.current_part is not part or graph.to_data() != current_data or manager.active_component_occurrence is not None
                 or not owner._direct_model_allowed()):
             raise ValueError('The model changed. Review Delete again.')
         manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)

@@ -15,7 +15,7 @@ from UI.model.geometry_references import make_reference
 from UI.model.thread_library import THREAD_LIBRARIES, group_thread_sizes, match_library_thread, thread_definition
 from UI.model.operation_geometry import resolve_operation_geometry
 from UI.model.offset_face_chain import TangentFaceGraph
-from UI.model.solid_details import rebuild_detail, thread_cylinder
+from UI.model.solid_details import CYLINDRICAL_FACE_OFFSET, rebuild_detail, thread_cylinder
 
 
 TITLES = {'press_pull': 'Offset Face', 'draft': 'Draft', 'thread': 'Thread', 'emboss': 'Emboss',
@@ -462,6 +462,11 @@ class SolidDetailDialog(ExtrudeDialog):
                 names = self.graph.body_names.get(source_id)
                 params['faces'] = [{'kind': 'face', 'reference': make_reference(source_id, self.source, 'face', index, names)}
                                    for index in self.indices]
+        if self.kind == 'press_pull':
+            previous = self.editing is not None and self.editing.parameters.get(CYLINDRICAL_FACE_OFFSET)
+            if previous or self.editing is None and self.included_faces and all(
+                    self.face_topology.faces[index].geom_type.name == 'CYLINDER' for index in self.included_faces):
+                params[CYLINDRICAL_FACE_OFFSET] = True
         if self.kind == 'draft':
             selected = self.neutral.currentData()
             params['neutral'] = self.neutral_face if selected == 'face' else selected
@@ -472,6 +477,8 @@ class SolidDetailDialog(ExtrudeDialog):
             if not params['parting']:
                 params.pop('opposite')
         if self.kind == 'thread':
+            from UI.model.solid_details import THREAD_BAND_SCOPE
+
             if params.pop('full'):
                 params.pop('length')
                 if not self._legacy_full_thread_offset:
@@ -488,6 +495,9 @@ class SolidDetailDialog(ExtrudeDialog):
                     params['tolerance'] = tolerance
                 params.pop('pitch')
                 params.pop('depth')
+            if params['modeled'] and (self.editing is None or THREAD_BAND_SCOPE in self.editing.parameters
+                                      or self.editing.parameters.get('modeled') is False):
+                params[THREAD_BAND_SCOPE] = 'full_band_v1'
         if self.kind == 'emboss':
             if not self.profiles:
                 raise ValueError('Preselect one or more sketch profiles in the scene for Emboss.')

@@ -20,6 +20,12 @@ CREATE = (
     ('boundary_fill', 'Boundary Fill', 'open_boundary_fill', ''),
     ('surface_point_patch', 'Patch Rectangle to Interior Point…', 'open_point_patch', 'named'),
     ('surface_two_point_patch', 'Patch Rectangle to Two Interior Points…', 'open_two_point_patch', 'named'),
+    ('create_form', 'Create Form', 'enter_form_workspace', ''),
+    ('form_plane', 'Form Plane…', 'open_form_plane', ''),
+    ('form_box', 'Form Box…', 'open_form_box', ''),
+    ('form_bridge', 'Bridge Form Planes…', 'open_form_bridge', ''),
+    ('surface_bezier', 'Bézier Surface…', 'open_bezier_surface', ''),
+    ('surface_rail_patch', 'Patch Rectangle to Interior Rail…', 'open_rail_patch', 'named'),
 )
 MODIFY = (
     ('split_body', 'Split Solid Body', 'open_split_body_command', ''),
@@ -27,6 +33,8 @@ MODIFY = (
     ('surface_stitch_shell', 'Stitch Two Faces into an Open Shell…', 'open_shell_stitch', 'named'),
     ('surface_stitch_planar', 'Stitch Planar Surfaces as Copy…', 'open_planar_stitch', 'named'),
     ('surface_stitch_tolerant', 'Stitch Two Faces with Gap Tolerance…', 'open_tolerant_stitch', 'named'),
+    ('surface_stitch_capped', 'Stitch Capped Rotational Solid…', 'open_capped_stitch', 'named'),
+    ('surface_stitch_convex', 'Stitch Convex Planar Solid…', 'open_convex_stitch', 'named'),
     ('surface_stitch_closed', 'Stitch Six Rectangles into a Solid…', 'open_closed_stitch', 'named'),
     ('surface_unstitch_faces', 'Unstitch Faces as Copies…', 'open_unstitch_surface', 'positional'),
     ('surface_trim', 'Trim Planar Surface as Copy…', 'open_trim_surface', 'named'),
@@ -38,6 +46,7 @@ MODIFY = (
     ('surface_extend_cylinder', 'Extend Cylindrical Surface…', 'open_extend_cylinder', 'named'),
     ('offset_surface', 'Offset Surface', 'open_offset_surface', 'optional'),
     ('offset_cylindrical_surface', 'Offset Cylindrical Surface', 'open_cylindrical_offset', 'optional'),
+    ('offset_conical_surface', 'Offset Conical Surface', 'open_conical_offset', 'optional'),
     ('surface_thicken', 'Thicken Surface…', 'open_thicken_surface', 'named'),
 )
 INSPECT = (
@@ -82,6 +91,12 @@ _STITCH = '<path fill="#e9a475" d="M2 4h9v16H2zM13 4h9v16h-9z"/><path fill="none
 _ARROW = '<path fill="none" stroke="#f7f3e8" stroke-width="1.8" d="M18 19V5m-4 4 4-4 4 4"/>'
 _ICON_PATHS = {
     'patch_surface': _PATCH,
+    'surface_bezier': _SWEEP,
+    'create_form': _SWEEP + '<path fill="none" stroke="#fff1d7" d="m6 10 12 4m-14 1 12 4m-5-13-5 15m9-13-5 14"/>',
+    'form_plane': _PATCH,
+    'form_box': _PANE,
+    'form_bridge': _STITCH,
+    'surface_rail_patch': _PATCH,
     'patch_boundary': _PATCH + '<path fill="none" stroke="#8c5941" stroke-dasharray="2 1" d="M4 7l12-3 3 3-11 3-4 7z"/>',
     'extrude_surface': _PANE + _ARROW,
     'revolve_surface': _SWEEP + '<path fill="none" stroke="#f7f3e8" stroke-width="1.4" d="M3 5q9-6 16-1l-4 1m4-1-2-3"/>',
@@ -93,6 +108,8 @@ _ICON_PATHS = {
     'surface_stitch_planar': _STITCH,
     'surface_stitch_tolerant': _STITCH,
     'surface_stitch_closed': _STITCH,
+    'surface_stitch_capped': _STITCH,
+    'surface_stitch_convex': _STITCH,
     'surface_unstitch_faces': _STITCH + '<path fill="none" stroke="#a9443b" stroke-width="2" d="m8 8 8 8m0-8-8 8"/>',
     'surface_trim': '<path fill="#edac7a" d="M3 4h18v16H3z"/><path fill="none" stroke="#655362" stroke-dasharray="2 1" d="m4 18 16-12"/><path fill="none" stroke="#f7f3e8" stroke-width="1.7" d="m8 9 12 9M9 17l11-8m-11 0a2.5 2.5 0 1 0-3 3m3 5a2.5 2.5 0 1 1-3-3"/>',
     'surface_extend': _PANE + _ARROW,

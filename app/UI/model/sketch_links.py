@@ -122,11 +122,14 @@ def validate_sketch_links(links):
         operation, kind = link.get('operation'), link.get('kind')
         if (not isinstance(identifier, str) or not identifier or len(identifier) > 128 or identifier in identifiers
                 or not isinstance(source, str) or not source or operation not in ('project', 'intersect', 'include', 'project_surface')
-                or kind not in ('edge', 'vertex', 'face', 'body', 'sketch_curve')
+                or kind not in ('edge', 'vertex', 'face', 'body', 'sketch_curve', 'component_origin')
                 or (kind == 'vertex' and operation != 'project')
                 or (kind == 'sketch_curve' and operation == 'intersect')
                 or (operation == 'include' and kind not in ('edge', 'sketch_curve'))):
             raise ValueError('Invalid or duplicate sketch geometry link.')
+        if kind == 'component_origin':
+            from UI.model.sketch_component_origin import validate_origin_link
+            validate_origin_link(link)
         if operation == 'project_surface':
             if kind != 'sketch_curve':
                 raise ValueError('Project to Surface currently requires a named sketch curve.')

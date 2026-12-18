@@ -96,6 +96,37 @@ class OrderedFeaturePatternTest(unittest.TestCase):
         self.assertTrue(inside(target, 17., 5., 3.))   # unselected notch was not copied
         self.assertEqual(len(graph.features), 5)       # no source graph mutation
 
+    def test_optimized_batches_separate_copies_with_exact_result_and_persistence(self):
+        graph, _, _, notch, _, neighbor = fixture()
+        original = ordered(graph, (notch,), shift=12., quantity=3)
+        optimized = replace(original, parameters={
+            ORDERED_FIELD: {**original.parameters[ORDERED_FIELD], 'mode': 'optimized'}})
+        expected = graph.inserting(len(graph.features), [original])
+        result = graph.inserting(len(graph.features), [optimized])
+        a, b = result.latest_solid.solids()
+        self.assertAlmostEqual(result.latest_solid.volume, expected.latest_solid.volume, places=7)
+        self.assertTrue(b.is_same(graph.latest_solid.solids()[1]))
+        self.assertEqual(result.body_names[optimized.id], graph.body_names[neighbor.id])
+        for x in (-7., 5., 17.):
+            self.assertFalse(inside(a, x, 5., 3.))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'optimized-pattern.fcad'
+            save_snapshot(path, result.latest_solid, [], [], feature_graph=result)
+            with ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 137)
+            restored = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertEqual(restored.features[-1].parameters[ORDERED_FIELD]['mode'], 'optimized')
+
+    def test_optimized_rejects_mixed_or_overlapping_sets_without_fallback(self):
+        graph, _, boss, notch, bore, _ = fixture()
+        for steps, shift, reason in (((boss, bore), 24., 'only additive or only subtractive'),
+                                     ((notch,), 1., 'overlaps or touches')):
+            seed = ordered(graph, steps, shift=shift)
+            optimized = replace(seed, parameters={ORDERED_FIELD: {
+                **seed.parameters[ORDERED_FIELD], 'mode': 'optimized'}})
+            with self.assertRaisesRegex(RebuildError, reason):
+                graph.inserting(len(graph.features), [optimized])
+
     def test_suppressed_seed_or_baseline_remains_blocked(self):
         graph, plate, boss, notch, bore, _ = fixture()
         step = ordered(graph, (boss, bore))

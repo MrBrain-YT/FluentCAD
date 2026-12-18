@@ -1,13 +1,18 @@
 """Cosmetic Thread traces share the exact drilled cylinder and axial limits."""
 
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+import zipfile
 
 import build123d as cad
 
 from UI.model.cosmetic_thread import cosmetic_thread_lines
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.geometry_references import make_reference
-from UI.model.solid_details import thread_cylinder, thread_face, thread_span
+from UI.model.snapshot import load_snapshot, save_snapshot
+from UI.model.solid_details import THREAD_BAND_SCOPE, thread_cylinder, thread_face, thread_span
 
 
 def cylinder_face(body):
@@ -15,6 +20,36 @@ def cylinder_face(body):
 
 
 class CosmeticThreadTest(unittest.TestCase):
+    def test_scoped_thread_rejects_partial_face_but_cosmetic_stays_available(self):
+        half = cad.Cylinder(5., 12.).split(cad.Plane.YZ, keep=cad.Keep.BOTTOM)
+        face = cylinder_face(half)
+        with self.assertRaisesRegex(ValueError, 'complete cylindrical band'):
+            thread_face(half, face, 2., .3, 1., 6., band_scope=True)
+        self.assertTrue(thread_face(half, face, 2., .3, 1., 6., modeled=False).is_same(half))
+
+    def test_native_banded_modeled_thread_persists_with_one_solid_and_helical_faces(self):
+        stock = Feature.create('Shaft', 'primitive', {'type': 'cylinder', 'dimensions': [5., 14.]})
+        start = FeatureGraph([stock])
+        body = start.latest_solid
+        index = next(i for i, face in enumerate(body.faces()) if face.geom_type == cad.GeomType.CYLINDER)
+        ref = make_reference(stock.id, body, 'face', index, start.body_names[stock.id])
+        thread = Feature.create('Band thread', 'thread', {
+            'faces': [{'kind': 'face', 'reference': ref}], 'pitch': 1.5, 'depth': .4,
+            'offset': 2., 'length': 5., 'modeled': True, THREAD_BAND_SCOPE: 'full_band_v1',
+        }, stock.id)
+        graph = start.inserting(1, [thread])
+        self.assertEqual(len(graph.latest_solid.solids()), 1)
+        self.assertLess(graph.latest_solid.volume, body.volume)
+        self.assertTrue(any(face.geom_type == cad.GeomType.BSPLINE for face in graph.latest_solid.faces()))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'Band.fcad'
+            save_snapshot(path, graph.latest_solid, [], [], feature_graph=graph)
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 110)
+            restored = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertEqual(restored.features[-1].parameters[THREAD_BAND_SCOPE], 'full_band_v1')
+        self.assertAlmostEqual(restored.latest_solid.volume, graph.latest_solid.volume, places=6)
+
     def test_trace_uses_exact_pitch_axial_interval_and_handedness(self):
         body = cad.Cylinder(5., 12.)
         face = cylinder_face(body)

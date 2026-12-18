@@ -1333,6 +1333,7 @@ class MoveHandleTest(unittest.TestCase):
                                   ren_win=SimpleNamespace(GetSize=lambda: (1000, 1000)))
         fields = {'d' + axis: SimpleNamespace(setValue=Mock()) for axis in 'XYZ'}
         handle = MoveAxisHandles.__new__(MoveAxisHandles)
+        handle.basis = MoveAxisHandles._validated_basis(None)
         handle.plotter, handle.dialog = plotter, SimpleNamespace(controls=fields)
         handle.updating, handle.sync = False, Mock()
         for axis in 'XYZ':

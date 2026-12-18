@@ -5,7 +5,7 @@ from collections import Counter
 import build123d as cad
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 
-from UI.model.component_graph import component_occurrence_projection, new_component_parameters
+from UI.model.component_graph import component_occurrence_projection, descendant_components, new_component_parameters
 
 
 _MAX_BODIES = 64
@@ -17,7 +17,8 @@ def source_component_bodies(graph, occurrence_id):
     """Resolve currently active members solely by unique canonical B-rep IDs."""
     records, _, ownership = component_occurrence_projection(graph)
     record = next((item for item in records.values() if item.occurrence.identity == occurrence_id), None)
-    if record is None or record.occurrence.owner_definition_id is not None:
+    if (record is None or record.occurrence.owner_definition_id is not None
+            or descendant_components(records, record.definition.identity)):
         raise ValueError('Choose an active independent root occurrence.')
     if graph.latest_solid is None:
         raise ValueError('This component contains no active solid bodies.')

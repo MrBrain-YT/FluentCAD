@@ -153,6 +153,12 @@ class CylindricalOffsetDialog(_SurfaceScalarDialog):
             QtWidgets.QDialog.accept(self)
 
 
+class ConicalOffsetDialog(CylindricalOffsetDialog):
+    title = 'Offset Conical Surface'
+    description = ('Offset the conical side along its normal. The two circular rims and any straight generator '
+                   'boundaries stay exact. The source surface or solid is kept.')
+
+
 class CylindricalThickenDialog(CylindricalOffsetDialog):
     title = 'Thicken Cylindrical Surface'
     distance_label = 'Thickness'

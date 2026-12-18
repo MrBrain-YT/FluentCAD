@@ -42,7 +42,7 @@ def validate_camera(data):
 def validate_document_view(value):
     if value is None:
         return {}
-    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'home_fit', 'named', 'display', 'environment', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'face_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses', 'hidden_surface_bodies', 'modeling_orientation', 'cube_front'}:
+    if not isinstance(value, dict) or set(value) - {'camera', 'home', 'home_fit', 'named', 'display', 'environment', 'ground_plane', 'ground_shadow', 'ground_reflection', 'projection', 'expanded', 'grid', 'layout_grid', 'sketch_snap_mm', 'body_appearances', 'face_appearances', 'appearance_palette', 'timeline_groups', 'axes', 'sets', 'hidden_categories', 'viewports', 'move_increments', 'grid_lock_mm', 'section_analyses', 'mass_analyses', 'surface_analyses', 'hidden_surface_bodies', 'modeling_orientation', 'cube_front'}:
         raise ValueError('Invalid document view settings.')
     result = {}
     if 'modeling_orientation' in value:
@@ -72,6 +72,12 @@ def validate_document_view(value):
         environment = validate_canvas_environment(value['environment'])
         if environment != 'theme':
             result['environment'] = environment
+    for key in ('ground_plane', 'ground_shadow', 'ground_reflection'):
+        ground = value.get(key, False)
+        if type(ground) is not bool:
+            raise ValueError(f'Invalid viewport {key.replace("_", " ")} setting.')
+        if ground:
+            result[key] = True
     if 'projection' in value:
         if value['projection'] != 'orthofaces':
             raise ValueError('Invalid hybrid camera projection mode.')

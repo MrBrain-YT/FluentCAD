@@ -20,20 +20,27 @@ from UI.model.snapshot import load_snapshot, save_snapshot
 from test_sheet_base_flange import annular_sketch, archive_version
 
 
-def flat(orientation='center', *, rotated=False, stock_location=None):
+def flat(orientation='center', *, rotated=False, stock_location=None, circles=False, rectangle=False):
     placement = {'origin': [3., 4., 7.]}
     if rotated:
         placement.update(normal=[0., 1., 1.], x_dir=[1., 0., 0.])
     plane = Feature.create('Plane', 'datum_plane', placement)
-    rect = Feature.create('Sheet stock', 'planar_sketch', {
-        'points': {'a': [0, 0], 'b': [40, 0], 'c': [40, 20], 'd': [0, 20]},
-        'entities': [{'type': 'line', 'points': ['a', 'b', 'c', 'd', 'a']}],
-    }, plane.id)
+    points = {'a': [0, 0], 'b': [40, 0], 'c': [40, 20], 'd': [0, 20]}
+    entities = [{'type': 'line', 'points': ['a', 'b', 'c', 'd', 'a']}]
+    if circles:
+        points.update({'e': [10, 8], 'f': [22, 9]})
+        entities.extend([{'type': 'circle', 'center': 'e', 'radius': 1.5},
+                         {'type': 'circle', 'center': 'f', 'radius': 2.5}])
+    if rectangle:
+        points.update({'g': [26, 12], 'h': [30, 15], 'i': [28.2, 17.4], 'j': [24.2, 14.4]})
+        entities.append({'type': 'line', 'points': ['g', 'h', 'i', 'j', 'g']})
+    rect = Feature.create('Sheet stock', 'planar_sketch', {'points': points, 'entities': entities}, plane.id)
     stock = [] if stock_location is None else [Feature.create('Stock', 'primitive', {
         'type': 'box', 'dimensions': [2, 2, 2], 'position': list(stock_location),
     })]
     first = FeatureGraph(stock + [plane, rect], {'gauge': 2., 'inside': 3., 'straight': 12., 'bend': 90.})
-    profile, = first.results[rect.id].profile_keys
+    profiles = first.results[rect.id]
+    profile = max(zip(profiles.profiles, profiles.profile_keys), key=lambda entry: entry[0].area)[1]
     base = Feature.create('Base Flange', BASE_FLANGE_KIND,
                           flange_parameters(profile, first.latest_solid_id,
                                             {'name': 'Shop sheet', 'thickness': 'gauge'}, orientation), rect.id)

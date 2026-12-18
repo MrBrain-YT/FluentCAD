@@ -19,7 +19,7 @@ from OCP.BRep import BRep_Tool
 from OCP.TopLoc import TopLoc_Location
 from PySide6 import QtCore, QtWidgets
 
-from UI.main.mesh_export import MeshExportDialog, save_mesh_command
+from UI.main.mesh_export import MeshExportDialog, component_mesh_scope, save_mesh_command
 from UI.model.mesh_export import save_mesh
 
 
@@ -89,6 +89,63 @@ class MeshExportTest(unittest.TestCase):
         self.assertEqual(list(self.directory.iterdir()), [path])
         self.assertEqual(path.read_bytes(), b'old export')
 
+    def test_recheck_before_first_publish_leaves_every_destination_untouched(self):
+        part = cad.Compound([cad.Pos(x, 0, 0) * cad.Box(2, 2, 2) for x in (0, 10)])
+        path = self.directory / 'subset.stl'
+        left = path.with_name('subset-body-1.stl')
+        right = path.with_name('subset-body-2.stl')
+        left.write_bytes(b'keep left')
+        right.write_bytes(b'keep right')
+
+        def changed():
+            raise ValueError('Export review no longer matches source.')
+
+        with self.assertRaisesRegex(ValueError, 'review no longer matches'):
+            save_mesh(part, path, [0, 1], separate=True, before_replace=changed)
+        self.assertEqual(left.read_bytes(), b'keep left')
+        self.assertEqual(right.read_bytes(), b'keep right')
+        self.assertEqual(set(self.directory.iterdir()), {left, right})
+
+    def test_component_export_dialog_cannot_select_other_occurrences_or_root_bodies(self):
+        from test_component_copy_export import design
+        from UI.model.linked_occurrence import prepare_linked_instance
+
+        base, occurrence, _ = design()
+        graph, linked = prepare_linked_instance(base, occurrence, (0., 40., 0.))
+        copied = graph.feature_step(linked).parameters['occurrence']
+        original = graph.to_data()
+        _, members = component_mesh_scope(graph, copied)
+        allowed = tuple(index for index, _ in members)
+        self.assertEqual(len(allowed), 2)
+        self.assertTrue(set(allowed).isdisjoint(index for index, _ in component_mesh_scope(graph, occurrence)[1]))
+        window = QtWidgets.QMainWindow()
+        self.addCleanup(window.close)
+        manager = SimpleNamespace(current_part=graph.latest_solid, parametric_graph=graph,
+                                  interaction_locked=False, sketch_editing=False,
+                                  selected_face_ids=set(), selected_face_id=None,
+                                  project_selection=SimpleNamespace(keys=lambda: [('component', copied), ('body', 1)]),
+                                  _cached_solid_topology=lambda: None)
+        owner = SimpleNamespace(window=window, action_manager=manager)
+        target = self.directory / 'only-component'
+
+        def choose(_owner, dialog):
+            self.assertIsInstance(dialog, MeshExportDialog)
+            self.assertEqual(dialog.bodies.count(), len(allowed))
+            self.assertEqual(dialog.selected_indices(), allowed)
+            dialog._check_all(QtCore.Qt.Unchecked)
+            self.assertFalse(dialog.selected_indices())
+            dialog._check_all(QtCore.Qt.Checked)
+            self.assertEqual(dialog.selected_indices(), allowed)
+            dialog.structure.setCurrentIndex(1)
+            return QtWidgets.QDialog.Accepted
+
+        with patch('UI.main.mesh_export.run_viewport_tool', side_effect=choose), \
+                patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(target), 'STL mesh (*.stl)')):
+            save_mesh_command(owner)
+        self.assertEqual(sorted(path.name for path in self.directory.iterdir()),
+                         sorted(f'only-component-body-{index + 1}.stl' for index in allowed))
+        self.assertEqual(graph.to_data(), original)
+
     def test_save_as_mesh_command_preselects_multiple_and_exports_ascii(self):
         window = QtWidgets.QMainWindow()
         self.addCleanup(window.close)
@@ -122,7 +179,7 @@ class MeshExportTest(unittest.TestCase):
         out = self.directory / 'subset'
         with patch.object(QtWidgets.QFileDialog, 'getSaveFileName', return_value=(str(out), 'STL mesh (*.stl)')), \
                 patch.object(QtWidgets.QMessageBox, 'warning') as warning, \
-                patch.object(QtWidgets.QMessageBox, 'question', return_value=QtWidgets.QMessageBox.No) as replace:
+                patch('UI.main.mesh_export.review_export_targets', side_effect=(lambda: None, None)) as review:
             QtCore.QTimer.singleShot(0, accept)
             save_mesh_command(owner)
             for error in caught:
@@ -137,7 +194,9 @@ class MeshExportTest(unittest.TestCase):
             existing.write_text('leave unchanged')
             QtCore.QTimer.singleShot(0, accept)
             save_mesh_command(owner)
-            replace.assert_called_once()
+            self.assertEqual(review.call_count, 2)
+            self.assertEqual(tuple(p.name for p in review.call_args.args[1]),
+                             ('subset-body-1.stl', 'subset-body-3.stl'))
             self.assertEqual(existing.read_text(), 'leave unchanged')
 
 

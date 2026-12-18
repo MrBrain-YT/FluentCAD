@@ -5,11 +5,12 @@ from UI.model.document_units import LENGTH_UNITS, length_expression
 
 
 class TolerantStitchDialog(QtWidgets.QDialog):
-    def __init__(self, candidate, source, others, initial, unit, highlight, parent, *, translate=None):
+    def __init__(self, candidate, source, others, initial, unit, highlight, parent, *, preview_open=lambda _shell: None, translate=None):
         super().__init__(parent)
         text = self.translate = translate or (lambda value: value)
         self.build_candidate, self.unit, self.highlight = candidate, unit, highlight
-        self.candidate, self.report = None, ''
+        self.candidate, self.report, self.result_shell = None, '', None
+        self.preview_open = preview_open
         self.others = {identity: choices for identity, _label, choices in others}
         first_label, self.first_choices = source
         self.setWindowTitle(text('Stitch Two Faces with Gap Tolerance'))
@@ -42,7 +43,16 @@ class TolerantStitchDialog(QtWidgets.QDialog):
         self.message.setTextFormat(QtCore.Qt.PlainText)
         self.message.setWordWrap(True)
         form.addRow(self.message)
+        self.show_unstitched = QtWidgets.QCheckBox(text('Unstitched Edges'))
+        self.show_unstitched.setObjectName('stitchShowUnstitchedEdges')
+        self.show_unstitched.setChecked(True)
+        self.show_unstitched.toggled.connect(self._draw_unstitched)
+        form.addRow(self.show_unstitched)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.preview_button = self.buttons.addButton(text('Preview'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.preview_button.setObjectName('stitchPreview')
+        self.preview_button.clicked.connect(self._build)
+        self.gap.textChanged.connect(self._invalidate)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         form.addRow(self.buttons)
@@ -66,7 +76,16 @@ class TolerantStitchDialog(QtWidgets.QDialog):
             self._populate(self.second_edge, self.others.get(self.second_face.currentData(), []))
         self._highlight()
 
+    def _draw_unstitched(self, *_):
+        self.preview_open(self.result_shell if self.show_unstitched.isChecked() else None)
+
+    def _invalidate(self, *_):
+        self.candidate, self.report, self.result_shell = None, '', None
+        self.message.clear()
+        self._draw_unstitched()
+
     def _highlight(self):
+        self._invalidate()
         result = []
         for index, choices in ((self.first_edge.currentIndex() - 1, self.first_choices),
                                (self.second_edge.currentIndex() - 1,
@@ -74,7 +93,8 @@ class TolerantStitchDialog(QtWidgets.QDialog):
             result.append(choices[index][1] if 0 <= index < len(choices) else None)
         self.highlight(*result)
 
-    def accept(self):
+    def _build(self):
+        self._invalidate()
         first, second, other = (combo.currentData() for combo in (self.first_edge, self.second_edge, self.second_face))
         raw = self.gap.text().strip()
         try:
@@ -85,7 +105,7 @@ class TolerantStitchDialog(QtWidgets.QDialog):
         try:
             if first is None or second is None or other is None:
                 raise ValueError('Select one complete outer edge on each surface.')
-            self.candidate, self.report = self.build_candidate({
+            self.candidate, self.report, self.result_shell = self.build_candidate({
                 'first_edge': first, 'second_edge': second, 'second_surface_id': other,
                 'max_gap': length_expression(raw, self.unit),
             })
@@ -94,5 +114,12 @@ class TolerantStitchDialog(QtWidgets.QDialog):
             _feature, separator, reason = message.partition(': ')
             translated = self.translate(reason) if separator else reason
             self.message.setText(translated if separator and translated != reason else self.translate(message))
-            return
-        super().accept()
+            return False
+        self.message.setText(self.report + '\n' + self.translate('{count} unstitched edges.').format(
+            count=len(self.result_shell.free_edges)))
+        self._draw_unstitched()
+        return True
+
+    def accept(self):
+        if self.candidate is not None or self._build():
+            super().accept()

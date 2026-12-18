@@ -26,8 +26,13 @@ def rigid_mesh_copy(geometry, translation, rotation, *, center='bounds', ground=
     return TriangleGeometry(moved.astype('<f8', copy=False).tobytes(), geometry.indices)
 
 
-def export_mesh_obj(path, geometry):
+def export_mesh_obj(path, geometry, *, face_groups=b''):
     """Write world millimeters as indexed OBJ, replacing only after full write."""
+    if type(face_groups) is not bytes or face_groups and len(face_groups) != geometry.triangle_count * 4:
+        raise ValueError('Invalid mesh face groups.')
+    labels = np.frombuffer(face_groups, dtype='<u4')
+    if labels.size and (int(labels.max()) >= labels.size or not np.bincount(labels).all()):
+        raise ValueError('Invalid mesh face groups.')
     target = Path(path)
     if target.suffix.casefold() != '.obj':
         raise ValueError('Choose an .obj file for the indexed mesh.')
@@ -41,9 +46,19 @@ def export_mesh_obj(path, geometry):
             for start in range(0, geometry.point_count, 8192):
                 block = geometry.points[start:start + 8192]
                 file.write(''.join(f'v {x:.17g} {y:.17g} {z:.17g}\n' for x, y, z in block))
+            current = None
             for start in range(0, geometry.triangle_count, 8192):
                 block = geometry.faces[start:start + 8192].astype(np.int64) + 1
-                file.write(''.join(f'f {a} {b} {c}\n' for a, b, c in block))
+                if not labels.size:
+                    file.write(''.join(f'f {a} {b} {c}\n' for a, b, c in block))
+                    continue
+                rows = []
+                for (a, b, c), label in zip(block, labels[start:start + len(block)], strict=True):
+                    if label != current:
+                        rows.append(f'g FluentCAD_{int(label):08d}\n')
+                        current = label
+                    rows.append(f'f {a} {b} {c}\n')
+                file.write(''.join(rows))
         temp.replace(target)
     finally:
         if temp is not None:

@@ -25,7 +25,8 @@ from UI.model.sketch_corners import has_v40_sketch_corner_manifest
 from UI.model.document_units import validate_units
 from UI.model.surface_body import (CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, RESTORE_OUTER_TRIM_KIND, EXTEND_OPPOSITE_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    has_surface_manifest)
-from UI.model.project_to_surface import has_sketch_surface_projection_manifest
+from UI.model.project_to_surface import (CIRCULAR_CLOSEST_MODES, PARALLEL_CURVE_MODES,
+                                         has_sketch_surface_projection_manifest)
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
 from UI.model.sketch_text_layout import has_advanced_sketch_text_manifest
 from UI.model.sketch_pattern import (has_v41_sketch_pattern_manifest,
@@ -54,7 +55,7 @@ from UI.model.construction_geometry import has_v43_construction_manifest
 from UI.model.thin_tangent_chain import has_v44_thin_chain_manifest
 from UI.model.extrude_cut_scope import has_v44_extrude_options
 from UI.model.sketch_loft import has_v46_loft_options
-from UI.model.sketch_pipe import PIPE_KIND
+from UI.model.sketch_pipe import PIPE_CLOSED_EDGE, PIPE_KIND
 from UI.model.sketch_sweep import has_v45_sweep_options
 from UI.model.component_graph import (AS_BUILT_JOINT_KIND, BALL_JOINT_KIND, CYLINDRICAL_JOINT_KIND, PIN_SLOT_JOINT_KIND, PLANAR_JOINT_KIND, REVOLUTE_JOINT_KIND, RIGID_GROUP_KIND, RIGID_JOINT_KIND,
                                       DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_MEMBER_KIND, SLIDER_JOINT_KIND, has_component_manifest)
@@ -136,6 +137,122 @@ def _snapshot_graph_records(manifest):
     if isinstance(draft, dict):
         graphs.append(draft.get('graph'))
     return graphs
+
+
+_PROJECTION_ARCHIVE_MODES = (
+    (94, ('closest',)),
+    (95, ('intersection',)),
+    (107, ('closest_sphere',)),
+    (108, ('intersection_cylinder',)),
+    (109, PARALLEL_CURVE_MODES),
+    (135, ('intersection_sphere',)),
+    (143, CIRCULAR_CLOSEST_MODES),
+)
+_PROJECTION_ARCHIVE_VERSIONS = frozenset({96, *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
+
+
+def _advanced_projection_archive_version(manifest):
+    version = next((version for version, modes in reversed(_PROJECTION_ARCHIVE_MODES)
+                    if any(has_sketch_surface_projection_manifest(manifest, mode) for mode in modes)), 0)
+    if version < 96 and any(isinstance(links := args.get('links'), list)
+                             and any(isinstance(link, dict) and link.get('kind') == 'component_origin'
+                                     for link in links)
+                             for args in _feature_records(manifest, 'planar_sketch')):
+        return 96
+    return version
+
+
+_GEOMETRY_ARCHIVE_LABELS = {
+    110: 'modeled thread band', 111: 'mean curvature',
+    115: 'perpendicular construction plane', 116: 'construction path chain',
+    117: 'To Object construction path chain', 118: 'solid construction path chain',
+    119: 'Move construction-point', 120: 'linear Solid Sweep',
+    121: 'aligned Solid Sweep', 122: 'Solid Sweep boolean', 123: 'spherical Solid Sweep',
+    124: 'closed spherical sweep', 125: 'perpendicular Solid Sweep extents',
+    126: 'nested assembly',
+    136: 'exact cylindrical Offset Face', 137: 'optimized feature pattern',
+}
+
+
+def _has_closed_rim_chord(manifest):
+    from UI.model.fillet_chord import CLOSED_RIM_CHORD
+
+    return any(args.get(CLOSED_RIM_CHORD) is True for args in _feature_records(manifest, 'fillet'))
+
+
+def _has_drawing_arc_radius(manifest):
+    return any('arc' in args for args in _feature_records(manifest, 'drawing_overall_dimensions'))
+
+
+def _has_oriented_contact(manifest):
+    from UI.model.component_contact import CONTACT_SETTINGS_KIND, ORIENTED_SOLVER
+
+    return any(args.get('solver') == ORIENTED_SOLVER for args in _feature_records(manifest, CONTACT_SETTINGS_KIND))
+
+
+def _has_closed_solid_pipe(manifest):
+    return any(PIPE_CLOSED_EDGE in args for args in _feature_records(manifest, PIPE_KIND))
+
+
+def _has_closed_circle_body_pattern(manifest):
+    from UI.model.body_pattern import PATH_CLOSED_CIRCLE
+
+    return any(isinstance(options := args.get(BODY_PATTERN_OPTIONS), dict) and PATH_CLOSED_CIRCLE in options
+               for kind in ('path_pattern', 'path_direction_pattern') for args in _feature_records(manifest, kind))
+
+
+def _has_circular_drawing_dimension(manifest):
+    return any('circular' in args for args in _feature_records(manifest, 'drawing_overall_dimensions'))
+
+
+def _has_sheet_slot(manifest):
+    return any('slot_length' in args or 'slot_width' in args for args in _feature_records(manifest, 'sheet_unfold_hole'))
+
+
+def _native_geometry_archive_version(manifest):
+    from UI.model.component_graph import PARENT_COMPONENT
+    from UI.model.construction_geometry import PERPENDICULAR_PLANE_AXIS
+    from UI.model.plane_along_path import PATH_CHAIN
+    from UI.model.rigid_joint import INCLUDE_CHILDREN
+    from UI.model.solid_details import CYLINDRICAL_FACE_OFFSET, THREAD_BAND_SCOPE
+    from UI.model.solid_sweep_linear import (ALIGN_AXIS, BALL_TOOL, BOOLEAN, CLOSED_RING, LINEAR_SOLID_SWEEP,
+                                            PERPENDICULAR_ENDS)
+    from UI.model.surface_analysis import has_mean_curvature_manifest
+
+    version = 111 if has_mean_curvature_manifest(manifest) else 0
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(features := graph.get('features'), list):
+            continue
+        for feature in features:
+            if not isinstance(feature, dict) or not isinstance(args := feature.get('parameters'), dict):
+                continue
+            kind = feature.get('kind')
+            required = 0
+            if kind == 'thread' and THREAD_BAND_SCOPE in args:
+                required = 110
+            elif kind == 'datum_plane' and args.get('method') == PERPENDICULAR_PLANE_AXIS:
+                required = 115
+            elif (kind in ('datum_plane', 'datum_point')
+                  and args.get('method') in ('plane_along_path', 'point_along_path') and args.get(PATH_CHAIN) is True):
+                refs = args.get('references')
+                required = (118 if isinstance(refs, list) and refs and isinstance(refs[0], dict)
+                            and refs[0].get('kind') == 'edge' else 117 if 'object_offset' in args else 116)
+            elif kind == 'move' and isinstance(target := args.get('move_destination'), dict) and target.get('kind') == 'align_datum':
+                required = 119
+            elif kind == LINEAR_SOLID_SWEEP:
+                required = (125 if args.get(PERPENDICULAR_ENDS) is True else 124 if args.get(CLOSED_RING) is True
+                            else 123 if args.get(BALL_TOOL) is True else 122 if BOOLEAN in args
+                            else 121 if ALIGN_AXIS in args else 120)
+            elif (kind == 'component_create' and PARENT_COMPONENT in args
+                  or kind == RIGID_GROUP_KIND and INCLUDE_CHILDREN in args):
+                required = 126
+            elif kind == 'press_pull' and CYLINDRICAL_FACE_OFFSET in args:
+                required = 136
+            elif (kind == 'feature_pattern' and isinstance(spec := args.get('ordered_pattern'), dict)
+                  and spec.get('mode') == 'optimized'):
+                required = 137
+            version = max(version, required)
+    return version
 
 
 def _uses_extended_joint_limits(manifest):
@@ -693,6 +810,58 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 78
     if _has_face_pattern_manifest(manifest):
         manifest['version'] = 79
+    if _uses_v100_data(manifest):
+        manifest['version'] = 100
+    if has_component_manifest(manifest, ('component_contact_settings',)):
+        manifest['version'] = 102
+    if stitch_version := _closed_stitch_archive_version(manifest):
+        manifest['version'] = stitch_version
+    if has_component_manifest(manifest, ('drawing_base_view', 'drawing_projected_view', 'drawing_section_view', 'drawing_detail_view')):
+        manifest['version'] = 144
+    if has_component_manifest(manifest, ('sheet_unfold', 'sheet_unfold_hole', 'sheet_refold')):
+        manifest['version'] = 145
+    if _has_bend_end_relief(manifest):
+        manifest['version'] = 146
+    if _has_existing_sheet_cutouts(manifest):
+        manifest['version'] = 147
+    if _has_sheet_hem(manifest):
+        manifest['version'] = 148
+    if has_component_manifest(manifest, ('component_ground_to_parent', 'component_pose_pin')):
+        manifest['version'] = 149
+    if has_component_manifest(manifest, ('bezier_surface', 'patch_rectangular_bezier_rail')):
+        manifest['version'] = 150
+    if has_component_manifest(manifest, ('form_plane', 'form_box')):
+        manifest['version'] = 151
+    if _has_sheet_plane_extent(manifest):
+        manifest['version'] = 152
+    if _has_sheet_face_height(manifest):
+        manifest['version'] = 153
+    if has_component_manifest(manifest, ('form_bridge',)):
+        manifest['version'] = 154
+    if has_component_manifest(manifest, ('local_component_mirror',)):
+        manifest['version'] = 155
+    if _has_linked_pattern_geometry(manifest):
+        manifest['version'] = 156
+    if has_component_manifest(manifest, ('drawing_overall_dimensions',)):
+        manifest['version'] = 157
+    if _has_sheet_slot(manifest):
+        manifest['version'] = 158
+    if _has_circular_drawing_dimension(manifest):
+        manifest['version'] = 159
+    if _has_closed_circle_body_pattern(manifest):
+        manifest['version'] = 160
+    if has_component_manifest(manifest, ('offset_conical_surface',)):
+        manifest['version'] = 161
+    if _has_closed_solid_pipe(manifest):
+        manifest['version'] = 162
+    if _has_oriented_contact(manifest):
+        manifest['version'] = 163
+    if _has_drawing_arc_radius(manifest):
+        manifest['version'] = 164
+    if _has_closed_rim_chord(manifest):
+        manifest['version'] = 165
+    manifest['version'] = max(manifest['version'], _advanced_projection_archive_version(manifest),
+                              _native_geometry_archive_version(manifest))
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -874,6 +1043,85 @@ def _has_face_pattern_manifest(manifest):
     return isinstance(entries, list) and any(isinstance(entry, dict) and 'pattern' in entry for entry in entries)
 
 
+def _has_bend_end_relief(manifest):
+    from UI.model.sheet_bend_relief import RELIEF_KEYS, RELIEF_MODE
+
+    keys = RELIEF_KEYS | {RELIEF_MODE}
+    return any(not keys.isdisjoint(args) for args in _sheet_edge_flange_records(manifest))
+
+
+def _has_sheet_face_height(manifest):
+    return any('height_datum' in args for args in _sheet_edge_flange_records(manifest))
+
+
+def _has_sheet_plane_extent(manifest):
+    return any('target_plane_id' in args for args in _sheet_edge_flange_records(manifest))
+
+
+def _has_sheet_hem(manifest):
+    return any(args.get('open_hem') is True for args in _sheet_edge_flange_records(manifest))
+
+
+def _has_existing_sheet_cutouts(manifest):
+    return any(args.get('base_cutouts') is True for args in _sheet_edge_flange_records(manifest))
+
+
+def _uses_v100_data(manifest):
+    view = manifest.get('view')
+    if isinstance(view, dict):
+        fields = {'ground_plane', 'ground_shadow', 'ground_reflection'}.intersection(view)
+        if any(view[key] is not True for key in fields):
+            raise ValueError('Invalid viewport ground plane or shadow data version in snapshot.')
+        hidden = view.get('hidden_categories', ())
+        if fields or isinstance(hidden, list) and 'joint_origin' in hidden:
+            return True
+    return any('rotation' in args for args in _feature_records(manifest, LINKED_KIND))
+
+
+def _has_linked_pattern_geometry(manifest):
+    from UI.model.component_axis_pattern import COMPONENT_AXIS_PATTERN
+    from UI.model.component_path_pattern import COMPONENT_PATH
+
+    return any({COMPONENT_AXIS_PATTERN, COMPONENT_PATH} & args.keys()
+               for args in _feature_records(manifest, LINKED_KIND))
+
+
+def _sheet_edge_flange_records(manifest):
+    return _feature_records(manifest, 'sheet_edge_flange')
+
+
+def _feature_records(manifest, kind):
+    for graph in _snapshot_graph_records(manifest):
+        if isinstance(graph, dict) and isinstance(graph.get('features'), list):
+            for step in graph['features']:
+                if (isinstance(step, dict) and step.get('kind') == kind
+                        and isinstance(args := step.get('parameters'), dict)):
+                    yield args
+
+
+def _closed_stitch_archive_version(manifest):
+    graphs = [manifest.get('feature_graph')]
+    history = manifest.get('graph_history')
+    if isinstance(history, dict):
+        for branch in ('undo', 'redo'):
+            value = history.get(branch)
+            if isinstance(value, list):
+                graphs.extend(value)
+    mode_versions = {'convex_planar': 141, 'capped_rotational': 142}
+    result = 0
+    for graph in graphs:
+        if not isinstance(graph, dict) or not isinstance(rows := graph.get('features'), list):
+            continue
+        for row in rows:
+            if (isinstance(row, dict) and row.get('kind') == 'stitch_closed_solid'
+                    and isinstance(args := row.get('parameters'), dict) and 'mode' in args):
+                mode = args['mode']
+                if not isinstance(mode, str) or mode not in mode_versions:
+                    raise ValueError('Unknown closed Stitch mode.')
+                result = max(result, mode_versions[mode])
+    return result
+
+
 @contextmanager
 def _snapshot_archive(path):
     try:
@@ -892,11 +1140,73 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 80)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_PROJECTION_ARCHIVE_VERSIONS, *_GEOMETRY_ARCHIVE_LABELS, 100, 102, *range(141, 166))):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             view = manifest.get('view')
-            if (version == 79) != _has_face_pattern_manifest(manifest):
+            projection_version = _advanced_projection_archive_version(manifest)
+            if version < projection_version or version in _PROJECTION_ARCHIVE_VERSIONS and version != projection_version:
+                label = {94: 'cylindrical Closest Point', 95: 'planar Intersection Curve', 96: 'component origin',
+                         107: 'spherical Closest Point', 108: 'cylindrical Intersection Curve',
+                         109: 'curved planar projection', 135: 'spherical Intersection Curve',
+                         143: 'circular Closest Point'}.get(projection_version, 'advanced projection')
+                raise ValueError(f'Invalid {label} data version in snapshot.')
+            geometry_version = _native_geometry_archive_version(manifest)
+            if version < geometry_version or version in _GEOMETRY_ARCHIVE_LABELS and version != geometry_version:
+                label = _GEOMETRY_ARCHIVE_LABELS.get(geometry_version or version, 'native geometry')
+                raise ValueError(f'Invalid {label} data version in snapshot.')
+            if (version == 165) != _has_closed_rim_chord(manifest):
+                raise ValueError('Invalid closed-rim chord Fillet version in snapshot.')
+            if version <= 164 and (version == 164) != _has_drawing_arc_radius(manifest):
+                raise ValueError('Invalid drawing arc radius version in snapshot.')
+            if version <= 163 and (version == 163) != _has_oriented_contact(manifest):
+                raise ValueError('Invalid oriented box contact version in snapshot.')
+            if version <= 162 and (version == 162) != _has_closed_solid_pipe(manifest):
+                raise ValueError('Invalid closed solid Pipe version in snapshot.')
+            if version <= 161 and (version == 161) != has_component_manifest(manifest, ('offset_conical_surface',)):
+                raise ValueError('Invalid conical surface offset version in snapshot.')
+            if version <= 160 and (version == 160) != _has_closed_circle_body_pattern(manifest):
+                raise ValueError('Invalid closed body path pattern version in snapshot.')
+            if version <= 159 and (version == 159) != _has_circular_drawing_dimension(manifest):
+                raise ValueError('Invalid circular drawing dimension version in snapshot.')
+            if version <= 158 and (version == 158) != _has_sheet_slot(manifest):
+                raise ValueError('Invalid slotted sheet cutout version in snapshot.')
+            if version <= 157 and (version == 157) != has_component_manifest(manifest, ('drawing_overall_dimensions',)):
+                raise ValueError('Invalid drawing dimensions version in snapshot.')
+            if version <= 156 and (version == 156) != _has_linked_pattern_geometry(manifest):
+                raise ValueError('Invalid linked component pattern version in snapshot.')
+            if version <= 155 and (version == 155) != has_component_manifest(manifest, ('local_component_mirror',)):
+                raise ValueError('Invalid associative component mirror version in snapshot.')
+            if version <= 154 and (version == 154) != has_component_manifest(manifest, ('form_bridge',)):
+                raise ValueError('Invalid Form Bridge data version in snapshot.')
+            if version <= 153 and (version == 153) != _has_sheet_face_height(manifest):
+                raise ValueError('Invalid sheet flange face height version in snapshot.')
+            if version <= 152 and (version == 152) != _has_sheet_plane_extent(manifest):
+                raise ValueError('Invalid sheet flange plane extent version in snapshot.')
+            if version <= 151 and (version == 151) != has_component_manifest(manifest, ('form_plane', 'form_box')):
+                raise ValueError('Invalid Form surface or solid data version in snapshot.')
+            if version <= 150 and (version == 150) != has_component_manifest(manifest, ('bezier_surface', 'patch_rectangular_bezier_rail')):
+                raise ValueError('Invalid Bézier surface data version in snapshot.')
+            if version <= 149 and (version == 149) != has_component_manifest(manifest, ('component_ground_to_parent', 'component_pose_pin')):
+                raise ValueError('Invalid component lock data version in snapshot.')
+            if version <= 148 and (version == 148) != _has_sheet_hem(manifest):
+                raise ValueError('Invalid sheet hem data version in snapshot.')
+            if version <= 147 and (version == 147) != _has_existing_sheet_cutouts(manifest):
+                raise ValueError('Invalid existing sheet cutouts data version in snapshot.')
+            if version <= 146 and (version == 146) != _has_bend_end_relief(manifest):
+                raise ValueError('Invalid bend-end relief data version in snapshot.')
+            if version <= 145 and (version == 145) != has_component_manifest(manifest, ('sheet_unfold', 'sheet_unfold_hole', 'sheet_refold')):
+                raise ValueError('Invalid sheet unfold history version in snapshot.')
+            if version <= 144 and (version == 144) != has_component_manifest(manifest, ('drawing_base_view', 'drawing_projected_view', 'drawing_section_view', 'drawing_detail_view')):
+                raise ValueError('Invalid orthographic drawing data version in snapshot.')
+            if version <= 142 and _closed_stitch_archive_version(manifest) != (version if version in (141, 142) else 0):
+                raise ValueError('Invalid advanced Closed Stitch data version in snapshot.')
+            if version <= 102 and (version == 102) != has_component_manifest(manifest, ('component_contact_settings',)):
+                raise ValueError('Invalid component contact settings data version in snapshot.')
+            uses_v100_data = _uses_v100_data(manifest)
+            if version <= 100 and (version == 100) != uses_v100_data:
+                raise ValueError('Invalid viewport ground plane, shadow or Joint Origins data version, or rotated component data version in snapshot.')
+            if version <= 79 and (version == 79) != _has_face_pattern_manifest(manifest):
                 raise ValueError('Invalid face pattern data version in snapshot.')
             if version < 79 and (version == 78) != has_appearance_finish_manifest(manifest):
                 raise ValueError('Invalid appearance finish data version in snapshot.')

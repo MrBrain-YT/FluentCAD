@@ -6,6 +6,117 @@ from UI.main.ribbon_group import RibbonCommandMenu, RibbonGroup
 
 
 _RU = {
+    'Circular chord length needs a closed rim between a cylinder and its transverse plane.':
+        'Для длины хорды нужна замкнутая круговая кромка между цилиндром и поперечной плоскостью.',
+    'Circular chord length needs a matching coaxial cylinder and a radius smaller than the rim.':
+        'Круговая кромка должна быть соосна цилиндру, а радиус скругления должен быть меньше радиуса кромки.',
+    'Contact Settings…': 'Настройки контактов…',
+    'Contact Settings': 'Настройки контактов',
+    'Contact stops apply to straight translations of independent components with one rectangular box, including rotated boxes. Saving does not change positions already captured.':
+        'Контакты ограничивают прямолинейное перемещение независимых компонентов из одного прямоугольного блока, в том числе повёрнутых. Сохранённые положения не меняются.',
+    'Disable Contacts': 'Отключить контакты',
+    'Enable Contact Sets': 'Включить наборы контактов',
+    'Enable All Eligible Contacts': 'Включить все поддерживаемые контакты',
+    'Contact mode': 'Режим контактов',
+    'Saved sets': 'Сохранённые наборы',
+    'New set name': 'Имя нового набора',
+    'Eligible components': 'Поддерживаемые компоненты',
+    'New Contact Set': 'Добавить набор контактов',
+    'Remove Set': 'Удалить набор',
+    'The assembly changed. Reopen Contact Settings.': 'Сборка изменилась. Снова откройте настройки контактов.',
+    'Create a contact set using only available box components.': 'Создайте набор контактов из доступных прямоугольных блоков.',
+    'All Eligible Contacts needs 2 to 24 certified box components.': 'Для всех поддерживаемых контактов нужно от 2 до 24 прямоугольных блоков.',
+    'Contact settings saved for future translations.': 'Настройки контактов сохранены для следующих перемещений.',
+    'All Eligible Contacts only supports translating components with one rectangular box.':
+        'Режим всех контактов поддерживает только перемещение компонентов из одного прямоугольного блока.',
+    'A contact-set component is missing or is no longer a single rectangular box.':
+        'Компонент из набора контактов отсутствует или больше не является одним прямоугольным блоком.',
+    'Rigid Group': 'Жёсткая группа',
+    'Rigid Group…': 'Жёсткая группа…',
+    'Include Child Components': 'Включить дочерние компоненты',
+    'Include all descendants. If unchecked, only directly owned bodies and children grounded to the parent are included.':
+        'Включает всех потомков. Если выключить, в группу попадут только собственные тела компонентов и потомки, закреплённые относительно родителя.',
+    'Choose one stationary frame and 2–8 moving frames. Each component needs a Joint Origin with Body-Attached X. Current poses will not change.':
+        'Выберите одну неподвижную и 2–8 подвижных систем координат. У каждого компонента должно быть начало соединения с осью X, привязанной к телу. Положение компонентов не изменится.',
+    'Choose stationary component frame…': 'Выберите неподвижную систему координат…',
+    'Stationary frame': 'Неподвижная система координат',
+    'Moving frames (one per component)': 'Подвижные системы координат (по одной на компонент)',
+    'Choose one stationary frame and 2–8 moving frames from distinct components.':
+        'Выберите одну неподвижную и 2–8 подвижных систем координат у разных компонентов.',
+    'Moving components: {moving}. Included child components: {children}. Current poses will not change.':
+        'Подвижных компонентов: {moving}. Включено дочерних: {children}. Положение компонентов не изменится.',
+    'Rigid Group saved without changing the current solid poses.':
+        'Жёсткая группа сохранена. Положение тел не изменилось.',
+    'Open a parametric solid model with three component-owned Joint Origins.':
+        'Откройте параметрическую модель с началами соединений у трёх компонентов.',
+    'A Rigid Group cannot share a Timeline with any other assembly joint or group.':
+        'В этой истории уже есть соединение или жёсткая группа. Добавить ещё одну группу нельзя.',
+
+    'Local Versions': 'Локальные версии',
+    'Save Named Version…': 'Сохранить именованную версию…',
+    'Open Named Version…': 'Открыть именованную версию…',
+    'Promote Local Version…': 'Сделать локальную версию текущей…',
+    'Promote Version': 'Сделать текущей',
+    'Choose the version to make current:': 'Выберите версию, которую нужно сделать текущей:',
+    'Replace the current saved project with this exact version?': 'Заменить сохранённый проект этой версией?',
+    'The current saved bytes will be kept as a new named version first.':
+        'Перед заменой текущий файл будет сохранён как отдельная именованная версия.',
+    'Project, selected version, and backup:': 'Проект, выбранная версия и резервная копия:',
+    'Promoted {version}; previous project kept as {backup}.':
+        'Версия «{version}» становится текущей. Предыдущий проект сохранён как «{backup}».',
+    'Version saved, but the tab could not reload. Close without saving and reopen the project.':
+        'Версия сохранена, но вкладку не удалось обновить. Закройте её без сохранения и откройте проект заново.',
+    'Version name:': 'Название версии:',
+    'Open a version in a new unsaved tab:': 'Открыть версию в новой несохранённой вкладке:',
+    'Save and finish the project before using Named Versions.':
+        'Сохраните проект и завершите редактирование перед работой с именованными версиями.',
+    'Save the project as a native FluentCAD file first.': 'Сначала сохраните проект в формате FluentCAD.',
+    'This project has no local named versions.': 'У проекта нет локальных именованных версий.',
+    'This project has too many local named versions.': 'У проекта слишком много локальных именованных версий.',
+    'Choose a valid local version name.': 'Укажите допустимое имя локальной версии.',
+    'A local version with this name already exists.': 'Локальная версия с таким именем уже существует.',
+    'The local project is empty or too large for a named version.': 'Проект пуст или слишком велик для именованной версии.',
+    'Named versions require a regular local project folder.': 'Для именованных версий нужна обычная локальная папка.',
+    'The project or version changed; reopen Named Versions.': 'Проект или версия изменились. Откройте список заново.',
+    'Saved local version: {name}': 'Сохранена локальная версия: {name}',
+    'Opened local version as a separate copy: {name}': 'Локальная версия открыта как отдельная копия: {name}',
+    'Open FluentCAD Package…': 'Открыть пакет FluentCAD…',
+    'Export FluentCAD Package…': 'Экспортировать пакет FluentCAD…',
+    'Package documents': 'Файлы в пакете',
+    'FluentCAD package (*.fcadpack)': 'Пакет FluentCAD (*.fcadpack)',
+    'Choose pinned revision {name} ({digest})': 'Выберите закреплённую версию {name} ({digest})',
+    'Save the current project before creating a portable package.': 'Сохраните проект перед созданием переносимого пакета.',
+    'Package the saved project and these exact linked revisions?': 'Добавить в пакет сохранённый проект и указанные версии связанных файлов?',
+    'The package keeps the native Timeline and does not overwrite any file.': 'Пакет сохраняет историю операций и не перезаписывает файлы.',
+    'Export Package': 'Экспортировать пакет',
+    'FluentCAD package saved: {name}': 'Пакет FluentCAD сохранён: {name}',
+    'The package file already exists. Choose a new filename.': 'Файл пакета уже существует. Укажите другое имя.',
+    'Choose extraction folder': 'Выберите папку для распаковки',
+    'Extract and open this FluentCAD project?': 'Распаковать и открыть этот проект FluentCAD?',
+    'Files go into a new folder. Linked revisions are kept separately in Sources.': 'Файлы будут распакованы в новую папку. Версии связанных файлов сохранятся отдельно в Sources.',
+    'Extract and Open': 'Распаковать и открыть',
+    'Opened packaged project: {name}': 'Открыт проект из пакета: {name}',
+    'Package extracted; the project could not be opened automatically.': 'Пакет распакован, но проект не удалось открыть автоматически.',
+    'The target folder changed. Review the package again.': 'Папка назначения изменилась. Проверьте пакет ещё раз.',
+    'The FluentCAD package is empty or too large.': 'Пакет FluentCAD пуст или слишком велик.',
+
+    'The height is measured from the chosen stock face to the end of a 90° flange.': 'Высота измеряется от выбранной грани листа до конца отбортовки 90°.',
+    'The square end of the flange must sit on the selected plane.': 'Торец отбортовки должен целиком лежать на выбранной плоскости.',
+    'Height from inside face': 'Высота от внутренней грани',
+    'Height from outside face': 'Высота от наружной грани',
+    'Flange height': 'Высота отбортовки',
+    'Face-based height requires one 90° Edge Flange without bend-end relief.': 'Высота от грани доступна для сгиба 90° без разгрузочных вырезов.',
+    'Use positive thickness and radius for face-based height.': 'Укажите положительные толщину и радиус.',
+    'Flange height must leave a positive straight leg after the bend.': 'Высота должна оставлять прямой участок после сгиба.',
+    'Up to Plane': 'До плоскости',
+    'Flange end plane': 'Плоскость конца отбортовки',
+    'Select a construction plane': 'Выберите вспомогательную плоскость',
+    'Choose an earlier construction plane for the flange end.': 'Выберите вспомогательную плоскость из более раннего шага.',
+    'Up to Plane requires one ordinary bend without bend-end relief.': 'Режим «До плоскости» доступен для одного сгиба без разгрузочных вырезов.',
+    'Use positive thickness and radius, and a bend angle from 1 to 175°.': 'Укажите положительные толщину и радиус и угол сгиба от 1 до 175°.',
+    'The target plane must be perpendicular to the straight flange direction.': 'Плоскость должна быть перпендикулярна направлению прямой части отбортовки.',
+    'The target plane must lie ahead of the bend within the supported flange length.': 'Плоскость должна находиться за сгибом, в пределах допустимой длины отбортовки.',
+    'The flange target plane is suppressed or blocked.': 'Плоскость конца отбортовки подавлена или недоступна.',
     'Hide all inactive features': 'Скрыть операции неактивных компонентов',
     'Component Color Swatch': 'Цветные метки компонентов',
     'Keep the active component, shared steps and unresolved history visible.':
@@ -206,6 +317,46 @@ _RU = {
     'Combining mesh face groups…': 'Объединение групп граней…',
     'Select two or more valid face groups.': 'Выберите две или больше групп граней.',
     'Selected groups must share edges as one connected region.': 'Выбранные группы должны образовывать связную область по рёбрам.',
+    'Delete Mesh Body': 'Удалить тело сетки', 'Delete Mesh Body…': 'Удалить тело сетки…',
+    'Mesh body deleted.': 'Тело сетки удалено.',
+    'This model has no body IDs. Applying creates a frozen base with stable IDs. '
+    'The solid geometry and old history are retained. Undo restores the old model.':
+        'У этой модели нет ID тел. Применение создаст фиксированную основу со стабильными ID. '
+        'Геометрия и прежняя история сохранятся. Отмена вернёт прежнюю модель.',
+    'The selected legacy bodies cannot be matched uniquely. Material was not assigned.':
+        'Не удалось однозначно определить выбранные тела старой модели. Материал не назначен.',
+    'Could not prepare a stable solid base for this model.': 'Не удалось создать фиксированную основу модели.',
+    'Activate Root to assign materials to another component.':
+        'Активируйте корневой компонент, чтобы назначить материал другому компоненту.',
+    'Activate Root to assign materials outside the active component.':
+        'Активируйте корневой компонент, чтобы назначить материал за пределами активного компонента.',
+    'Finish the active edit before assigning a material.': 'Завершите редактирование перед назначением материала.',
+    'Project to Surface': 'Проецировать на поверхность',
+    'Intersection Curve': 'Кривая пересечения',
+    'Project Component Origin…': 'Спроецировать начало координат компонента…',
+    'Select a component origin (world XYZ, mm).': 'Выберите начало координат компонента (мировые XYZ, мм).',
+    'No other independently placed component is available before this sketch.':
+        'Перед этим эскизом нет другого независимо размещённого компонента.',
+    'The selected component origin has changed.': 'Выбранное начало координат компонента изменилось.',
+    'Relink Surface Projection': 'Восстановить связь проекции на поверхность',
+    'Face Normal': 'По нормали грани', 'Along Vector': 'Вдоль вектора',
+    'Closest Point': 'Ближайшая точка', 'Apply Intersection': 'Применить пересечение',
+    'Apply Projection': 'Применить проекцию', 'Reselect Curve and Face': 'Выбрать кривую и грань заново',
+    'Straight segment + planar, cylindrical or spherical face':
+        'Прямой отрезок и плоская, цилиндрическая или сферическая грань',
+    'Choose a replacement curve and face. The original projection mode is kept.':
+        'Выберите новую кривую и грань. Режим проекции останется прежним.',
+    'Select multiple target faces': 'Выбрать несколько граней',
+    'Click faces on the same target to add or remove them. Apply saves all curves together.':
+        'Щёлкайте по граням одного тела, чтобы добавить или убрать их. Все кривые сохраняются сразу.',
+    'No earlier sketch has a compatible named source curve.':
+        'В более ранних эскизах нет подходящей именованной кривой.',
+    'No earlier solid has a supported target face.': 'У более ранних тел нет подходящей грани.',
+    'Create Mesh Copies': 'Создание копий сетки',
+    'Edit Mesh Face Groups': 'Изменение групп граней сетки',
+    'Show Mesh Body': 'Показать тело сетки', 'Hide Mesh Body': 'Скрыть тело сетки',
+    'The mesh collection changed; the operation was not applied.':
+        'Набор тел сетки изменился. Операция не выполнена.',
     'Generate Face Groups': 'Создание групп граней', 'Generate Face Groups…': 'Создать группы граней…',
     'Clear Face Groups': 'Убрать группы граней', 'Grouping mesh faces…': 'Группировка граней…',
     'Maximum angle between adjacent faces (°)': 'Максимальный угол между соседними гранями (°)',
@@ -278,6 +429,20 @@ _RU = {
     'The plane is on a triangle face. Move it slightly and try again.': 'Плоскость совпадает с гранью. Немного сместите её.',
     'The cut produced invalid geometry. No mesh was added.': 'Результат разреза некорректен. Сетка не добавлена.',
     'Plane cut created {count} mesh copies. Original kept.': 'Копий после разреза: {count}. Исходная сетка сохранена.',
+    'Adaptive Remesh as Copy…': 'Адаптивное разбиение сетки с копированием…',
+    'Remesh scope': 'Область разбиения', 'Whole mesh': 'Вся сетка', 'One face group': 'Одна группа граней',
+    'Face group number': 'Номер группы граней', 'Maximum edge length': 'Максимальная длина ребра',
+    'Splits long edges without smoothing. Shared edges stay joined, and the original mesh is kept.':
+        'Длинные рёбра делятся без сглаживания. Общие рёбра остаются соединёнными, исходная сетка сохраняется.',
+    'Show a mesh with fewer than 50,000 triangles for Adaptive Remesh.':
+        'Покажите сетку с числом треугольников меньше 50 000.',
+    'Remeshing…': 'Разбиение сетки…', 'Remeshed copy': 'Сетка после разбиения',
+    'Remeshed copy added. The original mesh was not changed.': 'Копия добавлена. Исходная сетка не изменилась.',
+    'The reduced copy does not retain face groups.': 'В упрощённой копии группы граней не сохраняются.',
+    'Limit surface deviation': 'Ограничить отклонение поверхности',
+    'Surface deviation certification supports up to 25,000 triangles per mesh.':
+        'Проверка отклонения поддерживает до 25 000 треугольников на сетку.',
+    'Close without new cap vertices': 'Закрыть срез без новых вершин крышки',
     'Reduce Mesh as Copy': 'Упрощение сетки с копированием', 'Reduce Mesh as Copy…': 'Упростить сетку с копированием…',
     'Proportion': 'Доля', 'Face Count': 'Число граней', 'Original faces': 'Граней в оригинале',
     'Reducing mesh…': 'Упрощение сетки…',
@@ -592,6 +757,52 @@ _RU = {
     'Show the target body before patterning its operations.': 'Сначала покажите целевое тело в браузере модели.',
     'Face Pattern': 'Массив граней', 'Edit Face Pattern': 'Изменить массив граней',
     'Pattern Selected Faces': 'Массив выбранных граней', 'Pattern Features': 'Массив операций',
+    'Mirror Component': 'Отразить компонент',
+    'The mirror makes a separate component and rebuilds when the source geometry changes.': 'Отражение создаёт отдельный компонент и перестраивается при изменении исходной геометрии.',
+    '{name} (mirrored)': '{name} (отражение)',
+    'Select one original independent local root component with no linked or nested copies.': 'Выберите один исходный независимый компонент в корне, без связанных и вложенных копий.',
+    'The component context changed. Open the command again.': 'Контекст компонента изменился. Откройте команду заново.',
+    'The selected mirror plane is suppressed or blocked.': 'Плоскость отражения подавлена или недоступна.',
+    'The mirror plane must be an earlier construction plane.': 'Плоскость отражения должна быть создана на более раннем шаге.',
+    'A reflected component body overlaps another body; choose a different mirror plane.': 'Отражённое тело пересекается с другим телом. Выберите другую плоскость отражения.',
+    'The original component membership changed. Create the mirror again.': 'Состав исходного компонента изменился. Создайте отражение заново.',
+    'Component Pattern on Path': 'Массив компонентов по траектории',
+    'Edit Component Pattern on Path': 'Изменить массив компонентов по траектории',
+    'Edit Circular Component Pattern': 'Изменить круговой массив компонентов',
+    'Select an earlier construction axis.': 'Выберите вспомогательную ось из предыдущего шага.',
+    'Select one original local root component in the Browser.': 'Выберите в браузере один исходный локальный компонент в корне.',
+    'Rectangular Component Pattern': 'Прямоугольный массив компонентов',
+    'Circular Component Pattern': 'Круговой массив компонентов',
+    'Copies turn with the pattern around the world origin.':
+        'Копии поворачиваются вместе с массивом вокруг начала координат.',
+    'Use an odd count for a symmetric circular pattern.':
+        'Укажите нечётное число позиций для симметричного кругового массива.',
+    'Enter a non-zero angular extent smaller than 360°.':
+        'Укажите ненулевой размах по углу меньше 360°.',
+    'Total extent': 'Общий размах',
+    'Ground Plane': 'Плоскость земли',
+    'Ground Shadow': 'Тень на земле',
+    'Ground Reflection': 'Отражение на земле',
+    'Show a neutral mirror of visible solid bodies in the ground':
+        'Показать однотонное отражение видимых твёрдых тел на подложке',
+    'Cast a directional shadow from visible solid bodies onto the ground':
+        'Показать направленную тень видимых твёрдых тел на подложке',
+    'Show a display-only floor in the shaded Design viewport':
+        'Показать подложку в затенённом 3D-виде без изменения геометрии',
+    'Use a second direction': 'Использовать второе направление',
+    'Direction {n}': 'Направление {n}',
+    'Count (including original)': 'Количество (включая исходный)',
+    'Linked copies to create: {n}': 'Будет создано связанных копий: {n}',
+    'Select one original local root component in the Browser.':
+        'Выберите один исходный локальный компонент верхнего уровня в браузере модели.',
+    'Choose distinct world axes for the component pattern.': 'Выберите разные глобальные оси массива компонентов.',
+    'Use 2 to 24 positions per axis, with an odd count for Symmetric.':
+        'Укажите от 2 до 24 позиций на ось. Для симметрии количество должно быть нечётным.',
+    'A component pattern supports up to 24 positions, including the original.':
+        'Массив поддерживает до 24 позиций, включая исходную.',
+    'A linked occurrence already occupies a component pattern position.':
+        'Одну из позиций массива уже занимает связанный экземпляр.',
+
     'Faces to Pattern': 'Грани для массива', 'pattern faces': 'грани для массива',
     'Rectangular': 'Прямоугольный', 'Circular': 'Круговой', 'Path': 'По траектории',
     'Direction 1': 'Первое направление', 'Direction 2': 'Второе направление',
@@ -1234,10 +1445,35 @@ _RU = {
     'Select a planar face or a construction plane.': 'Выберите плоскую грань или вспомогательную плоскость.',
     'Adjust the cut or press OK to keep this analysis.': 'Настройте сечение или нажмите OK, чтобы сохранить его.',
     'Click to copy: {value}': 'Щёлкните, чтобы скопировать: {value}',
+    'World XYZ': 'Мировые оси XYZ',
+    'Coordinate System': 'Система координат',
+    'XYZ Delta Coordinate System': 'Система координат для ΔXYZ',
+    'The selected measurement coordinate system is unavailable.': 'Выбранная система координат недоступна.',
+    'The selected measurement coordinate system is invalid.': 'Выбранная система координат некорректна.',
     'Secondary Units': 'Дополнительные единицы', 'XYZ Delta': 'Смещение XYZ',
     'Faces, Edges, Vertices, Profiles': 'Грани, рёбра, вершины, профили', 'Profile': 'Профиль',
     'Components': 'Компоненты', 'New Component': 'Создать компонент',
     'New Component…': 'Создать компонент…', 'Component name': 'Имя компонента',
+    'New Child Component…': 'Создать дочерний компонент…', 'New Child Component': 'Дочерний компонент',
+    'Component name (inside {parent})': 'Имя компонента (внутри «{parent}»)',
+    'Include Child Components': 'Включить дочерние компоненты',
+    'Pin': 'Закрепить', 'Unpin': 'Открепить', '{name} · Pinned': '{name} · Закреплён',
+    'Component pinned in its current pose.': 'Компонент закреплён в текущем положении.',
+    'Component unpinned.': 'Компонент откреплён.',
+    'Pin Component': 'Закрепить компонент', 'Unpin Component': 'Открепить компонент',
+    'Component pinned in its current pose.': 'Компонент закреплён в текущем положении.',
+    'Component unpinned.': 'Компонент откреплён.',
+    'Component fixed relative to its parent.': 'Компонент закреплён относительно родителя.',
+    'Component released from its parent.': 'Привязка к родителю снята.',
+    'Unground the child or move its parent instead.': 'Снимите привязку дочернего компонента или переместите родительский.',
+    'Ground To Parent': 'Закрепить относительно родителя', 'Unground From Parent': 'Снять привязку к родителю',
+    '{name} · Grounded to Parent': '{name} · Привязан к родителю',
+    'Component fixed relative to its parent.': 'Компонент закреплён относительно родительского компонента.',
+    'Component released from its parent.': 'Привязка к родительскому компоненту снята.',
+    'Unpin the selected moving component before changing its placement.':
+        'Открепите выбранный компонент, прежде чем менять его положение.',
+    'Include the descendants and owned solids of the selected components. Unchecked: directly owned solids and children grounded to the selected components are locked.':
+        'Включить дочерние компоненты и их тела. Без флажка фиксируются собственные тела и дочерние компоненты, закреплённые относительно выбранного родителя.',
     'Move to Component': 'Перенести в компонент', 'Move to Component…': 'Перенести в компонент…',
     'Root (unassigned bodies)': 'Корень (тела без компонента)',
     'Finish the active operation before creating a component.':
@@ -1551,6 +1787,107 @@ _RU = {
     'Stitch Six Rectangles into a Solid…': 'Сшить шесть прямоугольников в твёрдое тело…',
     'Choose exactly five additional rectangular surfaces.': 'Выберите ровно пять дополнительных прямоугольных поверхностей.',
     'Choose the first rectangular surface in the Browser.': 'Выберите первую прямоугольную поверхность в браузере.',
+    'Fit Hollow Tube': 'Восстановить полую трубу',
+    'Fit Hollow Tube…': 'Восстановить полую трубу…',
+    'Fit a tapered tube': 'Восстановить коническую трубу',
+    'Maximum surface deviation': 'Предельное отклонение поверхности',
+    'Verified surface deviation bound: {value:.6g} {unit}.': 'Проверенная верхняя граница отклонения: {value:.6g} {unit}.',
+    'Stitch Convex Planar Solid': 'Сшить выпуклое тело из плоских граней',
+    'Stitch Convex Planar Solid…': 'Сшить выпуклое тело из плоских граней…',
+    'Stitch Capped Rotational Solid': 'Сшить тело вращения с торцами',
+    'Stitch Capped Rotational Solid…': 'Сшить тело вращения с торцами…',
+    'Not enough earlier supported surfaces to stitch a solid.': 'Недостаточно подходящих поверхностей до этой операции.',
+    'Section Drawing View': 'Разрез чертежа',
+    'Section Drawing View…': 'Разрез чертежа…',
+    'Detail Drawing View': 'Выносной вид',
+    'Detail Drawing View…': 'Выносной вид…',
+    'Export Drawing SVG': 'Экспорт чертежа в SVG',
+    'Export Drawing SVG…': 'Экспорт чертежа в SVG…',
+    'Update Drawing': 'Обновить чертёж',
+    'Mean curvature': 'Средняя кривизна',
+    'Ctrl-click a planar support and one straight edge, construction axis, or sketch curve lying in it.':
+        'Удерживая Ctrl, выберите опорную плоскость и лежащее в ней прямое ребро, ось или линию эскиза.',
+    'Solid Sweep…': 'Свип тела…', 'Linear Solid Sweep': 'Линейный свип тела',
+    'Spherical Solid Sweep': 'Свип шара', 'Path fraction': 'Доля длины траектории',
+    'Reverse path': 'Обратить направление траектории', 'Tool orientation': 'Ориентация тела',
+    'Keep the initial orientation': 'Сохранить исходную ориентацию',
+    'Align local {axis} with path': 'Совместить локальную ось {axis} с траекторией',
+    'Full Extents': 'По полному габариту тела', 'Perpendicular to Path': 'Перпендикулярно траектории',
+    'Closed spherical sweep uses the full circle.': 'Замкнутый свип шара использует всю окружность.',
+    'Select a convex solid and a straight path, or a sphere and a line or circular arc.':
+        'Выберите выпуклое тело и прямую траекторию либо шар и прямую или круговую дугу.',
+    'Sweep a complete sphere along a line or a circular arc up to 180°. The original body is kept.':
+        'Свип шара вдоль прямой или круговой дуги до 180°. Исходное тело сохраняется.',
+    'Sweep a convex planar solid along a straight path. The original body is kept.':
+        'Свип выпуклого тела с плоскими гранями вдоль прямой. Исходное тело сохраняется.',
+    'The source model changed. Reopen the Solid Sweep tool.': 'Исходная модель изменилась. Откройте свип заново.',
+    'Offset Conical Surface': 'Смещение конической поверхности',
+    'Offset Conical Surface…': 'Сместить коническую поверхность…',
+    'Edit Conical Offset…': 'Редактировать смещение конуса…',
+    'Select one conical side of the solid.': 'Выберите одну коническую сторону тела.',
+    'Choose one conical side without holes or caps.': 'Выберите коническую сторону без отверстий и торцов.',
+    'Conical Offset needs finite trims away from the apex.': 'Границы конической поверхности должны быть вдали от вершины.',
+    'This offset would collapse a rim at the apex.': 'При таком смещении одна из кромок схлопнется в вершину.',
+    'Offset the conical side along its normal. The two circular rims and any straight generator boundaries stay exact. The source surface or solid is kept.':
+        'Сместите коническую сторону по нормали. Обе круговые кромки и прямые образующие сохранятся точно. Исходная геометрия не изменится.',
+    'Exact conical offset updated. The source was kept.': 'Точное смещение конуса сохранено. Исходная геометрия не изменена.',
+    'Click an open solid edge or a complete circular edge.': 'Выберите открытое ребро тела или полную круглую кромку.',
+    'Create a sketch path or select an open or circular edge of a solid first.':
+        'Создайте путь в эскизе или выберите открытое либо круглое ребро тела.',
+    'Choose a complete circular edge for a closed solid Pipe path.':
+        'Для замкнутого пути трубы выберите полную круглую кромку тела.',
+    'The solid circle has no stable seam to start the Pipe.': 'На окружности нет однозначного начала трубы.',
+    'The solid circle seam changed. Select the circle again.': 'Начало трубы изменилось. Выберите окружность заново.',
+    'The saved Pipe direction changed. Select the circle again.': 'Направление трубы изменилось. Выберите окружность заново.',
+    'Closed circle': 'Замкнутая окружность',
+    'Closed Pattern on Path needs one complete sketch circle.':
+        'Для массива по замкнутому пути выберите одну полную окружность эскиза.',
+    'Choose a named sketch containing one open chain or one complete circle.':
+        'Выберите именованный эскиз с одной открытой цепочкой или полной окружностью.',
+    'Extent and Spacing must stop short of a full lap. Use Full path for a complete circle.':
+        'Размах и шаг должны укладываться в неполный оборот. Для полного круга выберите «Весь путь».',
+    'Drawing Dimensions…': 'Размеры чертежа…',
+    'Drawing Dimensions': 'Размеры чертежа', 'Drawing dimensions saved.': 'Размеры чертежа сохранены.',
+    'Visible circular edge': 'Видимая окружность или дуга',
+    'Arc at ({x:.5g}, {y:.5g}), R{radius:.5g} mm, {start:.1f}° + {span:.1f}°':
+        'Дуга с центром ({x:.5g}, {y:.5g}), R{radius:.5g} мм, {start:.1f}° + {span:.1f}°',
+    'Saved curve unavailable': 'Сохранённая кривая недоступна',
+    'The saved curve moved, disappeared, or became ambiguous. Select it again.':
+        'Сохранённая кривая сместилась, исчезла или стала неоднозначной. Выберите её заново.',
+    'The saved arc moved, disappeared, or became ambiguous. Select it again.':
+        'Сохранённая дуга сместилась, исчезла или стала неоднозначной. Выберите её заново.',
+    'Choose an arc in the original view and a valid leader angle.':
+        'Выберите дугу на исходном виде и допустимый угол выноски.',
+    'The radius leader must meet the visible arc.': 'Выноска радиуса должна касаться видимой части дуги.',
+
+    'Circular dimension': 'Размер окружности', 'Leader angle': 'Угол выноски',
+    'Circle at ({x:.5g}, {y:.5g}), ⌀{diameter:.5g} mm':
+        'Окружность с центром ({x:.5g}, {y:.5g}), ⌀{diameter:.5g} мм',
+    'Saved circle unavailable': 'Сохранённая окружность недоступна',
+    'Invalid circular drawing dimension settings.': 'Недопустимые параметры размера окружности.',
+    'Choose a circle in the original view, a radius or diameter, and a valid leader angle.':
+        'Выберите окружность на исходном виде, радиус или диаметр и допустимый угол выноски.',
+    'The saved circular edge moved, disappeared, or became ambiguous. Select it again.':
+        'Кромка переместилась, исчезла или больше не определяется однозначно. Выберите её заново.',
+    'Increase the drawing scale to dimension this circular edge.':
+        'Увеличьте масштаб вида, чтобы проставить размер этой окружности.',
+    'Overall Drawing Dimensions…': 'Габаритные размеры чертежа…',
+    'Overall Drawing Dimensions': 'Габаритные размеры чертежа',
+    'Overall width': 'Габаритная ширина', 'Overall height': 'Габаритная высота',
+    'Paper offset': 'Отступ на листе', 'Overall drawing dimensions saved.': 'Габаритные размеры сохранены.',
+    'The overall dimensions do not fit inside the printable area.':
+        'Габаритные размеры не помещаются в области печати.',
+    'An overall dimension overlaps a dependent view. Choose another side or offset.':
+        'Габаритный размер перекрывает связанный вид. Выберите другую сторону или отступ.',
+    'Resolve the overall dimensions before exporting the drawing.':
+        'Исправьте габаритные размеры перед экспортом чертежа.',
+    'Drawing From Design…': 'Чертёж по модели…',
+    'Projected Drawing View…': 'Проекционный вид чертежа…',
+    'Update Drawing Source…': 'Обновить исходную модель чертежа…',
+    'Base Drawing View': 'Базовый вид чертежа',
+    'Projected Drawing View': 'Проекционный вид чертежа',
+    'Show hidden edges': 'Показывать скрытые рёбра',
+    'Paper gap': 'Зазор на листе',
     'Closed Stitch requires exactly six distinct rectangular surface bodies.':
         'Для замкнутой сшивки нужны ровно шесть разных прямоугольных поверхностей.',
     'Choose five more rectangular surfaces. All twelve edges must meet '
@@ -1579,6 +1916,9 @@ _RU = {
     'Inspect Open Shell…': 'Проверить открытую оболочку…',
     '{faces} faces, one shared seam, {edges} open boundary edges.':
         'Граней: {faces}. Один общий шов. Открытых граничных рёбер: {edges}.',
+    'Unstitched Edges': 'Несшитые рёбра',
+    '{count} unstitched edges.': 'Несшитых рёбер: {count}.',
+    'Tolerant Stitch could not rebuild the shell.': 'Не удалось перестроить оболочку с заданным допуском.',
     'Show the shell to highlight its open edges.': 'Включите видимость оболочки, чтобы подсветить открытые рёбра.',
     'The two planar faces must be nonparallel and meet at one complete straight outer edge. '
     'This creates an open shell without filling gaps. Both originals are kept.':
@@ -1717,6 +2057,81 @@ _RU = {
     'Enter a material name of up to 80 characters.': 'Введите название материала длиной до 80 символов.',
     'Enter a positive finite density in kg/m³.': 'Введите положительную конечную плотность в кг/м³.',
     'The model changed while assigning a material.': 'Модель изменилась во время назначения материала.',
+    'Flat Pattern needs an active Edge Flange or Refold step.':
+        'Для развёртки нужна активная краевая полка или операция обратного сгиба.',
+    'Choose a regular DXF file, not a link or folder.': 'Выберите обычный файл DXF, а не ссылку или папку.',
+    'The DXF destination changed. Review it and try again.': 'Файл DXF изменился. Проверьте его и попробуйте снова.',
+    'Preserve circular and rectangular cutouts from the base sketch.':
+        'Круглые и прямоугольные отверстия исходного эскиза сохраняются.',
+    'Existing sheet cutouts must be complete circles or rectangles.':
+        'Отверстия в исходном листе должны быть круглыми или прямоугольными.',
+    'A base cutout is too close to the bend-end relief. Move the cutout or reduce the relief.':
+        'Отверстие слишком близко к вырезу у конца сгиба. Переместите отверстие или уменьшите вырез.',
+    'Hem': 'Подгиб кромки', 'Open Hem': 'Открытый подгиб', 'Rolled Hem': 'Закатанная кромка',
+    'Hem gap': 'Зазор подгиба',
+    'A rolled hem has no straight return to keep stationary.':
+        'У закатанной кромки нет прямой полки, которую можно оставить неподвижной.',
+    'The hem must end before the opposite edge.': 'Подгиб должен заканчиваться до противоположной кромки.',
+    'Keep existing cutouts clear of the hem footprint.': 'Исходные отверстия не должны попадать под подгиб.',
+    'Supported: one bend or hem on a rectangular sheet.': 'Поддерживается один сгиб или подгиб прямоугольного листа.',
+    'Bézier Surface': 'Поверхность Безье', 'Bézier Surface…': 'Поверхность Безье…',
+    'Pole heights': 'Высоты контрольных точек', 'U span': 'Размер по U', 'V span': 'Размер по V',
+    'Sixteen heights on a rectangular XY grid. Rows run along V; columns run along U.':
+        'Шестнадцать высот на прямоугольной сетке XY. Строки идут вдоль V, столбцы вдоль U.',
+    'Create a cubic Bézier surface before choosing an interior rail.':
+        'Сначала создайте кубическую поверхность Безье, затем выберите направляющую.',
+    'Save Component As Mesh…': 'Сохранить компонент как сетку…',
+    'Select one component at a time to export as mesh.': 'Выберите один компонент для экспорта сетки.',
+    'The selected component has missing or ambiguous solid bodies.':
+        'Не удалось однозначно определить тела выбранного компонента.',
+    'Replace these existing mesh files?': 'Заменить эти файлы сетки?',
+    'Exported {count} mesh file(s).': 'Файлов сетки экспортировано: {count}.',
+    'Form': 'Форма', 'Create Form': 'Создать форму',
+    'Edit Form Feature…': 'Редактировать операцию формы…',
+    'Form feature': 'Операция формы', 'Return to Design': 'Вернуться к проектированию',
+    'Create a Form feature before editing it.': 'Сначала создайте операцию формы.',
+    'Bridge Form Planes…': 'Мост между плоскостями формы…',
+    'Form Bridge': 'Мост формы',
+    'Start Form Plane': 'Начальная плоскость формы',
+    'End Form Plane': 'Конечная плоскость формы',
+    'Bridge direction': 'Направление моста',
+    'Finish Bridge': 'Создать мост',
+    'Match different transverse station counts exactly': 'Точно согласовать разные поперечные сетки',
+    'Bridge the end of one Form Plane to the start of another along +U or +V. Both source planes stay unchanged.': 'Соедините конец первой плоскости формы с началом второй вдоль +U или +V. Исходные поверхности не изменятся.',
+    'Exact bridge with matched tangent planes at both seams.': 'Касательные плоскости совпадают на обоих швах.',
+    'Open a root design with two active Form Planes.': 'Откройте корневую модель с двумя активными плоскостями формы.',
+    'The end Form Plane is suppressed or blocked.': 'Конечная плоскость формы подавлена или недоступна.',
+    'Choose two different earlier Form Planes for the bridge.': 'Выберите две разные плоскости формы из предыдущих шагов.',
+    'Both Form Planes must use the same earlier support plane.': 'Обе плоскости формы должны использовать одну опорную плоскость.',
+    'Bridge needs matching transverse stations or a common grid of at most eight spans.': 'Нужны совпадающие поперечные сетки или общая сетка не более чем из восьми пролётов.',
+    'Bridge needs two uncreased Form Planes without local knots or in-plane cage edits.': 'Нужны две плоскости формы без складок, локальных узлов и сдвигов каркаса в плоскости.',
+    'Form Bridge saved as an associative surface.': 'Мост сохранён как поверхность, связанная с обеими исходными формами.',
+    'Form Plane…': 'Плоскость формы…', 'Form Box…': 'Параллелепипед формы…',
+    'Form Plane': 'Плоскость формы', 'Form Box': 'Параллелепипед формы', 'Finish Form': 'Завершить форму',
+    'Bend-end relief': 'Вырезы у концов сгиба',
+    'Relief width': 'Ширина выреза', 'Relief depth': 'Глубина выреза',
+    'Keep the entire hole clear of the bend-end relief.': 'Отверстие не должно пересекать вырез у конца сгиба.',
+    'Unfold': 'Разогнуть', 'Refold': 'Согнуть обратно',
+    'Obround Slot': 'Продолговатый паз', 'Overall slot length': 'Полная длина паза', 'Slot width': 'Ширина паза',
+    'Enter valid dimensions for a round, rectangular, or slotted sheet cutout.':
+        'Укажите допустимые размеры круглого, прямоугольного или продолговатого выреза.',
+    'Slot length must be greater than its width. Use Round for a circle.':
+        'Длина паза должна быть больше ширины. Для круглого выреза выберите «Круг».',
+    'This change would break a later sheet operation.': 'Это изменение нарушит более позднюю операцию с листом.',
+    'Cut Unfolded Sheet': 'Вырез в развёрнутом листе',
+    'Stationary leg': 'Неподвижная полка', 'Straight flange': 'Прямая полка',
+    'Select an active sheet-metal design.': 'Выберите активную модель листового металла.',
+    'Unfold needs a supported Edge Flange.': 'Для разворачивания нужна поддерживаемая краевая полка.',
+    'Open a sheet with Unfold first.': 'Сначала разогните лист.',
+    'Supported: one straight bend on a rectangular sheet.':
+        'Поддерживается один прямой сгиб прямоугольного листа.',
+    'X runs from the far end of the base toward the bend; Y runs along the bend.':
+        'Ось X идёт от дальнего края основания к сгибу, ось Y идёт вдоль сгиба.',
+    'Return to the folded shape and carry straight-leg cutouts into it.':
+        'Вернуть согнутую форму и перенести в неё вырезы на прямых полках.',
+    'Select a component with solid bodies.': 'Выберите компонент с твёрдыми телами.',
+    'Only independent native components can receive a physical material as a group.':
+        'Назначить физический материал всем телам можно только у независимого компонента.',
     'Physical Material requires parametric bodies with unique identities.':
         'Физический материал можно назначить только параметрическим телам с уникальным идентификатором.',
     'Mass is unavailable until a physical material is assigned.':

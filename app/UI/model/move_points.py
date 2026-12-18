@@ -32,7 +32,16 @@ def point_translation(shape, indices, source, target, *, copy=False):
     return tuple(float(x) if abs(x) > 1e-8 else 0. for x in delta)
 
 
-def reference_translation(shape, feature_id, names, indices, parameters, number):
+def move_datum_dependency(parameters):
+    reference = parameters.get('move_destination')
+    if isinstance(reference, dict) and reference.get('kind') == 'align_datum':
+        if set(reference) != {'kind', 'feature_id'} or not isinstance(ref := reference.get('feature_id'), str) or not ref:
+            raise ValueError('Select an earlier named construction point.')
+        return ref
+    return None
+
+
+def reference_translation(shape, feature_id, names, indices, parameters, number, results=None):
     def resolve(key):
         reference = parameters.get(key)
         if not isinstance(reference, dict) or reference.get('kind') != 'vertex':
@@ -41,7 +50,12 @@ def reference_translation(shape, feature_id, names, indices, parameters, number)
 
     origin = resolve('move_origin')
     if 'move_destination' in parameters and 'position' not in parameters:
-        destination = resolve('move_destination')
+        if move_datum_dependency(parameters) is None:
+            destination = resolve('move_destination')
+        else:
+            from UI.model.align_faces import resolve_fixed_target
+
+            destination = tuple(resolve_fixed_target(parameters['move_destination'], 'vertex', results))
     elif 'position' in parameters and 'move_destination' not in parameters:
         destination = tuple(number(x) for x in parameters['position'])
     else:

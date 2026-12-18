@@ -213,6 +213,36 @@ class ComponentActivationTest(unittest.TestCase):
         self.assertAlmostEqual(reopened.latest_solid.volume - self.initial.latest_solid.volume, 2000)
         self.assertEqual(component_projection(reopened)[1], {owned: self.definition})
 
+    def test_cylinder_diameter_mode_keeps_physical_size_and_preserves_authored_formula(self):
+        manager = self.manager
+        manager.document_units = 'in'
+        self.assertTrue(self.owner.open_primitive_command('cylinder'))
+        dialog = self.owner.active_operation_dialog
+        dialog.position[0].setValue(80.)
+        original_radius = dialog.dimensions[0].value()
+        dialog.diameter_mode.setChecked(True)
+        self.assertAlmostEqual(dialog.dimensions[0].value(), 2. * original_radius)
+        self.assertEqual(dialog.primitive_parameters()[0][0], original_radius)
+        self.assertEqual(dialog.dimensions[0].property('geometryValueFactor'), .5)
+        dialog.diameter_mode.setChecked(False)
+        self.assertAlmostEqual(dialog.dimensions[0].value(), original_radius)
+        dialog.diameter_mode.setChecked(True)
+        radial = dialog.inline_fields[0]
+        radial.toggle.setChecked(True)
+        self.assertFalse(dialog.diameter_mode.isEnabled())
+        radial.expression.setText('tool_diameter = 1 in')
+        dialog.flush_preview()
+        self.assertIsNotNone(dialog.result_shape, dialog.message.text())
+        self.assertIs(manager.parametric_graph, self.initial)
+        self.assertAlmostEqual(dialog._inline_plan.values[0], 12.7)
+        self.assertEqual(dialog._inline_plan.arguments[0], '(tool_diameter) / 2')
+        QtTest.QTest.mouseClick(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok), QtCore.Qt.LeftButton)
+        committed = manager.parametric_graph
+        primitive = committed.features[-1]
+        self.assertEqual(primitive.parameters['dimensions'][0], '(tool_diameter) / 2')
+        self.assertEqual(committed.parameters['tool_diameter'], '1 in')
+        self.assertEqual(len(manager.graph_undo), 1)
+
     def test_native_primitive_formula_links_existing_model_dimension(self):
         from UI.model.model_dimension_links import BINDINGS, add_aliases
 

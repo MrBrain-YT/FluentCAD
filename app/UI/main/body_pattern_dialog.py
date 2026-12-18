@@ -12,7 +12,7 @@ from UI.main.extrude_handle import create_operation_handles
 from UI.main.operation_fields import SelectionInput, compact_form
 from UI.main.timeline_preview import TimelinePreview
 from UI.model.ModelConverter import b123d_to_pro_mesh
-from UI.model.body_pattern import (BODY_PATTERN_OPTIONS, body_pattern_slots, body_rotation_axis, build_body_pattern)
+from UI.model.body_pattern import (BODY_PATTERN_OPTIONS, PATH_CLOSED_CIRCLE, body_pattern_slots, body_rotation_axis, build_body_pattern)
 from UI.model.body_visibility import resolve_body_targets, solid_body_reference
 from UI.model.expressions import evaluate_expression
 from UI.model.feature_graph import Feature
@@ -172,9 +172,11 @@ class BodyPatternDialog(QtWidgets.QDialog):
                 self.number('center_' + key, 'Center ' + key.upper(), center)
             self.circular_direction.currentIndexChanged.connect(self.change_circular_distribution)
         else:
-            self.paths = tuple(eligible_sketch_paths(self.prefix.features, self.prefix.results))
+            self.paths = tuple(eligible_sketch_paths(self.prefix.features, self.prefix.results,
+                                                    include_closed_circles=True))
             self.path_picker = self.combo('Sketch path', [('Choose a sketch path', None),
-                *((label, refs) for label, refs, _wire in self.paths)], saved.get('path'))
+                *((f"{label} · {tr('Closed circle')}" if wire.is_closed else label, refs)
+                  for label, refs, wire in self.paths)], saved.get('path'))
             self.path_length = QtWidgets.QLabel()
             self.form.addRow(tr('Path length'), self.path_length)
             self.make_count('p', 'count', 'Total count', 3, 2)
@@ -430,10 +432,12 @@ class BodyPatternDialog(QtWidgets.QDialog):
             mode = self.path_distribution.currentData()
             path = self.path_picker.currentData()
             if path is None:
-                raise ValueError('Choose a named sketch containing one continuous open path.')
+                raise ValueError('Choose a named sketch containing one open chain or one complete circle.')
             args.update(path=path, count=self.read_count('p'), reverse=self.reverse_path.isChecked(),
                         path_distribution=mode, distance=self.saved.get('distance', 0.) if mode == 'full_path'
                         else self.read_number('distance'))
+            if any(refs == path and wire.is_closed for _, refs, wire in self.paths):
+                options[PATH_CLOSED_CIRCLE] = True
             if (start := self.read_number('path_start')) != 0.:
                 options['path_start_percent'] = start
             if self.symmetric_path.isChecked():
@@ -635,7 +639,8 @@ class BodyPatternDialog(QtWidgets.QDialog):
                 self.overlay.append(self.manager._highlight_geometry(pv.PolyData(np.asarray(positions)), color, size=13))
 
     def _mark_path(self, args):
-        wire = self.path_wire = open_path(args['path'], self.prefix.results, args['reverse'])
+        wire = self.path_wire = open_path(args['path'], self.prefix.results, args['reverse'],
+                                          closed_circle=args[BODY_PATTERN_OPTIONS].get(PATH_CLOSED_CIRCLE, False))
         distance = self.inputs['distance']
         self.path_length.setText(f'{wire.length / distance.length_scale:.8g}{distance.suffix()}')
         points = np.asarray([tuple(wire.position_at(t)) for t in np.linspace(0., 1., 97)])

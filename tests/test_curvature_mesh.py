@@ -1,7 +1,10 @@
 """CAD sample provenance survives VTK changes without becoming mesh curvature."""
 from pathlib import Path
+import json
 import sys
+from tempfile import TemporaryDirectory
 import unittest
+import zipfile
 
 import build123d as cad
 import numpy as np
@@ -12,9 +15,25 @@ from UI.model.ModelConverter import CAD_NODE, b123d_to_pro_mesh
 from UI.model.curvature_mesh import curvature_field
 from UI.model.comb_references import make_comb_reference, resolve_comb_reference
 from UI.model.surface_analysis import CombSettings, CurvatureSettings, SurfaceBook
+from UI.model.snapshot import load_snapshot, save_snapshot
 
 
 class CurvatureMeshTest(unittest.TestCase):
+    def test_mean_curvature_analysis_saves_with_its_own_capability_version(self):
+        shape = cad.Cylinder(4., 8.)
+        settings = CurvatureSettings(mode='mean', limit=.125, bands=True)
+        self.assertEqual(settings.unit, '1/mm')
+        with self.assertRaises(ValueError):
+            CurvatureSettings(mode='mean', limit=0.)
+        book = SurfaceBook().add('curvature', ('stable-cylinder',), settings)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'Mean.fcad'
+            save_snapshot(path, shape, [], [], view={'surface_analyses': book.serialize()})
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 111)
+            restored = load_snapshot(path, include_view=True)[-1]
+        self.assertEqual(SurfaceBook.load(restored['surface_analyses']), book)
+
     def test_sphere_exact_values_and_stale_points_go_invalid(self):
         shape = cad.Sphere(4.).moved(cad.Pos(4., 7., -3.))
         mesh = b123d_to_pro_mesh(shape, .1, .3, capture_parameters=True)
