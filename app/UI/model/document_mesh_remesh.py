@@ -9,6 +9,7 @@ from UI.model.mesh_diagnostics import diagnose_mesh
 
 MAX_REMESH_TRIANGLES = 50_000
 _MAX_PASSES = 16
+MAX_SUBDIVISION_LEVEL = 3
 _EDGE_ORDER = np.array([[0, 1], [1, 2], [2, 0]])
 
 
@@ -67,8 +68,20 @@ def remesh_edge_length_copy(source, limit, *, group=None, cancelled=None):
     """
     if type(limit) not in (int, float) or not math.isfinite(limit) or not 1.e-6 <= limit <= 1.e9:
         raise ValueError('Enter a positive maximum edge length within the supported range.')
+    return _refine_mesh(source, limit=limit, group=group, cancelled=cancelled)
+
+
+def subdivide_mesh_copy(source, levels, *, cancelled=None):
+    if type(levels) is not int or not 1 <= levels <= MAX_SUBDIVISION_LEVEL:
+        raise ValueError('Choose between one and three subdivision levels.')
+    if source.geometry.triangle_count * 4**levels > MAX_REMESH_TRIANGLES:
+        raise ValueError('The subdivided mesh may not contain more than 50,000 triangles.')
+    return _refine_mesh(source, levels=levels, cancelled=cancelled)
+
+
+def _refine_mesh(source, *, limit=None, levels=None, group=None, cancelled=None):
     geometry = source.geometry
-    if geometry.triangle_count >= MAX_REMESH_TRIANGLES:
+    if levels is None and geometry.triangle_count >= MAX_REMESH_TRIANGLES:
         raise ValueError('Adaptive Remesh supports fewer than 50,000 source triangles.')
     if group is not None and (type(group) is not int or not 0 <= group < source.group_count):
         raise ValueError('Choose a valid face group to remesh.')
@@ -80,27 +93,31 @@ def remesh_edge_length_copy(source, limit, *, group=None, cancelled=None):
     points, triangles = geometry.points, geometry.faces.astype(np.int64)
     labels = source.group_labels if source.face_groups else None
     boundary = report.boundary_edges
-    for iteration in range(_MAX_PASSES + 1):
+    for iteration in range(levels if levels is not None else _MAX_PASSES + 1):
         if cancelled is not None and cancelled():
             return None
         n = len(triangles)
         directed = triangles[:, _EDGE_ORDER]
         stride = len(points)
         keys = directed.min(axis=2) * stride + directed.max(axis=2)
-        sizes = np.linalg.norm(points[directed[:, :, 1]] - points[directed[:, :, 0]], axis=2)
-        selected = np.ones(n, dtype=bool) if group is None else labels == group
-        marked = np.unique(keys[(sizes > limit * (1. + 1.e-12)) & selected[:, None]])
-        if not len(marked):
-            if not iteration:
-                raise ValueError('The selected mesh already meets this maximum edge length.')
-            break
-        if iteration == _MAX_PASSES:
-            raise ValueError('The target edge length exceeds the supported refinement depth.')
+        if levels is not None:
+            marked = np.unique(keys)
+        else:
+            sizes = np.linalg.norm(points[directed[:, :, 1]] - points[directed[:, :, 0]], axis=2)
+            selected = np.ones(n, dtype=bool) if group is None else labels == group
+            marked = np.unique(keys[(sizes > limit * (1. + 1.e-12)) & selected[:, None]])
+            if not len(marked):
+                if not iteration:
+                    raise ValueError('The selected mesh already meets this maximum edge length.')
+                break
+            if iteration == _MAX_PASSES:
+                raise ValueError('The target edge length exceeds the supported refinement depth.')
         ids = np.searchsorted(marked, keys)
         split = marked[np.minimum(ids, len(marked) - 1)] == keys
         count = n + np.count_nonzero(split)
         if count > MAX_REMESH_TRIANGLES or stride + len(marked) > MAX_POINTS:
-            raise ValueError('Adaptive Remesh would exceed the supported mesh limits.')
+            raise ValueError('Mesh refinement would exceed the supported mesh limits.'
+                             if levels is not None else 'Adaptive Remesh would exceed the supported mesh limits.')
         # A marked edge appears once on the outer boundary and twice inside.
         boundary += 2 * len(marked) - np.count_nonzero(split)
         base, end = points[marked // stride], points[marked % stride]
@@ -118,6 +135,8 @@ def remesh_edge_length_copy(source, limit, *, group=None, cancelled=None):
         points, triangles = expanded, output
         if labels is not None:
             labels = labels[origins]
+    if cancelled is not None and cancelled():
+        return None
     result = TriangleGeometry(points.astype('<f8', copy=False).tobytes(), triangles.astype('<u4', copy=False).tobytes())
     after = diagnose_mesh(result)
     if (_bad(after) or after.boundary_edges != boundary or after.minimum != report.minimum

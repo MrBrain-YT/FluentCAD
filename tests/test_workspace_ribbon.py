@@ -655,6 +655,17 @@ class WorkspaceRibbonTest(unittest.TestCase):
         self.assertIs(tabs.currentWidget(), surface)
         self.assertFalse(tabs.isTabVisible(tabs.indexOf(mapping['sketch'])))
 
+    def test_management_and_plastic_ribbons_wire_real_document_tools(self):
+        owner = self.workspace(width=1500)
+        mapping = owner.tool_tabs_widgets
+        manage = {key: action for group in mapping['manage'].findChildren(RibbonGroup)
+                  for key, action in group.commands.items()}
+        self.assertTrue({'parametric_parameters', 'manage_materials', 'physical_material',
+                         'parts_list', 'inspect_body', 'named_version_open', 'named_version_save',
+                         'named_version_promote'} <= manage.keys())
+        plastic = {key for group in mapping['plastic'].findChildren(RibbonGroup) for key in group.commands}
+        self.assertIn('manage_materials', plastic)
+
     def test_form_tools_are_contextual_and_return_to_the_previous_design_tab(self):
         owner = self.workspace()
         tabs, mapping = owner.tool_tabs, owner.tool_tabs_widgets
@@ -664,12 +675,14 @@ class WorkspaceRibbonTest(unittest.TestCase):
         tabs.setCurrentWidget(surface)
         self.assertTrue(owner.enter_form_workspace())
         self.assertIs(tabs.currentWidget(), form)
+        self.assertEqual(owner.workspace_switcher.text(), 'FORM')
         workspace, catalog = owner._active_command_catalog()
         self.assertEqual(workspace, 'form')
         self.assertTrue({'form_plane', 'form_box', 'form_bridge', 'form_edit', 'form_return'} <= catalog.keys())
         self.assertNotIn('surface_thicken', catalog)
         self.assertEqual(owner._last_design_tab, 'surface')
         self.assertTrue(owner.leave_form_workspace())
+        self.assertEqual(owner.workspace_switcher.text(), 'DESIGN')
         self.assertIs(tabs.currentWidget(), surface)
         self.assertFalse(tabs.isTabVisible(form_index))
         self.assertTrue(owner.enter_form_workspace())

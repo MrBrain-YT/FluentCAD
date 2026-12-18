@@ -177,13 +177,18 @@ def mesh_section_world_preview(plane, offset, paths):
     return tuple(np.asarray(origin) + path @ basis for path in paths), origin, normal
 
 
-def mesh_section_features(name, plane, offset, paths, *, plane_name=None):
-    """A frozen, construction-only section; the source mesh is not a graph input."""
+def mesh_section_features(name, plane, offset, paths, *, plane_name=None, fit=None):
+    """Frozen section references, optionally with one editable exact line or arc."""
     from UI.model.feature_graph import Feature
 
     origin, x_dir, normal, default_name = _section_workplane(plane, offset)
     datum = Feature.create(plane_name or default_name, 'datum_plane',
                            {'origin': origin, 'normal': normal, 'x_dir': x_dir})
-    sketch = Feature.create(name[:128], 'planar_sketch', {'entities': [
-        {'type': 'line', 'points': array.tolist(), 'construction': True} for array in paths]}, datum.id)
+    args = {'entities': [
+        {'type': 'line', 'points': array.tolist(), 'construction': True} for array in paths]}
+    if fit is not None:
+        names = ('fit_start', 'fit_end') if fit.kind == 'line' else ('fit_start', 'fit_end', 'fit_mid')
+        args['points'] = {key: list(point) for key, point in zip(names, fit.points, strict=True)}
+        args['entities'].append({'type': fit.kind, 'points': list(names)})
+    sketch = Feature.create(name[:128], 'planar_sketch', args, datum.id)
     return datum, sketch

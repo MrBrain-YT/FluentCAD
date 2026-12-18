@@ -32,6 +32,16 @@ class SheetBaseFlangeDialog(QtWidgets.QDialog):
         self.thickness = QtWidgets.QLineEdit()
         self.thickness.setMaxLength(256)
         layout.addRow(f"{translate('Thickness')} ({unit})", self.thickness)
+        self.bend_radius = QtWidgets.QLineEdit()
+        self.bend_radius.setObjectName('sheetRuleBendRadius')
+        self.bend_radius.setMaxLength(256)
+        self.bend_radius.setPlaceholderText(translate('Optional'))
+        layout.addRow(f"{translate('Default bend radius')} ({unit})", self.bend_radius)
+        self.k_factor = QtWidgets.QLineEdit()
+        self.k_factor.setObjectName('sheetRuleKFactor')
+        self.k_factor.setMaxLength(32)
+        self.k_factor.setPlaceholderText(translate('Optional'))
+        layout.addRow(translate('Default K-factor'), self.k_factor)
         self.orientation = QtWidgets.QComboBox()
         for label, key in (('Side 1', 'normal'), ('Side 2', 'reverse'), ('Center', 'center')):
             self.orientation.addItem(translate(label), key)
@@ -54,12 +64,19 @@ class SheetBaseFlangeDialog(QtWidgets.QDialog):
         self._raw_thickness = initial['rule']['thickness'] if initial else SHEET_RULE_PRESETS[0][1]
         self._display_thickness = self.format_thickness(self._raw_thickness)
         self.thickness.setText(self._display_thickness)
+        rule = initial['rule'] if initial else {}
+        self._raw_radius = rule.get('bend_radius')
+        self._display_radius = self.format_thickness(self._raw_radius) if self._raw_radius is not None else ''
+        self.bend_radius.setText(self._display_radius)
+        self.k_factor.setText(f"{rule['k_factor']:.12g}" if 'k_factor' in rule else '')
         self.rule_name.setText(initial['rule']['name'] if initial else SHEET_RULE_PRESETS[0][0])
         self.orientation.setCurrentIndex(self.orientation.findData(initial['orientation'] if initial else 'normal'))
         self.preset.setCurrentIndex(0 if initial else 1)
         self.preset.currentIndexChanged.connect(self._select_preset)
         self.rule_name.textChanged.connect(self.invalidate)
         self.thickness.textChanged.connect(self.invalidate)
+        self.bend_radius.textChanged.connect(self.invalidate)
+        self.k_factor.textChanged.connect(self.invalidate)
         self.orientation.currentIndexChanged.connect(self.invalidate)
 
     def format_thickness(self, value):
@@ -95,11 +112,28 @@ class SheetBaseFlangeDialog(QtWidgets.QDialog):
             except ValueError:
                 pass
             thickness = length_expression(raw, self.unit)
-        values = (self.rule_name.text().strip(), thickness, self.orientation.currentData())
-        if self.candidate is not None and values == self._accepted_values:
-            return True
         try:
-            self.candidate, tool = self.build_candidate({'name': values[0], 'thickness': thickness}, values[2])
+            rule = {'name': self.rule_name.text().strip(), 'thickness': thickness}
+            radius = self.bend_radius.text().strip()
+            if radius:
+                if radius == self._display_radius:
+                    rule['bend_radius'] = self._raw_radius
+                else:
+                    try:
+                        radius = str(float(radius.replace(',', '.')))
+                    except ValueError:
+                        pass
+                    rule['bend_radius'] = length_expression(radius, self.unit)
+            factor = self.k_factor.text().strip()
+            if factor:
+                try:
+                    rule['k_factor'] = float(factor.replace(',', '.'))
+                except ValueError as exc:
+                    raise ValueError('K-factor must be between 0 and 1.') from exc
+            values = (rule, self.orientation.currentData())
+            if self.candidate is not None and values == self._accepted_values:
+                return True
+            self.candidate, tool = self.build_candidate(*values)
             self._accepted_values = values
             if render:
                 self.preview(tool)

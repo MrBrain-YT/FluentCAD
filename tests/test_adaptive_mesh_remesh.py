@@ -5,7 +5,7 @@ from uuid import uuid4
 import numpy as np
 
 from UI.model.document_mesh import MeshBody, TriangleGeometry
-from UI.model.document_mesh_remesh import remesh_edge_length_copy
+from UI.model.document_mesh_remesh import remesh_edge_length_copy, subdivide_mesh_copy
 from UI.model.mesh_diagnostics import diagnose_mesh
 
 
@@ -49,3 +49,22 @@ class AdaptiveMeshRemeshTest(unittest.TestCase):
         self.assertIsNone(remesh_edge_length_copy(source, 1., cancelled=lambda: True))
         with self.assertRaisesRegex(ValueError, 'limit|depth'):
             remesh_edge_length_copy(source, 1.e-6)
+
+    def test_uniform_subdivision_keeps_groups_and_has_one_vertex_per_shared_midpoint(self):
+        source = source_mesh()
+        original = source.geometry.pack()
+        geometry, groups = subdivide_mesh_copy(source, 2)
+        self.assertEqual(geometry.triangle_count, 48)
+        labels = np.frombuffer(groups, dtype='<u4')
+        np.testing.assert_array_equal(np.bincount(labels), (16, 16, 16))
+        np.testing.assert_array_equal(geometry.points[:source.geometry.point_count], source.geometry.points)
+        self.assertEqual(np.count_nonzero(np.all(geometry.points == (2., 0., 0.), axis=1)), 1)
+        before, after = diagnose_mesh(source.geometry), diagnose_mesh(geometry)
+        self.assertEqual(after.boundary_edges, 4 * before.boundary_edges)
+        self.assertEqual(after.non_manifold_edges, 0)
+        self.assertEqual(after.inconsistent_edges, 0)
+        self.assertAlmostEqual(after.area_mm2, before.area_mm2)
+        self.assertEqual(source.geometry.pack(), original)
+        self.assertIsNone(subdivide_mesh_copy(source, 2, cancelled=lambda: True))
+        with self.assertRaisesRegex(ValueError, 'subdivision levels'):
+            subdivide_mesh_copy(source, 4)

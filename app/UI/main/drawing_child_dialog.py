@@ -1,4 +1,6 @@
 """Hosted Section and Detail previews on the same paper coordinate system."""
+from dataclasses import replace
+
 from PySide6 import QtCore, QtWidgets
 
 from UI.main.drawing_base_view_dialog import DrawingSheetPreview
@@ -9,7 +11,7 @@ from UI.model.drawing_section_view import DRAWING_SECTION_VIEW_KIND
 from UI.model.feature_graph import Feature
 
 
-def open_drawing_child(owner, *, section):
+def open_drawing_child(owner, *, section, edit_id=None):
     manager = owner.action_manager
     pin = _document_context(owner)
     graph = pin[1]
@@ -23,12 +25,19 @@ def open_drawing_child(owner, *, section):
     revision = graph.to_data()
     title = tr('Section Drawing View' if section else 'Detail Drawing View')
     kind = DRAWING_SECTION_VIEW_KIND if section else DRAWING_DETAIL_VIEW_KIND
+    editing = graph.feature_step(edit_id) if edit_id is not None else None
+    if edit_id is not None and (editing is None or editing.kind != kind or edit_id not in graph.results):
+        return False
     panel = QtWidgets.QDialog(owner.window)
+    panel.setObjectName('drawingSectionView' if section else 'drawingDetailView')
     panel.setWindowTitle(title)
     form = QtWidgets.QFormLayout(panel)
     base = QtWidgets.QComboBox()
     for feature in bases:
         base.addItem(feature.name, feature.id)
+    if editing:
+        base.setCurrentIndex(base.findData(editing.input_id))
+        base.setEnabled(False)
     form.addRow(tr('Base drawing view'), base)
 
     def number(label, lo, hi, initial):
@@ -50,6 +59,11 @@ def open_drawing_child(owner, *, section):
         side.addItem(tr('Positive'), 1)
         side.addItem(tr('Negative'), -1)
         form.addRow(tr('Viewing side'), side)
+        if editing:
+            params = editing.parameters
+            axis.setCurrentIndex(axis.findData(params['axis']))
+            station.setValue(params['station'])
+            side.setCurrentIndex(side.findData(params['side']))
         controls = (axis.currentIndexChanged, station.valueChanged, side.currentIndexChanged)
 
         def settings():
@@ -63,6 +77,12 @@ def open_drawing_child(owner, *, section):
             scale.addItem(value, value)
         scale.setCurrentIndex(scale.findData('2:1'))
         form.addRow(tr('Detail scale'), scale)
+        if editing:
+            params = editing.parameters
+            x.setValue(params['x'])
+            y.setValue(params['y'])
+            radius.setValue(params['radius'])
+            scale.setCurrentIndex(scale.findData(params['scale']))
         controls = (x.valueChanged, y.valueChanged, radius.valueChanged, scale.currentIndexChanged)
 
         def settings():
@@ -93,11 +113,15 @@ def open_drawing_child(owner, *, section):
         nonlocal candidate
         clear()
         try:
-            step = Feature.create(title, kind, settings(), base.currentData())
-            draft = graph.inserting(len(graph.features), (step,))
+            args = settings()
+            step = replace(editing, parameters=args) if editing else Feature.create(title, kind, args, base.currentData())
+            draft = graph.replacing(step) if editing else graph.inserting(len(graph.features), (step,))
             view = draft.results.get(step.id)
             if view is None:
                 raise ValueError(draft.blocked.get(step.id, 'The drawing view could not be created.'))
+            broken = draft.blocked.keys() & graph.results.keys()
+            if broken:
+                raise ValueError(draft.blocked[next(f.id for f in graph.features if f.id in broken)])
             canvas.set_views((view.parent, (0., 0.)), (view.child, view.offset))
             if section:
                 ox, oy = view.offset

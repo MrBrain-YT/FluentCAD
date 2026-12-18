@@ -1,4 +1,5 @@
 """Start a separate local drawing from one saved, revision-pinned design body."""
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6 import QtWidgets
@@ -114,11 +115,15 @@ def update_drawing_source(owner):
 
 
 
-def add_projected_drawing_view(owner):
+def add_projected_drawing_view(owner, *, edit_id=None):
     tr = _translate(owner)
     manager = owner.action_manager
     document, graph, part = pin = _document_context(owner)
     if graph is None or not owner._direct_model_allowed():
+        return False
+    editing = graph.feature_step(edit_id) if edit_id is not None else None
+    if edit_id is not None and (editing is None or editing.kind != DRAWING_PROJECTED_VIEW_KIND
+                                or edit_id not in graph.results):
         return False
     bases = [item for item in graph.features if item.kind == DRAWING_BASE_VIEW_KIND and item.id in graph.results]
     if not bases:
@@ -127,6 +132,7 @@ def add_projected_drawing_view(owner):
     revision = graph.to_data()
     by_id = {item.id: item for item in bases}
     panel = QtWidgets.QDialog(owner.window)
+    panel.setObjectName('drawingProjectedView')
     panel.setWindowTitle(tr('Projected Drawing View'))
     form = QtWidgets.QFormLayout(panel)
     base = QtWidgets.QComboBox()
@@ -139,6 +145,11 @@ def add_projected_drawing_view(owner):
     gap.setRange(1., 75.)
     gap.setValue(12.)
     gap.setSuffix(' mm')
+    if editing:
+        base.setCurrentIndex(base.findData(editing.input_id))
+        base.setEnabled(False)
+        placement.setCurrentIndex(placement.findData(editing.parameters['placement']))
+        gap.setValue(editing.parameters['gap'])
     form.addRow(tr('Base drawing view'), base)
     form.addRow(tr('Placement'), placement)
     form.addRow(tr('Paper gap'), gap)
@@ -161,6 +172,7 @@ def add_projected_drawing_view(owner):
         ready = None
         ok.setEnabled(False)
         sheet.set_views()
+        message.clear()
 
     def build():
         nonlocal ready
@@ -168,10 +180,14 @@ def add_projected_drawing_view(owner):
         try:
             parent = by_id[base.currentData()]
             args = {'placement': placement.currentData(), 'gap': gap.value()}
-            step = Feature.create(tr('Projected Drawing View'), DRAWING_PROJECTED_VIEW_KIND, args, parent.id)
-            candidate = graph.inserting(len(graph.features), (step,))
+            step = (replace(editing, parameters=args) if editing else
+                    Feature.create(tr('Projected Drawing View'), DRAWING_PROJECTED_VIEW_KIND, args, parent.id))
+            candidate = graph.replacing(step) if editing else graph.inserting(len(graph.features), (step,))
             if step.id not in candidate.results:
                 raise ValueError(candidate.blocked.get(step.id, 'Could not create this projected view.'))
+            broken = candidate.blocked.keys() & graph.results.keys()
+            if broken:
+                raise ValueError(candidate.blocked[next(f.id for f in graph.features if f.id in broken)])
             view = candidate.results[step.id]
             ready = candidate
             sheet.set_views((view.parent, (0., 0.)), (view.child, view.offset))
@@ -193,7 +209,7 @@ def add_projected_drawing_view(owner):
                 or graph.to_data() != revision or not owner._direct_model_allowed()):
             raise ValueError('The drawing changed. Reopen Projected Drawing View.')
         manager.install_parametric_graph(ready, allow_empty=True, preserve_camera=True)
-        owner.report_status(tr('Projected drawing view added.'))
+        owner.report_status(tr('Projected drawing view updated.' if editing else 'Projected drawing view added.'))
         return True
     except (ValueError, RuntimeError) as error:
         owner.report_status(tr(str(error)))
@@ -203,10 +219,9 @@ def add_projected_drawing_view(owner):
 
 
 def export_drawing_svg(owner):
-    from UI.main.drawing_dimension_dialog import sheet_children
+    from UI.main.drawing_svg_dialog import DrawingSvgDialog
     from UI.main.export_overwrite_review import review_export_targets
-    from UI.model.drawing_dimensions import DRAWING_DIMENSIONS_KIND
-    from UI.model.drawing_svg import drawing_svg, write_drawing_svg
+    from UI.model.drawing_svg import write_drawing_svg
 
     tr = _translate(owner)
     manager = owner.action_manager
@@ -221,24 +236,23 @@ def export_drawing_svg(owner):
         return False
     revision = graph.to_data()
     title = tr('Export Drawing SVG')
+    witnesses = ()
+
     def check():
         if (owner.action_manager is not manager or graph.to_data() != revision
-                or not all(a is b for a, b in zip(snapshot, _document_context(owner), strict=True))):
+                or not all(a is b for a, b in zip(snapshot, _document_context(owner), strict=True))
+                or any(graph.results.get(key) is not result for key, result in witnesses)):
             raise ValueError('The drawing changed. Review the export again.')
+
     try:
-        caption, approved = owner.panel_inputs.getItem(owner.window, title, tr('Base drawing view'),
-                                                       list(bases), editable=False)
-        if not approved or caption not in bases:
-            return False
-        base = bases[caption]
+        panel = DrawingSvgDialog(owner, graph, bases, check, tr)
+        try:
+            if owner.exec_viewport_tool(panel) != QtWidgets.QDialog.Accepted or panel.reviewed is None:
+                return False
+            data, witnesses = panel.reviewed
+        finally:
+            panel.deleteLater()
         check()
-        children = sheet_children(graph, base.id)
-        annotations = [f for f in graph.features if f.input_id == base.id
-                       and f.kind == DRAWING_DIMENSIONS_KIND and not f.suppressed]
-        if len(annotations) > 1 or any(f.id not in graph.results for f in annotations):
-            raise ValueError('Resolve the overall dimensions before exporting the drawing.')
-        dimensions = graph.results[annotations[0].id] if annotations else None
-        data = drawing_svg(graph.results[base.id], children, dimensions=dimensions)
         dialog = QtWidgets.QFileDialog(owner.window, title, 'Drawing.svg', tr('SVG drawing (*.svg)'))
         dialog.setAcceptMode(QtWidgets.QFileDialog.AcceptMode.AcceptSave)
         dialog.setDefaultSuffix('svg')

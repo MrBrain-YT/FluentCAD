@@ -1,4 +1,5 @@
 """Non-destructive developed blank for one supported rectangular sheet bend."""
+import csv
 from dataclasses import dataclass, replace
 import math
 import os
@@ -69,6 +70,7 @@ class FlatPatternInput:
     punches: tuple = ()
     base_holes: tuple = ()
     base_rectangles: tuple = ()
+    default_k: float = .5
 
     def develop(self, k):
         if not math.isfinite(k) or not 0 <= k <= 1:
@@ -157,14 +159,34 @@ def flat_pattern_input(graph, feature_id):
     return pattern_input_from_history(graph.features, graph.results, feature_id, graph.values_for)
 
 
+def line_bend_flat_source(base, bend, results, values_for):
+    from UI.model.sheet_line_bend import describe_sheet_line_bend
+
+    line = results.get(bend.parameters.get('line_sketch'))
+    sketch = results.get(base.input_id)
+    if line is None or sketch is None:
+        raise ValueError('The saved bend line is unavailable or ambiguous.')
+
+    def number(feature):
+        scope = values_for(feature.id)
+        return lambda value: evaluate_expression(value, scope) if isinstance(value, str) else float(value)
+
+    layout = describe_sheet_line_bend(sketch, base.parameters, line, bend.parameters, number(bend), number(base))
+    spec = FlatPatternInput(layout.fixed_length, layout.width, layout.thickness,
+                            layout.radius, layout.angle, layout.moving_length, layout.direction,
+                            default_k=base.parameters['rule'].get('k_factor', .5))
+    return layout, spec
+
+
 def pattern_input_from_history(features, results, feature_id, values_for):
+    from UI.model.sheet_line_bend import LINE_BEND_KIND
     from UI.model.sheet_unfold import (REFOLD_KIND, UNFOLD_HOLE_KIND, UNFOLD_KIND,
                                       flat_cut_station, sheet_source_frame)
 
     by_id = {feature.id: feature for feature in features}
     target = by_id.get(feature_id)
     if target is None or target.id not in results:
-        raise ValueError('Flat Pattern needs an active Edge Flange or Refold step.')
+        raise ValueError('Flat Pattern needs an active Edge Flange, sketch-line bend, or Refold step.')
     edge, unfold, cuts = target, None, []
     if target.kind == REFOLD_KIND:
         current = by_id.get(target.input_id)
@@ -177,8 +199,8 @@ def pattern_input_from_history(features, results, feature_id, values_for):
             raise ValueError('The unfolded source of the Refold step is unavailable.')
         unfold = current
         edge = by_id.get(unfold.input_id)
-    if edge is None or edge.kind != EDGE_FLANGE_KIND or edge.id not in results:
-        raise ValueError('Flat Pattern needs an active Edge Flange or Refold step.')
+    if edge is None or edge.kind not in (EDGE_FLANGE_KIND, LINE_BEND_KIND) or edge.id not in results:
+        raise ValueError('Flat Pattern needs an active Edge Flange, sketch-line bend, or Refold step.')
     base = by_id.get(edge.input_id)
     if base is None or base.kind != BASE_FLANGE_KIND or base.id not in results or base.input_id not in results:
         raise ValueError('Flat Pattern needs a valid Base Flange.')
@@ -187,6 +209,8 @@ def pattern_input_from_history(features, results, feature_id, values_for):
         return evaluate_expression(value, scope) if isinstance(value, str) else float(value)
 
     if unfold is None or not cuts:
+        if edge.kind == LINE_BEND_KIND:
+            return line_bend_flat_source(base, edge, results, values_for)[1]
         base_values, edge_values = values_for(base.id), values_for(edge.id)
         return describe_flat_pattern(results[base.input_id], base.parameters, edge.parameters,
                                      lambda value: number(value, base_values),
@@ -222,7 +246,8 @@ def describe_flat_pattern(sketch, base_args, edge_args, base_number, edge_number
     circles, rectangles, corners = existing_base_cutouts(sketch, profile, bounds, edge_args['side'])
     validate_relief_cutouts((0., base_length, 0., width), 'x-max', circles, corners, relief, rounded=rounded)
     return FlatPatternInput(base_length, width, thickness, radius, angle, straight, edge_args['direction'],
-                            relief, rounded, base_holes=circles, base_rectangles=rectangles)
+                            relief, rounded, base_holes=circles, base_rectangles=rectangles,
+                            default_k=base_args['rule'].get('k_factor', .5))
 
 
 def rebuild_flat_pattern(sketch, base_args, edge_args, args, base_number, edge_number):
@@ -243,30 +268,26 @@ def dxf_destination_stamp(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def export_flat_pattern_dxf(pattern, path, *, centerline=True, extents=False, before_write=None):
-    """Write the cutting contour and optional guides on separate millimeter layers."""
-    target = Path(path)
-    if target.suffix.casefold() != '.dxf':
-        target = target.with_suffix('.dxf')
-    stamp = dxf_destination_stamp(target)
+def _flat_pattern_dxf_document(pattern, *, cutting, centerline, extents):
     doc = ezdxf.new('R2010', units=units.MM)
     doc.header['$MEASUREMENT'] = 1
     model = doc.modelspace()
-    doc.layers.new('CUT_OUTLINE', dxfattribs={'color': 7})
-    rounded_segments = dict(pattern.outline_arcs)
-    model.add_lwpolyline([(x, y, -math.tan(math.pi / 8.) if i in rounded_segments else 0.)
-                         for i, (x, y) in enumerate(pattern.outline)],
-                         format='xyb', close=True, dxfattribs={'layer': 'CUT_OUTLINE'})
-    if pattern.holes or pattern.rectangles or pattern.slots:
-        doc.layers.new('CUT_INNER', dxfattribs={'color': 7})
-        for x, y, radius in pattern.holes:
-            model.add_circle((x, y), radius, dxfattribs={'layer': 'CUT_INNER'})
-        for rectangle in pattern.rectangles:
-            model.add_lwpolyline(rectangle_corners(*rectangle), close=True, dxfattribs={'layer': 'CUT_INNER'})
-        for slot in pattern.slots:
-            vertices, arcs = slot_profile(*slot)
-            model.add_lwpolyline([(x, y, float(i in arcs)) for i, (x, y) in enumerate(vertices)],
-                                 format='xyb', close=True, dxfattribs={'layer': 'CUT_INNER'})
+    if cutting:
+        doc.layers.new('CUT_OUTLINE', dxfattribs={'color': 7})
+        rounded_segments = dict(pattern.outline_arcs)
+        model.add_lwpolyline([(x, y, -math.tan(math.pi / 8.) if i in rounded_segments else 0.)
+                             for i, (x, y) in enumerate(pattern.outline)],
+                             format='xyb', close=True, dxfattribs={'layer': 'CUT_OUTLINE'})
+        if pattern.holes or pattern.rectangles or pattern.slots:
+            doc.layers.new('CUT_INNER', dxfattribs={'color': 7})
+            for x, y, radius in pattern.holes:
+                model.add_circle((x, y), radius, dxfattribs={'layer': 'CUT_INNER'})
+            for rectangle in pattern.rectangles:
+                model.add_lwpolyline(rectangle_corners(*rectangle), close=True, dxfattribs={'layer': 'CUT_INNER'})
+            for slot in pattern.slots:
+                vertices, arcs = slot_profile(*slot)
+                model.add_lwpolyline([(x, y, float(i in arcs)) for i, (x, y) in enumerate(vertices)],
+                                     format='xyb', close=True, dxfattribs={'layer': 'CUT_INNER'})
     lo, hi = pattern.bend_span
     if centerline:
         layer = 'BEND_CENTER_UP' if pattern.direction == 'positive' else 'BEND_CENTER_DOWN'
@@ -276,6 +297,19 @@ def export_flat_pattern_dxf(pattern, path, *, centerline=True, extents=False, be
         doc.layers.new('BEND_EXTENTS', dxfattribs={'color': 3})
         for x in (pattern.bend_start, pattern.bend_end):
             model.add_line((x, lo), (x, hi), dxfattribs={'layer': 'BEND_EXTENTS'})
+    return doc
+
+
+def _dxf_path(path):
+    target = Path(path)
+    return target if target.suffix.casefold() == '.dxf' else target.with_suffix('.dxf')
+
+
+def export_flat_pattern_dxf(pattern, path, *, centerline=True, extents=False, before_write=None):
+    """Write the cutting contour and optional guides on separate millimeter layers."""
+    target = _dxf_path(path)
+    stamp = dxf_destination_stamp(target)
+    doc = _flat_pattern_dxf_document(pattern, cutting=True, centerline=centerline, extents=extents)
     temp = None
     try:
         with NamedTemporaryFile(dir=target.parent, prefix='.fluentcad-flat-', suffix='.dxf', delete=False) as handle:
@@ -287,6 +321,108 @@ def export_flat_pattern_dxf(pattern, path, *, centerline=True, extents=False, be
             raise ValueError('The DXF destination changed. Review it and try again.')
         if stamp is None:
             # No unreviewed replacement if a different process creates the file.
+            os.link(temp, target)
+        else:
+            temp.replace(target)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+    return target
+
+
+def split_flat_pattern_dxf_paths(path):
+    cut = _dxf_path(path)
+    return cut, cut.with_name(cut.stem + '-bends.dxf')
+
+
+def export_split_flat_pattern_dxf(pattern, path, *, centerline=True, extents=False, before_write=None):
+    """Stage both new files before publishing; never overwrite either destination."""
+    if not (centerline or extents):
+        raise ValueError('Enable at least one bend guide to export separate DXF files.')
+    targets = split_flat_pattern_dxf_paths(path)
+
+    def verify_destinations():
+        if any(dxf_destination_stamp(target) is not None for target in targets):
+            raise ValueError('A target DXF already exists. Choose a new name for the split export.')
+
+    verify_destinations()
+    documents = (
+        _flat_pattern_dxf_document(pattern, cutting=True, centerline=False, extents=False),
+        _flat_pattern_dxf_document(pattern, cutting=False, centerline=centerline, extents=extents),
+    )
+    staged = []
+    installed = []
+    try:
+        for index, (target, doc) in enumerate(zip(targets, documents, strict=True)):
+            with NamedTemporaryFile(dir=target.parent, prefix=f'.fluentcad-flat-{index}-',
+                                    suffix='.dxf', delete=False) as handle:
+                temp = Path(handle.name)
+            staged.append(temp)
+            doc.saveas(temp)
+        if before_write is not None:
+            before_write()
+        verify_destinations()
+        for temp, target in zip(staged, targets, strict=True):
+            info = temp.stat()
+            os.link(temp, target)
+            installed.append((target, (info.st_dev, info.st_ino)))
+    except BaseException:
+        # Roll back only entries we linked, not any file replaced by another process.
+        for target, identity in reversed(installed):
+            try:
+                info = target.lstat()
+                if (info.st_dev, info.st_ino) == identity:
+                    target.unlink()
+            except FileNotFoundError:
+                pass
+        raise
+    finally:
+        for temp in staged:
+            temp.unlink(missing_ok=True)
+    return targets
+
+
+BEND_TABLE_COLUMNS = (
+    'bend', 'direction', 'sweep_angle_deg', 'inside_radius_mm', 'thickness_mm', 'k_factor',
+    'bend_allowance_mm', 'start_x_mm', 'center_x_mm', 'end_x_mm', 'from_y_mm', 'to_y_mm',
+)
+
+
+def bend_table_destination_stamp(path):
+    try:
+        return dxf_destination_stamp(path)
+    except ValueError as exc:
+        raise ValueError('Choose a regular CSV file, not a link or folder.') from exc
+
+
+def export_bend_table_csv(spec, k, path, *, before_write=None):
+    """Export the same single bend and developed coordinates used in the DXF preview."""
+    if not isinstance(spec, FlatPatternInput):
+        raise ValueError('Choose a supported flat pattern for the bend table.')
+    options = flat_pattern_parameters(k, True, False)
+    pattern = spec.develop(options['k'])
+    target = Path(path)
+    if target.suffix.casefold() != '.csv':
+        target = target.with_suffix('.csv')
+    stamp = bend_table_destination_stamp(target)
+    direction = {'positive': 'UP', 'negative': 'DOWN'}.get(spec.direction)
+    if direction is None:
+        raise ValueError('The bend direction is unavailable.')
+    values = (spec.angle, spec.radius, spec.thickness, options['k'], pattern.allowance,
+              pattern.bend_start, pattern.bend_center, pattern.bend_end, *pattern.bend_span)
+    temp = None
+    try:
+        with NamedTemporaryFile(mode='w', encoding='utf-8', newline='', dir=target.parent,
+                                prefix='.fluentcad-bend-table-', suffix='.csv', delete=False) as handle:
+            temp = Path(handle.name)
+            writer = csv.writer(handle)
+            writer.writerow(BEND_TABLE_COLUMNS)
+            writer.writerow((1, direction, *(format(x, '.12g') for x in values)))
+        if before_write is not None:
+            before_write()
+        if bend_table_destination_stamp(target) != stamp:
+            raise ValueError('The CSV destination changed. Review it and try again.')
+        if stamp is None:
             os.link(temp, target)
         else:
             temp.replace(target)

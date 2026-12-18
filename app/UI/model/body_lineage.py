@@ -129,7 +129,7 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
         counts = Counter(origins)
         return tuple(input_names[index] if index is not None and counts[index] == 1 else None
                      for index in origins)
-    if feature.kind in ('sheet_edge_flange', 'sheet_unfold', 'sheet_unfold_hole', 'sheet_refold'):
+    if feature.kind in ('sheet_edge_flange', 'sheet_line_bend', 'sheet_unfold', 'sheet_unfold_hole', 'sheet_refold'):
         if (not inputs or len(output) != len(inputs) or len(input_names) != len(inputs)
                 or any(not before.is_same(after) for before, after in zip(inputs[:-1], output[:-1]))):
             raise ValueError('The sheet operation did not preserve the sheet body identity.')

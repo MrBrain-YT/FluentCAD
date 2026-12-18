@@ -4,12 +4,14 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from UI.model.document_mesh_cut import DatumCutFrame
 from UI.model.document_units import LENGTH_UNITS
+from UI.model.mesh_section_fit import fit_mesh_section_curve, section_interval
 
 
 class MeshSectionDisplay(QtWidgets.QWidget):
     def __init__(self, parent):
         super().__init__(parent)
         self.paths = ()
+        self.fit_path = self.interval = None
         self.setMinimumSize(320, 180)
 
     def paintEvent(self, event):
@@ -25,12 +27,18 @@ class MeshSectionDisplay(QtWidgets.QWidget):
             scale = min(area.width() / span[0], area.height() / span[1])
             mid = (low + high) / 2.
             paint.setRenderHint(QtGui.QPainter.Antialiasing)
-            paint.setPen(QtGui.QPen(QtGui.QColor('#de8c30'), 2.))
+            def path(points, color, width):
+                paint.setPen(QtGui.QPen(QtGui.QColor(color), width))
+                paint.drawPolyline(QtGui.QPolygonF([
+                    QtCore.QPointF(area.center().x() + scale * (x - mid[0]),
+                                   area.center().y() - scale * (y - mid[1])) for x, y in points]))
+
             for chain in self.paths:
-                line = QtGui.QPolygonF([QtCore.QPointF(area.center().x() + scale * (x - mid[0]),
-                                                      area.center().y() - scale * (y - mid[1]))
-                                        for x, y in chain])
-                paint.drawPolyline(line)
+                path(chain, '#de8c30', 2.)
+            if self.interval is not None:
+                path(self.interval, '#d67ccb', 4.)
+            if self.fit_path is not None:
+                path(self.fit_path, '#2099b9', 2.)
         finally:
             paint.end()
 
@@ -39,6 +47,8 @@ class MeshSectionDialog(QtWidgets.QDialog):
     def __init__(self, parent, mesh, unit, text, calculate, *, datum_planes=(), selected_face=None, show_world_preview=lambda *_: None):
         super().__init__(parent)
         self.factor = LENGTH_UNITS[unit]
+        self.unit = unit
+        self.fit = None
         self.calculate = calculate
         self.show_world_preview = show_world_preview
         self.text = text
@@ -77,12 +87,41 @@ class MeshSectionDialog(QtWidgets.QDialog):
         self.status.setWordWrap(True)
         self.status.setTextFormat(QtCore.Qt.PlainText)
         layout.addWidget(self.status)
+        fit_form = QtWidgets.QFormLayout()
+        self.fit_kind = QtWidgets.QComboBox()
+        self.fit_kind.setObjectName('meshSectionFitKind')
+        for label, kind in (('No fitted curve', None), ('Fit Line', 'line'), ('Fit Arc', 'arc')):
+            self.fit_kind.addItem(text(label), kind)
+        fit_form.addRow(text('Fit curve to section'), self.fit_kind)
+        self.contour = QtWidgets.QComboBox()
+        self.contour.setObjectName('meshSectionFitContour')
+        fit_form.addRow(text('Section contour'), self.contour)
+        endpoints = QtWidgets.QHBoxLayout()
+        self.first, self.last = QtWidgets.QSpinBox(), QtWidgets.QSpinBox()
+        self.first.setObjectName('meshSectionFitFirst')
+        self.last.setObjectName('meshSectionFitLast')
+        for spin in (self.first, self.last):
+            spin.setRange(1, 1)
+            endpoints.addWidget(spin)
+        fit_form.addRow(text('Start and end vertex'), endpoints)
+        self.tolerance = QtWidgets.QDoubleSpinBox()
+        self.tolerance.setObjectName('meshSectionFitTolerance')
+        self.tolerance.setDecimals(9)
+        self.tolerance.setRange(.00001 / self.factor, 1000. / self.factor)
+        self.tolerance.setValue(.05 / self.factor)
+        self.tolerance.setSuffix(' ' + unit)
+        fit_form.addRow(text('Fit tolerance'), self.tolerance)
+        layout.addLayout(fit_form)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         for button, label in ((QtWidgets.QDialogButtonBox.Ok, 'OK'), (QtWidgets.QDialogButtonBox.Cancel, 'Cancel')):
             self.buttons.button(button).setText(text(label))
         preview = self.buttons.addButton(text('Preview'), QtWidgets.QDialogButtonBox.ActionRole)
         preview.clicked.connect(self.preview)
         self.buttons.accepted.connect(self.accept)
+        self.fit_kind.currentIndexChanged.connect(self.update_fit)
+        self.contour.currentIndexChanged.connect(self.pick_contour)
+        for spin in (self.first, self.last, self.tolerance):
+            spin.valueChanged.connect(self.update_fit)
         self.buttons.rejected.connect(self.reject)
         self.plane.currentIndexChanged.connect(self.change_plane)
         self.offset.valueChanged.connect(self.invalidate)
@@ -102,10 +141,51 @@ class MeshSectionDialog(QtWidgets.QDialog):
     def invalidate(self, *_):
         self.paths = None
         self.preview_options = None
+        with QtCore.QSignalBlocker(self.contour):
+            self.contour.clear()
         self.view.paths = ()
-        self.view.update()
+        self.update_fit()
         self.show_world_preview(None, None)
-        self.status.setText(self.text('Create independent construction lines. The source mesh stays unchanged.'))
+
+    def pick_contour(self, *_):
+        if self.paths and self.contour.currentIndex() >= 0:
+            chain = self.paths[self.contour.currentIndex()]
+            count = len(chain) - int(np.array_equal(chain[0], chain[-1]))
+            for control, value in ((self.first, 1), (self.last, count)):
+                with QtCore.QSignalBlocker(control):
+                    control.setRange(1, count)
+                    control.setValue(value)
+        self.update_fit()
+
+    def update_fit(self, *_):
+        self.fit = self.view.fit_path = self.view.interval = None
+        kind = self.fit_kind.currentData()
+        available = bool(self.paths) and self.contour.currentIndex() >= 0
+        for control in (self.contour, self.first, self.last, self.tolerance):
+            control.setEnabled(available and kind is not None)
+        ok = self.buttons.button(QtWidgets.QDialogButtonBox.Ok)
+        ok.setEnabled(kind is None)
+        if kind is not None and available:
+            chain = self.paths[self.contour.currentIndex()]
+            first, last = self.first.value() - 1, self.last.value() - 1
+            try:
+                self.view.interval = section_interval(chain, first, last)
+                self.fit = fit_mesh_section_curve(chain, first, last, kind,
+                                                  min(1000., self.tolerance.value() * self.factor))
+            except (ValueError, RuntimeError) as error:
+                self.status.setText(self.text(str(error)))
+            else:
+                self.view.fit_path = self.fit.preview
+                self.status.setText(self.text('Maximum fitting error: {error:.5g} {unit}').format(
+                    error=self.fit.deviation / self.factor, unit=self.unit))
+                ok.setEnabled(True)
+        elif kind is not None:
+            self.status.setText(self.text('Preview the section before fitting a curve.'))
+        elif self.paths:
+            self.status.setText(self.text('{count} section contours').format(count=len(self.paths)))
+        else:
+            self.status.setText(self.text('Create independent construction lines. The source mesh stays unchanged.'))
+        self.view.update()
 
     def preview(self):
         self.invalidate()
@@ -120,5 +200,8 @@ class MeshSectionDialog(QtWidgets.QDialog):
         if result is not None and self.options() == options:
             self.preview_options, self.paths = options, result
             self.view.paths = result
-            self.view.update()
-            self.status.setText(self.text('{count} section contours').format(count=len(result)))
+            with QtCore.QSignalBlocker(self.contour):
+                self.contour.clear()
+                for index in range(len(result)):
+                    self.contour.addItem(str(index + 1), index)
+            self.pick_contour()

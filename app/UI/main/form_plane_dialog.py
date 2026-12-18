@@ -20,7 +20,7 @@ from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.form_plane import (
     DEGREE, FORM_PLANE_KIND, MAX_SPANS, _greville, build_form_plane, cage_selection, form_chart,
     adjacent_face_strip, form_pick_sites, insert_global_form_edge, insert_local_knot, slide_local_knot,
-    slide_regular_form_edge, transform_cage,
+    can_symmetrize_cage, slide_regular_form_edge, symmetrize_cage, transform_cage,
 )
 
 _TITLE = 'Form Plane…'
@@ -242,6 +242,22 @@ def open_form_plane(owner, *, edit_id=None):
     slide_row.addWidget(slide_fraction)
     slide_row.addWidget(regular_slide)
     form.addRow(slide_row)
+    symmetry_axis = QtWidgets.QComboBox()
+    symmetry_axis.setObjectName('formPlaneSymmetryAxis')
+    symmetry_axis.addItem('U', 'u')
+    symmetry_axis.addItem('V', 'v')
+    symmetry_side = QtWidgets.QComboBox()
+    symmetry_side.setObjectName('formPlaneSymmetrySide')
+    symmetry_side.addItem(tr('Average both sides'), 'average')
+    symmetry_side.addItem(tr('Keep the lower-parameter control points'), 'lower')
+    symmetry_side.addItem(tr('Keep the higher-parameter control points'), 'upper')
+    symmetrize = QtWidgets.QPushButton(tr('Make Form Symmetric'))
+    symmetrize.setObjectName('formPlaneSymmetrize')
+    symmetry_row = QtWidgets.QHBoxLayout()
+    symmetry_row.addWidget(symmetry_axis)
+    symmetry_row.addWidget(symmetry_side, 1)
+    form.addRow(tr('Form symmetry'), symmetry_row)
+    form.addRow(symmetrize)
     crease_axis = QtWidgets.QComboBox()
     crease_axis.setObjectName('formPlaneCreaseAxis')
     crease_axis.addItem('U', 'u')
@@ -352,6 +368,7 @@ def open_form_plane(owner, *, edit_id=None):
         transform_button.setEnabled(False)
         row_mode = selection_mode.currentData() in ('u_row', 'v_col')
         regular = local is None and crease is None and extension is None and interior_point is None
+        symmetrize.setEnabled(False)
         global_insert.setEnabled(regular)
         regular_slide.setEnabled(regular and row_mode)
         insert.setEnabled(local is None and global_knots is None)
@@ -379,6 +396,7 @@ def open_form_plane(owner, *, edit_id=None):
             # Always construct and validate the native editable surface,
             # even if display is temporarily set to the cage only.
             result = build_form_plane(args, frame)
+            symmetrize.setEnabled(can_symmetrize_cage(args, symmetry_axis.currentData()))
             view = display.currentData()
             if view != 'cage':
                 plotter.add_mesh(b123d_to_pro_mesh(result.face), name=_SURFACE, color='#f4a62a',
@@ -494,6 +512,23 @@ def open_form_plane(owner, *, edit_id=None):
         heights, base_uv, local = result['heights'], result.get('offsets_uv'), result.get('local_row')
         for field in dimensions:
             field.setEnabled(False)
+        select_height()
+        refresh()
+
+    def apply_symmetry():
+        nonlocal heights, base_uv
+        if not current():
+            return
+        try:
+            candidate = symmetrize_cage(arguments(), symmetry_axis.currentData(), symmetry_side.currentData())
+            build_form_plane(candidate, plane())
+        except (ValueError, RuntimeError) as error:
+            message.setText(tr(str(error)))
+            return
+        heights, base_uv = candidate['heights'], candidate.get('offsets_uv')
+        if any(heights) or base_uv is not None:
+            for field in dimensions:
+                field.setEnabled(False)
         select_height()
         refresh()
 
@@ -813,6 +848,8 @@ def open_form_plane(owner, *, edit_id=None):
     slide.clicked.connect(slide_edge)
     global_insert.clicked.connect(insert_full_edge)
     regular_slide.clicked.connect(slide_regular)
+    symmetry_axis.currentIndexChanged.connect(lambda _: refresh())
+    symmetrize.clicked.connect(apply_symmetry)
     crease_button.clicked.connect(apply_crease)
     crease_selected.clicked.connect(use_selected_crease)
     uncrease.clicked.connect(remove_crease)

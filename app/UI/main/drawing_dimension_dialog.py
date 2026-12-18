@@ -74,6 +74,9 @@ def open_drawing_dimensions(owner):
     layout.addRow(tr('Visible circular edge'), circle)
     layout.addRow(tr('Circular dimension'), circular_kind)
     layout.addRow(tr('Leader angle'), angle)
+    center_marks = QtWidgets.QCheckBox(tr('Mark visible circle centers'))
+    center_marks.setObjectName('drawingCenterMarks')
+    layout.addRow(center_marks)
     preview = DrawingSheetPreview()
     layout.addRow(preview)
     message = QtWidgets.QLabel()
@@ -92,7 +95,7 @@ def open_drawing_dimensions(owner):
         parts = sheet_children(g, identity)
         preview.set_views((parent, (0., 0.)), *((child.child, child.offset) for child in parts))
         preview.set_annotations(
-            lines=tuple(line for item in dimensions.items for line in item.lines) if dimensions else (),
+            lines=tuple(line for item in (*dimensions.items, *dimensions.center_marks) for line in item.lines) if dimensions else (),
             labels=tuple((item.caption, item.label_at) for item in dimensions.items) if dimensions else (),
         )
 
@@ -119,6 +122,8 @@ def open_drawing_dimensions(owner):
                 widget.setCurrentIndex(widget.findData(args[key]))
         with QtCore.QSignalBlocker(offset):
             offset.setValue(args['offset'])
+        with QtCore.QSignalBlocker(center_marks):
+            center_marks.setChecked(args.get('center_marks', False))
         view = graph.results[base.currentData()]
         prior = args.get('circular')
         prior_arc = args.get('arc')
@@ -164,6 +169,8 @@ def open_drawing_dimensions(owner):
                 raise ValueError('The drawing changed. Reopen Overall Drawing Dimensions.')
             identity = base.currentData()
             args = {'width': width.currentData(), 'height': height.currentData(), 'offset': offset.value()}
+            if center_marks.isChecked():
+                args['center_marks'] = True
             center = circle.currentData()
             if center == 'unavailable':
                 raise ValueError('The saved curve moved, disappeared, or became ambiguous. Select it again.')
@@ -187,7 +194,10 @@ def open_drawing_dimensions(owner):
             labels = {'top': 'Overall width', 'bottom': 'Overall width',
                       'left': 'Overall height', 'right': 'Overall height',
                       'radius': 'Radius', 'diameter': 'Diameter'}
-            message.setText(' · '.join(f'{tr(labels[item.side])}: {item.caption}' for item in dimensions.items))
+            summary = [f'{tr(labels[item.side])}: {item.caption}' for item in dimensions.items]
+            if center_marks.isChecked():
+                summary.append(tr('Additional center marks: {count}').format(count=len(dimensions.center_marks)))
+            message.setText(' · '.join(summary))
             candidate = proposed
             ok.setEnabled(True)
         except (ValueError, RuntimeError) as exc:
@@ -196,7 +206,7 @@ def open_drawing_dimensions(owner):
     base.currentIndexChanged.connect(select_base)
     circle.currentIndexChanged.connect(choose_curve)
     for signal in (width.currentIndexChanged, height.currentIndexChanged, offset.valueChanged,
-                   circular_kind.currentIndexChanged, angle.valueChanged):
+                   circular_kind.currentIndexChanged, angle.valueChanged, center_marks.toggled):
         signal.connect(invalidate)
     button.clicked.connect(build)
     buttons.accepted.connect(panel.accept)

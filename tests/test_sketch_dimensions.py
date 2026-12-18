@@ -565,6 +565,44 @@ class SketchDimensionsTest(unittest.TestCase):
                 self.assertEqual(finish, ['12'])
                 self.assertFalse(editor.active)
 
+    def test_inline_editor_follows_rendered_anchor_without_resolving_or_resizing_on_typing(self):
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
+        self.addCleanup(plotter.close)
+        window = self._dimension_canvas(plotter)
+        editor = SketchDimensionEditor(window)
+        plotter.show(auto_close=False)
+        calls, done = [], []
+        anchor = [0., 0., 0.]
+
+        def build(value, **_):
+            calls.append(value)
+            return value
+
+        editor.begin({'kind': 'angle', 'value': 12}, build, done.append, lambda: anchor)
+        width = editor.field.width()
+        camera = plotter.camera
+        camera.Azimuth(28.)
+        anchor[0] = .2
+        plotter.render()
+        for _ in range(3):
+            self.app.processEvents()
+        from UI.main.sketch_precision_editor import viewport_position
+
+        expected = viewport_position(window, anchor)
+        self.assertIsNotNone(expected)
+        center = editor.field.mapTo(window, editor.field.rect().center())
+        self.assertAlmostEqual(center.x(), expected[0], delta=2)
+        self.assertAlmostEqual(center.y(), expected[1], delta=2)
+        self.assertEqual(calls, ['12'])
+        self.assertEqual(editor.field.selectedText(), '12')
+        editor.field.setText('7')
+        self.app.processEvents()
+        self.assertEqual(editor.field.width(), width)
+        self.assertEqual(calls, ['12'])
+        editor.cancel()
+        self.assertIsNone(editor._render_hook)
+        self.assertEqual(done, [None])
+
     def test_new_dimension_placement_accepts_localized_value_and_reference_name(self):
         plane = Feature.create('Plane', 'datum_plane', {})
         sketch = Feature.create('Sketch', 'planar_sketch', {

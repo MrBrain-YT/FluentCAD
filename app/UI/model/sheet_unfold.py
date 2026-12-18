@@ -6,7 +6,9 @@ import build123d as cad
 
 from UI.model.expressions import evaluate_expression
 from UI.model.sheet_edge_flange import FLANGE_HEIGHT_DATUM, FLANGE_TARGET_PLANE
-from UI.model.sheet_flat_pattern import describe_flat_pattern, rectangle_corners, slot_area, slot_profile
+from UI.model.sheet_flat_pattern import (describe_flat_pattern, line_bend_flat_source, rectangle_corners,
+                                         slot_area, slot_profile)
+from UI.model.sheet_line_bend import LINE_BEND_KIND
 from UI.model.sheet_bend_relief import RELIEF_KEYS, RELIEF_MODE
 from UI.model.surface_body import patch_planar_profile
 from UI.model.transforms import apply_to_body
@@ -55,13 +57,9 @@ class FoldFrame:
 def sheet_source_frame(base, edge, results, values_for, k, *, stationary='base'):
     if stationary not in ('base', 'flange') or type(k) not in (float, int):
         raise ValueError('Choose a stationary leg and a K-factor from 0 to 1.')
-    if base.kind != 'sheet_base_flange' or edge.kind != 'sheet_edge_flange' or edge.input_id != base.id:
-        raise ValueError('Unfold needs a supported Edge Flange.')
-    hem = edge.parameters.get('open_hem') is True
-    extent = FLANGE_TARGET_PLANE if FLANGE_TARGET_PLANE in edge.parameters else 'length'
-    if not hem and set(edge.parameters) - RELIEF_KEYS - {RELIEF_MODE, FLANGE_HEIGHT_DATUM, 'base_cutouts'} != {
-            'side', 'direction', 'radius', extent, 'angle'}:
-        raise ValueError('Unfold supports one ordinary bend on a rectangular sheet.')
+    if (base.kind != 'sheet_base_flange' or edge.kind not in ('sheet_edge_flange', LINE_BEND_KIND)
+            or edge.input_id != base.id):
+        raise ValueError('Unfold needs a supported Edge Flange or sketch-line bend.')
 
     def number(feature):
         scope = values_for(feature.id)
@@ -70,17 +68,27 @@ def sheet_source_frame(base, edge, results, values_for, k, *, stationary='base')
     sketch = results.get(base.input_id)
     if sketch is None:
         raise ValueError('The Base Flange sketch is unavailable.')
-    spec = describe_flat_pattern(sketch, base.parameters, edge.parameters, number(base), number(edge),
-                                 target_plane=results.get(edge.parameters.get(FLANGE_TARGET_PLANE)))
+    plane = sketch.plane
+    if edge.kind == LINE_BEND_KIND:
+        layout, spec = line_bend_flat_source(base, edge, results, values_for)
+        x0, x1, y0, y1 = layout.stock
+        side = layout.side
+    else:
+        hem = edge.parameters.get('open_hem') is True
+        extent = FLANGE_TARGET_PLANE if FLANGE_TARGET_PLANE in edge.parameters else 'length'
+        if not hem and set(edge.parameters) - RELIEF_KEYS - {RELIEF_MODE, FLANGE_HEIGHT_DATUM, 'base_cutouts'} != {
+                'side', 'direction', 'radius', extent, 'angle'}:
+            raise ValueError('Unfold supports one ordinary bend on a rectangular sheet.')
+        spec = describe_flat_pattern(sketch, base.parameters, edge.parameters, number(base), number(edge),
+                                     target_plane=results.get(edge.parameters.get(FLANGE_TARGET_PLANE)))
+        profile = patch_planar_profile(sketch, {'profile_key': base.parameters['profile_key']}).face
+        vertices = [plane.to_local_coords(vertex.center()) for vertex in profile.vertices()]
+        x0, x1 = min(v.X for v in vertices), max(v.X for v in vertices)
+        y0, y1 = min(v.Y for v in vertices), max(v.Y for v in vertices)
+        side = edge.parameters['side']
     if stationary == 'flange' and spec.straight <= 1.e-8:
         raise ValueError('A rolled hem has no straight return to keep stationary.')
     pattern = spec.develop(k)
-    profile = patch_planar_profile(sketch, {'profile_key': base.parameters['profile_key']}).face
-    plane = sketch.plane
-    vertices = [plane.to_local_coords(vertex.center()) for vertex in profile.vertices()]
-    x0, x1 = min(v.X for v in vertices), max(v.X for v in vertices)
-    y0, y1 = min(v.Y for v in vertices), max(v.Y for v in vertices)
-    side = edge.parameters['side']
     x, y, across, span = {
         'x-min': (x0, y0, -plane.x_dir, plane.y_dir),
         'x-max': (x1, y0, plane.x_dir, plane.y_dir),

@@ -26,6 +26,29 @@ def rigid_mesh_copy(geometry, translation, rotation, *, center='bounds', ground=
     return TriangleGeometry(moved.astype('<f8', copy=False).tobytes(), geometry.indices)
 
 
+def scale_mesh_copy(geometry, factors, *, center='bounds', ground=False):
+    """Scale indexed coordinates around a deterministic pivot, never reflect or re-tessellate."""
+    if (not isinstance(factors, (list, tuple)) or len(factors) != 3
+            or any(type(value) not in (int, float) or not .000001 <= value <= 1.e6 for value in factors)):
+        raise ValueError('Enter three positive mesh scale factors within the supported range.')
+    if center not in ('bounds', 'origin') or type(ground) is not bool:
+        raise ValueError('Choose the mesh bounds center or document origin.')
+    points = geometry.points
+    pivot = (points.min(axis=0) + points.max(axis=0)) / 2. if center == 'bounds' else np.zeros(3)
+    scaled = points.copy() if tuple(factors) == (1., 1., 1.) else pivot + (points - pivot) * factors
+    if ground:
+        scaled[:, 2] -= scaled[:, 2].min()
+    if np.array_equal(scaled, points):
+        raise ValueError('The selected scale leaves the mesh unchanged.')
+    old = points[geometry.faces]
+    new = scaled[geometry.faces]
+    old_nonzero = np.any(np.cross(old[:, 1] - old[:, 0], old[:, 2] - old[:, 0]) != 0., axis=1)
+    new_nonzero = np.any(np.cross(new[:, 1] - new[:, 0], new[:, 2] - new[:, 0]) != 0., axis=1)
+    if np.any(old_nonzero & ~new_nonzero):
+        raise ValueError('The selected scale collapses one or more mesh triangles.')
+    return TriangleGeometry(scaled.astype('<f8', copy=False).tobytes(), geometry.indices)
+
+
 def export_mesh_obj(path, geometry, *, face_groups=b''):
     """Write world millimeters as indexed OBJ, replacing only after full write."""
     if type(face_groups) is not bytes or face_groups and len(face_groups) != geometry.triangle_count * 4:

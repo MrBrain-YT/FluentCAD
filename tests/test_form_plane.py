@@ -13,6 +13,7 @@ from OCP.BRep import BRep_Tool
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.form_plane import (
     FORM_PLANE_KIND, build_form_plane, form_chart, insert_global_form_edge, slide_regular_form_edge,
+    symmetrize_cage,
 )
 from UI.model.snapshot import load_snapshot, save_snapshot
 
@@ -33,6 +34,40 @@ def surface(args, plane=None):
 class FormPlaneTest(unittest.TestCase):
     def assertPoint(self, first, second, tol=1.e-9):
         self.assertLessEqual(first.Distance(second), tol)
+
+    def test_baked_symmetry_pairs_native_geometry_in_both_support_directions(self):
+        args = settings()
+        args['offsets_uv'] = [[.1 if i == 7 else 0., -.12 if i == 12 else 0.] for i in range(30)]
+        original = deepcopy(args)
+        for axis in ('u', 'v'):
+            for side in ('lower', 'upper', 'average'):
+                result = symmetrize_cage(args, axis, side)
+                exact = surface(result)
+                for u, v in ((.1, .2), (.7, .8), (.5, .5), (0., 1.)):
+                    a = exact.Value(u, v)
+                    b = exact.Value(1. - u, v) if axis == 'u' else exact.Value(u, 1. - v)
+                    self.assertAlmostEqual(a.Z(), b.Z(), places=9)
+                    if axis == 'u':
+                        self.assertAlmostEqual(a.X() + b.X(), 22., places=9)
+                        self.assertAlmostEqual(a.Y(), b.Y(), places=9)
+                    else:
+                        self.assertAlmostEqual(a.Y() + b.Y(), 44., places=9)
+                        self.assertAlmostEqual(a.X(), b.X(), places=9)
+        self.assertEqual(args, original)
+
+    def test_symmetry_preserves_source_controls_and_refuses_asymmetric_refinement(self):
+        args = settings()
+        revised = symmetrize_cage(args, 'u', 'lower')
+        for row in range(6):
+            offset = 5 * row
+            self.assertEqual(revised['heights'][offset:offset + 5],
+                             [args['heights'][offset + i] for i in (0, 1, 2, 1, 0)])
+        asymmetric = insert_global_form_edge(args, 'u', .37)
+        with self.assertRaisesRegex(ValueError, 'symmetric knots'):
+            symmetrize_cage(asymmetric, 'u', 'average')
+        self.assertEqual(symmetrize_cage(asymmetric, 'v', 'upper')['global_knots'], asymmetric['global_knots'])
+        with self.assertRaisesRegex(ValueError, 'regular cage'):
+            symmetrize_cage(local_insertion(args), 'u', 'average')
 
     def test_exact_row_insertion_keeps_native_surface_and_adds_only_one_cage_point(self):
         base_args = settings()

@@ -47,7 +47,7 @@ def _subdivide(points, facets):
     return np.concatenate((points, midpoints)), refined.transpose(2, 0, 1).reshape(-1, 3)
 
 
-def _improve_planar_diagonals(points, facets, aspects, max_aspect, max_edge):
+def _improve_planar_diagonals(points, facets, aspects, max_aspect, max_edge, *, eligible=None, cancelled=None):
     """Flip only same-index coplanar convex pairs, preserving their covered region."""
     if len(facets) > 30_000:
         return facets
@@ -55,6 +55,8 @@ def _improve_planar_diagonals(points, facets, aspects, max_aspect, max_edge):
     pairs = {}
     fenced = set()
     for i, (a, b, c) in enumerate(facets):
+        if i % 512 == 0 and cancelled is not None and cancelled():
+            return None
         for left, right, opposite in ((a, b, c), (b, c, a), (c, a, b)):
             key = (min(left, right), max(left, right))
             if key in pairs:
@@ -67,11 +69,14 @@ def _improve_planar_diagonals(points, facets, aspects, max_aspect, max_edge):
     rewritten = facets.copy()
     new_edges = set()
     changed = set()
-    for key, entries in pairs.items():
+    for i, (key, entries) in enumerate(pairs.items()):
+        if i % 512 == 0 and cancelled is not None and cancelled():
+            return None
         if key in fenced or len(entries) != 2:
             continue
         (first, a, b, c), (second, d, e, f) = entries
-        if (first in changed or second in changed or a != e or b != d or c == f
+        if (eligible is not None and (not eligible[first] or not eligible[second])
+                or first in changed or second in changed or a != e or b != d or c == f
                 or max(aspects[first], aspects[second]) <= max_aspect or (min(c, f), max(c, f)) in pairs
                 or (min(c, f), max(c, f)) in new_edges):
             continue

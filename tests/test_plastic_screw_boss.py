@@ -161,6 +161,13 @@ class PlasticScrewBossDialogTest(unittest.TestCase):
 
             dialog.finished.connect(finish)
         owner.show_scene_operation = show
+        from UI.model.plastic_boss_presets import encode_presets
+
+        owner.settings = SimpleNamespace(value=lambda *_args, **_kwargs: encode_presets([
+            {'name': 'Deep pilot', 'bore_mode': 'blind', 'outer_diameter': 8., 'height': 9.,
+             'bore_diameter': 3., 'bore_depth': 4.}
+        ]))
+
 
         def pick(point):
             view = scene.renderer
@@ -180,6 +187,11 @@ class PlasticScrewBossDialogTest(unittest.TestCase):
         self.assertIs(manager.parametric_graph, graph)
         self.assertAlmostEqual(dialog.controls['offset_u'].value(), -2., delta=.12)
         self.assertAlmostEqual(dialog.controls['offset_v'].value(), -1., delta=.12)
+        dialog.preset.setCurrentIndex(1)
+        self.assertEqual(dialog.bore.currentData(), 'blind')
+        self.assertEqual(dialog.controls['height'].value(), 9.)
+        self.assertAlmostEqual(dialog.controls['offset_v'].value(), -1., delta=.12)
+        self.assertIs(manager.parametric_graph, graph)
         cancel = dialog.buttons.button(QtWidgets.QDialogButtonBox.Cancel)
         QtTest.QTest.mouseClick(cancel, QtCore.Qt.LeftButton)
         self.assertNotIn('extrude_preview', scene.actors)
@@ -207,6 +219,7 @@ class PlasticScrewBossDialogTest(unittest.TestCase):
         editing = owner.dialog
         self.assertTrue(ScrewBossDialog.can_edit(manager.parametric_graph, feature))
         self.assertFalse(editing.face_button.isEnabled())
+        self.assertFalse(hasattr(editing, 'preset'))
         self.assertEqual(editing.controls['height'].stored_expression(), 'boss_height')
         editing.controls['outer_diameter'].setValue(2.)
         editing.update_preview()

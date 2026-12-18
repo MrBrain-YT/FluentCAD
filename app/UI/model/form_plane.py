@@ -420,6 +420,65 @@ def adjacent_face_strip(first, second):
     return None
 
 
+def can_symmetrize_cage(args, axis):
+    """The reflected parameter must have the same cubic knot basis."""
+    if axis not in ('u', 'v') or {'local_row', 'crease', 'extension', 'interior_point'} & args.keys():
+        return False
+    if 'global_knots' not in args:
+        return True
+    knots = args['global_knots'][axis]
+    return all(abs(left + right - 1.) <= 1.e-12 for left, right in zip(knots, reversed(knots), strict=True))
+
+
+def symmetrize_cage(args, axis, source):
+    """Bake a symmetric regular cage around the midpoint of the chosen support span."""
+    from copy import deepcopy
+
+    form_chart(args)
+    if not can_symmetrize_cage(args, axis):
+        raise ValueError('Symmetry needs an uncreased regular cage with symmetric knots in the selected direction.')
+    if source not in ('lower', 'upper', 'average'):
+        raise ValueError('Choose which side of the Form cage to keep.')
+    nu, nv = (n + DEGREE for n in args['spans'])
+    heights = args['heights']
+    offsets = args.get('offsets_uv', ((0., 0.),) * len(heights))
+    axis_index = 0 if axis == 'u' else 1
+    result = deepcopy(args)
+    new_heights = list(heights)
+    new_offsets = [list(pair) for pair in offsets]
+
+    for j in range(nv):
+        for i in range(nu):
+            other_i, other_j = (nu - i - 1, j) if axis == 'u' else (i, nv - j - 1)
+            index, mirror = j * nu + i, other_j * nu + other_i
+            if index > mirror:
+                continue
+            if index == mirror:
+                new_offsets[index][axis_index] = 0.
+                continue
+            if source == 'average':
+                z = (heights[index] + heights[mirror]) * .5
+                dx, dy = ((offsets[index][k] + (-1. if k == axis_index else 1.) * offsets[mirror][k]) * .5
+                          for k in range(2))
+            else:
+                chosen = index if source == 'lower' else mirror
+                z = heights[chosen]
+                delta = list(offsets[chosen])
+                if chosen == mirror:
+                    delta[axis_index] *= -1.
+                dx, dy = delta
+            new_heights[index] = new_heights[mirror] = z
+            new_offsets[index] = [dx, dy]
+            new_offsets[mirror] = [-dx, dy] if axis_index == 0 else [dx, -dy]
+    result['heights'] = new_heights
+    if any(n for pair in new_offsets for n in pair):
+        result['offsets_uv'] = new_offsets
+    else:
+        result.pop('offsets_uv', None)
+    form_chart(result)
+    return result
+
+
 def transform_cage(args, row, point, mode, *, translation, rotation_axis, degrees, factor):
     from copy import deepcopy
 

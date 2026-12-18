@@ -239,6 +239,27 @@ class ComponentPlacementTest(unittest.TestCase):
         self.assertTrue(scene.actors['main_part'].GetVisibility())
         self.assertFalse(any(name.startswith('fluent_component_position_') for name in scene.actors))
 
+    def test_contact_preview_stops_without_changing_the_requested_offsets(self):
+        from UI.model.component_contact import ContactMotion
+
+        preview = Mock()
+        preview.current.return_value = True
+        preview.update.return_value = True
+        contact = Mock()
+        contact.resolve.return_value = ContactMotion((2., 0., 0.), 'fixture')
+        dialog = TranslateComponentDialog('Fixture', 'mm', (0., 0., 0.), preview=preview, contact=contact)
+        self.addCleanup(dialog.deleteLater)
+        dialog.fields[0].setValue(10.)
+        self.assertEqual(dialog.entered_offsets(), (10., 0., 0.))
+        self.assertEqual(dialog.displayed_offset, (2., 0., 0.))
+        self.assertIn('Position limited by contact XYZ: (2, 0, 0)', dialog.preview_position.text())
+        preview.update.assert_called_with((2., 0., 0.), render=True)
+        self.assertTrue(dialog.capture.isEnabled())
+        contact.resolve.return_value = ContactMotion((0., 0., 0.), 'fixture')
+        dialog.refresh()
+        self.assertFalse(dialog.capture.isEnabled())
+        self.assertTrue(dialog.revert.isEnabled())
+
     def test_embedded_local_axes_drag_uses_prior_rotation_and_rebuilds_after_reopen(self):
         from UI.model.component_placement import (
             RIGID_POSITION_SET_KIND, placement_world_transform, prepare_position_set, rigid_arguments,
@@ -351,6 +372,15 @@ class ComponentPlacementTest(unittest.TestCase):
             with ZipFile(path) as archive:
                 self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 97)
             restored = load_snapshot(path, include_feature_graph=True)[-1]
+            with ZipFile(path) as archive:
+                files = {name: archive.read(name) for name in archive.namelist()}
+            manifest = json.loads(files['manifest.json'])
+            manifest['version'] = 74
+            with ZipFile(path, 'w') as archive:
+                for name, data in files.items():
+                    archive.writestr(name, json.dumps(manifest) if name == 'manifest.json' else data)
+            with self.assertRaisesRegex(ValueError, 'component-axis translation'):
+                load_snapshot(path, include_feature_graph=True)
         restored.edit(turn.id, parameters=rigid_arguments(plan, [RootRigidMotion(rotation=(0, 0, 180))]))
         _, frame = placement_world_transform(restored.features, restored.results, restored.latest_solid_id, occurrence)
         np.testing.assert_allclose(tuple(frame.position), (-8., 0., 0.), atol=1e-7)

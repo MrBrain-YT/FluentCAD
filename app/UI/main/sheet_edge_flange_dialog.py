@@ -231,6 +231,8 @@ def open_sheet_edge_flange(owner, *, edit_id=None, start_hem=False):
                      if feature.kind == 'datum_plane' and isinstance(graph.results.get(feature.id), cad.Plane)]
     initial = editing.parameters if editing else dict(_DEFAULTS)
     if editing is None:
+        if 'bend_radius' in base.parameters['rule']:
+            initial['radius'] = base.parameters['rule']['bend_radius']
         if start_hem:
             initial.update(open_hem=True, gap=2.)
         try:

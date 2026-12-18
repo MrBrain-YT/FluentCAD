@@ -22,3 +22,22 @@ class MeshPlanarDiagonalQualityTest(unittest.TestCase):
         facets = np.asarray(((0, 1, 2), (1, 0, 3)), dtype=np.int64)
         with self.assertRaisesRegex(ValueError, 'Aspect ratio limit exceeded'):
             constrain_triangles(points, facets, 'stl-binary', None, 5., 100)
+
+    def test_document_group_optimization_keeps_other_group_and_exact_coordinates(self):
+        from UI.model.document_mesh import MeshBody, TriangleGeometry
+        from UI.model.document_mesh_planar_quality import optimize_planar_group_copy, refine_planar_group_copy
+
+        points = np.asarray(((0., 0., 0.), (4., 0., 0.), (3., .5, 0.), (1., -.5, 0.),
+                             (10., 0., 1.), (11., 0., 1.), (11., 1., 1.)), dtype='<f8')
+        original = np.asarray(((0, 1, 2), (1, 0, 3), (4, 5, 6)), dtype='<u4')
+        labels = np.asarray([0, 0, 1], dtype='<u4').tobytes()
+        source = MeshBody('a'*32, 'Test', TriangleGeometry(points.tobytes(), original.tobytes()), face_groups=labels)
+        better, tags = optimize_planar_group_copy(source, 0)
+        self.assertEqual(tags, labels)
+        self.assertEqual(better.coordinates, source.geometry.coordinates)
+        np.testing.assert_array_equal(better.faces, ((2, 3, 1), (3, 2, 0), (4, 5, 6)))
+        refined, refined_tags = refine_planar_group_copy(source, 0, 2.)
+        self.assertGreater(refined.triangle_count, source.geometry.triangle_count)
+        np.testing.assert_array_equal(refined.faces[np.frombuffer(refined_tags, dtype='<u4') == 1],
+                                      original[2:3])
+        self.assertIsNone(optimize_planar_group_copy(source, 0, cancelled=lambda: True))

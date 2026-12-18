@@ -1,5 +1,6 @@
 """Viewport actors for document meshes, kept out of solid selection/operations."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from uuid import uuid4
 
@@ -227,6 +228,45 @@ class MeshScene:
         field.Modified()
         data.GetCellData().Modified()
         self.plotter.render()
+
+    @contextmanager
+    def review_group_result(self, source, geometry, labels, group, *, other_sources=()):
+        """Show the candidate privately in place of its unchanged source meshes."""
+        witnesses = []
+        for mesh in (source, *other_sources):
+            original = self.actors.get(mesh.identity)
+            if original is None or self.find(mesh.identity) is not mesh:
+                raise MeshSceneUpdateError('The source mesh or document changed.')
+            witnesses.append((mesh, original, original.GetVisibility()))
+        candidate = replace(source, geometry=geometry, face_groups=labels, visible=True)
+        preview = _stage_mesh_actor(candidate)
+        if group is not None:
+            field = preview.GetMapper().GetInput().GetCellData().GetArray('FaceGroupColor')
+            colors = vtk_to_numpy(field)
+            selected = candidate.group_labels == group
+            colors[selected] = (255, 215, 83)
+            colors[~selected] = colors[~selected] // 2 + 42
+            field.Modified()
+        preview.GetProperty().SetEdgeVisibility(True)
+        preview.SetUseBounds(False)
+        renderer = self.plotter.renderer
+        try:
+            self.plotter.add_actor(preview, name='mesh-group-review-' + uuid4().hex,
+                                  pickable=False, reset_camera=False, render=False, remove_existing_actor=False)
+            if not renderer.HasViewProp(preview):
+                raise MeshSceneUpdateError('The renderer did not attach the mesh preview.')
+            preview.SetVisibility(True)
+            for _, original, _ in witnesses:
+                original.SetVisibility(False)
+            self.plotter.render()
+            yield
+        finally:
+            if renderer.HasViewProp(preview):
+                vtkRenderer.RemoveViewProp(renderer, preview)
+            for mesh, original, visible in witnesses:
+                if self.find(mesh.identity) is mesh and self.actors.get(mesh.identity) is original:
+                    original.SetVisibility(visible)
+            self.plotter.render()
 
     def preview_section(self, paths, identity=None, origin=None, normal=None):
         """Show world-space contour polylines without picking or changing camera bounds."""

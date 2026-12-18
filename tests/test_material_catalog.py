@@ -12,7 +12,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from UI.main.material_library_dialog import (
-    MATERIALS_KEY, LocalMaterialLibrary, MaterialEntryDialog, MaterialLibraryDialog, material_entry,
+    FAVORITES_KEY, MATERIALS_KEY, LocalMaterialLibrary, MaterialEntryDialog, MaterialLibraryDialog, material_entry,
 )
 from UI.main.physical_material_dialog import PhysicalMaterialDialog
 from UI.model.material_catalog import (
@@ -218,3 +218,16 @@ class MaterialLibraryWorkflowTest(unittest.TestCase):
         dialog.favorite_button.click()
         self.assertIn('material changed', dialog.error.text())
         self.assertEqual(self.db.favorites(), set())
+
+
+    def test_invalid_favorites_do_not_hide_the_reference_library(self):
+        self.settings.setValue(FAVORITES_KEY, '{"favorite": "invalid"}')
+        dialog = self.dialog(choose=True)
+        self.assertGreater(dialog.table.topLevelItemCount(), 0)
+        dialog.scope.setCurrentIndex(2)
+        self.assertEqual(dialog.table.topLevelItemCount(), 0)
+        dialog.scope.setCurrentIndex(0)
+        dialog.table.setCurrentItem(dialog.table.topLevelItem(0))
+        dialog.favorite_button.click()
+        self.assertEqual(len(self.db.favorites()), 1)
+        self.assertIsNone(dialog.material)

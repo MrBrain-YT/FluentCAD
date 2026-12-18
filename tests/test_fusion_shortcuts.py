@@ -174,6 +174,26 @@ class FusionShortcutsTest(unittest.TestCase):
             self.assertEqual(popup.call_args.args[3], 'sketch')
 
 
+    def test_command_search_checks_live_availability_before_dispatch(self):
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = self.window
+        owner.settings = self.settings
+        owner.plotter = self.window
+        owner.action_manager = Mock(interaction_locked=False)
+        owner._active_command_catalog = Mock(return_value=('solid', self.entries))
+        command = self.entries['extrude']
+        ran = Mock()
+        command.triggered.connect(ran)
+        with patch('UI.main.content.CommandPalette') as popup:
+            popup.return_value.action = command
+            popup.return_value.exec.return_value = QtWidgets.QDialog.Accepted
+            owner.command_unavailable = Mock(return_value='Selection changed')
+            self.assertFalse(owner.show_command_search())
+            ran.assert_not_called()
+            owner.command_unavailable = Mock(return_value='')
+            self.assertTrue(owner.show_command_search())
+            ran.assert_called_once()
+
     def test_command_search_docks_keyboard_and_runs_only_on_current_document(self):
         from types import SimpleNamespace
         from UI.model.ActionManager import ActionManager

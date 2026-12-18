@@ -10,19 +10,29 @@ from UI.main.icons import tool_icon
 from UI.main.mesh_export import save_mesh_command
 from UI.main.mesh_group_dialog import CombineFaceGroupsDialog
 from UI.main.mesh_publication import publish_mesh_collection
-from UI.main.mesh_remesh_dialog import RemeshMeshCopyDialog
+from UI.main.mesh_remesh_dialog import RemeshMeshCopyDialog, SubdivideMeshCopyDialog
 from UI.main.panel_inputs import run_viewport_tool
 from UI.main.mesh_section_dialog import MeshSectionDialog
 from UI.main.ribbon_group import RibbonGroup
 from UI.main.slicer_preferences import BackgroundTask
 from UI.model.document_mesh import MAX_MESHES, MeshBody
-from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy
+from UI.model.document_mesh_align import MAX_ALIGN_TRIANGLES, align_mesh_group_copy
+from UI.model.document_mesh_commands import export_mesh_obj, rigid_mesh_copy, scale_mesh_copy
 from UI.model.document_mesh_reduce import reduce_mesh_copy
+from UI.model.document_mesh_planar_quality import optimize_planar_group_copy, refine_planar_group_copy
+from UI.model.document_mesh_prism_offset import combine_prism_caps_copy, translate_prism_cap_copy
 from UI.model.document_mesh_cut import INDEXED_FILL, DatumCutFrame, cut_mesh_document_copy
-from UI.model.document_mesh_remesh import MAX_REMESH_TRIANGLES, remesh_edge_length_copy
+from UI.model.document_mesh_remesh import MAX_REMESH_TRIANGLES, remesh_edge_length_copy, subdivide_mesh_copy
+from UI.model.document_mesh_smooth import MAX_SMOOTH_TRIANGLES, smooth_mesh_copy
+from UI.model.document_mesh_shells import (MAX_SHELL_SOURCE_TRIANGLES, orient_closed_shells_copy,
+                                           remove_small_shells_copy, reverse_mesh_copy, separate_mesh_copy)
 from UI.model.mesh_surface_error import MAX_CERTIFIED_TRIANGLES
 from UI.model.document_mesh_faceted import MAX_FACETED_TRIANGLES, convert_faceted_mesh
-from UI.model.document_mesh_groups import combine_face_groups, generate_face_groups
+from UI.model.document_mesh_groups import (combine_face_groups, copy_mesh_group_region, generate_face_groups,
+                                           split_face_group)
+from UI.model.document_mesh_hole_fill import (MAX_FILL_TRIANGLES, erase_fill_mesh_group_copy,
+                                              fill_planar_mesh_hole_copy, mesh_boundary_loops,
+                                              reduce_planar_mesh_group_copy)
 from UI.model.document_mesh_tessellate import tessellate_solid_groups
 from UI.model.document_mesh_section import mesh_section_features, mesh_section_paths, mesh_section_world_preview
 from UI.model.feature_graph import FeatureGraph
@@ -228,8 +238,9 @@ class MeshCommands:
     SOLID_COMMANDS = frozenset(('tessellate_body', 'save_as_mesh'))
     SOURCE_COMMANDS = frozenset((
         'mesh_properties_ribbon', 'mesh_repair_ribbon', 'mesh_generate_face_groups',
-        'mesh_combine_face_groups', 'mesh_clear_face_groups', 'mesh_move_ribbon',
-        'mesh_reduce_ribbon', 'mesh_remesh_adaptive', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_export_obj', 'mesh_section_sketch',
+        'mesh_combine_face_groups', 'mesh_split_face_group', 'mesh_extract_face_groups',
+        'mesh_remove_face_groups', 'mesh_align_group', 'mesh_erase_fill_group', 'mesh_reduce_planar_group', 'mesh_translate_prism_cap', 'mesh_combine_prisms', 'mesh_optimize_planar_group', 'mesh_refine_planar_group', 'mesh_clear_face_groups', 'mesh_move_ribbon',
+        'mesh_reduce_ribbon', 'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_separate', 'mesh_reverse_normals', 'mesh_orient_closed_shells', 'mesh_remove_small_shells', 'mesh_scale', 'mesh_fill_planar_hole', 'mesh_smooth', 'mesh_plane_cut', 'mesh_convert_faceted', 'mesh_fit_analytic_tube', 'mesh_export_obj', 'mesh_section_sketch',
     ))
 
     def __init__(self, owner):
@@ -273,13 +284,38 @@ class MeshCommands:
             return ''
         if not meshes:
             return self.text('Insert a mesh first.')
-        if key in ('mesh_remesh_adaptive', 'mesh_reduce_ribbon', 'mesh_plane_cut') and len(meshes) >= MAX_MESHES:
+        if key in ('mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_reverse_normals', 'mesh_orient_closed_shells', 'mesh_remove_small_shells', 'mesh_scale', 'mesh_fill_planar_hole', 'mesh_smooth', 'mesh_reduce_ribbon', 'mesh_plane_cut') and len(meshes) >= MAX_MESHES:
             return self.text('The document mesh limit has been reached.')
+        total_meshes = len(meshes)
+        if key == 'mesh_combine_prisms':
+            if total_meshes >= MAX_MESHES:
+                return self.text('The document mesh limit has been reached.')
+            if sum(self._erase_fill_eligible(mesh) and mesh.visible for mesh in meshes) < 2:
+                return self.text('Show two closed prism meshes with face groups.')
+            return ''
         if selected_ids:
             matching = tuple(mesh for mesh in meshes if mesh.identity in selected_ids)
             if len(selected_ids) != 1 or len(matching) != 1:
                 return self.text('Select exactly one mesh in the Browser.')
             meshes = matching
+        if key == 'mesh_separate':
+            if total_meshes > MAX_MESHES - 2:
+                return self.text('Separating this mesh would exceed the document mesh limit.')
+            if not any(2 <= mesh.geometry.triangle_count <= MAX_SHELL_SOURCE_TRIANGLES for mesh in meshes):
+                return self.text('Mesh separation supports 2 to 50,000 source triangles.')
+        if key == 'mesh_orient_closed_shells' and not any(
+                4 <= mesh.geometry.triangle_count <= MAX_SHELL_SOURCE_TRIANGLES for mesh in meshes):
+            return self.text('Closed shell orientation supports 4 to 50,000 source triangles.')
+        if key == 'mesh_remove_small_shells' and not any(
+                2 <= mesh.geometry.triangle_count <= MAX_SHELL_SOURCE_TRIANGLES for mesh in meshes):
+            return self.text('Small shell removal supports 2 to 50,000 source triangles.')
+        if key == 'mesh_fill_planar_hole' and not any(
+                mesh.geometry.triangle_count <= MAX_FILL_TRIANGLES for mesh in meshes):
+            return self.text('Planar hole fill supports up to 25,000 source triangles.')
+        if key == 'mesh_smooth' and not any(3 <= mesh.geometry.triangle_count <= MAX_SMOOTH_TRIANGLES for mesh in meshes):
+            return self.text('Smooth Mesh supports 3 to 50,000 triangles.')
+        if key == 'mesh_subdivide' and not any(mesh.geometry.triangle_count * 4 <= MAX_REMESH_TRIANGLES for mesh in meshes):
+            return self.text('The subdivided mesh may not contain more than 50,000 triangles.')
         if key == 'mesh_remesh_adaptive' and not any(
                 mesh.visible and mesh.geometry.triangle_count < MAX_REMESH_TRIANGLES for mesh in meshes):
             return self.text('Show a mesh with fewer than 50,000 triangles for Adaptive Remesh.')
@@ -296,6 +332,26 @@ class MeshCommands:
             return self.text('A mesh needs more than four faces to reduce.')
         if key == 'mesh_combine_face_groups' and not any(mesh.identity in self._has_groups_to_merge for mesh in meshes):
             return self.text('Generate at least two face groups first.')
+        if key in ('mesh_split_face_group', 'mesh_extract_face_groups', 'mesh_remove_face_groups'):
+            if key != 'mesh_split_face_group' and total_meshes >= MAX_MESHES:
+                return self.text('The document mesh limit has been reached.')
+            if not any(self._group_edit_eligible(mesh, key == 'mesh_split_face_group') for mesh in meshes):
+                return self.text('Choose a suitable grouped mesh with up to 50,000 triangles.')
+        if key == 'mesh_align_group':
+            if total_meshes >= MAX_MESHES:
+                return self.text('The document mesh limit has been reached.')
+            if not any(self._mesh_align_eligible(mesh) for mesh in meshes):
+                return self.text('Generate face groups on a mesh with up to 50,000 triangles.')
+        if key in ('mesh_erase_fill_group', 'mesh_reduce_planar_group', 'mesh_translate_prism_cap',
+                   'mesh_optimize_planar_group', 'mesh_refine_planar_group'):
+            if total_meshes >= MAX_MESHES:
+                return self.text('The document mesh limit has been reached.')
+            if key in ('mesh_erase_fill_group', 'mesh_translate_prism_cap') and not any(
+                    self._erase_fill_eligible(mesh) for mesh in meshes):
+                return self.text('Choose a mesh with at least two groups and up to 25,000 triangles.')
+            if key in ('mesh_reduce_planar_group', 'mesh_optimize_planar_group', 'mesh_refine_planar_group') and not any(
+                    self._planar_reduce_eligible(mesh) for mesh in meshes):
+                return self.text('Generate face groups on a mesh with up to 25,000 triangles.')
         if key == 'mesh_clear_face_groups' and not any(mesh.face_groups for mesh in meshes):
             return self.text('Generate face groups first.')
         return ''
@@ -382,18 +438,196 @@ class MeshCommands:
             return False
         return False if result is None else self._apply_groups(scene, before, source, result)
 
+    @staticmethod
+    def _group_edit_eligible(mesh, split):
+        triangles = mesh.geometry.triangle_count
+        return (2 <= triangles <= MAX_SHELL_SOURCE_TRIANGLES
+                and (0 < mesh.group_count < triangles if split else mesh.group_count >= 2))
+
     def combine_groups(self):
-        chosen = self.choose('Combine Face Groups')
+        return self._edit_groups('combine')
+
+    def split_group(self):
+        return self._edit_groups('split')
+
+    def extract_groups(self):
+        return self._edit_groups('extract')
+
+    def remove_groups(self):
+        return self._edit_groups('remove')
+
+    @staticmethod
+    def _mesh_align_eligible(mesh):
+        return 0 < mesh.group_count and mesh.geometry.triangle_count <= MAX_ALIGN_TRIANGLES
+
+    def align_group(self):
+        return self._edit_groups('align')
+
+    @staticmethod
+    def _erase_fill_eligible(mesh):
+        return mesh.group_count >= 2 and mesh.geometry.triangle_count <= MAX_FILL_TRIANGLES
+
+    def erase_fill_group(self):
+        return self._edit_groups('erase_fill')
+
+    @staticmethod
+    def _planar_reduce_eligible(mesh):
+        return 0 < mesh.group_count and mesh.geometry.triangle_count <= MAX_FILL_TRIANGLES
+
+    def reduce_planar_group(self):
+        return self._edit_groups('planar_reduce')
+
+    def translate_prism_cap(self):
+        return self._edit_groups('prism_cap')
+
+    def optimize_planar_group(self):
+        return self._edit_groups('planar_optimize')
+
+    def refine_planar_group(self):
+        return self._edit_groups('planar_refine')
+
+    def combine_prisms(self):
+        from UI.main.model_change_review import review_hosted_model_change
+
+        owner = self.owner
+        scene = getattr(owner, 'mesh_scene', None)
+        reason = self.reason('mesh_combine_prisms')
+        if scene is None or reason:
+            if reason:
+                owner.report_status(reason)
+            return False
+        title = 'Combine Prisms as Copy'
+        before = scene.meshes
+        manager = owner.action_manager
+        document = getattr(getattr(owner, 'documents', None), 'current', None)
+        meshes = [mesh for mesh in before if mesh.visible and self._erase_fill_eligible(mesh)]
+        by_id = {mesh.identity: mesh for mesh in meshes}
+        selected = self.selected_ids()
+
+        def current():
+            return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and owner.action_manager is manager
+                    and getattr(getattr(owner, 'documents', None), 'current', None) is document
+                    and owner._direct_model_allowed())
+
+        class MeshPairDialog(QtWidgets.QDialog):
+            def accept(panel):
+                if panel.sources[0].currentData() != panel.sources[1].currentData():
+                    super().accept()
+
+        panel = MeshPairDialog(owner.window)
+        panel.setObjectName('meshCombinePrismsDialog')
+        panel.setWindowTitle(self.text(title))
+        panel.sources, panel.groups = [], []
+        form = QtWidgets.QFormLayout(panel)
+        for i in range(2):
+            pick, cap = QtWidgets.QComboBox(), QtWidgets.QSpinBox()
+            for mesh in meshes:
+                pick.addItem(mesh.name, mesh.identity)
+            panel.sources.append(pick)
+            panel.groups.append(cap)
+            form.addRow(self.text('First prism' if i == 0 else 'Second prism'), pick)
+            form.addRow(self.text('First cap face group' if i == 0 else 'Second cap face group'), cap)
+
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        form.addRow(buttons)
+        buttons.accepted.connect(panel.accept)
+        buttons.rejected.connect(panel.reject)
+
+        def changed(*_):
+            for pick, cap in zip(panel.sources, panel.groups, strict=True):
+                cap.setRange(1, by_id[pick.currentData()].group_count)
+            buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(
+                panel.sources[0].currentData() != panel.sources[1].currentData())
+
+        order = sorted(range(len(meshes)), key=lambda index: (meshes[index].identity not in selected, index))
+        for i, picker in enumerate(panel.sources):
+            picker.setCurrentIndex(order[i])
+            picker.currentIndexChanged.connect(changed)
+        changed()
+        try:
+            if run_viewport_tool(owner, panel) != QtWidgets.QDialog.Accepted or not current():
+                return False
+            first, second = [by_id[picker.currentData()] for picker in panel.sources]
+            left, right = [cap.value() - 1 for cap in panel.groups]
+        finally:
+            panel.deleteLater()
+
+        try:
+            result = self.run_mesh_task(title, 'Joining matching prism caps…',
+                                        lambda cancelled: combine_prism_caps_copy(first, left, second, right,
+                                                                                 cancelled=cancelled))
+            if result is None:
+                return False
+            if not current():
+                raise ValueError('The mesh collection changed. No copy was created.')
+            geometry, labels = result
+            with scene.review_group_result(first, geometry, labels, None, other_sources=(second,)):
+                confirm = review_hosted_model_change(
+                    owner, identity='meshCombinePrismsReview', title=title,
+                    prompt='The joined mesh will be added as a new body.',
+                    explanation='Both source meshes stay unchanged.', action='Create mesh copy')
+            if confirm is not True:
+                return False
+            if not current():
+                raise ValueError('The mesh collection changed. No copy was created.')
+            self.append_copy(scene, before, first, geometry, 'Joined prisms', face_groups=labels)
+            owner.report_status(self.text('Added a joined prism copy. Both source meshes remain.'))
+            return True
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(self.text(str(exc)))
+            return False
+
+    def _edit_groups(self, mode):
+        title = {
+            'combine': 'Combine Face Groups',
+            'split': 'Split Face Group',
+            'extract': 'Extract Face Groups as Copy',
+            'remove': 'Remove Face Groups as Copy',
+            'align': 'Align Mesh Group to Plane as Copy',
+            'erase_fill': 'Erase and Fill Mesh Group as Copy',
+            'planar_reduce': 'Reduce Planar Face Group as Copy',
+            'prism_cap': 'Move Prism Cap as Copy',
+            'planar_optimize': 'Optimize Planar Face Group as Copy',
+            'planar_refine': 'Refine Planar Face Group as Copy',
+        }[mode]
+        owner = self.owner
+        manager = owner.action_manager
+        document = getattr(getattr(owner, 'documents', None), 'current', None)
+        chosen = self.choose(title)
         if chosen is None:
             return False
         scene, before, source = chosen
-        if source.group_count < 2:
-            self.owner.report_status(self.text('Generate at least two face groups first.'))
+        align = mode == 'align'
+        erase_fill = mode == 'erase_fill'
+        planar_edit = mode in ('planar_reduce', 'planar_optimize', 'planar_refine')
+        planar_refine = mode == 'planar_refine'
+        prism_cap = mode == 'prism_cap'
+        copies = planar_edit or mode in ('extract', 'remove', 'align', 'erase_fill', 'prism_cap')
+        if mode == 'combine' and source.group_count < 2:
+            owner.report_status(self.text('Generate at least two face groups first.'))
             return False
-        owner = self.owner
+        if align and not self._mesh_align_eligible(source):
+            owner.report_status(self.text('Generate face groups on a mesh with up to 50,000 triangles.'))
+            return False
+        if (erase_fill or prism_cap) and not self._erase_fill_eligible(source):
+            owner.report_status(self.text('Choose a mesh with at least two groups and up to 25,000 triangles.'))
+            return False
+        if planar_edit and not self._planar_reduce_eligible(source):
+            owner.report_status(self.text('Generate face groups on a mesh with up to 25,000 triangles.'))
+            return False
+        if (not planar_edit and mode not in ('combine', 'align', 'erase_fill', 'prism_cap')
+                and not self._group_edit_eligible(source, mode == 'split')):
+            owner.report_status(self.text('Choose a suitable grouped mesh with up to 50,000 triangles.'))
+            return False
+        if copies and len(before) >= MAX_MESHES:
+            owner.report_status(self.text('The document mesh limit has been reached.'))
+            return False
 
         def still_open():
-            return getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+            return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and owner.action_manager is manager
+                    and getattr(getattr(owner, 'documents', None), 'current', None) is document)
 
         def pick_group():
             if not still_open():
@@ -404,7 +638,63 @@ class MeshCommands:
             if still_open():
                 scene.preview_face_groups(source.identity, ids)
 
-        dialog = CombineFaceGroupsDialog(owner.window, source, preview, self.text, pick_group=pick_group)
+        options = {}
+        if mode == 'split':
+            options = dict(title=title, minimum=1, maximum=1, show_angle=True,
+                           help_text='Choose one face group. Split it by shared edges and the angle between faces.')
+        elif align:
+            options = dict(title=title, minimum=1, maximum=1,
+                           help_text='Choose a planar face group. The entire mesh copy moves to align that group.')
+        elif erase_fill:
+            options = dict(title=title, minimum=1, maximum=1,
+                           help_text='Choose one connected face group on a planar rim to replace it with a flat patch.')
+        elif prism_cap:
+            options = dict(title=title, minimum=1, maximum=1,
+                           help_text='Choose a complete end cap of a straight closed convex prism.')
+        elif planar_edit:
+            descriptions = {
+                'planar_reduce': 'Choose a planar face group. The copy keeps its rim and the other groups.',
+                'planar_optimize': 'Choose a planar face group. Interior diagonals change, but vertices and the rim stay fixed.',
+                'planar_refine': 'Choose a planar face group. Adjacent triangles split only where necessary at shared edges.',
+            }
+            options = dict(title=title, minimum=1, maximum=1, help_text=descriptions[mode])
+        elif copies:
+            options = dict(title=title, minimum=1, maximum=source.group_count - 1,
+                           help_text=('Only the highlighted faces are copied. The source mesh stays unchanged.'
+                                      if mode == 'extract' else
+                                      'The copy omits the highlighted faces and keeps the remaining groups. No holes are filled.'))
+        dialog = CombineFaceGroupsDialog(owner.window, source, preview, self.text,
+                                         pick_group=pick_group, **options)
+        if mode != 'combine':
+            dialog.setObjectName({'split': 'meshSplitFaceGroupDialog', 'extract': 'meshExtractFaceGroupsDialog',
+                                  'remove': 'meshRemoveFaceGroupsDialog', 'align': 'meshAlignGroupDialog',
+                                  'erase_fill': 'meshEraseFillGroupDialog', 'planar_reduce': 'meshReducePlanarGroupDialog',
+                                  'prism_cap': 'meshTranslatePrismCapDialog', 'planar_optimize': 'meshOptimizePlanarGroupDialog',
+                                  'planar_refine': 'meshRefinePlanarGroupDialog'}[mode])
+        if align or prism_cap or planar_refine:
+            unit = manager.document_units
+            factor = LENGTH_UNITS[unit]
+            form = QtWidgets.QFormLayout()
+            if align:
+                plane = QtWidgets.QComboBox()
+                plane.setObjectName('meshAlignTargetPlane')
+                for name in ('XY', 'XZ', 'YZ'):
+                    plane.addItem(name, name)
+                form.addRow(self.text('Target plane'), plane)
+            offset = QtWidgets.QDoubleSpinBox()
+            offset.setObjectName('meshPrismCapOffset' if prism_cap else
+                                 'meshPlanarEdgeLength' if planar_refine else 'meshAlignOffset')
+            offset.setDecimals(9)
+            offset.setRange(1.e-6 / factor if planar_refine else -1.e6 / factor, 1.e6 / factor)
+            offset.setSuffix(' ' + unit)
+            form.addRow(self.text('Maximum edge length' if planar_refine else 'Offset along plane normal'), offset)
+            if align:
+                flip = QtWidgets.QCheckBox(self.text('Reverse normal'))
+                flip.setObjectName('meshAlignFlip')
+                form.addRow(flip)
+            else:
+                offset.setValue(1. / factor)
+            dialog.add_options(form)
 
         def finished(result):
             if getattr(owner, 'mesh_scene', None) is scene:
@@ -417,18 +707,74 @@ class MeshCommands:
                 owner.report_status(self.text('The mesh collection changed. No groups were changed.'))
                 return
             selection = dialog.selected()
+            if not selection or ((planar_edit or mode in ('split', 'align', 'erase_fill', 'prism_cap'))
+                                 and len(selection) != 1):
+                return
+            angle = dialog.angle.value() if mode == 'split' else None
+            if align:
+                settings = plane.currentData(), min(1.e6, max(-1.e6, offset.value() * factor)), flip.isChecked()
+            elif prism_cap or planar_refine:
+                distance = min(1.e6, max(-1.e6, offset.value() * factor))
+
+            def calculate(cancelled):
+                if mode == 'split':
+                    return split_face_group(source, selection[0], angle, cancelled=cancelled)
+                if align:
+                    target, distance, reversed_normal = settings
+                    return align_mesh_group_copy(source, selection[0], target, distance,
+                                                 flip=reversed_normal, cancelled=cancelled)
+                if erase_fill:
+                    return erase_fill_mesh_group_copy(source, selection[0], cancelled=cancelled)
+                if prism_cap:
+                    return translate_prism_cap_copy(source, selection[0], distance, cancelled=cancelled)
+                if mode == 'planar_reduce':
+                    return reduce_planar_mesh_group_copy(source, selection[0], cancelled=cancelled)
+                if mode == 'planar_optimize':
+                    return optimize_planar_group_copy(source, selection[0], cancelled=cancelled)
+                if planar_refine:
+                    return refine_planar_group_copy(source, selection[0], distance, cancelled=cancelled)
+                if copies:
+                    return copy_mesh_group_region(source, selection, exclude=(mode == 'remove'), cancelled=cancelled)
+                return combine_face_groups(source, selection, cancelled=cancelled)
+
             try:
-                groups = self.run_mesh_task('Combine Face Groups', 'Combining mesh face groups…',
-                                            lambda cancelled: combine_face_groups(source, selection, cancelled=cancelled))
+                status = 'Combining mesh face groups…' if mode == 'combine' else 'Preparing mesh face groups…'
+                output = self.run_mesh_task(title, status, calculate)
+                if output is None:
+                    return
+                if not still_open() or not owner._direct_model_allowed():
+                    raise ValueError('The mesh collection changed. No groups were changed.')
+                if copies:
+                    geometry, groups = output
+                    if erase_fill or planar_edit or prism_cap:
+                        from UI.main.model_change_review import review_hosted_model_change
+
+                        count = self.text('Triangles: {before} → {after}.').format(
+                            before=source.geometry.triangle_count, after=geometry.triangle_count)
+                        with scene.review_group_result(source, geometry, groups, selection[0]):
+                            confirmed = review_hosted_model_change(
+                                owner, identity='meshGroupCopyReview', title=title, prompt=count,
+                                explanation='The highlighted faces show the result. The source mesh stays unchanged.',
+                                action='Create mesh copy')
+                        if confirmed is not True:
+                            return
+                        if not still_open() or not owner._direct_model_allowed():
+                            raise ValueError('The mesh collection changed. No groups were changed.')
+                    name = {'extract': 'Extracted face groups', 'remove': 'Without selected face groups',
+                            'align': 'Aligned mesh copy', 'erase_fill': 'Mesh copy with planar patch',
+                            'planar_reduce': 'Mesh copy with reduced planar group',
+                            'prism_cap': 'Mesh copy with moved prism cap',
+                            'planar_optimize': 'Mesh copy with optimized planar group',
+                            'planar_refine': 'Mesh copy with refined planar group'}[mode]
+                    self.append_copy(scene, before, source, geometry, name, face_groups=groups)
+                    owner.report_status(self.text('Mesh copies added: {count}. Original kept.').format(count=1))
+                else:
+                    self._apply_groups(scene, before, source, output)
             except (ValueError, RuntimeError) as error:
                 owner.report_status(self.text(str(error)))
-                return
-            if groups is not None:
-                self._apply_groups(scene, before, source, groups)
 
-        # The shared host unlocks the scene and queues widget deletion in its
-        # finished slot. Add our slot afterwards to apply the mesh edit safely.
-        owner.show_scene_operation(dialog, self.text('Combine Face Groups'))
+        # The host unlocks the scene before the command publishes changes.
+        owner.show_scene_operation(dialog, self.text(title))
         dialog.finished.connect(finished)
         return True
 
@@ -506,6 +852,271 @@ class MeshCommands:
             dialog.deleteLater()
         owner.report_status(self.text('Remeshed copy added. The original mesh was not changed.'))
         return True
+
+    def subdivide(self):
+        title = 'Subdivide Mesh as Copy…'
+        owner = self.owner
+        manager = owner.action_manager
+        document = getattr(getattr(owner, 'documents', None), 'current', None)
+        choice = self.choose(title)
+        if choice is None:
+            return False
+        scene, before, source = choice
+
+        def verify():
+            if (owner.action_manager is not manager or getattr(owner, 'mesh_scene', None) is not scene
+                    or scene.meshes is not before or getattr(getattr(owner, 'documents', None), 'current', None) is not document
+                    or not owner._direct_model_allowed()):
+                raise ValueError('The mesh collection changed. No copy was created.')
+
+        try:
+            verify()
+            if len(before) >= MAX_MESHES:
+                raise ValueError('The document mesh limit has been reached.')
+            if source.geometry.triangle_count * 4 > MAX_REMESH_TRIANGLES:
+                raise ValueError('The subdivided mesh may not contain more than 50,000 triangles.')
+            dialog = SubdivideMeshCopyDialog(source, owner.window, translate=self.text)
+            try:
+                if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
+                    return False
+                levels = dialog.levels.value()
+            finally:
+                dialog.deleteLater()
+            verify()
+            result = self.run_mesh_task(title, 'Subdividing mesh…',
+                                        lambda cancelled: subdivide_mesh_copy(source, levels, cancelled=cancelled))
+            if result is None:
+                return False
+            verify()
+            geometry, labels = result
+            self.append_copy(scene, before, source, geometry, 'Subdivided copy', face_groups=labels)
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(self.text(str(exc)))
+            return False
+        owner.report_status(self.text('Subdivided mesh copy added. The original mesh was not changed.'))
+        return True
+
+    def _mesh_shell_operation(self, operation):
+        owner = self.owner
+        manager = owner.action_manager
+        document = getattr(getattr(owner, 'documents', None), 'current', None)
+        separate = operation == 'separate'
+        orient = operation == 'orient'
+        remove = operation == 'remove'
+        scale = operation == 'scale'
+        fill = operation == 'fill'
+        smooth = operation == 'smooth'
+        title, identity, note, label = {
+            'separate': ('Separate Mesh as Copies…', 'meshSeparateDialog',
+                         'Each shell or face group becomes a separate mesh. The source stays unchanged.', 'Separated copy'),
+            'orient': ('Orient Closed Mesh Shells as Copy…', 'meshOrientClosedShellsDialog',
+                       'Orients closed, non-overlapping shells outward without changing vertex positions or face groups.',
+                       'Oriented shells'),
+            'remove': ('Remove Small Mesh Shells as Copy…', 'meshRemoveSmallShellsDialog',
+                       'Drops entire disconnected shells below the chosen percentage of the largest shell’s surface area.',
+                       'Small shells removed'),
+            'scale': ('Scale Mesh as Copy…', 'meshScaleCopyDialog',
+                      'Scales the selected mesh without changing triangle indices or face groups.', 'Scaled copy'),
+            'fill': ('Fill Planar Mesh Opening as Copy…', 'meshFillPlanarHoleDialog',
+                     'Closes a planar end opening without moving or adding rim vertices.', 'Planar opening filled'),
+            'smooth': ('Smooth Mesh as Copy…', 'meshSmoothCopyDialog',
+                       'Smooths vertices while keeping open borders, sharp edges and face-group boundaries fixed.',
+                       'Smoothed copy'),
+            'reverse': ('Reverse Mesh Normals as Copy…', 'meshReverseNormalsDialog',
+                        'Creates a copy with every face winding reversed. Vertex positions and face groups stay unchanged.',
+                        'Reversed normals'),
+        }[operation]
+        selection = self.choose(title)
+        if selection is None:
+            return False
+        scene, before, source = selection
+
+        def verify():
+            if (owner.action_manager is not manager or getattr(owner, 'mesh_scene', None) is not scene
+                    or scene.meshes is not before or getattr(getattr(owner, 'documents', None), 'current', None) is not document
+                    or not owner._direct_model_allowed()):
+                raise ValueError('The mesh collection changed. No copy was created.')
+
+        try:
+            verify()
+            room = MAX_MESHES - len(before)
+            if room < (2 if separate else 1):
+                raise ValueError('The document mesh limit has been reached.')
+            if separate and not 2 <= source.geometry.triangle_count <= MAX_SHELL_SOURCE_TRIANGLES:
+                raise ValueError('Mesh separation supports 2 to 50,000 source triangles.')
+            if orient and not 4 <= source.geometry.triangle_count <= MAX_SHELL_SOURCE_TRIANGLES:
+                raise ValueError('Closed shell orientation supports 4 to 50,000 source triangles.')
+            if remove and not 2 <= source.geometry.triangle_count <= MAX_SHELL_SOURCE_TRIANGLES:
+                raise ValueError('Small shell removal supports 2 to 50,000 source triangles.')
+            if smooth and not 3 <= source.geometry.triangle_count <= MAX_SMOOTH_TRIANGLES:
+                raise ValueError('Smooth Mesh supports 3 to 50,000 triangles.')
+            dialog = QtWidgets.QDialog(owner.window)
+            dialog.setObjectName(identity)
+            dialog.setWindowTitle(self.text(title))
+            layout = QtWidgets.QFormLayout(dialog)
+            explanation = QtWidgets.QLabel(self.text(note))
+            explanation.setWordWrap(True)
+            layout.addRow(explanation)
+            if separate:
+                scope = QtWidgets.QComboBox()
+                scope.addItem(self.text('Connected shells'), 'shells')
+                if source.group_count >= 2:
+                    scope.addItem(self.text('Face groups'), 'groups')
+                layout.addRow(self.text('Separate by'), scope)
+            if fill:
+                loops = mesh_boundary_loops(source.geometry)
+                openings = QtWidgets.QComboBox()
+                openings.setObjectName('meshPlanarOpening')
+                for i, loop in enumerate(loops):
+                    position = source.geometry.points[list(loop)].mean(axis=0)
+                    openings.addItem(self.text('{index}. Rim at ({x:.4g}, {y:.4g}, {z:.4g}) mm · {count} edges').format(
+                        index=i + 1, x=position[0], y=position[1], z=position[2], count=len(loop)), i)
+                layout.addRow(self.text('Boundary loop'), openings)
+            if remove:
+                threshold = QtWidgets.QDoubleSpinBox()
+                threshold.setObjectName('meshShellAreaPercent')
+                threshold.setDecimals(3)
+                threshold.setRange(.001, 99.)
+                threshold.setValue(2.)
+                threshold.setSuffix('%')
+                layout.addRow(self.text('Minimum relative shell area'), threshold)
+            if smooth:
+                from UI.model.document_units import LENGTH_UNITS
+
+                units = manager.document_units
+                length_factor = LENGTH_UNITS[units]
+                passes = QtWidgets.QSpinBox()
+                passes.setObjectName('meshSmoothPasses')
+                passes.setRange(1, 30)
+                passes.setValue(5)
+                layout.addRow(self.text('Smoothing passes'), passes)
+                crease = QtWidgets.QDoubleSpinBox()
+                crease.setObjectName('meshSmoothCreaseAngle')
+                crease.setDecimals(1)
+                crease.setRange(0., 180.)
+                crease.setValue(35.)
+                crease.setSuffix('°')
+                layout.addRow(self.text('Preserve angles above'), crease)
+                movement = QtWidgets.QDoubleSpinBox()
+                movement.setObjectName('meshSmoothMaxTravel')
+                movement.setDecimals(9)
+                movement.setRange(.00001 / length_factor, 1.e6 / length_factor)
+                movement.setValue(.2 / length_factor)
+                movement.setSuffix(' ' + units)
+                layout.addRow(self.text('Maximum vertex travel'), movement)
+                smooth_group = QtWidgets.QSpinBox()
+                smooth_group.setObjectName('meshSmoothFaceGroup')
+                smooth_group.setRange(0, source.group_count)
+                smooth_group.setSpecialValueText(self.text('Entire mesh'))
+                if source.group_count > 1:
+                    layout.addRow(self.text('Smoothing scope (face group number)'), smooth_group)
+
+                    def highlight_smooth_group(value):
+                        if (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                                and owner.action_manager is manager
+                                and getattr(getattr(owner, 'documents', None), 'current', None) is document):
+                            scene.preview_face_groups(source.identity, (value - 1,) if value else ())
+
+                    smooth_group.valueChanged.connect(highlight_smooth_group)
+                else:
+                    smooth_group.setParent(dialog)
+                    smooth_group.hide()
+            if scale:
+                uniform = QtWidgets.QCheckBox(self.text('Uniform mesh scale'))
+                uniform.setChecked(True)
+                layout.addRow(uniform)
+                factors = []
+                for axis in 'XYZ':
+                    field = QtWidgets.QDoubleSpinBox()
+                    field.setObjectName('meshScale' + axis)
+                    field.setDecimals(6)
+                    field.setRange(.000001, 1.e6)
+                    field.setValue(1.)
+                    field.setEnabled(axis == 'X')
+                    layout.addRow(self.text('Factor {axis}').format(axis=axis), field)
+                    factors.append(field)
+                    if axis != 'X':
+                        uniform.toggled.connect(field.setDisabled)
+                center = QtWidgets.QComboBox()
+                center.addItem(self.text('Mesh bounds center'), 'bounds')
+                center.addItem(self.text('Document origin'), 'origin')
+                layout.addRow(self.text('Scale pivot'), center)
+                ground = QtWidgets.QCheckBox(self.text('Place on XY plane'))
+                layout.addRow(ground)
+            buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+            buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addRow(buttons)
+            try:
+                if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
+                    return False
+                mode = scope.currentData() if separate else None
+                percent = threshold.value() if remove else None
+                boundary = loops[openings.currentData()] if fill else None
+                if smooth:
+                    parameters = (passes.value(), crease.value(), min(1.e6, movement.value() * length_factor))
+                    smooth_id = smooth_group.value() - 1 if smooth_group.value() else None
+                if scale:
+                    values = (factors[0].value(),) * 3 if uniform.isChecked() else tuple(f.value() for f in factors)
+                    pivot, place = center.currentData(), ground.isChecked()
+            finally:
+                if smooth and source.group_count > 1:
+                    highlight_smooth_group(0)
+                dialog.deleteLater()
+            verify()
+
+            def calculate(cancelled):
+                if separate:
+                    return separate_mesh_copy(source, scope=mode, limit=room, cancelled=cancelled)
+                if fill:
+                    filled = fill_planar_mesh_hole_copy(source, boundary, cancelled=cancelled)
+                    return (filled,) if filled is not None else None
+                if smooth:
+                    smoothed = smooth_mesh_copy(source, *parameters, group=smooth_id, cancelled=cancelled)
+                    return (smoothed,) if smoothed is not None else None
+                if remove:
+                    cleaned = remove_small_shells_copy(source, percent, cancelled=cancelled)
+                    return (cleaned[:2],) if cleaned is not None else None
+                if scale:
+                    if cancelled():
+                        return None
+                    return ((scale_mesh_copy(source.geometry, values, center=pivot, ground=place), source.face_groups),)
+                change = orient_closed_shells_copy if orient else reverse_mesh_copy
+                copy = change(source, cancelled=cancelled)
+                return (copy,) if copy is not None else None
+
+            result = self.run_mesh_task(title, 'Preparing mesh copies…', calculate)
+            if result is None:
+                return False
+            verify()
+            self.append_copies(scene, before, source.name, tuple((geometry, label, groups) for geometry, groups in result))
+        except (ValueError, RuntimeError) as exc:
+            owner.report_status(self.text(str(exc)))
+            return False
+        owner.report_status(self.text('Mesh copies added: {count}. Original kept.').format(count=len(result)))
+        return True
+
+    def separate(self):
+        return self._mesh_shell_operation('separate')
+
+    def reverse_normals(self):
+        return self._mesh_shell_operation('reverse')
+
+    def orient_shells(self):
+        return self._mesh_shell_operation('orient')
+
+    def remove_small_shells(self):
+        return self._mesh_shell_operation('remove')
+
+    def scale(self):
+        return self._mesh_shell_operation('scale')
+
+    def fill_planar_hole(self):
+        return self._mesh_shell_operation('fill')
+
+    def smooth(self):
+        return self._mesh_shell_operation('smooth')
 
     def reduce(self):
         owner = self.owner
@@ -616,15 +1227,21 @@ class MeshCommands:
             return False
         scene, before, source = chosen
         graph, part = manager.parametric_graph, manager.current_part
+        document = getattr(getattr(owner, 'documents', None), 'current', None)
+        panel = getattr(owner, 'panel_inputs', None)
+        dialog = None
 
-        def unchanged():
+        def unchanged(*, inside_dialog=False):
             return (getattr(owner, 'mesh_scene', None) is scene and scene.meshes is before
+                    and owner.action_manager is manager
+                    and getattr(getattr(owner, 'documents', None), 'current', None) is document
                     and manager.parametric_graph is graph and manager.current_part is part
                     and getattr(manager, 'active_component_occurrence', None) is None
-                    and owner._direct_model_allowed())
+                    and (owner._direct_model_allowed() or
+                         (inside_dialog and dialog is not None and getattr(panel, 'active_dialog', None) is dialog)))
 
         def calculate(options):
-            if not unchanged():
+            if not unchanged(inside_dialog=True):
                 raise ValueError('The model changed. No section sketch was created.')
             return self.run_mesh_task('Create Mesh Section Sketch', 'Computing mesh section…',
                                       lambda cancelled: mesh_section_paths(source.geometry, *options,
@@ -633,7 +1250,7 @@ class MeshCommands:
         def show_world_preview(options, paths):
             if paths is None:
                 scene.preview_section(())
-            elif unchanged():
+            elif unchanged(inside_dialog=True):
                 world, origin, normal = mesh_section_world_preview(*options, paths)
                 scene.preview_section(world, source.identity, origin, normal)
 
@@ -641,7 +1258,6 @@ class MeshCommands:
         dialog = MeshSectionDialog(owner.window, source, manager.document_units, self.text, calculate,
                                    datum_planes=datums, selected_face=selected_face, show_world_preview=show_world_preview)
         try:
-            panel = getattr(owner, 'panel_inputs', None)
             result = panel.exec_dialog(dialog) if panel is not None else dialog.exec()
             if result != QtWidgets.QDialog.Accepted:
                 return False
@@ -654,7 +1270,10 @@ class MeshCommands:
                 raise ValueError('The model changed. No section sketch was created.')
             name = self.text('Mesh section: {name}').format(name=source.name)
             plane_name = self.text('Mesh section plane ({plane})').format(plane=dialog.plane.currentText())
-            datum, sketch = mesh_section_features(name, *options, paths, plane_name=plane_name)
+            selected_fit = dialog.fit_kind.currentData()
+            if selected_fit is not None and (dialog.fit is None or dialog.preview_options != options):
+                raise ValueError('Preview and fit the curve again before saving.')
+            datum, sketch = mesh_section_features(name, *options, paths, plane_name=plane_name, fit=dialog.fit)
             features = graph.features if graph is not None else ()
             candidate = FeatureGraph([*features, datum, sketch], graph.parameters if graph is not None else {},
                                      previous=graph)
@@ -977,14 +1596,32 @@ def create_mesh_tab(owner):
         ('prepare', 'Prepare', (
             ('mesh_properties_ribbon', 'Mesh Properties…', commands.properties, 'inspect_body'),
             ('mesh_repair_ribbon', 'Repair Mesh as Copy…', commands.repair, 'combine'),
+            ('mesh_orient_closed_shells', 'Orient Closed Mesh Shells as Copy…', commands.orient_shells, 'mirror'),
+            ('mesh_remove_small_shells', 'Remove Small Mesh Shells as Copy…', commands.remove_small_shells, 'clear_selection'),
             ('mesh_generate_face_groups', 'Generate Face Groups…', commands.group_faces, 'mesh_generate_face_groups'),
             ('mesh_combine_face_groups', 'Combine Face Groups…', commands.combine_groups, 'mesh_combine_face_groups'),
+            ('mesh_split_face_group', 'Split Face Group…', commands.split_group, 'mesh_generate_face_groups'),
+            ('mesh_extract_face_groups', 'Extract Face Groups as Copy…', commands.extract_groups, 'mesh_plane_cut'),
+            ('mesh_remove_face_groups', 'Remove Face Groups as Copy…', commands.remove_groups, 'clear_selection'),
             ('mesh_clear_face_groups', 'Clear Face Groups', commands.clear_groups, 'clear_selection'),
         )),
         ('modify', 'Modify', (
             ('mesh_move_ribbon', 'Move Mesh as Copy…', commands.move, 'move'),
+            ('mesh_align_group', 'Align Mesh Group to Plane as Copy…', commands.align_group, 'move'),
+            ('mesh_combine_prisms', 'Combine Prisms as Copy…', commands.combine_prisms, 'mesh_plane_cut'),
+            ('mesh_translate_prism_cap', 'Move Prism Cap as Copy…', commands.translate_prism_cap, 'move'),
+            ('mesh_optimize_planar_group', 'Optimize Planar Face Group as Copy…', commands.optimize_planar_group, 'mesh_reduce_ribbon'),
+            ('mesh_refine_planar_group', 'Refine Planar Face Group as Copy…', commands.refine_planar_group, 'mesh_generate_face_groups'),
+            ('mesh_reduce_planar_group', 'Reduce Planar Face Group as Copy…', commands.reduce_planar_group, 'mesh_reduce_ribbon'),
             ('mesh_reduce_ribbon', 'Reduce Mesh as Copy…', commands.reduce, 'mesh_reduce_ribbon'),
             ('mesh_remesh_adaptive', 'Adaptive Remesh as Copy…', commands.remesh_adaptive, 'mesh_generate_face_groups'),
+            ('mesh_subdivide', 'Subdivide Mesh as Copy…', commands.subdivide, 'mesh_generate_face_groups'),
+            ('mesh_separate', 'Separate Mesh as Copies…', commands.separate, 'mesh_plane_cut'),
+            ('mesh_reverse_normals', 'Reverse Mesh Normals as Copy…', commands.reverse_normals, 'mirror'),
+            ('mesh_scale', 'Scale Mesh as Copy…', commands.scale, 'scale'),
+            ('mesh_smooth', 'Smooth Mesh as Copy…', commands.smooth, 'mesh_generate_face_groups'),
+            ('mesh_fill_planar_hole', 'Fill Planar Mesh Opening as Copy…', commands.fill_planar_hole, 'mesh_plane_cut'),
+            ('mesh_erase_fill_group', 'Erase and Fill Mesh Group as Copy…', commands.erase_fill_group, 'mesh_plane_cut'),
             ('mesh_plane_cut', 'Plane Cut as Copy…', commands.cut, 'mesh_plane_cut'),
             ('mesh_convert_faceted', 'Convert Mesh…', commands.convert_faceted, 'mesh_convert_faceted'),
             ('mesh_fit_analytic_tube', 'Fit Hollow Tube…', commands.convert_analytic_tube, 'mesh_convert_faceted'),
@@ -1000,7 +1637,8 @@ def create_mesh_tab(owner):
                                             for name, label, action, _ in entries], ribbon=True)
         for action, (_, _, _, icon) in zip(group.menu.actions(), entries, strict=True):
             action.setIcon(tool_icon(icon))
-        group.populate({name for name, _, _, _ in entries if name not in {'mesh_clear_face_groups', 'mesh_combine_face_groups'}})
+        group.populate({name for name, _, _, _ in entries if name not in {'mesh_clear_face_groups', 'mesh_combine_face_groups', 'mesh_split_face_group',
+                                                                      'mesh_extract_face_groups', 'mesh_remove_face_groups'}})
         commands.groups.append(group)
         group.refresh_context_availability = commands.refresh_availability
         group.menu.aboutToShow.connect(commands.refresh_availability)

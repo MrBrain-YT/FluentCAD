@@ -111,9 +111,7 @@ from UI.main.pipe_dialog import PipeDialog
 from UI.main.loft_dialog import LoftDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.body_appearance import DEFAULT_BODY_OPACITY, MIN_BODY_OPACITY
-from UI.model.export import export_body
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS, export_sketch_dxf, import_sketch_dxf
-from UI.model.solid_operations import import_step_body
 from UI.model.snapshot import save_snapshot, validate_display_name
 from UI.model.feature_graph import Feature, FeatureGraph, RebuildError
 from UI.model.direct_model_cut import analyze_direct_model_cut, convert_to_direct_model
@@ -1267,6 +1265,15 @@ class LayoutManager:
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
         if feature.id not in graph.results:
             return None
+        if feature.kind == 'drawing_projected_view':
+            from UI.main.drawing_from_design import add_projected_drawing_view
+
+            return None if from_preview else lambda: add_projected_drawing_view(self, edit_id=feature.id)
+        if feature.kind in ('drawing_section_view', 'drawing_detail_view'):
+            from UI.main.drawing_child_dialog import open_drawing_child
+
+            return None if from_preview else lambda: open_drawing_child(
+                self, section=feature.kind == 'drawing_section_view', edit_id=feature.id)
         if feature.kind == 'local_component_instance':
             return None if from_preview else lambda: self.edit_component_pattern_or_position(feature)
         if (feature.kind in ('construction_mirror', 'material_mirror')
@@ -1371,6 +1378,9 @@ class LayoutManager:
         if feature.kind == 'sheet_edge_flange':
             from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
             return None if from_preview else lambda: open_sheet_edge_flange(self, edit_id=feature.id)
+        if feature.kind == 'sheet_line_bend':
+            from UI.main.sheet_line_bend_dialog import open_sheet_line_bend
+            return None if from_preview else lambda: open_sheet_line_bend(self, edit_id=feature.id)
         if feature.kind == 'sheet_base_flange':
             from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
             return None if from_preview else lambda: open_sheet_base_flange(self, edit_id=feature.id)
@@ -2041,6 +2051,7 @@ class LayoutManager:
         advanced.addAction(tool_icon('compute_all'), 'Timeline Compute Time…', self.show_timeline_compute_time)
         menu.addSeparator()
         menu.addMenu(advanced)
+        menu_context = self._pin_project_delete() if delete is not None and delete.isEnabled() else None
         chosen = self.execute_timeline_menu(menu, position)
         if chosen is None:
             return
@@ -2078,11 +2089,18 @@ class LayoutManager:
                 self.edit_project_sketch(profile_source)
                 return
             if chosen == delete:
+                if menu_context is None or not menu_context() or self.action_manager.parametric_graph is not graph:
+                    self._report_stale_project_delete()
+                    return
                 removed = graph.deletion_order(feature.id)
                 dependents = [item.name for item in removed if item.id != feature.id]
-                if (self.confirm_browser_deletion(feature.name, dependents, 'These dependent steps will also be deleted.')
-                        and self.action_manager.parametric_graph is graph):
-                    self.action_manager.install_parametric_graph(graph.without_features(removed), allow_empty=True)
+                current = self._pin_project_delete()
+                if self.confirm_browser_deletion(feature.name, dependents, 'These dependent steps will also be deleted.'):
+                    if not current():
+                        self._report_stale_project_delete()
+                        return
+                    self.action_manager.install_parametric_graph(graph.without_features(removed), allow_empty=True,
+                                                                 preserve_camera=True)
                 return
             if chosen == selection_set:
                 self.select_project_objects([browser_key])
@@ -2312,6 +2330,9 @@ class LayoutManager:
         if feature.kind == 'sheet_edge_flange':
             from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
             return open_sheet_edge_flange(self, edit_id=feature.id)
+        if feature.kind == 'sheet_line_bend':
+            from UI.main.sheet_line_bend_dialog import open_sheet_line_bend
+            return open_sheet_line_bend(self, edit_id=feature.id)
         if feature.kind == 'sheet_base_flange':
             from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
             return open_sheet_base_flange(self, edit_id=feature.id)
@@ -6162,7 +6183,8 @@ class LayoutManager:
         from UI.model.sheet_unfold import REFOLD_KIND, UNFOLD_HOLE_KIND, UNFOLD_KIND
         from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
         from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
-        from UI.main.sheet_flat_pattern_dialog import open_flat_pattern
+        from UI.main.sheet_flat_pattern_dialog import open_flat_pattern, update_saved_flat_patterns
+        from UI.main.sheet_line_bend_dialog import open_sheet_line_bend
         ribbon, layout = self.ribbon_layout()
         ribbon.setProperty('designRibbonKey', 'sheet_metal')
         self.ribbon_group(layout, 'create', 'Create', [
@@ -6170,7 +6192,8 @@ class LayoutManager:
             ('sheet_base_flange', 'Base Flange', lambda: open_sheet_base_flange(self)),
             ('sheet_edge_flange', 'Edge Flange', lambda: open_sheet_edge_flange(self)),
             ('sheet_hem', 'Hem', lambda: open_sheet_edge_flange(self, start_hem=True)),
-        ], {'sketch', 'sheet_base_flange', 'sheet_edge_flange', 'sheet_hem'})
+            ('sheet_line_bend', 'Bend from Sketch Line', lambda: open_sheet_line_bend(self)),
+        ], {'sketch', 'sheet_base_flange', 'sheet_edge_flange', 'sheet_hem', 'sheet_line_bend'})
         self.ribbon_group(layout, 'modify', 'Modify', [
             ('sheet_unfold', 'Unfold', lambda: open_sheet_unfold_operation(self, UNFOLD_KIND)),
             ('sheet_unfold_hole', 'Cut Unfolded Sheet', lambda: open_sheet_unfold_operation(self, UNFOLD_HOLE_KIND)),
@@ -6178,16 +6201,22 @@ class LayoutManager:
         ], {'sheet_unfold', 'sheet_unfold_hole', 'sheet_refold'})
         self.ribbon_group(layout, 'flat_pattern', 'Flat Pattern', [
             ('sheet_flat_pattern', 'Flat Pattern Preview', lambda: open_flat_pattern(self)),
+            ('sheet_flat_pattern_update', 'Update Flat Pattern', lambda: update_saved_flat_patterns(self)),
         ], {'sheet_flat_pattern'})
         layout.addStretch(1)
         return ribbon
 
     def create_plastic_tab(self):
+        from UI.main.plastic_boss_presets_dialog import open_plastic_boss_presets
         from UI.main.plastic_screw_boss_dialog import open_screw_boss
         ribbon, layout = self.ribbon_layout()
         ribbon.setProperty('designRibbonKey', 'plastic')
         def existing(command):
             return lambda: self.command_actions[command].trigger()
+        self.ribbon_group(layout, 'setup', 'Setup', [
+            ('plastic_boss_presets', 'Screw Boss Presets…', lambda: open_plastic_boss_presets(self)),
+            ('manage_materials', 'Manage Materials…', self.manage_materials),
+        ], {'plastic_boss_presets', 'manage_materials'})
         self.ribbon_group(layout, 'create', 'Create', [
             ('sketch', 'Create sketch', self.open_sketch_command),
             ('plastic_screw_boss', 'Screw Boss', lambda: open_screw_boss(self)),
@@ -6207,8 +6236,16 @@ class LayoutManager:
         from UI.main.parts_list import show_parts_list
         ribbon, layout = self.ribbon_layout()
         ribbon.setProperty('designRibbonKey', 'manage')
+        self.ribbon_group(layout, 'parameters', 'Parameters', [
+            ('parametric_parameters', 'Edit named parameters', self.edit_graph_parameters),
+        ], {'parametric_parameters'})
+        self.ribbon_group(layout, 'materials', 'Materials', [
+            ('manage_materials', 'Manage Materials…', self.manage_materials),
+            ('physical_material', 'Physical Material', self.open_physical_material),
+        ], {'manage_materials'})
         self.ribbon_group(layout, 'parts', 'Parts List', [
             ('parts_list', 'Parts List…', lambda: show_parts_list(self)),
+            ('inspect_body', 'Body Properties', self.show_body_properties),
         ], {'parts_list'})
         self.ribbon_group(layout, 'versions', 'Local Versions', [
             ('named_version_open', 'Open Named Version…', lambda: open_named_versions(self)),
@@ -6305,7 +6342,20 @@ class LayoutManager:
             form_index = self.tool_tabs.indexOf(form)
             if form_index >= 0 and self.tool_tabs.isTabVisible(form_index):
                 self.tool_tabs.setTabVisible(form_index, False)
+        self._label_design_workspace(key == 'form')
         self.update_ribbon_height()
+
+    def _label_design_workspace(self, in_form):
+        printing = getattr(self, 'printing_workspace', None)
+        if printing is not None and not printing.isHidden():
+            return
+        switcher = self.workspace_switcher
+        language = getattr(self, 'shell_language', None)
+        name = 'Form workspace' if in_form else 'Design workspace'
+        switcher.setText('FORM' if in_form else 'DESIGN')
+        switcher.setAccessibleName(language.text(name) if language is not None else name)
+        if language is not None:
+            language.translate(switcher)
 
     def refresh_workspace_menu(self):
         menu = self.workspace_switcher.menu()
@@ -6374,8 +6424,7 @@ class LayoutManager:
         for shortcut, enabled in self._printing_shortcuts:
             shortcut.setEnabled(enabled)
         self._printing_shortcuts = ()
-        self.workspace_switcher.setText('DESIGN')
-        self.workspace_switcher.setAccessibleName('Design workspace')
+        self._label_design_workspace(self.tool_tabs.currentWidget() is self.tool_tabs_widgets.get('form'))
         self.tool_tabs.show()
         self.timeline_strip.show()
         self.render_container.show()
@@ -6512,21 +6561,56 @@ class LayoutManager:
         return workspace, entries
 
     def show_command_search(self):
-        if self.action_manager.interaction_locked:
-            return
+        from shiboken6 import isValid
+
+        manager = self.action_manager
+        panel = getattr(self, 'panel_inputs', None)
+        if manager.interaction_locked or getattr(panel, 'active_dialog', None) is not None:
+            return False
         workspace, entries = self._active_command_catalog()
         if workspace == 'mesh' and (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
             mesh_commands.refresh_availability()
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        palette = CommandPalette(self.window, entries, self.settings, workspace, self.command_unavailable,
-                                 translate=translate)
-        cursor = QtGui.QCursor.pos()
-        anchor = (cursor if self.plotter.rect().contains(self.plotter.mapFromGlobal(cursor))
-                  else self.plotter.mapToGlobal(self.plotter.rect().center()))
-        palette.open_at(anchor + QtCore.QPoint(8, 8))
-        if palette.exec() == QtWidgets.QDialog.Accepted and palette.action is not None:
-            palette.action.trigger()
-        palette.deleteLater()
+        document = getattr(getattr(self, 'documents', None), 'current', None)
+        occurrence = getattr(manager, 'active_component_occurrence', None)
+        hosted = isinstance(panel, PanelInputs)
+        available = self.command_unavailable
+        if hosted:
+            # The panel temporarily locks editing. Preserve the command hints
+            # from before that lock, then check live availability after it.
+            reasons = {key: available(key, action) for key, action in entries.items()}
+            available = lambda key, _action: reasons[key]
+        palette = CommandPalette(self.window, entries, self.settings, workspace, available,
+                                 translate=translate, hosted=hosted)
+        try:
+            if hosted:
+                manager.interaction_locked = True
+                try:
+                    accepted = self.exec_viewport_tool(palette)
+                finally:
+                    manager.interaction_locked = False
+            else:
+                cursor = QtGui.QCursor.pos()
+                anchor = (cursor if self.plotter.rect().contains(self.plotter.mapFromGlobal(cursor))
+                          else self.plotter.mapToGlobal(self.plotter.rect().center()))
+                palette.open_at(anchor + QtCore.QPoint(8, 8))
+                accepted = palette.exec()
+            action = palette.action
+            if (accepted != QtWidgets.QDialog.Accepted or action is None or not isValid(action)
+                    or self.action_manager is not manager or manager.interaction_locked
+                    or getattr(manager, 'active_component_occurrence', None) != occurrence
+                    or getattr(getattr(self, 'documents', None), 'current', None) is not document):
+                return False
+            current_workspace, current = self._active_command_catalog()
+            if current_workspace != workspace:
+                return False
+            key = next((key for key, entry in current.items() if entry is action), None)
+            if key is None or self.command_unavailable(key, action):
+                return False
+            action.trigger()
+            return True
+        finally:
+            palette.deleteLater()
 
     def command_unavailable(self, key, action):
         manager = self.action_manager
@@ -7453,32 +7537,64 @@ class LayoutManager:
             return True
         return False
 
+    def _pin_project_delete(self):
+        manager = self.action_manager
+        graph, part = manager.parametric_graph, manager.current_part
+        snapshot = graph.to_data() if graph is not None else None
+        document = getattr(getattr(self, 'documents', None), 'current', None)
+        occurrence = getattr(manager, 'active_component_occurrence', None)
+
+        def current():
+            return (self.action_manager is manager and manager.parametric_graph is graph
+                    and manager.current_part is part and getattr(manager, 'active_component_occurrence', None) == occurrence
+                    and getattr(getattr(self, 'documents', None), 'current', None) is document
+                    and (graph is None or graph.to_data() == snapshot) and self._direct_model_allowed())
+
+        return current
+
+    def _report_stale_project_delete(self):
+        tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+        self.report_status(tr('The model changed. Review Delete again.'))
+
     def delete_browser_object(self, key, name, visible):
+        if not self._direct_model_allowed():
+            return False
         manager = self.action_manager
         graph = manager.parametric_graph
         kind, identity = key
         if kind == 'body' and graph is not None:
             from UI.main.delete_objects import delete_object
             return delete_object(self, key=key)
-        dependents = []
-        if kind in ('sketch', 'datum'):
+        current = self._pin_project_delete()
+        browser = self.model_browser
+        row = browser.object_rows.get(key)
+        if row is None:
+            return False
+        dependents, explanation = [], ''
+        if kind in ('sketch', 'datum') and graph is not None:
             removed = graph.deletion_order(identity)
             dependents = [feature.name for feature in removed if feature.id != identity]
             explanation = 'These dependent steps will also be deleted.'
-        else:
-            explanation = ''
+        elif kind not in ('body', 'construction', 'legacy_sketch'):
+            return False
         if not self.confirm_browser_deletion(name, dependents, explanation):
-            return
+            return False
+        if (not current() or self.model_browser is not browser or browser.object_rows.get(key) is not row
+                or row.text(0) != name or (row.checkState(0) == QtCore.Qt.Checked) != visible):
+            self._report_stale_project_delete()
+            return False
         if kind in ('sketch', 'datum'):
-            manager.install_parametric_graph(graph.without_features(removed), allow_empty=True)
+            manager.install_parametric_graph(graph.without_features(removed), allow_empty=True, preserve_camera=True)
         elif kind == 'body':
             manager.delete_snapshot_body(identity)
-        elif kind in ('construction', 'legacy_sketch'):
+        else:
             manager.delete_auxiliary_project_object(key, visible)
+        return True
 
     def confirm_browser_deletion(self, name, dependents, explanation):
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         dialog = QtWidgets.QDialog(self.window)
+        dialog.setObjectName('deleteFromProjectReview')
         dialog.setWindowTitle(translate('Delete from project'))
         layout = QtWidgets.QVBoxLayout(dialog)
         prompt = QtWidgets.QLabel(translate('Delete “{name}”?').format(name=name))
@@ -7486,7 +7602,7 @@ class LayoutManager:
         prompt.setWordWrap(True)
         layout.addWidget(prompt)
         if dependents:
-            instruction = QtWidgets.QLabel(explanation)
+            instruction = QtWidgets.QLabel(translate(explanation))
             instruction.setTextFormat(QtCore.Qt.PlainText)
             instruction.setWordWrap(True)
             layout.addWidget(instruction)
@@ -7498,12 +7614,16 @@ class LayoutManager:
             layout.addWidget(steps)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
         delete = buttons.addButton(translate('Delete'), QtWidgets.QDialogButtonBox.DestructiveRole)
+        delete.setAutoDefault(False)
         delete.clicked.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
         layout.addWidget(buttons)
         dialog.resize(390, dialog.sizeHint().height())
-        return dialog.exec() == QtWidgets.QDialog.Accepted
+        try:
+            return self.exec_viewport_tool(dialog) == QtWidgets.QDialog.Accepted
+        finally:
+            dialog.deleteLater()
 
     def rename_browser_object(self, key, current_name):
         manager = self.action_manager
@@ -9380,41 +9500,7 @@ class LayoutManager:
             ("plane_visibility", "Show / hide construction planes", toggle_construction_planes),
         ], {"plane"})
 
-        def export_model():
-            part = getattr(self.action_manager, "current_part", None)
-            if part is None:
-                QtWidgets.QMessageBox.information(self.window, "Export", "Create a solid body first.")
-                return
-            path, selected = QtWidgets.QFileDialog.getSaveFileName(
-                self.window, "Export model", "", "STEP model (*.step);;STL mesh (*.stl)")
-            if not path:
-                return
-            suffix = Path(path).suffix.lower()
-            format_name = 'stl' if suffix == '.stl' else 'step' if suffix in ('.step', '.stp') else ('stl' if selected.startswith('STL') else 'step')
-            if not suffix:
-                path += '.' + format_name
-            try:
-                export_body(part, path, format_name)
-                self.window.statusBar().showMessage(f"Exported: {path}", 5000)
-            except Exception as exc:
-                QtWidgets.QMessageBox.warning(self.window, "Export", str(exc))
-
-        def import_step():
-            if not self.require_snapshot_mode():
-                return
-            manager = self.action_manager
-            if manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
-                QtWidgets.QMessageBox.information(self.window, "Import STEP", "Finish the current sketch and solid operation first.")
-                return
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self.window, "Import STEP", "", "STEP model (*.step *.stp)")
-            if not path:
-                return
-            try:
-                result = import_step_body(path, manager.current_part)
-                manager.commit_result(result, "Import STEP", {"File": Path(path).name})
-                self.window.statusBar().showMessage(f"Imported: {path}", 5000)
-            except Exception as exc:
-                QtWidgets.QMessageBox.warning(self.window, "Import STEP", str(exc))
+        from UI.main.cad_file_commands import export_cad_model, import_cad_step
 
         def save_model_snapshot():
             self.documents.save()
@@ -9458,7 +9544,7 @@ class LayoutManager:
             ("recovery_save", "Save Recovery Snapshot", lambda: self.recovery.save_now()),
             ("recover", "Recover model", lambda: open_model_snapshot(recover=True)),
             ("document_units", "Document Units", self.choose_document_units),
-            ("export", "Export STEP / STL", export_model),
+            ("export", "Export STEP / STL", lambda: export_cad_model(self)),
             ("save_as_mesh", "Save As Mesh…", lambda: save_mesh_command(self)),
             ("capture_image", "Capture Image…", lambda: capture_image_command(self)),
             ("drawing_from_design", "Drawing From Design…", lambda: drawing_from_design(self)),
@@ -9469,7 +9555,7 @@ class LayoutManager:
             ("drawing_update", "Update Drawing", lambda: update_drawing_views(self)),
             ("drawing_update_source", "Update Drawing Source…", lambda: update_drawing_source(self)),
             ("drawing_export_svg", "Export Drawing SVG…", lambda: export_drawing_svg(self)),
-            ("import", "Import STEP as new body", import_step),
+            ("import", "Import STEP as new body", lambda: import_cad_step(self)),
             ("insert_mesh", "Insert Mesh", self.open_mesh_import),
             ("export_dxf", "Export Sketch DXF", self.export_dxf),
             ("import_dxf", "Import Sketch DXF", self.import_dxf),
@@ -9546,7 +9632,7 @@ class LayoutManager:
             ("external_component", "Insert External Component…", lambda: self.run_browser_command('insert_external_component')),
             ("derive_solid", "Insert Derive…", lambda: self.run_browser_command('insert_derive')),
             ("derive_sketch", "Insert Derived Sketch…", lambda: self.run_browser_command('insert_derived_sketch')),
-            ("import", "Import STEP as new body", import_step),
+            ("import", "Import STEP as new body", lambda: import_cad_step(self)),
             ("insert_canvas", "Insert Canvas…", lambda: self.canvas_images.insert()),
             ("insert_mesh", "Insert Mesh", self.open_mesh_import),
             ("import_dxf", "Import Sketch DXF", self.import_dxf),

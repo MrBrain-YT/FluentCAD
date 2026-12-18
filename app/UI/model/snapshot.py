@@ -162,6 +162,60 @@ def _advanced_projection_archive_version(manifest):
     return version
 
 
+_DRAWING_VIEWS = ('drawing_base_view', 'drawing_projected_view', 'drawing_section_view', 'drawing_detail_view')
+_LEGACY_DRAWING_ARCHIVE_VERSIONS = (82, 98)
+
+
+def _legacy_drawing_archive_version(manifest):
+    """Recognize the two former versions of unchanged native drawing records."""
+    if not has_component_manifest(manifest, _DRAWING_VIEWS):
+        return 0
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(steps := graph.get('features'), list):
+            continue
+        parents = set()
+        for step in steps:
+            if (isinstance(step, dict) and step.get('kind') == 'drawing_projected_view'
+                    and isinstance(parent := step.get('input_id'), str)):
+                # The original writer counted suppressed records too.
+                if parent in parents:
+                    return 98
+                parents.add(parent)
+    return 82
+
+
+_LEGACY_RELIEF_ARCHIVE_VERSIONS = (99, 106, 112, 113)
+
+
+def _legacy_relief_archive_version(manifest):
+    """Recognize the four former versions of native bend-end reliefs."""
+    from UI.model.sheet_bend_relief import RELIEF_KEYS, RELIEF_MODE
+    from UI.model.sheet_unfold import UNFOLD_HOLE_KIND, UNFOLD_KIND
+
+    version = 0
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(steps := graph.get('features'), list):
+            continue
+        relieved, opened = set(), set()
+        for step in steps:
+            if not isinstance(step, dict) or not isinstance(identity := step.get('id'), str):
+                continue
+            args = step.get('parameters')
+            kind = step.get('kind')
+            if kind == 'sheet_edge_flange' and isinstance(args, dict) and RELIEF_KEYS <= args.keys():
+                relieved.add(identity)
+                version = max(version, 112 if args.get('base_cutouts') is True
+                              else 106 if args.get(RELIEF_MODE) == 'rounded' else 99)
+            parent = step.get('input_id')
+            if not isinstance(parent, str):
+                continue
+            if kind == UNFOLD_KIND and parent in relieved:
+                opened.add(identity)
+            elif kind == UNFOLD_HOLE_KIND and parent in opened:
+                version = 113
+    return version
+
+
 _GEOMETRY_ARCHIVE_LABELS = {
     110: 'modeled thread band', 111: 'mean curvature',
     115: 'perpendicular construction plane', 116: 'construction path chain',
@@ -178,6 +232,15 @@ def _has_closed_rim_chord(manifest):
     from UI.model.fillet_chord import CLOSED_RIM_CHORD
 
     return any(args.get(CLOSED_RIM_CHORD) is True for args in _feature_records(manifest, 'fillet'))
+
+
+def _has_sheet_rule_defaults(manifest):
+    return any(isinstance(rule := args.get('rule'), dict) and {'bend_radius', 'k_factor'} & rule.keys()
+               for args in _feature_records(manifest, 'sheet_base_flange'))
+
+
+def _has_drawing_center_marks(manifest):
+    return any('center_marks' in args for args in _feature_records(manifest, 'drawing_overall_dimensions'))
 
 
 def _has_drawing_arc_radius(manifest):
@@ -810,13 +873,15 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 78
     if _has_face_pattern_manifest(manifest):
         manifest['version'] = 79
+    if _has_component_axis_translation(manifest):
+        manifest['version'] = 97
     if _uses_v100_data(manifest):
         manifest['version'] = 100
     if has_component_manifest(manifest, ('component_contact_settings',)):
         manifest['version'] = 102
     if stitch_version := _closed_stitch_archive_version(manifest):
         manifest['version'] = stitch_version
-    if has_component_manifest(manifest, ('drawing_base_view', 'drawing_projected_view', 'drawing_section_view', 'drawing_detail_view')):
+    if has_component_manifest(manifest, _DRAWING_VIEWS):
         manifest['version'] = 144
     if has_component_manifest(manifest, ('sheet_unfold', 'sheet_unfold_hole', 'sheet_refold')):
         manifest['version'] = 145
@@ -860,6 +925,12 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 164
     if _has_closed_rim_chord(manifest):
         manifest['version'] = 165
+    if _has_drawing_center_marks(manifest):
+        manifest['version'] = 166
+    if _has_sheet_rule_defaults(manifest):
+        manifest['version'] = 167
+    if has_component_manifest(manifest, ('sheet_line_bend',)):
+        manifest['version'] = 168
     manifest['version'] = max(manifest['version'], _advanced_projection_archive_version(manifest),
                               _native_geometry_archive_version(manifest))
     payload = json.dumps(manifest)
@@ -1066,6 +1137,10 @@ def _has_existing_sheet_cutouts(manifest):
     return any(args.get('base_cutouts') is True for args in _sheet_edge_flange_records(manifest))
 
 
+def _has_component_axis_translation(manifest):
+    return any(args.get('space') == 'component' for args in _feature_records(manifest, PLACEMENT_KIND))
+
+
 def _uses_v100_data(manifest):
     view = manifest.get('view')
     if isinstance(view, dict):
@@ -1140,7 +1215,7 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_PROJECTION_ARCHIVE_VERSIONS, *_GEOMETRY_ARCHIVE_LABELS, 100, 102, *range(141, 166))):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_PROJECTION_ARCHIVE_VERSIONS, *_GEOMETRY_ARCHIVE_LABELS, *_LEGACY_DRAWING_ARCHIVE_VERSIONS, *_LEGACY_RELIEF_ARCHIVE_VERSIONS, 97, 100, 102, *range(141, 169))):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             view = manifest.get('view')
@@ -1155,7 +1230,13 @@ def _snapshot_archive(path):
             if version < geometry_version or version in _GEOMETRY_ARCHIVE_LABELS and version != geometry_version:
                 label = _GEOMETRY_ARCHIVE_LABELS.get(geometry_version or version, 'native geometry')
                 raise ValueError(f'Invalid {label} data version in snapshot.')
-            if (version == 165) != _has_closed_rim_chord(manifest):
+            if (version == 168) != has_component_manifest(manifest, ('sheet_line_bend',)):
+                raise ValueError('Invalid sketch-line bend version in snapshot.')
+            if version <= 167 and (version == 167) != _has_sheet_rule_defaults(manifest):
+                raise ValueError('Invalid sheet metal rule defaults version in snapshot.')
+            if version <= 166 and (version == 166) != _has_drawing_center_marks(manifest):
+                raise ValueError('Invalid drawing center mark data version in snapshot.')
+            if version <= 165 and (version == 165) != _has_closed_rim_chord(manifest):
                 raise ValueError('Invalid closed-rim chord Fillet version in snapshot.')
             if version <= 164 and (version == 164) != _has_drawing_arc_radius(manifest):
                 raise ValueError('Invalid drawing arc radius version in snapshot.')
@@ -1191,18 +1272,31 @@ def _snapshot_archive(path):
                 raise ValueError('Invalid component lock data version in snapshot.')
             if version <= 148 and (version == 148) != _has_sheet_hem(manifest):
                 raise ValueError('Invalid sheet hem data version in snapshot.')
-            if version <= 147 and (version == 147) != _has_existing_sheet_cutouts(manifest):
-                raise ValueError('Invalid existing sheet cutouts data version in snapshot.')
-            if version <= 146 and (version == 146) != _has_bend_end_relief(manifest):
-                raise ValueError('Invalid bend-end relief data version in snapshot.')
-            if version <= 145 and (version == 145) != has_component_manifest(manifest, ('sheet_unfold', 'sheet_unfold_hole', 'sheet_refold')):
-                raise ValueError('Invalid sheet unfold history version in snapshot.')
-            if version <= 144 and (version == 144) != has_component_manifest(manifest, ('drawing_base_view', 'drawing_projected_view', 'drawing_section_view', 'drawing_detail_view')):
+            legacy_relief = version in _LEGACY_RELIEF_ARCHIVE_VERSIONS
+            if legacy_relief:
+                if _legacy_relief_archive_version(manifest) != version:
+                    raise ValueError('Invalid legacy bend-end relief data version in snapshot.')
+                if version < 112 and _has_existing_sheet_cutouts(manifest):
+                    raise ValueError('Invalid legacy bend-end relief with existing cutouts.')
+            else:
+                if version <= 147 and (version == 147) != _has_existing_sheet_cutouts(manifest):
+                    raise ValueError('Invalid existing sheet cutouts data version in snapshot.')
+                if version <= 146 and (version == 146) != _has_bend_end_relief(manifest):
+                    raise ValueError('Invalid bend-end relief data version in snapshot.')
+                if version <= 145 and (version == 145) != has_component_manifest(
+                        manifest, ('sheet_unfold', 'sheet_unfold_hole', 'sheet_refold')):
+                    raise ValueError('Invalid sheet unfold history version in snapshot.')
+            if version in _LEGACY_DRAWING_ARCHIVE_VERSIONS:
+                if _legacy_drawing_archive_version(manifest) != version:
+                    raise ValueError('Invalid legacy orthographic drawing data version in snapshot.')
+            elif not legacy_relief and version <= 144 and (version == 144) != has_component_manifest(manifest, _DRAWING_VIEWS):
                 raise ValueError('Invalid orthographic drawing data version in snapshot.')
             if version <= 142 and _closed_stitch_archive_version(manifest) != (version if version in (141, 142) else 0):
                 raise ValueError('Invalid advanced Closed Stitch data version in snapshot.')
             if version <= 102 and (version == 102) != has_component_manifest(manifest, ('component_contact_settings',)):
                 raise ValueError('Invalid component contact settings data version in snapshot.')
+            if version <= 97 and (version == 97) != _has_component_axis_translation(manifest):
+                raise ValueError('Invalid component-axis translation data version in snapshot.')
             uses_v100_data = _uses_v100_data(manifest)
             if version <= 100 and (version == 100) != uses_v100_data:
                 raise ValueError('Invalid viewport ground plane, shadow or Joint Origins data version, or rotated component data version in snapshot.')

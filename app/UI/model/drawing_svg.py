@@ -127,6 +127,12 @@ def drawing_svg(base, children, *, dimensions=None):
                                      'font-family': 'sans-serif', 'font-size': _num(FONT_HEIGHT),
                                      'fill': '#20252d', 'stroke': 'none'})
             label.text = dimension.caption
+        if dimensions.center_marks:
+            center_group = ET.SubElement(group, 'g', id='drawing-center-marks', **{'stroke-width': '.18'})
+            for index, mark in enumerate(dimensions.center_marks, 1):
+                layer = ET.SubElement(center_group, 'g', id=f'center-mark-{index}')
+                for p, q in mark.lines:
+                    ET.SubElement(layer, 'path', d=f'M {_point(p)} L {_point(q)}')
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
 

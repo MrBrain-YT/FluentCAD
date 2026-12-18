@@ -7,6 +7,7 @@ from UI.main.panel_inputs import run_viewport_tool
 from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
+from UI.model.sheet_line_bend import LINE_BEND_KIND
 from UI.model.sheet_unfold import REFOLD_KIND, UNFOLD_HOLE_KIND, UNFOLD_KIND
 
 TITLES = {UNFOLD_KIND: 'Unfold', UNFOLD_HOLE_KIND: 'Cut Unfolded Sheet', REFOLD_KIND: 'Refold'}
@@ -31,9 +32,9 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
     initial = editing.parameters if editing is not None else {}
     source_id = editing.input_id if editing is not None else graph.latest_solid_id
     source = graph.feature_step(source_id)
-    valid_source = (('sheet_edge_flange',) if kind == UNFOLD_KIND else (UNFOLD_KIND, UNFOLD_HOLE_KIND))
+    valid_source = (('sheet_edge_flange', LINE_BEND_KIND) if kind == UNFOLD_KIND else (UNFOLD_KIND, UNFOLD_HOLE_KIND))
     if source is None or source.kind not in valid_source:
-        owner.report_status(tr('Unfold needs a supported Edge Flange.' if kind == UNFOLD_KIND
+        owner.report_status(tr('Unfold needs a supported Edge Flange or sketch-line bend.' if kind == UNFOLD_KIND
                                else 'Open a sheet with Unfold first.'))
         return False
 
@@ -62,7 +63,9 @@ def open_sheet_unfold_operation(owner, kind, *, edit_id=None):
         form.addRow(note)
 
     if kind == UNFOLD_KIND:
-        k = add_number('K-factor', initial.get('k', .5), 0., 1.)
+        base = graph.feature_step(source.input_id)
+        rule = base.parameters.get('rule', {}) if base is not None and base.kind == 'sheet_base_flange' else {}
+        k = add_number('K-factor', initial.get('k', rule.get('k_factor', .5)), 0., 1.)
         stationary = QtWidgets.QComboBox()
         stationary.addItem(tr('Base Flange'), 'base')
         if not source.parameters.get('rolled_hem'):

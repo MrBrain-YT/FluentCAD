@@ -40,6 +40,23 @@ class MeshSceneAtomicTest(unittest.TestCase):
         self.scene.actors[self.source.identity].SetPickable(True)
         self.scene.actors[self.other.identity].SetPickable(True)
 
+    def test_group_result_review_is_visual_only_and_restores_the_original_actor(self):
+        scene = self.scene
+        original = scene.actors[self.source.identity]
+        before = tuple(self.plotter.renderer.GetViewProps())
+        capture = scene.meshes
+        with scene.review_group_result(self.source, self.source.geometry, self.source.face_groups, 1):
+            self.assertFalse(original.GetVisibility())
+            self.assertIs(scene.meshes, capture)
+            stage, = [prop for prop in self.plotter.renderer.GetViewProps() if prop not in before]
+            self.assertFalse(stage.GetPickable())
+            self.assertFalse(stage.GetUseBounds())
+            field = stage.GetMapper().GetInput().GetCellData().GetArray('FaceGroupColor')
+            np.testing.assert_array_equal(vtk_to_numpy(field)[1], (255, 215, 83))
+        self.assertTrue(original.GetVisibility())
+        self.assertEqual(tuple(self.plotter.renderer.GetViewProps()), before)
+        self.assertIs(scene.meshes, capture)
+
     def test_append_add_failure_after_attachment_removes_both_new_props(self):
         scene, plotter = self.scene, self.plotter
         previous = scene.meshes

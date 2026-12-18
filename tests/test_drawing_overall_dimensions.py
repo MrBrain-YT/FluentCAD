@@ -80,6 +80,50 @@ class DrawingOverallDimensionsTest(unittest.TestCase):
                 rebuild_overall_dimensions(view, {**dims.parameters, **changes})
 
 
+    def test_center_marks_are_exported_and_reload_as_associative_annotations(self):
+        cylinder = Feature.create('Stock', 'primitive', {'type': 'cylinder', 'dimensions': [8., 10.]})
+        graph = FeatureGraph([cylinder])
+        base = Feature.create('Top', DRAWING_BASE_VIEW_KIND,
+                              {'body_id': graph.body_names[cylinder.id][0], 'scale': '1:2', 'orientation': 'top'},
+                              cylinder.id)
+        params = {'width': 'none', 'height': 'none', 'offset': 8., 'center_marks': True}
+        annotation = Feature.create('Centers', DRAWING_DIMENSIONS_KIND, params, base.id)
+        model = graph.inserting(1, (base, annotation))
+        marks = model.results[annotation.id]
+        only, = marks.center_marks
+        self.assertFalse(marks.items)
+        self.assertEqual(only.lines, (((-2., 0.), (2., 0.)), ((0., -2.), (0., 2.))))
+        sheet = ET.fromstring(drawing_svg(model.results[base.id], (), dimensions=marks))
+        svg_mark = sheet.find(".//s:g[@id='drawing-center-marks']/s:g[@id='center-mark-1']", NS)
+        self.assertEqual(len(svg_mark.findall('s:path', NS)), 2)
+        with TemporaryDirectory() as folder:
+            snapshot = Path(folder) / 'centers.fcad'
+            save_snapshot(snapshot, model.latest_solid, [], [], feature_graph=model)
+            from zipfile import ZipFile
+            import json
+
+            with ZipFile(snapshot) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 166)
+            loaded = load_snapshot(snapshot, include_feature_graph=True)[-1]
+        self.assertEqual(loaded.results[annotation.id].center_marks, marks.center_marks)
+        self.assertIs(loaded.results[annotation.id].parent, loaded.results[base.id])
+
+    def test_concentric_circles_get_one_mark_and_diameter_does_not_duplicate_it(self):
+        _, base, _, model = fixture()
+        view = model.results[base.id]
+        first, second = cad.Edge.make_circle(3.), cad.Edge.make_circle(6.)
+        synthetic = replace(view, visible=(first, second), bounds=(-6., 6., -6., 6.))
+        params = {'width': 'none', 'height': 'none', 'offset': 8., 'center_marks': True}
+        self.assertEqual(len(rebuild_overall_dimensions(synthetic, params).center_marks), 1)
+        self.assertFalse(drawing_dimension_circles(synthetic))
+        simple = replace(synthetic, visible=(first,))
+        circular = {'center': [0., 0.], 'orientation': simple.orientation, 'kind': 'diameter', 'angle': 35.}
+        output = rebuild_overall_dimensions(simple, {**params, 'circular': circular})
+        self.assertEqual(len(output.items), 1)
+        self.assertFalse(output.center_marks)
+        with self.assertRaisesRegex(ValueError, 'no visible full circles'):
+            rebuild_overall_dimensions(view, params)
+
     def test_exact_circular_dimension_tracks_radius_and_rejects_displaced_target(self):
         blank = Feature.create('Ring stock', 'primitive', {'type': 'cylinder', 'dimensions': [5., 10.]})
         original = FeatureGraph([blank])

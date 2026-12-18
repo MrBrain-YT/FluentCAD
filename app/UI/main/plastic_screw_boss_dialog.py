@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtWidgets
 from UI.main.extrude_dialog import ExtrudeDialog
 from UI.model.body_visibility import solid_body_reference
 from UI.model.feature_graph import Feature
+from UI.model.plastic_boss_presets import KEY, KEYS, decode_presets
 from UI.model.plastic_screw_boss import BORE_MODES, PLASTIC_SCREW_BOSS_KIND
 from UI.model.surface_operations import hole_face_offsets
 from UI.model.transforms import body_index_for_face
@@ -18,7 +19,7 @@ TITLE = 'Screw Boss'
 class ScrewBossDialog(ExtrudeDialog):
     kind = PLASTIC_SCREW_BOSS_KIND
 
-    def __init__(self, manager, parent=None, *, editing=None):
+    def __init__(self, manager, parent=None, *, editing=None, presets=()):
         QtWidgets.QDialog.__init__(self, parent)
         self.manager, self.graph, self.editing = manager, manager.parametric_graph, editing
         if self.graph is None or self.graph.latest_solid_id is None:
@@ -66,6 +67,15 @@ class ScrewBossDialog(ExtrudeDialog):
         number('offset_u', 'Center offset U', 0., -1e6)
         number('offset_v', 'Center offset V', 0., -1e6)
 
+        if presets and editing is None:
+            self.preset = QtWidgets.QComboBox()
+            self.preset.setObjectName('plasticBossPreset')
+            self.preset.addItem('Select local preset…', None)
+            for row in presets:
+                self.preset.addItem(row['name'], row)
+            self.preset.currentIndexChanged.connect(self.apply_local_preset)
+            self.form.insertRow(1, 'Screw Boss preset', self.preset)
+
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -101,6 +111,21 @@ class ScrewBossDialog(ExtrudeDialog):
             field = self.controls[key]
             self.form.setRowVisible(field, enabled)
             field.setEnabled(enabled)
+
+    def apply_local_preset(self, *_):
+        args = self.preset.currentData()
+        if not args:
+            return
+        with QtCore.QSignalBlocker(self.bore):
+            self.bore.setCurrentIndex(self.bore.findData(args['bore_mode']))
+        for key in KEYS:
+            if key in args:
+                with QtCore.QSignalBlocker(self.controls[key]):
+                    self.controls[key].load_parameter(args[key], self.variables)
+        with QtCore.QSignalBlocker(self.preset):
+            self.preset.setCurrentIndex(0)
+        self._sync_rows()
+        self.request_preview()
 
     def _bore_changed(self, *_):
         self._sync_rows()
@@ -198,8 +223,15 @@ def open_screw_boss(owner, *, editing=None):
     if manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
         owner.report_status('Finish the active sketch before creating a screw boss.')
         return
+    presets = ()
+    settings = getattr(owner, 'settings', None)
+    if editing is None and settings is not None:
+        try:
+            presets = decode_presets(settings.value(KEY, '[]', type=str))
+        except ValueError as exc:
+            owner.report_status(str(exc))
     try:
-        dialog = ScrewBossDialog(manager, owner.window, editing=editing)
+        dialog = ScrewBossDialog(manager, owner.window, editing=editing, presets=presets)
     except ValueError as exc:
         owner.report_status(str(exc))
         return

@@ -200,6 +200,8 @@ def feature_dependencies(feature):
         dependencies.add(end)
     if feature.kind == 'sheet_edge_flange' and isinstance(plane_id := args.get('target_plane_id'), str):
         dependencies.add(plane_id)
+    if feature.kind == 'sheet_line_bend' and isinstance(line_sketch := args.get('line_sketch'), str):
+        dependencies.add(line_sketch)
     if feature.kind == 'planar_sketch' and isinstance(args.get('links'), list):
         dependencies.update(link['pose_source'] for link in args['links'] if isinstance(link, dict)
                             and link.get('kind') == 'component_origin' and isinstance(link.get('pose_source'), str))
@@ -986,6 +988,29 @@ class FeatureGraph:
 
                     result = build_edge_flange(results[sheet.input_id], sheet.parameters, source, args, number,
                                                target_plane=target_plane, base_number=base_number)
+                elif feature.kind == 'sheet_line_bend':
+                    from UI.model.sheet_line_bend import build_sheet_line_bend
+
+                    sheet = next((item for item in features[:index] if item.id == feature.input_id
+                                  and item.kind == 'sheet_base_flange'), None)
+                    line_id = args.get('line_sketch')
+                    line = next((item for item in features[:index] if item.id == line_id
+                                 and item.kind == 'planar_sketch'), None)
+                    if sheet is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Bend needs the active flat Base Flange as its source.')
+                    if line is None or line.id not in results or sheet.input_id not in results:
+                        raise ValueError('The saved bend line is unavailable or ambiguous.')
+                    scope = resolve_parameters(parameters)
+                    for item in features[:index]:
+                        if item.id == sheet.id:
+                            break
+                        scope.update(measurements.get(item.id, {}))
+
+                    def base_number(value):
+                        return evaluate_expression(value, scope) if isinstance(value, str) else float(value)
+
+                    result = build_sheet_line_bend(results[sheet.input_id], sheet.parameters, source,
+                                                   results[line.id], args, number, base_number)
                 elif feature.kind in ('sheet_unfold', 'sheet_unfold_hole', 'sheet_refold'):
                     from UI.model.sheet_unfold import rebuild_unfold_operation
 

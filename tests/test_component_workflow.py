@@ -177,3 +177,55 @@ class ComponentWorkflowTest(unittest.TestCase):
         owner.panel_inputs.getItem.return_value = ('Root (unassigned bodies)', True)
         self.assertTrue(owner.transfer_component_bodies(('body', 0)))
         self.assertEqual(browser.object_rows[('body', 0)].parent(), browser.groups['Bodies'])
+
+
+    def test_browser_nests_occurrences_and_parent_visibility_preserves_leaf_eye(self):
+        from UI.model.component_graph import prepare_child_component
+
+        scene = pv.Plotter(off_screen=True)
+        self.addCleanup(scene.close)
+        manager = ActionManager(scene)
+        browser = ModelBrowser()
+        self.addCleanup(browser.close)
+        graph = two_bodies()
+        parent = Feature.create('Housing', 'component_create', new_component_parameters('Housing'))
+        sibling = Feature.create('Independent', 'component_create', new_component_parameters('Independent'))
+        graph = graph.inserting(len(graph.features), [parent, sibling])
+        root = graph.results[parent.id].occurrence.identity
+        graph, child = prepare_child_component(graph, root, 'Carrier')
+        child_id = graph.results[child].occurrence.identity
+        graph, leaf = prepare_child_component(graph, child_id, 'Insert')
+        leaf_id = graph.results[leaf].occurrence.identity
+        body_a, body_b = graph.body_names[graph.latest_solid_id]
+        assignments = [Feature.create('Assign', 'component_assign', {'destination': identity, 'body_ids': [body]},
+                                      graph.latest_solid_id)
+                       for identity, body in ((leaf, body_a), (sibling.id, body_b))]
+        graph = graph.inserting(len(graph.features), assignments)
+        manager.install_parametric_graph(graph)
+        browser.refresh(manager)
+        housing, carrier, insert = (browser.object_rows[('component', key)] for key in (root, child_id, leaf_id))
+        self.assertIs(carrier.parent(), housing)
+        self.assertIs(insert.parent(), carrier)
+        self.assertIsNone(browser._component_body_folder(housing))
+        self.assertIsNone(browser._component_body_folder(carrier))
+        self.assertIs(browser.object_rows[('body', 0)].parent(), browser._component_body_folder(insert))
+        self.assertEqual(len(tuple(browser.component_rows())), 4)
+
+        carrier.setExpanded(False)
+        browser.filter_objects('housing insert body')
+        self.assertFalse(housing.isHidden())
+        self.assertFalse(insert.isHidden())
+        self.assertTrue(carrier.isExpanded())
+        self.assertTrue(browser.object_rows[('component', graph.results[sibling.id].occurrence.identity)].isHidden())
+        browser.filter_objects('')
+        self.assertFalse(carrier.isExpanded())
+        self.assertFalse(browser.object_rows[('body', 1)].isHidden())
+
+        browser._set_component_visibility(housing, False)
+        self.assertEqual(browser.hidden_bodies, {0})
+        self.assertEqual(insert.checkState(0), QtCore.Qt.Checked)
+        browser._set_component_visibility(insert, False)
+        browser._set_component_visibility(housing, True)
+        self.assertEqual(browser.hidden_bodies, {0})
+        browser._set_component_visibility(insert, True)
+        self.assertEqual(browser.hidden_bodies, set())

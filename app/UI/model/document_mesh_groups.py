@@ -5,6 +5,8 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
+from UI.model.document_mesh_shells import MAX_SHELL_SOURCE_TRIANGLES, _compact_faces
+
 
 def _paired_faces(faces, point_count):
     n = len(faces)
@@ -75,3 +77,46 @@ def combine_face_groups(mesh, selected, *, cancelled=None):
     mapping[selected] = selected[0]
     _, compact = np.unique(mapping, return_inverse=True)
     return compact[labels].astype('<u4', copy=False).tobytes()
+
+def _validate_group_edit(mesh, selected):
+    if mesh.geometry.triangle_count > MAX_SHELL_SOURCE_TRIANGLES:
+        raise ValueError('This face-group edit supports up to 50,000 triangles.')
+    if not mesh.face_groups:
+        raise ValueError('Generate face groups first.')
+    try:
+        selected = tuple(selected)
+    except TypeError as error:
+        raise ValueError('Select valid face groups.') from error
+    if not selected or any(type(group) is not int or not 0 <= group < mesh.group_count for group in selected):
+        raise ValueError('Select valid face groups.')
+    return selected
+
+
+def split_face_group(mesh, group, angle, *, cancelled=None):
+    """Refine the chosen group by connected edges and normal angle, leaving other labels intact."""
+    _validate_group_edit(mesh, (group,))
+    if cancelled is not None and cancelled():
+        return None
+    mask = mesh.group_labels == group
+    geometry, _ = _compact_faces(mesh, mask)
+    changes = generate_face_groups(geometry, angle, cancelled=cancelled)
+    if changes is None:
+        return None
+    local = np.frombuffer(changes, dtype='<u4')
+    if int(local.max()) == 0:
+        raise ValueError('The selected group does not split at this angle.')
+    labels = mesh.group_labels.copy()
+    labels[mask] = np.where(local == 0, group, local + mesh.group_count - 1)
+    return labels.astype('<u4', copy=False).tobytes()
+
+
+def copy_mesh_group_region(mesh, selected, *, exclude=False, cancelled=None):
+    """Extract or omit whole selected groups without editing the source or its coordinates."""
+    selected = _validate_group_edit(mesh, selected)
+    if cancelled is not None and cancelled():
+        return None
+    mask = np.isin(mesh.group_labels, selected)
+    if mask.all():
+        raise ValueError('Select fewer than all face groups.')
+    result = _compact_faces(mesh, ~mask if exclude else mask)
+    return None if cancelled is not None and cancelled() else result

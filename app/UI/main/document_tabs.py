@@ -6,6 +6,7 @@ from PySide6 import QtCore, QtWidgets
 
 from UI.main.workspace_controls import chrome_button
 from UI.main.icons import tool_icon
+from UI.main.panel_inputs import PanelInputs, run_viewport_tool
 
 from UI.model.snapshot import load_snapshot
 
@@ -19,6 +20,8 @@ class Document:
     dirty: bool = False
     edit_history: object = field(default=None, repr=False, compare=False)
     mixed_history: bool = field(default=False, repr=False, compare=False)
+    shared_source: str | None = None
+    shared_output: str | None = None
 
 
 class StartPanel(QtWidgets.QFrame):
@@ -316,7 +319,10 @@ class Documents:
         if fingerprint is not None or not manager.interaction_locked and not manager.sketch_editing:
             document.dirty = fingerprint != document.baseline
         self.tabs.setTabText(self.index, document.title + (' *' if document.dirty else ''))
-        self.tabs.setTabToolTip(self.index, document.path or document.title)
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        source = (tr('Unsaved shared project copy: {path}').format(path=document.shared_source)
+                  if document.shared_source else document.path or document.title)
+        self.tabs.setTabToolTip(self.index, source)
         available = not (manager.sketch_editing or manager.selecting_sketch_plane or manager.interaction_locked)
         empty = (manager.current_part is None and manager.parametric_graph is None
                  and not (getattr(owner, 'mesh_scene', None) is not None and owner.document_meshes())
@@ -488,6 +494,48 @@ class Documents:
     def new(self):
         return self.add(Document(), reuse_blank=False)
 
+    def _confirm_close(self, document):
+        owner = self.owner
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        title = tr('Close Project')
+        prompt = tr('Save changes to {project}?').format(project=document.title)
+        options = QtWidgets.QMessageBox
+        if not isinstance(getattr(owner, 'panel_inputs', None), PanelInputs):
+            return options.question(owner.window, title, prompt, options.Save | options.Discard | options.Cancel,
+                                    options.Cancel)
+        dialog = QtWidgets.QDialog(owner.window)
+        dialog.setObjectName('closeProjectReview')
+        dialog.setWindowTitle(title)
+        layout = QtWidgets.QVBoxLayout(dialog)
+        label = QtWidgets.QLabel(prompt)
+        label.setTextFormat(QtCore.Qt.PlainText)
+        label.setWordWrap(True)
+        layout.addWidget(label)
+        choices = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Discard | QtWidgets.QDialogButtonBox.Cancel)
+        for option, name in ((QtWidgets.QDialogButtonBox.Save, 'Save'),
+                             (QtWidgets.QDialogButtonBox.Discard, "Don't Save"),
+                             (QtWidgets.QDialogButtonBox.Cancel, 'Cancel')):
+            button = choices.button(option)
+            button.setText(tr(name))
+            button.setAutoDefault(False)
+        cancel = choices.button(QtWidgets.QDialogButtonBox.Cancel)
+        cancel.setDefault(True)
+        cancel.setFocus()
+        choices.button(QtWidgets.QDialogButtonBox.Save).clicked.connect(lambda: dialog.done(options.Save.value))
+        choices.button(QtWidgets.QDialogButtonBox.Discard).clicked.connect(lambda: dialog.done(options.Discard.value))
+        choices.rejected.connect(dialog.reject)
+        layout.addWidget(choices)
+        manager = owner.action_manager
+        old_lock = manager.interaction_locked
+        manager.interaction_locked = True
+        try:
+            choice = run_viewport_tool(owner, dialog)
+        finally:
+            manager.interaction_locked = old_lock
+            dialog.deleteLater()
+        return {options.Save.value: options.Save, options.Discard.value: options.Discard}.get(choice, options.Cancel)
+
     def close(self, index):
         if not 0 <= index < len(self.documents) or not self.can_switch():
             return
@@ -495,15 +543,26 @@ class Documents:
             self.refresh()
         document = self.documents[index]
         if document.dirty:
-            choice = QtWidgets.QMessageBox.question(self.owner.window, 'Close Project', f'Save changes to {document.title}?',
-                        QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel,
-                        QtWidgets.QMessageBox.Save)
+            active, state = self.current, document.state
+            path, baseline = document.path, document.baseline
+            manager = self.owner.action_manager
+            fingerprint = self.owner.document_fingerprint() if active is document else None
+            choice = self._confirm_close(document)
             if choice == QtWidgets.QMessageBox.Cancel:
+                return
+            if (self.owner.action_manager is not manager or not self.can_switch() or self.index_of(document) != index
+                    or self.current is not active or document.state is not state or document.path != path
+                    or document.baseline is not baseline
+                    or (active is document and self.owner.document_fingerprint() != fingerprint)):
+                tr = getattr(getattr(self.owner, 'shell_language', None), 'text', str)
+                self.owner.report_status(tr('The project changed. Close the tab again.'))
                 return
             if choice == QtWidgets.QMessageBox.Save:
                 if self.index != index:
                     self.tabs.setCurrentIndex(index)
-                if self.index != index or not self.save():
+                if self.current is not document or self.index != index or not self.save():
+                    return
+                if self.current is not document or self.index_of(document) != index:
                     return
         if len(self.documents) == 1:
             self.switching = True
@@ -564,6 +623,23 @@ class Documents:
                 return
         self.open_file(recover=True)
 
+    def _shared_folder_path(self):
+        value = getattr(getattr(self.owner, 'data_panel', None), 'shared_path', '')
+        return Path(value) if value else None
+
+    def add_shared_project_copy(self, data, path):
+        owner = self.owner
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        source = Path(path)
+        state = owner.document_state_from_snapshot(data)
+        document = Document(title=tr('Shared copy — {name}').format(name=source.stem),
+                            state=state, dirty=True, shared_source=str(source))
+        if not self.add(document, reuse_blank=False):
+            return False
+        owner.recovery.last = owner.document_fingerprint()
+        owner.report_status(tr('Opened an unsaved shared copy. The folder original was not changed.'))
+        return True
+
     def open_file(self, *, path=None, recover=False):
         owner = self.owner
         if not self.can_switch():
@@ -575,7 +651,22 @@ class Documents:
                                                             directory, 'FluentCAD model (*.fcad)')
             if not path:
                 return False
-        path = str(Path(path).resolve())
+        selected = Path(path).absolute()
+        shared = self._shared_folder_path()
+        try:
+            if not recover and shared is not None and selected.parent.resolve() == shared:
+                from UI.model.shared_project_folder import SharedProjectFolder
+
+                folder = SharedProjectFolder.from_path(shared)
+                source = folder.path / selected.name
+                return self.add_shared_project_copy(folder.open_copy(source), source)
+            resolved = selected.resolve()
+            if not recover and shared is not None and resolved.parent == shared:
+                raise ValueError('Open shared projects directly from their folder, not through an alias.')
+        except (OSError, ValueError, RuntimeError) as exc:
+            owner.report_status(getattr(getattr(owner, 'shell_language', None), 'text', str)(str(exc)))
+            return False
+        path = str(resolved)
         if not recover:
             for index, document in enumerate(self.documents):
                 if document.path == path:
@@ -610,8 +701,11 @@ class Documents:
                 and getattr(getattr(owner, 'canvas_images', None), 'image', None) is None):
             owner.report_status('Create a sketch, canvas, solid body, or mesh before saving.')
             return False
-        path = self.current.path
+        document = self.current
+        path = document.path
         if not path or save_as:
+            original_path = path
+            fingerprint = owner.document_fingerprint()
             start = path or ''
             panel = getattr(owner, 'data_panel', None)
             if panel is not None and panel.isVisible() and panel.showing_examples():
@@ -623,18 +717,57 @@ class Documents:
             path, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, 'Save Project', start, 'FluentCAD model (*.fcad)')
             if not path:
                 return False
+            if (self.current is not document or owner.action_manager is not manager
+                    or document.path != original_path or not self.can_switch()
+                    or owner.document_fingerprint() != fingerprint):
+                tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+                owner.report_status(tr('The project changed. Open Save again.'))
+                return False
             if not Path(path).suffix:
                 path += '.fcad'
-        path = str(Path(path).resolve())
+        tr = getattr(getattr(owner, 'shell_language', None), 'text', str)
+        try:
+            chosen = Path(path).absolute()
+            shared = self._shared_folder_path()
+            shared_target = shared is not None and chosen.parent.resolve() == shared
+            # Keep the final name unresolved for shared targets; an existing
+            # alias is an occupied filename, not permission to replace it.
+            target = shared / chosen.name if shared_target else chosen.resolve()
+            immutable = {Path(p) for p in (document.shared_source, document.shared_output) if p is not None}
+            if target in immutable or (not shared_target and shared is not None and target.parent == shared):
+                raise ValueError('Choose a new filename; existing shared project copies are not replaced.')
+            path = str(target)
+        except (OSError, ValueError, RuntimeError) as exc:
+            owner.report_status(tr(str(exc)))
+            return False
         if any(document is not self.current and document.path == path for document in self.documents):
             owner.report_status('That project is open in another tab. Choose a different path.')
             return False
         try:
-            owner.write_document_snapshot(path)
+            if shared_target:
+                from UI.model.shared_project_folder import SharedProjectFolder, save_shared_snapshot
+
+                folder = SharedProjectFolder.from_path(shared)
+                fingerprint = owner.document_fingerprint()
+                old_path = document.path
+
+                def current():
+                    return (self.current is document and owner.action_manager is manager
+                            and document.path == old_path and self.can_switch()
+                            and self._shared_folder_path() == shared and owner.document_fingerprint() == fingerprint)
+
+                save_shared_snapshot(folder, target.name, owner.write_document_snapshot, current)
+            else:
+                owner.write_document_snapshot(path)
         except (OSError, ValueError, RuntimeError) as exc:
-            QtWidgets.QMessageBox.warning(owner.window, 'Save Project', str(exc))
+            if shared_target:
+                owner.report_status(tr(str(exc)))
+            else:
+                QtWidgets.QMessageBox.warning(owner.window, 'Save Project', str(exc))
             return False
         self.current.path = path
+        self.current.shared_source = None
+        self.current.shared_output = path if shared_target else None
         self.current.title = Path(path).stem
         owner.set_document_path(path)
         self.current.baseline = owner.document_fingerprint()

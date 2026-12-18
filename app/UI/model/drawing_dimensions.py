@@ -24,9 +24,16 @@ class OverallDimension:
 
 
 @dataclass(frozen=True)
+class DrawingCenterMark:
+    lines: tuple
+    occupied: tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
 class DrawingOverallDimensions:
     parent: DrawingBaseView
     items: tuple[OverallDimension, ...]
+    center_marks: tuple[DrawingCenterMark, ...] = ()
 
 
 def _label(n):
@@ -88,8 +95,8 @@ def _height(view, side, gap):
 _CIRCLE_EPS = 1.e-6
 
 
-def drawing_dimension_circles(view):
-    """Visible full circles with an unambiguous two-dimensional center witness."""
+def _visible_circle_groups(view):
+    """Visible full circles grouped spatially by center; duplicate rims coalesce."""
     groups = {}
     for edge in view.visible:
         if edge.geom_type != cad.GeomType.CIRCLE or not edge.is_closed:
@@ -103,7 +110,37 @@ def drawing_dimension_circles(view):
         radii = groups.setdefault(key, [])
         if not any(abs(radius - other) <= _CIRCLE_EPS for other in radii):
             radii.append(radius)
-    return tuple((point, radii[0]) for point, radii in sorted(groups.items()) if len(radii) == 1)
+    return tuple(sorted(groups.items()))
+
+
+def drawing_dimension_circles(view):
+    """Unambiguous radius at each visible full-circle center."""
+    return tuple((point, radii[0]) for point, radii in _visible_circle_groups(view) if len(radii) == 1)
+
+
+def _center_marks(view, circular):
+    group = _visible_circle_groups(view)
+    if not group:
+        raise ValueError('This drawing view has no visible full circles for center marks.')
+    factor = SCALES[view.scale]
+    left, right, bottom, top = view.bounds
+    covered = circular['center'] if circular is not None else None
+    marks = []
+    for (x, y), radii in group:
+        if covered is not None and math.dist(covered, (x, y)) <= _CIRCLE_EPS:
+            continue  # The existing radius or diameter annotation already draws this center.
+        arm = min(2., .65 * min(radii) * factor)
+        if arm < .15:
+            continue
+        cx, cy = (x - (left + right) * .5) * factor, (y - (bottom + top) * .5) * factor
+        span = cx - arm, cx + arm, cy - arm, cy + arm
+        lines = (((span[0], cy), (span[1], cy)), ((cx, span[2]), (cx, span[3])))
+        marks.append(DrawingCenterMark(lines, span))
+        if len(marks) > 256:
+            raise ValueError('Center marks support up to 256 circles per base view.')
+    if not marks and covered is None:
+        raise ValueError('Increase the drawing scale to display center marks.')
+    return tuple(marks)
 
 
 _ANGLE_EPS = 1.e-5
@@ -231,11 +268,13 @@ def _radius_or_diameter(view, point, radius, kind, angle, gap):
 def rebuild_overall_dimensions(view, args):
     if not isinstance(view, DrawingBaseView):
         raise ValueError('Choose a base drawing view for overall dimensions.')
-    if not isinstance(args, dict) or set(args) - {'circular', 'arc'} != {'width', 'height', 'offset'} or {'circular', 'arc'} <= set(args):
+    optional = {'circular', 'arc', 'center_marks'}
+    if (not isinstance(args, dict) or set(args) - optional != {'width', 'height', 'offset'}
+            or {'circular', 'arc'} <= set(args) or 'center_marks' in args and args['center_marks'] is not True):
         raise ValueError('Invalid overall drawing dimension settings.')
     width, height, gap = (args[key] for key in ('width', 'height', 'offset'))
     if (width not in ('none', 'bottom', 'top') or height not in ('none', 'left', 'right')
-            or ((width, height) == ('none', 'none') and not {'circular', 'arc'}.intersection(args))
+            or ((width, height) == ('none', 'none') and not optional.intersection(args))
             or type(gap) not in (int, float)
             or not 4. <= gap <= MAX_PAPER_OFFSET):
         raise ValueError('Choose width, height or both, and an offset between 4 and 40 mm.')
@@ -253,12 +292,13 @@ def rebuild_overall_dimensions(view, args):
         items.append(_circular_dimension(view, args['circular'], gap))
     if 'arc' in args:
         items.append(_arc_dimension(view, args['arc'], gap))
+    marks = _center_marks(view, args.get('circular')) if args.get('center_marks') is True else ()
     xlim, ylim = PAPER_WIDTH / 2 - PAPER_MARGIN, PAPER_HEIGHT / 2 - PAPER_MARGIN
-    for item in items:
+    for item in (*items, *marks):
         left, right, bottom, top = item.occupied
         if left < -xlim or right > xlim or bottom < -ylim or top > ylim:
             raise ValueError('The overall dimensions do not fit inside the printable area.')
-    return DrawingOverallDimensions(view, tuple(items))
+    return DrawingOverallDimensions(view, tuple(items), marks)
 
 
 def check_overall_dimension_clearance(dimensions, child_views):
@@ -269,7 +309,7 @@ def check_overall_dimension_clearance(dimensions, child_views):
             raise ValueError('The drawing dimensions and dependent view are from different base views.')
         x, y = child.offset
         a, b, c, d = view_bounds(child.child)
-        for item in dimensions.items:
+        for item in (*dimensions.items, *dimensions.center_marks):
             left, right, bottom, top = item.occupied
             if min(right, b + x) > max(left, a + x) and min(top, d + y) > max(bottom, c + y):
                 raise ValueError('An overall dimension overlaps a dependent view. Choose another side or offset.')

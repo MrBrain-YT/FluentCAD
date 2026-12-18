@@ -24,6 +24,22 @@ from test_sheet_edge_flange import flat
 from test_sheet_unfold import append
 
 
+def legacy_label(source, version):
+    import json
+    import zipfile
+
+    dest = source.with_name('legacy-' + source.name)
+    with zipfile.ZipFile(source) as incoming, zipfile.ZipFile(dest, 'w') as archive:
+        for name in incoming.namelist():
+            data = incoming.read(name)
+            if name == 'manifest.json':
+                manifest = json.loads(data)
+                manifest['version'] = version
+                data = json.dumps(manifest)
+            archive.writestr(name, data)
+    return dest
+
+
 class StraightBendReliefTests(unittest.TestCase):
     def test_exact_native_notches_and_all_developed_bend_guides(self):
         for side in ('x-min', 'x-max', 'y-min', 'y-max'):
@@ -132,6 +148,8 @@ class StraightBendReliefTests(unittest.TestCase):
                 self.assertEqual(archive_version(project), 147)
                 loaded = load_snapshot(project, include_feature_graph=True)[-1]
                 self.assertEqual(flat_pattern_input(loaded, loaded.latest_solid_id).develop(.5), pattern)
+                legacy = load_snapshot(legacy_label(project, 112), include_feature_graph=True)[-1]
+                self.assertEqual(legacy.to_data(), loaded.to_data())
 
                 touching = replace(flange, parameters={**args, RELIEF_DEPTH: 10., RELIEF_WIDTH: 7.})
                 before = graph.to_data()
@@ -190,6 +208,8 @@ class StraightBendReliefTests(unittest.TestCase):
             save_snapshot(path, closed.latest_solid, [], [], feature_graph=closed)
             self.assertEqual(archive_version(path), 146)
             reopened = load_snapshot(path, include_feature_graph=True)[-1]
+            legacy = load_snapshot(legacy_label(path, 113), include_feature_graph=True)[-1]
+            self.assertEqual(legacy.to_data(), reopened.to_data())
         self.assertEqual(flat_pattern_input(reopened, refold.id).develop(.5), developed)
 
     def test_actual_narrowed_return_can_remain_stationary_during_unfold_and_refold(self):
@@ -316,3 +336,36 @@ class StraightBendReliefDockTests(unittest.TestCase):
 
 
 del _Fixture
+
+
+class LegacyBendReliefArchiveTest(unittest.TestCase):
+    def test_explicit_native_straight_and_rounded_legacy_snapshots(self):
+        import json
+        import zipfile
+        from UI.model.sheet_bend_relief import RELIEF_MODE
+
+        for mode, legacy in (({}, 99), ({RELIEF_MODE: 'rounded'}, 106)):
+            with self.subTest(version=legacy), tempfile.TemporaryDirectory() as loc:
+                stock, base = flat()
+                step = Feature.create('Notched flange', EDGE_FLANGE_KIND, edge_flange_parameters(
+                    'x-max', 'positive', 3., 12., 90., bend_relief_width=2., bend_relief_depth=3., **mode), base.id)
+                graph = stock.inserting(len(stock.features), [step])
+                saved, old = Path(loc) / 'new.fcad', Path(loc) / 'old.fcad'
+                save_snapshot(saved, graph.latest_solid, [], [], feature_graph=graph)
+                with zipfile.ZipFile(saved) as archive:
+                    payload = {name: archive.read(name) for name in archive.namelist()}
+                manifest = json.loads(payload['manifest.json'])
+                self.assertEqual(manifest['version'], 146)
+
+                def write(version):
+                    with zipfile.ZipFile(old, 'w') as archive:
+                        for name, data in payload.items():
+                            archive.writestr(name, json.dumps({**manifest, 'version': version})
+                                             if name == 'manifest.json' else data)
+                write(legacy)
+                restored = load_snapshot(old, include_feature_graph=True)[-1]
+                self.assertEqual(restored.to_data(), graph.to_data())
+                self.assertAlmostEqual(restored.latest_solid.volume, graph.latest_solid.volume)
+                write(106 if legacy == 99 else 99)
+                with self.assertRaisesRegex(ValueError, 'legacy bend-end relief data version'):
+                    load_snapshot(old, include_feature_graph=True)
