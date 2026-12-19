@@ -2193,12 +2193,25 @@ class FusionModifyFlowTest(unittest.TestCase):
         create = groups['toolbar/solid/create']
         modify = groups['toolbar/solid/modify']
         family = next(action.menu() for action in create.menu.actions() if action.text() == 'Pattern')
+        component_commands = {
+            'rectangular_component_pattern': {'circular': False, 'along_path': False},
+            'circular_component_pattern': {'circular': True, 'along_path': False},
+            'path_component_pattern': {'circular': False, 'along_path': True},
+        }
         keys = ['rectangular_pattern', 'circular_pattern', 'path_pattern', 'face_pattern',
-                'feature_pattern', 'construction_pattern']
+                'feature_pattern', 'construction_pattern', *component_commands]
+        actions = {action.property('toolKey'): action for action in family.actions()}
         self.assertEqual([action.property('toolKey') for action in family.actions()], keys)
         for key in keys:
-            self.assertIs(create.commands[key], self.owner.command_actions[key])
+            self.assertIs(actions[key], create.commands[key])
+            self.assertIs(actions[key], self.owner.command_actions[key])
             self.assertNotIn(key, modify.commands)
+        with patch('UI.main.component_pattern_dialog.open_component_pattern', return_value=True) as open_pattern:
+            for key, options in component_commands.items():
+                with self.subTest(key=key):
+                    open_pattern.reset_mock()
+                    actions[key].trigger()
+                    open_pattern.assert_called_once_with(self.owner, **options)
 
     def test_ordered_feature_pattern_ribbon_preview_cancel_apply_and_timeline_edit(self):
         from test_ordered_feature_pattern import fixture, inside
