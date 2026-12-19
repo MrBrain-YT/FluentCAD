@@ -226,7 +226,8 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
         self.addCleanup(owner.window.close)
-        owner.plotter = Mock()
+        owner.plotter = pv.Plotter(off_screen=True, window_size=(400, 300))
+        self.addCleanup(owner.plotter.close)
         owner.action_manager = ActionManager(None)
         owner.mesh_scene = MeshScene(owner.plotter)
         owner.model_browser = ModelBrowser(owner.window)
@@ -275,11 +276,66 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
             save_snapshot(path, None, [], [], meshes=owner.mesh_scene.meshes)
             self.assertEqual(load_snapshot(path, include_meshes=True)[-1], owner.mesh_scene.meshes)
 
+    def test_adaptive_remesh_ribbon_keeps_group_provenance_and_uses_document_units(self):
+        from test_adaptive_mesh_remesh import source_mesh
+        from UI.main.mesh_remesh_dialog import RemeshMeshCopyDialog
+
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.plotter = pv.Plotter(off_screen=True, window_size=(400, 300))
+        self.addCleanup(owner.plotter.close)
+        owner.action_manager = ActionManager(None)
+        owner.action_manager.document_units = 'cm'
+        owner.mesh_scene = MeshScene(owner.plotter)
+        owner.model_browser = ModelBrowser(owner.window)
+        owner.command_actions = {}
+        owner.report_status = Mock()
+        source = source_mesh()
+        owner.mesh_scene.install((source,))
+        owner.model_browser.set_mesh_rows(owner.document_meshes())
+        ribbon = create_mesh_tab(owner)
+        self.addCleanup(ribbon.close)
+        group = next(group for group in ribbon.findChildren(RibbonGroup) if 'mesh_remesh_adaptive' in group.buttons)
+
+        def accept(dialog):
+            dialog.scope.setCurrentIndex(1)
+            dialog.group.setValue(1)
+            dialog.limit.setValue(.16)
+            self.assertAlmostEqual(dialog.options()[0], 1.6)
+            dialog.accept()
+            return dialog.result()
+
+        with patch.object(RemeshMeshCopyDialog, 'exec', return_value=QtWidgets.QDialog.Rejected):
+            group.buttons['mesh_remesh_adaptive'].click()
+        self.assertEqual(owner.mesh_scene.meshes, (source,))
+        with patch.object(RemeshMeshCopyDialog, 'exec', accept):
+            group.buttons['mesh_remesh_adaptive'].click()
+        original, refined = owner.mesh_scene.meshes
+        self.assertIs(original, source)
+        self.assertEqual(refined.group_count, source.group_count)
+        self.assertGreater(refined.geometry.triangle_count, source.geometry.triangle_count)
+        np.testing.assert_array_equal(refined.geometry.faces[refined.group_labels == 2], [[4, 5, 6]])
+        self.assertEqual(owner.model_browser.groups['Mesh Bodies'].childCount(), 2)
+
+    def test_reduce_dialog_passes_unit_scaled_surface_limit(self):
+        source = MeshBody(uuid4().hex, 'Round body', from_polydata(pv.Sphere(theta_resolution=16, phi_resolution=12)))
+        editor = ReduceMeshDialog(source, unit='cm')
+        self.addCleanup(editor.deleteLater)
+        self.assertIsNone(editor.maximum_deviation())
+        editor.verify_error.setChecked(True)
+        editor.error_limit.setValue(.035)
+        self.assertAlmostEqual(editor.maximum_deviation(), .35)
+        cut = CutMeshDialog('mm')
+        self.addCleanup(cut.deleteLater)
+        self.assertNotEqual(cut.fill.findData('indexed'), -1)
+
     def test_plane_cut_ribbon_splits_copy_in_document_units(self):
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
         self.addCleanup(owner.window.close)
-        owner.plotter = Mock()
+        owner.plotter = pv.Plotter(off_screen=True, window_size=(400, 300))
+        self.addCleanup(owner.plotter.close)
         owner.action_manager = ActionManager(None)
         owner.action_manager.document_units = 'cm'
         owner.mesh_scene = MeshScene(owner.plotter)
@@ -315,7 +371,8 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
         self.addCleanup(owner.window.close)
-        owner.plotter = Mock()
+        owner.plotter = pv.Plotter(off_screen=True, window_size=(400, 300))
+        self.addCleanup(owner.plotter.close)
         manager = owner.action_manager = ActionManager(None)
         manager.document_units = 'cm'
         normal = np.asarray((1., 0., 1.)) / np.sqrt(2.)
@@ -356,7 +413,8 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         owner = LayoutManager.__new__(LayoutManager)
         owner.window = QtWidgets.QMainWindow()
         self.addCleanup(owner.window.close)
-        owner.plotter = Mock()
+        owner.plotter = pv.Plotter(off_screen=True, window_size=(400, 300))
+        self.addCleanup(owner.plotter.close)
         manager = owner.action_manager = ActionManager(None)
         manager.document_units = 'cm'
         part = manager.current_part = cad.Rot(0., 27., 0.) * cad.Box(4., 4., 2.)
@@ -658,7 +716,11 @@ class MeshRibbonWorkflowTest(unittest.TestCase):
         groups = ribbon.findChildren(RibbonGroup, options=QtCore.Qt.FindDirectChildrenOnly)
         self.assertEqual([group.label.property('groupTitle') for group in groups],
                          ['Create', 'Prepare', 'Modify', 'Export'])
-        self.assertEqual(sum(len(group.buttons) for group in groups), 12)
+        exposed = [key for group in groups for key in group.buttons]
+        self.assertEqual(len(exposed), len(set(exposed)))
+        self.assertEqual(len(exposed), 29)
+        self.assertTrue({'mesh_remesh_adaptive', 'mesh_subdivide', 'mesh_fit_analytic_tube',
+                         'mesh_erase_fill_group', 'mesh_export_obj'} <= set(exposed))
         plotter.show(auto_close=False)
         original = owner.mesh_scene.meshes
         original_actor = owner.mesh_scene.actors[source.identity]

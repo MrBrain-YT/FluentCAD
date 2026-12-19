@@ -18,6 +18,9 @@ class MeshCleanup:
     degenerate_triangles: int
     duplicate_triangles: int
     unused_vertices: int
+    face_groups: bytes = b''
+    removed_groups: int = 0
+    conflicting_duplicate_groups: int = 0
 
     @property
     def changed(self):
@@ -25,7 +28,7 @@ class MeshCleanup:
                     self.duplicate_triangles, self.unused_vertices))
 
 
-def clean_mesh_copy(source):
+def clean_mesh_copy(source, *, face_groups=b''):
     """Weld exactly equal XYZ, drop invalid/repeated faces, compact vertices.
 
     Never use a tolerance or change the retained face winding. Duplicate
@@ -33,6 +36,14 @@ def clean_mesh_copy(source):
     triangle wins so a reversed duplicate cannot flip another triangle.
     """
     points, faces = source.points, source.faces
+    if type(face_groups) is not bytes or face_groups and len(face_groups) != len(faces) * 4:
+        raise ValueError('Invalid mesh face groups.')
+    labels = np.frombuffer(face_groups, dtype='<u4') if face_groups else None
+    previous_groups = 0
+    if labels is not None:
+        previous_groups = int(labels.max()) + 1
+        if previous_groups > len(labels) or not np.bincount(labels).all():
+            raise ValueError('Invalid mesh face groups.')
     order = np.lexsort(points.T[::-1])
     ordered = points[order]
     first = _group_start(ordered)
@@ -51,7 +62,9 @@ def clean_mesh_copy(source):
     degenerate_count = len(faces) - int(np.count_nonzero(valid))
     faces = faces[valid]
     if not len(faces):
-        return MeshCleanup(None, welded_count, degenerate_count, 0, len(welded))
+        return MeshCleanup(None, welded_count, degenerate_count, 0, len(welded), removed_groups=previous_groups)
+    if labels is not None:
+        labels = labels[valid]
 
     canonical = np.sort(faces, axis=1)
     order = np.lexsort(canonical.T[::-1])  # Stable inside equal groups.
@@ -60,14 +73,26 @@ def clean_mesh_copy(source):
     keep[order] = first
     duplicate_count = len(faces) - int(np.count_nonzero(keep))
     faces = faces[keep]
+    grouped = b''
+    removed_groups = conflicting_groups = 0
+    if labels is not None:
+        # Match the winning triangle's original group. Remap only when a
+        # group no longer has any faces; retain all surviving group boundaries.
+        ordered_labels = labels[order]
+        winning = ordered_labels[first]
+        conflicting_groups = int(np.count_nonzero(ordered_labels != winning[np.cumsum(first) - 1]))
+        retained, remapped = np.unique(labels[keep], return_inverse=True)
+        removed_groups = previous_groups - len(retained)
+        grouped = remapped.astype('<u4', copy=False).tobytes()
     del canonical, order, first, keep
 
     used = np.zeros(len(welded), dtype=bool)
     used[faces] = True
     unused_count = len(welded) - int(np.count_nonzero(used))
     if not any((welded_count, degenerate_count, duplicate_count, unused_count)):
-        return MeshCleanup(source, 0, 0, 0, 0)
+        return MeshCleanup(source, 0, 0, 0, 0, face_groups)
     compact_map = np.cumsum(used, dtype=np.uint32) - 1
     geometry = TriangleGeometry(welded[used].astype('<f8', copy=False).tobytes(),
                                 compact_map[faces].astype('<u4', copy=False).tobytes())
-    return MeshCleanup(geometry, welded_count, degenerate_count, duplicate_count, unused_count)
+    return MeshCleanup(geometry, welded_count, degenerate_count, duplicate_count, unused_count,
+                       grouped, removed_groups, conflicting_groups)

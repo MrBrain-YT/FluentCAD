@@ -1,4 +1,6 @@
 """Project tree and visibility controls."""
+
+from contextlib import contextmanager
 from collections import Counter
 from copy import deepcopy
 from html import escape
@@ -361,6 +363,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
     command_requested = QtCore.Signal(str)
     object_command_requested = QtCore.Signal(str, object)
     mesh_visibility_requested = QtCore.Signal(str, bool)
+    mesh_group_visibility_requested = QtCore.Signal(object, bool)
     surface_body_visibility_requested = QtCore.Signal(str, bool)
     GROUPS = (('Document Settings', 'view_options'), ('Named Views', 'folder'), ('Origin', 'folder'),
               ('Bodies', 'folder'), ('Components', 'folder'), ('Surface Bodies', 'folder'),
@@ -1249,22 +1252,121 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         self.sync_scene_selection(preserve=joint_rows)
         self.tree_changed.emit()
 
-    def set_mesh_rows(self, meshes):
+    def _mesh_row(self, mesh):
+        row = QtWidgets.QTreeWidgetItem([mesh.name])
+        row.setIcon(0, tool_icon('box'))
+        # Mesh preselection is separate from solid selection (OBJECT_ROLE).
+        row.setData(0, QtCore.Qt.UserRole, ('mesh', mesh.identity))
+        row.setData(0, QtCore.Qt.UserRole + 1, f'mesh_properties:{mesh.identity}')
+        tip = f'{mesh.geometry.triangle_count:,} triangles'
+        if mesh.face_groups:
+            tip += f' · {mesh.group_count:,} face groups'
+        row.setToolTip(0, tip)
+        row.setCheckState(0, QtCore.Qt.Checked if mesh.visible else QtCore.Qt.Unchecked)
+        return row
+
+    def _mesh_tree_rows(self, meshes):
         group = self.groups['Mesh Bodies']
+        rows = tuple(group.child(i) for i in range(group.childCount()))
+        if tuple(row.data(0, QtCore.Qt.UserRole) for row in rows) != tuple(
+                ('mesh', mesh.identity) for mesh in meshes):
+            raise RuntimeError('The Mesh Bodies Browser changed; the operation was not applied.')
+        return group, rows
+
+    @contextmanager
+    def mesh_visibility_rows_transaction(self, before, after):
+        group, rows = self._mesh_tree_rows(before)
+
+        def sync(meshes):
+            for row, mesh in zip(rows, meshes, strict=True):
+                row.setCheckState(0, QtCore.Qt.Checked if mesh.visible else QtCore.Qt.Unchecked)
+            self._sync_group_visibility(group)
+
+        with QtCore.QSignalBlocker(self):
+            try:
+                sync(after)
+                yield
+            except Exception:
+                # Qt may already show the clicked value at entry. Use model
+                # state rather than the clicked checkbox to roll back.
+                sync(before)
+                raise
+
+    def append_mesh_rows_transaction(self, before, added):
+        return self.replace_mesh_rows_transaction(before, (*before, *added), append_only=True)
+
+    @contextmanager
+    def replace_mesh_rows_transaction(self, before, after, *, append_only=False):
+        group, rows = self._mesh_tree_rows(before)
+        previous = {mesh.identity: (mesh, row) for mesh, row in zip(before, rows, strict=True)}
+        pending = []
+        for mesh in after:
+            old = previous.get(mesh.identity)
+            pending.append(old[1] if old and old[0] is mesh else self._mesh_row(mesh))
+        after_by_id = {mesh.identity: row for mesh, row in zip(after, pending, strict=True)}
+        ids_by_row = {id(row): identity for identity, (_, row) in previous.items()}
+        hidden = tuple(row.isHidden() for row in rows)
+        folder = group.isHidden(), group.isExpanded(), group.data(0, QtCore.Qt.CheckStateRole)
+        selected, current, column = tuple(self.selectedItems()), self.currentItem(), self.currentColumn()
+        bars = self.horizontalScrollBar(), self.verticalScrollBar()
+        scroll = tuple(bar.value() for bar in bars)
+        words = self.query.casefold().split()
+        section = f"Mesh Bodies {group.text(0)}".casefold()
+
+        def restore_selection(active, items):
+            self.setCurrentItem(active, max(0, column), QtCore.QItemSelectionModel.NoUpdate)
+            for row in self.selectedItems():
+                if row not in items:
+                    row.setSelected(False)
+            for row in items:
+                row.setSelected(True)
+            for bar, value in zip(bars, scroll, strict=True):
+                bar.setValue(value)
+
+        def replacement(row):
+            return after_by_id.get(ids_by_row[id(row)]) if id(row) in ids_by_row else row
+
+        with QtCore.QSignalBlocker(self):
+            try:
+                if append_only:
+                    group.addChildren(pending[len(rows):])
+                else:
+                    group.takeChildren()
+                    group.addChildren(pending)
+                for row in pending:
+                    entry = f'{section} {row.text(0).casefold()}'
+                    row.setHidden(not all(word in entry for word in words))
+                self._sync_group_visibility(group)
+                visible = bool(pending) and (all(word in section for word in words)
+                                             or any(not row.isHidden() for row in pending))
+                group.setHidden(not visible)
+                group.setExpanded(visible and (folder[1] or not rows or bool(words)))
+                restore_selection(replacement(current), tuple(new for row in selected
+                                                               if (new := replacement(row)) is not None))
+                yield
+            except Exception:
+                if append_only:
+                    while group.childCount() > len(rows):
+                        group.takeChild(group.childCount() - 1)
+                else:
+                    group.takeChildren()
+                    group.addChildren(rows)
+                for row, state in zip(rows, hidden, strict=True):
+                    row.setHidden(state)
+                group.setHidden(folder[0])
+                group.setExpanded(folder[1])
+                group.setData(0, QtCore.Qt.CheckStateRole, folder[2])
+                restore_selection(current, selected)
+                raise
+
+    def set_mesh_rows(self, meshes):
+        meshes = tuple(meshes)
+        group = self.groups['Mesh Bodies']
+        pending = tuple(self._mesh_row(mesh) for mesh in meshes)
         with QtCore.QSignalBlocker(self):
             empty = not group.childCount()
             group.takeChildren()
-            for mesh in meshes:
-                row = self._add_item(group, mesh.name, 'box')
-                # Mesh commands accept preselection in the Browser. This
-                # deliberately does not assign OBJECT_ROLE (solid selection).
-                row.setData(0, QtCore.Qt.UserRole, ('mesh', mesh.identity))
-                row.setData(0, QtCore.Qt.UserRole + 1, f'mesh_properties:{mesh.identity}')
-                tip = f'{mesh.geometry.triangle_count:,} triangles'
-                if mesh.face_groups:
-                    tip += f' · {mesh.group_count:,} face groups'
-                row.setToolTip(0, tip)
-                row.setCheckState(0, QtCore.Qt.Checked if mesh.visible else QtCore.Qt.Unchecked)
+            group.addChildren(pending)
             self._sync_group_visibility(group)
             group.setHidden(not meshes)
             if empty and meshes:
@@ -2166,13 +2268,22 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if self.manager is None or item.data(0, QtCore.Qt.CheckStateRole) is None:
             return
         visible = item.checkState(0) == QtCore.Qt.Checked
+        if item is self.groups['Mesh Bodies']:
+            identities = tuple(child.data(0, QtCore.Qt.UserRole)[1] for child in self._visibility_children(item))
+            if identities:
+                self.mesh_group_visibility_requested.emit(identities, visible)
+            return
+        role = item.data(0, QtCore.Qt.UserRole)
+        if role and role[0] == 'mesh':
+            self.mesh_visibility_requested.emit(role[1], visible)
+            return
         target_state = QtCore.Qt.Checked if visible else QtCore.Qt.Unchecked
         bodies_changed = False
         separate_changes = []
 
         def apply(row):
             role = row.data(0, QtCore.Qt.UserRole)
-            if role and role[0] in ('mesh', 'surface_body'):
+            if role and role[0] == 'surface_body':
                 separate_changes.append(tuple(role))
                 return False
             return self._set_geometry_visibility(row, visible, apply_body=False)
@@ -2196,10 +2307,7 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         if bodies_changed:
             self.body_visibility_changed.emit()
         for kind, identity in separate_changes:
-            if kind == 'mesh':
-                self.mesh_visibility_requested.emit(identity, visible)
-            else:
-                self.surface_body_visibility_requested.emit(identity, visible)
+            self.surface_body_visibility_requested.emit(identity, visible)
         if any(kind == 'surface_body' for kind, _ in separate_changes):
             self._surface_body_rows = tuple(
                 (key, name, visible if ('surface_body', key) in separate_changes else shown)

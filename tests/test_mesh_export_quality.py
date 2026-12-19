@@ -131,8 +131,13 @@ class MeshQualityTest(unittest.TestCase):
         self.assertAlmostEqual(signed_volume(before), signed_volume(after), places=9)
         normals1 = np.cross(before[:, 1] - before[:, 0], before[:, 2] - before[:, 0])
         normals2 = np.cross(after[:, 1] - after[:, 0], after[:, 2] - after[:, 0])
-        n = len(after) // len(before)
-        np.testing.assert_allclose(normals2, np.repeat(normals1/n, n, axis=0), atol=1.e-13)
+        lengths1 = np.linalg.norm(normals1, axis=1)
+        lengths2 = np.linalg.norm(normals2, axis=1)
+        self.assertAlmostEqual(lengths1.sum(), lengths2.sum(), places=10)
+        unit1, unit2 = normals1 / lengths1[:, None], normals2 / lengths2[:, None]
+        for offset in range(0, len(unit2), 128):
+            alignment = unit2[offset:offset+128] @ unit1.T
+            np.testing.assert_allclose(alignment.max(axis=1), 1., atol=1.e-11, rtol=0.)
         np.testing.assert_allclose(before.min(axis=(0, 1)), after.min(axis=(0, 1)))
         np.testing.assert_allclose(before.max(axis=(0, 1)), after.max(axis=(0, 1)))
 

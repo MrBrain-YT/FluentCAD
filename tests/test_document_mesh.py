@@ -76,6 +76,21 @@ class MeshFilesTest(unittest.TestCase):
         self.assertFalse(geometry.points.flags.writeable)
         self.assertEqual(TriangleGeometry.unpack(geometry.pack()), geometry)
 
+    def test_mesh_origin_center_uses_retained_bounds_and_ground_only_overrides_z(self):
+        path = self.directory / 'offset.obj'
+        path.write_text('v 8 10 20\nv 12 10 20\nv 8 16 24\nv 90 90 90\nf 1 2 3\n', encoding='ascii')
+        source = read_mesh(path, units='cm').geometry
+        xy = read_mesh(path, units='cm', center='xy').geometry
+        xyz = read_mesh(path, units='cm', center='xyz').geometry
+        on_floor = read_mesh(path, units='cm', center='xyz', ground=True).geometry
+        np.testing.assert_array_equal(xyz.points, source.points - (100., 130., 220.))
+        np.testing.assert_array_equal(xy.points, source.points - (100., 130., 0.))
+        np.testing.assert_array_equal(on_floor.points, source.points - (100., 130., 200.))
+        self.assertEqual(source.indices, xyz.indices)
+        for option in ({'center': 'unknown'}, {'ground': 1}):
+            with self.assertRaisesRegex(ValueError, 'mesh placement'):
+                read_mesh(path, **option)
+
     def test_ascii_and_binary_stl_report_the_same_exact_vertices_and_triangle(self):
         text = self.directory / 'ascii.stl'
         text.write_text(_STL_ASCII, encoding='ascii')
@@ -158,6 +173,7 @@ class MeshWorkflowTest(unittest.TestCase):
         owner.model_browser = browser = ModelBrowser(owner.window)
         browser.refresh(manager)
         browser.mesh_visibility_requested.connect(owner.set_mesh_visibility)
+        browser.mesh_group_visibility_requested.connect(owner.set_mesh_group_visibility)
         owner.view_controls = Mock(snapshot=Mock(return_value={}))
         owner.report_status = Mock()
         owner.history_preview_action = Mock()
@@ -172,7 +188,7 @@ class MeshWorkflowTest(unittest.TestCase):
 
         def import_options(dialog):
             dialog.units.setCurrentIndex(dialog.units.findData('cm'))
-            dialog.center.setChecked(True)
+            dialog.center.setCurrentIndex(dialog.center.findData('xy'))
             dialog.ground.setChecked(True)
             return QtWidgets.QDialog.Accepted
 

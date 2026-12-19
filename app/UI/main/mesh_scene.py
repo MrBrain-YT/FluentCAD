@@ -1,12 +1,14 @@
 """Viewport actors for document meshes, kept out of solid selection/operations."""
 
+from contextlib import contextmanager
 from dataclasses import replace
+from uuid import uuid4
 
 import numpy as np
 import pyvista as pv
 from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkCommonDataModel import vtkPlane
-from vtkmodules.vtkRenderingCore import vtkCellPicker
+from vtkmodules.vtkRenderingCore import vtkCamera, vtkCellPicker, vtkProp, vtkRenderer
 
 from UI.model.document_mesh import mesh_document
 from UI.model.mesh_diagnostics import diagnose_mesh
@@ -23,49 +25,153 @@ def face_group_color(index):
     return _FACE_GROUP_PALETTE[index % len(_FACE_GROUP_PALETTE)]
 
 
+class MeshSceneUpdateError(RuntimeError):
+    """The mesh scene rejected a change before a complete publication."""
+
+
+def _mesh_actor_name(identity):
+    return f'document-mesh-{identity}'
+
+
+def _stage_mesh_actor(mesh):
+    faces = mesh.geometry.faces
+    cells = np.empty((len(faces), 4), dtype=np.int64)
+    cells[:, 0], cells[:, 1:] = 3, faces
+    # A shallow VTK point view must not make immutable document bytes
+    # writable via a NumPy/VTK alias.
+    data = pv.PolyData(mesh.geometry.points.copy(), cells)
+    mapper = pv.DataSetMapper(dataset=data)
+    actor = pv.Actor(mapper=mapper)
+    if mesh.face_groups:
+        data.cell_data['FaceGroupColor'] = _FACE_GROUP_PALETTE[mesh.group_labels % len(_FACE_GROUP_PALETTE)]
+        mapper.SetScalarModeToUseCellFieldData()
+        mapper.SelectColorArray('FaceGroupColor')
+        mapper.SetColorModeToDirectScalars()
+        mapper.ScalarVisibilityOn()
+    else:
+        mapper.ScalarVisibilityOff()
+        actor.prop.color = '#92bba8'
+    actor.SetVisibility(False)
+    actor.SetPickable(False)
+    return actor
+
+
 class MeshScene:
     def __init__(self, plotter):
         self.plotter = plotter
         self.meshes = ()
         self.actors = {}
         self._reports = {}
+        self._updating = False
         self._section_preview = None
         self._section_preview_source = None
 
-    def install(self, meshes):
-        meshes = mesh_document(meshes)
-        previous = {item.identity: item for item in self.meshes}
-        wanted = {item.identity for item in meshes}
-        for key in previous.keys() - wanted:
-            self.plotter.remove_actor(self.actors.pop(key), render=False)
-            self._reports.pop(key, None)
-        for mesh in meshes:
-            key = mesh.identity
-            old = previous.get(key)
-            changed_geometry = old is None or old.geometry is not mesh.geometry
-            if changed_geometry or old.face_groups != mesh.face_groups:
-                if changed_geometry:
-                    self._reports.pop(key, None)
-                faces = mesh.geometry.faces
-                cells = np.empty((len(faces), 4), dtype=np.int64)
-                cells[:, 0], cells[:, 1:] = 3, faces
-                # A shallow VTK point view must not make the immutable
-                # document bytes writable via a NumPy/VTK alias.
-                data = pv.PolyData(mesh.geometry.points.copy(), cells)
-                style = {'color': '#92bba8'}
-                if mesh.face_groups:
-                    data.cell_data['FaceGroupColor'] = _FACE_GROUP_PALETTE[mesh.group_labels % len(_FACE_GROUP_PALETTE)]
-                    style = {'scalars': 'FaceGroupColor', 'preference': 'cell', 'rgb': True, 'show_scalar_bar': False}
-                self.actors[key] = self.plotter.add_mesh(
-                    data, name=f'document-mesh-{key}', pickable=False, reset_camera=False, render=False, **style)
-            self.actors[key].SetVisibility(mesh.visible)
-        self.meshes = meshes
+    def install(self, meshes, *, display=None):
+        """Install one complete mesh batch; optionally render inside the transaction.
 
-    def append(self, mesh):
-        self.install((*self.meshes, mesh))
+        Browser row/selection publication is deliberately a separate caller
+        responsibility. No mesh has a PyVista scalar bar or label; their
+        retained native props therefore require no separate registry teardown.
+        """
+        if self._updating:
+            raise MeshSceneUpdateError('Another mesh scene update is in progress.')
+        self._updating = True
+        try:
+            self._install(mesh_document(meshes), display)
+        finally:
+            self._updating = False
 
-    def remove(self, identity):
-        self.install(mesh for mesh in self.meshes if mesh.identity != identity)
+    def _install(self, meshes, display):
+        renderer = self.plotter.renderer
+        before = self.meshes, self.actors, self._reports
+        previous = {mesh.identity: mesh for mesh in self.meshes}
+        wanted = {mesh.identity: mesh for mesh in meshes}
+        canonical = renderer.actors
+        if any(canonical.get(_mesh_actor_name(key)) is not actor for key, actor in self.actors.items()):
+            raise MeshSceneUpdateError('The mesh actor registry changed outside the scene.')
+        if any(_mesh_actor_name(key) in canonical and key not in self.actors for key in wanted):
+            raise MeshSceneUpdateError('A mesh actor name is already in use.')
+
+        replacements = {key for key, mesh in wanted.items()
+                        if key not in previous or previous[key].geometry is not mesh.geometry
+                        or previous[key].face_groups != mesh.face_groups}
+        removed = (self.actors.keys() - wanted.keys()) | (self.actors.keys() & replacements)
+        retained = {key: actor for key, actor in self.actors.items() if key not in removed}
+        changed_visibility = {key for key, actor in retained.items()
+                              if bool(actor.GetVisibility()) != wanted[key].visible}
+        old_props = {key: (self.actors[key].name, self.actors[key].GetVisibility())
+                     for key in removed | changed_visibility}
+        old_camera = renderer.GetActiveCamera()
+        camera_copy = vtkCamera()
+        camera_copy.DeepCopy(old_camera)
+        old_camera_set = renderer.camera_set
+        pending = {}
+        stamp = uuid4().hex
+        rendered = False
+        try:
+            for key, mesh in wanted.items():
+                if key not in replacements:
+                    continue
+                actor = _stage_mesh_actor(mesh)
+                pending[key] = actor  # remember the prop even if add raises after registration
+                prior = self.actors.get(key)
+                self.plotter.add_actor(actor, name=f'mesh-scene-transaction-stage-{stamp}-{key}', render=False,
+                                       reset_camera=False, remove_existing_actor=False,
+                                       pickable=False if prior is None else bool(prior.GetPickable()))
+                if not renderer.HasViewProp(actor):
+                    raise MeshSceneUpdateError('The renderer did not attach a mesh actor.')
+            # Keep all old registered props until every draw callback can
+            # succeed. Only hide and temporarily rename superseded props.
+            # We can then roll back without recreating a mesh, repicking it,
+            # re-applying scalar colors, or changing renderer prop order.
+            for key in removed:
+                actor = self.actors[key]
+                actor.SetVisibility(False)
+                actor.name = f'mesh-scene-transaction-retired-{stamp}-{key}'
+            for key, actor in pending.items():
+                actor.name = _mesh_actor_name(key)
+                actor.SetVisibility(wanted[key].visible)
+            for key in changed_visibility:
+                retained[key].SetVisibility(wanted[key].visible)
+            self.meshes = meshes
+            self.actors = {key: (pending[key] if key in pending else retained[key]) for key in wanted}
+            self._reports = {key: value for key, value in self._reports.items()
+                             if key in wanted and previous[key].geometry is wanted[key].geometry}
+            if display is not None:
+                rendered = True
+                display()
+        except Exception as exc:
+            self.meshes, self.actors, self._reports = before
+            for actor in pending.values():
+                if renderer.HasViewProp(actor):
+                    vtkRenderer.RemoveViewProp(renderer, actor)
+            for key, (name, visible) in old_props.items():
+                actor = self.actors[key]
+                actor.name = name
+                vtkProp.SetVisibility(actor, visible)
+            if renderer.GetActiveCamera() is not old_camera:
+                renderer.SetActiveCamera(old_camera)
+            old_camera.DeepCopy(camera_copy)
+            renderer.camera_set = old_camera_set
+            if rendered:
+                # The failed callback may already have painted or mirrored a
+                # candidate frame. Redraw the restored props without invoking
+                # the failed Python display callback a second time.
+                try:
+                    self.plotter.ren_win.Render()
+                except Exception:
+                    pass  # the native renderer may be unavailable; model/props are restored
+            raise MeshSceneUpdateError(f'Mesh scene update rejected: {exc}') from exc
+        # The only operation left removes hidden, superseded props by
+        # handle through VTK. No Python render/add/remove hook remains.
+        for key in removed:
+            vtkRenderer.RemoveViewProp(renderer, before[1][key])
+
+    def append(self, mesh, *, display=None):
+        self.install((*self.meshes, mesh), display=display)
+
+    def remove(self, identity, *, display=None):
+        self.install((mesh for mesh in self.meshes if mesh.identity != identity), display=display)
 
     def find(self, identity):
         return next((item for item in self.meshes if item.identity == identity), None)
@@ -123,6 +229,45 @@ class MeshScene:
         data.GetCellData().Modified()
         self.plotter.render()
 
+    @contextmanager
+    def review_group_result(self, source, geometry, labels, group, *, other_sources=()):
+        """Show the candidate privately in place of its unchanged source meshes."""
+        witnesses = []
+        for mesh in (source, *other_sources):
+            original = self.actors.get(mesh.identity)
+            if original is None or self.find(mesh.identity) is not mesh:
+                raise MeshSceneUpdateError('The source mesh or document changed.')
+            witnesses.append((mesh, original, original.GetVisibility()))
+        candidate = replace(source, geometry=geometry, face_groups=labels, visible=True)
+        preview = _stage_mesh_actor(candidate)
+        if group is not None:
+            field = preview.GetMapper().GetInput().GetCellData().GetArray('FaceGroupColor')
+            colors = vtk_to_numpy(field)
+            selected = candidate.group_labels == group
+            colors[selected] = (255, 215, 83)
+            colors[~selected] = colors[~selected] // 2 + 42
+            field.Modified()
+        preview.GetProperty().SetEdgeVisibility(True)
+        preview.SetUseBounds(False)
+        renderer = self.plotter.renderer
+        try:
+            self.plotter.add_actor(preview, name='mesh-group-review-' + uuid4().hex,
+                                  pickable=False, reset_camera=False, render=False, remove_existing_actor=False)
+            if not renderer.HasViewProp(preview):
+                raise MeshSceneUpdateError('The renderer did not attach the mesh preview.')
+            preview.SetVisibility(True)
+            for _, original, _ in witnesses:
+                original.SetVisibility(False)
+            self.plotter.render()
+            yield
+        finally:
+            if renderer.HasViewProp(preview):
+                vtkRenderer.RemoveViewProp(renderer, preview)
+            for mesh, original, visible in witnesses:
+                if self.find(mesh.identity) is mesh and self.actors.get(mesh.identity) is original:
+                    original.SetVisibility(visible)
+            self.plotter.render()
+
     def preview_section(self, paths, identity=None, origin=None, normal=None):
         """Show world-space contour polylines without picking or changing camera bounds."""
         actor = self._section_preview
@@ -171,11 +316,10 @@ class MeshScene:
                 self._section_preview_source = (mapper, clip)
         self.plotter.render()
 
-    def set_visible(self, identity, visible):
+    def set_visible(self, identity, visible, *, display=None):
         mesh = self.find(identity)
         if mesh is None or visible == mesh.visible:
             return False
-        self.actors[identity].SetVisibility(visible)
-        self.meshes = tuple(replace(item, visible=visible) if item.identity == identity else item
-                            for item in self.meshes)
+        self.install((replace(item, visible=visible) if item.identity == identity else item
+                      for item in self.meshes), display=display)
         return True

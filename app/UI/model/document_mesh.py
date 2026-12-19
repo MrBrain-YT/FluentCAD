@@ -232,8 +232,15 @@ def _convex_polygon(points, face):
 
 
 def _obj(data):
-    points, faces = [], []
+    points, faces, labels = [], [], []
+    default = (b'default',)
+    active = default
+    groups = {default: 0}
     for tokens in _lines(data):
+        comment = next((i for i, token in enumerate(tokens) if token.startswith(b'#')), len(tokens))
+        tokens = tokens[:comment]
+        if not tokens:
+            continue
         tag = tokens[0]
         if tag == b'v':
             if len(tokens) != 4:
@@ -241,6 +248,13 @@ def _obj(data):
             if len(points) >= MAX_POINTS:
                 raise ValueError('The OBJ exceeds the supported vertex count.')
             points.append(_vertex(tokens[1:]))
+        elif tag == b'g':
+            names = tokens[1:]
+            if len(names) > 32 or any(len(name) > 128 for name in names):
+                raise ValueError('OBJ group names exceed the supported limits.')
+            # The set of simultaneous OBJ group names is one indexed label;
+            # repeated or differently ordered declarations remain equivalent.
+            active = tuple(sorted(set(names))) or default
         elif tag == b'f':
             if not 4 <= len(tokens) <= 65:
                 raise ValueError('An OBJ face must contain 3 to 64 vertices.')
@@ -260,10 +274,16 @@ def _obj(data):
             if len(face) > 3:
                 _convex_polygon(points, face)
             faces.extend((face[0], face[i], face[i + 1]) for i in range(1, len(face) - 1))
-        # Non-geometry records are ignored, including external references.
+            labels.extend([groups.setdefault(active, len(groups))] * (len(face) - 2))
+        # Other records, including every external reference, remain ignored.
     if not points or not faces:
         raise ValueError('The OBJ does not contain polygonal geometry.')
-    return np.asarray(points, dtype=float), np.asarray(faces, dtype='<u4')
+    # Use stable lexical order of the group sets, not first triangle order.
+    rank = np.empty(len(groups), dtype='<u4')
+    for ordinal, names in enumerate(sorted(groups)):
+        rank[groups[names]] = ordinal
+    return (np.asarray(points, dtype=float), np.asarray(faces, dtype='<u4'),
+            rank[np.asarray(labels, dtype='<u4')], rank[0])
 
 
 def read_mesh(path, *, units='mm', center=False, ground=False):
@@ -274,10 +294,15 @@ def read_mesh(path, *, units='mm', center=False, ground=False):
         raise ValueError('Choose an STL, OBJ, or 3MF mesh file.')
     if suffix != '.3mf' and units not in LENGTH_UNITS:
         raise ValueError('Choose valid source mesh units.')
+    if type(center) is bool:  # Existing callers: True meant the XY footprint only.
+        center = 'xy' if center else 'source'
+    if type(center) is not str or center not in ('source', 'xy', 'xyz') or type(ground) is not bool:
+        raise ValueError('Choose a supported mesh placement.')
     with path.open('rb') as stream:
         data = stream.read(MAX_INPUT_BYTES + 1)
     if len(data) > MAX_INPUT_BYTES:
         raise ValueError('The mesh file is larger than 32 MiB.')
+    labels, default_group = None, None
     if suffix == '.stl':
         points = _stl(data)
         if not np.isfinite(points).all() or (np.abs(points) > _MAX_COORDINATE).any():
@@ -285,7 +310,7 @@ def read_mesh(path, *, units='mm', center=False, ground=False):
         points, inverse = np.unique(points, axis=0, return_inverse=True)
         faces = np.asarray(inverse.reshape(-1, 3), dtype='<u4')
     elif suffix == '.obj':
-        points, faces = _obj(data)
+        points, faces, labels, default_group = _obj(data)
     else:
         points, faces = read_3mf_geometry(data, point_limit=MAX_POINTS, triangle_limit=MAX_TRIANGLES)
     points = np.asarray(points, dtype='<f8')
@@ -294,16 +319,25 @@ def read_mesh(path, *, units='mm', center=False, ground=False):
     # Bound and place only the vertices actually used by triangles.
     triangle = points[faces]
     normals = np.cross(triangle[:, 1] - triangle[:, 0], triangle[:, 2] - triangle[:, 0])
-    faces = faces[np.any(normals != 0., axis=1)]
+    keep = np.any(normals != 0., axis=1)
+    faces = faces[keep]
+    face_groups = b''
+    if labels is not None and np.any((retained_labels := labels[keep]) != default_group):
+        _, remapped = np.unique(retained_labels, return_inverse=True)
+        face_groups = remapped.astype('<u4', copy=False).tobytes()
     if not len(faces):
         raise ValueError('The mesh does not contain any non-degenerate triangles.')
     used, remap = np.unique(faces, return_inverse=True)
     points = points[used]
     faces = np.asarray(remap.reshape(-1, 3), dtype='<u4')
-    if center:
-        points[:, :2] -= .5 * (points[:, :2].min(axis=0) + points[:, :2].max(axis=0))
+    if center != 'source':
+        # Ground overrides only Z, so avoid an unnecessary round trip through
+        # a centered altitude when the mesh is going directly on the floor.
+        axes = 3 if center == 'xyz' and not ground else 2
+        placed = points[:, :axes]
+        placed -= .5 * (placed.min(axis=0) + placed.max(axis=0))
     if ground:
         points[:, 2] -= points[:, 2].min()
     geometry = TriangleGeometry(points.astype('<f8', copy=False).tobytes(), faces.tobytes())
     name = ''.join(char for char in path.stem if char.isprintable()).strip()[:120] or 'Imported Mesh'
-    return MeshBody(uuid4().hex, name, geometry)
+    return MeshBody(uuid4().hex, name, geometry, face_groups=face_groups)

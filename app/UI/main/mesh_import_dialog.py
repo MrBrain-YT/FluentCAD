@@ -19,9 +19,13 @@ class MeshImportDialog(QtWidgets.QDialog):
                 self.units.addItem(value, value)
             self.units.setCurrentIndex(max(0, self.units.findData(unit)))
         layout.addRow(text('Mesh source units'), self.units)
-        self.center = QtWidgets.QCheckBox(text('Center in XY'))
+        self.center = QtWidgets.QComboBox()
+        self.center.addItem(text('Keep source position'), 'source')
+        self.center.addItem(text('Center in XY'), 'xy')
+        self.center.addItem(text('Center at origin (XYZ)'), 'xyz')
         self.ground = QtWidgets.QCheckBox(text('Move to Ground (Z = 0)'))
-        layout.addRow(self.center)
+        self.ground.setToolTip(text('When enabled, the bottom is placed at Z = 0 regardless of centering.'))
+        layout.addRow(text('Mesh placement'), self.center)
         layout.addRow(self.ground)
         note = QtWidgets.QLabel(text('Inserted as a separate mesh, not a solid body.'))
         note.setWordWrap(True)
@@ -36,4 +40,4 @@ class MeshImportDialog(QtWidgets.QDialog):
         layout.addRow(buttons)
 
     def options(self):
-        return {'units': self.units.currentData(), 'center': self.center.isChecked(), 'ground': self.ground.isChecked()}
+        return {'units': self.units.currentData(), 'center': self.center.currentData(), 'ground': self.ground.isChecked()}

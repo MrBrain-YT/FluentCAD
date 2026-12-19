@@ -79,6 +79,7 @@ from UI.main.appearance_dialog import AppearanceDialog
 from UI.main.measure_dialog import MeasureDialog
 from UI.main.measure_overlay import MeasureOverlay
 from UI.main.mesh_import_dialog import MeshImportDialog
+from UI.main.mesh_publication import publish_mesh_collection
 from UI.main.mesh_properties_dialog import MeshPropertiesDialog
 from UI.main.mesh_repair_dialog import MeshRepairDialog
 from UI.main.mesh_scene import MeshScene
@@ -182,6 +183,7 @@ class LayoutManager:
         self.add_3d_viewport()
         self.mesh_scene = MeshScene(self.plotter)
         self.model_browser.mesh_visibility_requested.connect(self.set_mesh_visibility)
+        self.model_browser.mesh_group_visibility_requested.connect(self.set_mesh_group_visibility)
         self.surface_body_scene = SurfaceBodyScene(self.plotter)
         self.model_browser.surface_body_visibility_requested.connect(self.set_surface_body_visibility)
         self.action_manager.sketch_annotations_callback = self.model_browser.set_sketch_annotations
@@ -3027,42 +3029,75 @@ class LayoutManager:
         if not self._direct_model_allowed():
             return False
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        manager = self.action_manager
+        scene = self.mesh_scene
+        before = scene.meshes
+        documents = getattr(self, 'documents', None)
+        source = getattr(documents, 'current', None)
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self.window, translate('Insert Mesh'), '',
                                                         translate('Mesh files (*.stl *.obj *.3mf)'))
         if not path:
             return False
-        manager = self.action_manager
+        if getattr(documents, 'current', None) is not source or scene.meshes is not before:
+            self.report_status(translate('The mesh collection changed; the operation was not applied.'))
+            return False
         dialog = MeshImportDialog(manager.document_units, self.window, translate=translate,
                                   use_file_units=Path(path).suffix.casefold() == '.3mf')
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted:
                 return False
             mesh = read_mesh(path, **dialog.options())
-            only_mesh = not self.document_meshes() and manager.current_part is None
-            self.mesh_scene.append(mesh)
+            only_mesh = not before and manager.current_part is None
+
+            def draw():
+                if only_mesh:
+                    self.plotter.reset_camera(render=False)
+                manager.refresh_camera_clipping()
+                self.plotter.render()
+
+            if getattr(documents, 'current', None) is not source:
+                raise ValueError(translate('The mesh collection changed; the operation was not applied.'))
+            if not self._direct_model_allowed():
+                return False
+            publish_mesh_collection(self, scene, before, (*before, mesh), display=draw,
+                                    append_only=True, label='Insert Mesh')
         except (ValueError, OSError, RuntimeError) as exc:
             self.report_status(str(exc))
             return False
         finally:
             dialog.deleteLater()
-        self.model_browser.set_mesh_rows(self.document_meshes())
-        if only_mesh:
-            self.plotter.reset_camera(render=False)
-        manager.refresh_camera_clipping()
-        self.plotter.render()
-        if (documents := getattr(self, 'documents', None)) is not None:
+        if documents is not None:
             documents.refresh()
         self.report_status(translate('Inserted mesh: {name} ({count} triangles).')
                            .format(name=mesh.name, count=mesh.geometry.triangle_count))
         return True
 
     def set_mesh_visibility(self, identity, visible):
-        if not self.mesh_scene.set_visible(identity, visible):
+        return self.set_mesh_group_visibility((identity,), visible)
+
+    def set_mesh_group_visibility(self, identities, visible):
+        from dataclasses import replace
+
+        scene = self.mesh_scene
+        before = scene.meshes
+        keys = set(identities)
+        after = tuple(replace(mesh, visible=visible) if mesh.identity in keys and mesh.visible != visible
+                      else mesh for mesh in before)
+        if all(old is new for old, new in zip(before, after)):
             return False
-        self.action_manager.refresh_camera_clipping()
+
+        def draw():
+            self.action_manager.refresh_camera_clipping()
+            self.plotter.render()
+
+        try:
+            publish_mesh_collection(self, scene, before, after, display=draw, visibility_only=True,
+                                    label='Show Mesh Body' if visible else 'Hide Mesh Body')
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(str(exc))
+            return False
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
-        # Model Browser renders after applying all child visibility changes.
         return True
 
     def sync_surface_bodies(self):
@@ -4939,7 +4974,7 @@ class LayoutManager:
         dialog = MeshPropertiesDialog(mesh, report, self.action_manager.document_units, self.window,
                                       translate=translate)
         try:
-            dialog.exec()
+            self.exec_viewport_tool(dialog)
         finally:
             dialog.deleteLater()
         return True
@@ -4951,7 +4986,11 @@ class LayoutManager:
         if source is None:
             return False
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        cleanup = clean_mesh_copy(source.geometry)
+        try:
+            cleanup = clean_mesh_copy(source.geometry, face_groups=source.face_groups)
+        except ValueError as exc:
+            self.report_status(translate(str(exc)))
+            return False
         if cleanup.geometry is None:
             self.report_status(translate('Cleanup would leave no triangles. The source was not changed.'))
             return False
@@ -4968,7 +5007,7 @@ class LayoutManager:
             if name.casefold() not in used:
                 break
             counter += 1
-        copy = MeshBody(uuid4().hex, name, cleanup.geometry, visible=False)
+        copy = MeshBody(uuid4().hex, name, cleanup.geometry, visible=False, face_groups=cleanup.face_groups)
         try:
             mesh_document((*before, copy))
         except ValueError as exc:
@@ -4976,7 +5015,7 @@ class LayoutManager:
             return False
         dialog = MeshRepairDialog(source, cleanup, self.window, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted:
                 return False
         finally:
             dialog.deleteLater()
@@ -4984,12 +5023,11 @@ class LayoutManager:
             self.report_status(translate('The mesh collection changed. No cleaned copy was created.'))
             return False
         try:
-            scene.append(copy)
+            publish_mesh_collection(self, scene, before, (*before, copy), display=self.plotter.render,
+                                    append_only=True, label='Repair Mesh as Copy')
         except (ValueError, RuntimeError) as exc:
             self.report_status(str(exc))
             return False
-        self.model_browser.set_mesh_rows(scene.meshes)
-        self.plotter.render()
         if (documents := getattr(self, 'documents', None)) is not None:
             documents.refresh()
         self.report_status(translate('Cleaned copy added under Mesh Bodies. The source was not changed.'))

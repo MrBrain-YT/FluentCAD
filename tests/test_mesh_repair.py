@@ -53,6 +53,23 @@ class MeshRepairKernelTest(unittest.TestCase):
         self.assertEqual(report.boundary_edges, 3)  # Repair does not fill holes.
         self.assertEqual(report.area_mm2, 50.)
 
+    def test_repair_maps_surviving_groups_by_source_face_not_geometry_order(self):
+        source = _geometry([(0, 0, 0), (10, 0, 0), (0, 10, 0), (0, 0, 0),
+                            (0, -10, 0), (20, 0, 0), (20, 10, 0)],
+                           [(0, 1, 2), (2, 1, 3), (0, 1, 5),
+                            (3, 4, 1), (1, 5, 6), (1, 6, 2)])
+        groups = np.asarray([2, 0, 1, 2, 3, 3], dtype='<u4').tobytes()
+        cleanup = clean_mesh_copy(source, face_groups=groups)
+        self.assertEqual(cleanup.geometry.triangle_count, 4)
+        self.assertEqual(cleanup.removed_groups, 2)
+        self.assertEqual(cleanup.conflicting_duplicate_groups, 1)
+        np.testing.assert_array_equal(np.frombuffer(cleanup.face_groups, dtype='<u4'), [0, 0, 1, 1])
+        same = clean_mesh_copy(cleanup.geometry, face_groups=cleanup.face_groups)
+        self.assertFalse(same.changed)
+        self.assertEqual(same.face_groups, cleanup.face_groups)
+        with self.assertRaisesRegex(ValueError, 'Invalid mesh face groups'):
+            clean_mesh_copy(source, face_groups=b'bad')
+
     def test_near_vertices_do_not_weld_and_clean_mesh_is_a_no_op(self):
         source = _geometry([(0, 0, 0), (1e-12, 0, 0), (0, 1, 0), (1, 0, 0)], [(0, 2, 3), (1, 2, 3)])
         cleanup = clean_mesh_copy(source)
@@ -84,7 +101,8 @@ class MeshRepairWorkflowTest(unittest.TestCase):
         owner.model_browser = browser = ModelBrowser(owner.window)
         owner.report_status = Mock()
         owner.documents = Mock()
-        source = MeshBody(uuid4().hex, 'Panel', _dirty_mesh())
+        source = MeshBody(uuid4().hex, 'Panel', _dirty_mesh(),
+                          face_groups=np.asarray([1, 0, 2, 2], dtype='<u4').tobytes())
         owner.mesh_scene.append(source)
         browser.refresh(manager)
         browser.set_mesh_rows(owner.document_meshes())
@@ -131,6 +149,8 @@ class MeshRepairWorkflowTest(unittest.TestCase):
         self.assertNotEqual(copy.identity, source.identity)
         self.assertNotEqual(copy.name, source.name)
         self.assertFalse(copy.visible)
+        self.assertEqual(copy.group_count, 1)
+        self.assertEqual(original_mesh.group_count, 3)
         self.assertTrue(original_mesh.visible)
         self.assertIs(owner.mesh_scene.actors[source.identity], actor)
         self.assertIs(actor.GetMapper().GetInput(), data)

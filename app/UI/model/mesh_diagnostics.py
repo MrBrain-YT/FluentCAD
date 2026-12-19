@@ -28,7 +28,7 @@ class MeshDiagnostics:
                     self.duplicate_faces, self.degenerate_faces, self.coincident_vertices))
 
 
-def _edge_counts(faces, points_count):
+def _edge_groups(faces, points_count):
     # 1.5 million edges at the import cap. Group in a compact integer array;
     # a Python dictionary of tuples would use far more memory.
     records = np.empty((3, len(faces)), dtype=np.uint64)
@@ -44,8 +44,30 @@ def _edge_counts(faces, points_count):
     group_start = np.r_[0, np.flatnonzero(identities[:-1] != identities[1:]) + 1]
     counts = np.diff(np.r_[group_start, len(records)])
     pairs = group_start[counts == 2]
-    return (int(np.count_nonzero(counts == 1)), int(np.count_nonzero(counts > 2)),
-            int(np.count_nonzero(records[pairs] == records[pairs + 1])))
+    return records, (group_start[counts == 1], group_start[counts > 2],
+                     pairs[records[pairs] == records[pairs + 1]])
+
+
+def _edge_counts(faces, points_count):
+    _, groups = _edge_groups(faces, points_count)
+    return tuple(map(len, groups))
+
+
+def mesh_topology_counts(geometry):
+    return _edge_counts(geometry.faces, geometry.point_count)
+
+
+def problem_edge_pairs(geometry, *, limit=20_000):
+    if type(limit) is not int or not 1 <= limit <= 20_000:
+        raise ValueError('Invalid mesh issue preview limit.')
+    records, groups = _edge_groups(geometry.faces, geometry.point_count)
+    out = []
+    for group in groups:
+        if len(group) > limit:
+            group = group[np.linspace(0, len(group) - 1, limit, dtype=np.int64)]
+        identity = records[group] >> 1
+        out.append(np.column_stack((identity // geometry.point_count, identity % geometry.point_count)))
+    return tuple(out)
 
 
 def _duplicate_rows(rows):

@@ -2,6 +2,8 @@
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.model.mesh_diagnostics import mesh_topology_counts
+
 
 class MeshRepairDialog(QtWidgets.QDialog):
     def __init__(self, source, cleanup, parent=None, *, translate=None):
@@ -23,7 +25,20 @@ class MeshRepairDialog(QtWidgets.QDialog):
         ):
             self.counts[key] = value = QtWidgets.QLabel(f'{count:,}')
             form.addRow(text(label), value)
+        before_edges = mesh_topology_counts(source.geometry)
+        after_edges = mesh_topology_counts(cleanup.geometry)
+        for label, before, after in zip(('Open boundary edges', 'Non-manifold edges', 'Same-direction shared edges'),
+                                        before_edges, after_edges, strict=True):
+            form.addRow(text(label), QtWidgets.QLabel(f'{before:,} → {after:,}'))
+        if source.face_groups:
+            form.addRow(text('Face groups with no surviving triangles'), QtWidgets.QLabel(f'{cleanup.removed_groups:,}'))
+            form.addRow(text('Discarded duplicates with a different group from the kept triangle'),
+                        QtWidgets.QLabel(f'{cleanup.conflicting_duplicate_groups:,}'))
         layout.addLayout(form)
+        if any(after > before for before, after in zip(before_edges[1:], after_edges[1:])):
+            warning = QtWidgets.QLabel(text('Exact welding increases the number of mesh edge conflicts in this copy.'))
+            warning.setWordWrap(True)
+            layout.addWidget(warning)
         self.summary = QtWidgets.QLabel(text('Triangles: {before} → {after}').format(
             before=f'{source.geometry.triangle_count:,}', after=f'{cleanup.geometry.triangle_count:,}'))
         layout.addWidget(self.summary)
@@ -34,7 +49,11 @@ class MeshRepairDialog(QtWidgets.QDialog):
         layout.addWidget(note)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
         self.create = buttons.addButton(text('Create Cleaned Copy'), QtWidgets.QDialogButtonBox.AcceptRole)
-        self.create.setDefault(True)
+        if any(after > before for before, after in zip(before_edges[1:], after_edges[1:])):
+            self.create.setAutoDefault(False)
+            buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
+        else:
+            self.create.setDefault(True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

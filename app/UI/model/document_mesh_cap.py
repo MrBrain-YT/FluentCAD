@@ -40,7 +40,7 @@ def _cross(a, b):
     return a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
 
 
-def close_planar_cut(geometry, axis, offset, *, cancelled=None):
+def close_planar_cut(geometry, axis, offset, *, indexed_only=False, cancelled=None):
     """Preserve every indexed seam edge, including collinear subdivisions."""
     if cancelled is not None and cancelled():
         return None
@@ -49,10 +49,13 @@ def close_planar_cut(geometry, axis, offset, *, cancelled=None):
     edges = _directed_boundary(faces, len(points))
     if not len(edges) or np.any(points[edges, axis] != offset):
         raise ValueError('Only edges on the cut plane can be filled.')
-    try:
-        cap_points, cap = _convex_cap(points, edges, axis, offset)
-    except ValueError:
-        cap_points = points
+    cap_points, cap = points, None
+    if not indexed_only:
+        try:
+            cap_points, cap = _convex_cap(points, edges, axis, offset)
+        except ValueError:
+            pass
+    if cap is None:
         cap = triangulate_cut_loops(points, edges, axis, cancelled=cancelled)
         if cap is None:
             return None

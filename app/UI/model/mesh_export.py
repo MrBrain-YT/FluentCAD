@@ -201,7 +201,7 @@ def _write_constrained_stl(target, meshes, *, ascii_mode):
 
 def save_mesh(part, path, body_indices, *, format_name='stl-binary', separate=False,
               deviation=0.1, normal_angle=15.0, names=(), colors=None, prepared=None,
-              max_edge_length=None, max_aspect_ratio=None):
+              max_edge_length=None, max_aspect_ratio=None, before_replace=None):
     """Export the chosen solids at their world placement in model millimeters."""
     if prepared is None:
         prepared = prepare_mesh(part, body_indices, format_name=format_name, separate=separate,
@@ -239,6 +239,8 @@ def save_mesh(part, path, body_indices, *, format_name='stl-binary', separate=Fa
                 if not writer.Write(prepared.stl_shapes[ordinal], str(target)):
                     raise OSError(f'Could not write {output.name}.')
             staged.append(target)
+        if before_replace is not None:
+            before_replace()
         for temporary, output in zip(staged, paths, strict=True):
             temporary.replace(output)
     return paths
