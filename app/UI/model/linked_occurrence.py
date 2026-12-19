@@ -7,7 +7,15 @@ from uuid import uuid4
 
 import build123d as cad
 
-from UI.model.component_graph import EXTERNAL_KIND, LINKED_KIND, component_occurrence_projection
+from UI.model.component_graph import COMPONENT_MIRROR_KIND, EXTERNAL_KIND, LINKED_KIND, component_occurrence_projection
+from UI.model.component_path_pattern import (
+    COMPONENT_PATH, component_path_dependency, component_path_location, component_path_settings, pose_values,
+)
+
+
+from UI.model.component_axis_pattern import (
+    COMPONENT_AXIS_PATTERN, component_axis_dependency, component_axis_locations, component_axis_settings,
+)
 
 
 MAX_MEMBERS = 64
@@ -23,19 +31,34 @@ def instance_arguments(feature):
     from UI.model.component_graph import valid_component_identity
 
     args = feature.parameters
-    if feature.input_id is None or set(args) != {'component', 'original', 'occurrence', 'members', 'offset'}:
+    fields = {'component', 'original', 'occurrence', 'members', 'offset'}
+    if feature.input_id is None or set(args) - {'rotation', COMPONENT_PATH, COMPONENT_AXIS_PATTERN} != fields:
         raise ValueError('Invalid linked component data.')
     component, original, occurrence, members, offset = (
         args['component'], args['original'], args['occurrence'], args['members'], args['offset'])
+    rotation = args.get('rotation')
+    if COMPONENT_AXIS_PATTERN in args:
+        component_axis_settings(args[COMPONENT_AXIS_PATTERN])
+        if 'rotation' in args or COMPONENT_PATH in args or offset != [0., 0., 0.]:
+            raise ValueError('A linked axis occurrence cannot also have a fixed pose or path.')
+    if COMPONENT_PATH in args:
+        component_path_settings(args[COMPONENT_PATH])
+        if 'rotation' in args or offset != [0., 0., 0.]:
+            raise ValueError('A linked path occurrence cannot also have a fixed pose.')
+    if 'rotation' in args and (not isinstance(rotation, list) or len(rotation) != 2
+                               or rotation[0] not in ('X', 'Y', 'Z')
+                               or type(rotation[1]) not in (int, float)
+                               or not 1.e-7 < abs(rotation[1]) < 360. - 1.e-7):
+        raise ValueError('Invalid linked component rotation.')
     if (not is_token(component) or not valid_component_identity(original) or
             not valid_component_identity(occurrence) or original == occurrence or
             not isinstance(members, list) or not 1 <= len(members) <= MAX_MEMBERS or
             any(not is_token(body, 4096) for body in members) or len(set(members)) != len(members) or
             not isinstance(offset, list) or len(offset) != 3 or
             any(type(value) not in (int, float) or not -MAX_OFFSET <= value <= MAX_OFFSET for value in offset) or
-            not any(abs(value) > 1.e-8 for value in offset)):
+            (rotation is None and not {COMPONENT_PATH, COMPONENT_AXIS_PATTERN} & args.keys() and not any(abs(value) > 1.e-8 for value in offset))):
         raise ValueError('Invalid linked component source or root XYZ offset.')
-    return component, original, occurrence, tuple(members), offset
+    return component, original, occurrence, tuple(members), offset, rotation
 
 
 def member_name(feature_id, identity):
@@ -43,12 +66,45 @@ def member_name(feature_id, identity):
     return f'body:{feature_id}:linked:{suffix}'
 
 
-def linked_record_offset(offset):
-    x, y, z = offset
-    return (1., 0., 0., x, 0., 1., 0., y, 0., 0., 1., z)
+def linked_location(offset, rotation=None):
+    if rotation is None:
+        return cad.Pos(*offset)
+    axis, angle = rotation
+    return cad.Pos(*offset) * cad.Rot(*(angle if coord == axis else 0. for coord in 'XYZ'))
 
 
-def _source_members(record, ownership, names, bodies):
+def linked_record_offset(offset, rotation=None):
+    if rotation is None:
+        x, y, z = offset
+        return (1., 0., 0., x, 0., 1., 0., y, 0., 0., 1., z)
+    transform = linked_location(offset, rotation).wrapped.Transformation()
+    return tuple(transform.Value(i, j) for i in (1, 2, 3) for j in (1, 2, 3, 4))
+
+
+def linked_parameters_location(args, results):
+    if COMPONENT_PATH in args:
+        return component_path_location(args[COMPONENT_PATH], results)
+    if COMPONENT_AXIS_PATTERN in args:
+        return component_axis_locations(args[COMPONENT_AXIS_PATTERN], results, indexed=True)[0]
+    return linked_location(args['offset'], args.get('rotation'))
+
+
+def linked_pose_record(args, results):
+    if {COMPONENT_PATH, COMPONENT_AXIS_PATTERN} & args.keys():
+        return pose_values(linked_parameters_location(args, results))
+    return linked_record_offset(args['offset'], args.get('rotation'))
+
+
+def same_linked_pose(first, second):
+    return all(abs(a - b) <= 1.e-7 for a, b in zip(first, second, strict=True))
+
+
+def _source_members(record, ownership, names, bodies, *, records):
+    from UI.model.component_graph import descendant_components
+
+    if (record.occurrence.owner_definition_id is not None
+            or descendant_components(records, record.definition.identity)):
+        raise ValueError('This operation does not support nested components.')
     members = {identity for identity, occurrence in ownership.items() if occurrence == record.occurrence.identity}
     counts = Counter(names)
     if not members or len(members) > MAX_MEMBERS or len(names) != len(bodies) or any(
@@ -76,7 +132,7 @@ def prepare_linked_instance(graph, occurrence, offset):
         raise ValueError('The original local component is unavailable.')
     source_record = records[source_key]
     members = _source_members(source_record, ownership, graph.body_names[graph.latest_solid_id],
-                              list(graph.latest_solid.solids()))
+                              list(graph.latest_solid.solids()), records=records)
     feature = Feature.create('Paste Linked Component', LINKED_KIND, {
         'component': source_key, 'original': source_record.occurrence.identity,
         'occurrence': uuid4().hex, 'members': list(members), 'offset': list(offset),
@@ -87,32 +143,67 @@ def prepare_linked_instance(graph, occurrence, offset):
     return candidate, feature.id
 
 
+def linked_input_after_suppression(feature, prefix, results):
+    """Skip only explicitly suppressed predecessors of this same associative pattern."""
+    source = feature.input_id
+    option = COMPONENT_AXIS_PATTERN if COMPONENT_AXIS_PATTERN in feature.parameters else COMPONENT_PATH
+    expected = feature.parameters.get(option)
+    if not isinstance(expected, dict) or source in results:
+        return source
+    own_group = {key: value for key, value in expected.items() if key != 'index'}
+    steps = {entry.id: entry for entry in prefix}
+    ordinal = expected.get('index')
+    while source not in results and type(ordinal) is int and ordinal > 1:
+        step = steps.get(source)
+        if step is None or not step.suppressed or step.kind != LINKED_KIND:
+            break
+        data = step.parameters.get(option)
+        if (not isinstance(data, dict) or data.get('index') != ordinal - 1
+                or {key: value for key, value in data.items() if key != 'index'} != own_group
+                or step.parameters.get('component') != feature.parameters.get('component')):
+            break
+        source = step.input_id
+        ordinal -= 1
+    return source
+
+
 def build_linked_instance(feature, prefix, results, body_names):
     from UI.model.feature_graph import FeatureGraph
 
-    canonical, original, _, expected, offset = instance_arguments(feature)
+    canonical, original, _, expected, _, _ = instance_arguments(feature)
     if not any(step.id == canonical and step.kind == 'component_create' for step in prefix):
         raise ValueError('The source component must be earlier in the Timeline.')
-    src = feature.input_id
+    src = linked_input_after_suppression(feature, prefix, results)
     if src != FeatureGraph._solid_id(prefix, results, len(prefix)):
         return None, (), 'The linked copy no longer follows the active solid result.'
     records, _, owners = component_occurrence_projection(SimpleNamespace(features=prefix, results=results))
     record = records.get(canonical)
     if record is None or record.occurrence.identity != original:
         return None, (), 'The original component is not active.'
-    if any(entry.definition.identity == record.definition.identity and
-           (entry.occurrence.pose[3], entry.occurrence.pose[7], entry.occurrence.pose[11]) == tuple(offset)
+    if COMPONENT_PATH in feature.parameters:
+        sketch = component_path_dependency(feature.parameters[COMPONENT_PATH])
+        if not any(step.id == sketch and step.kind == 'planar_sketch' for step in prefix):
+            raise ValueError('The linked path must be an earlier named planar sketch.')
+    if COMPONENT_AXIS_PATTERN in feature.parameters:
+        axis = component_axis_dependency(feature.parameters[COMPONENT_AXIS_PATTERN])
+        if not any(step.id == axis and step.kind == 'datum_axis' for step in prefix):
+            raise ValueError('The linked pattern must use an earlier construction axis.')
+    try:
+        position = linked_parameters_location(feature.parameters, results)
+        pose = pose_values(position)
+    except (ValueError, RuntimeError) as exc:
+        return None, (), str(exc)
+    if any(entry.definition.identity == record.definition.identity and same_linked_pose(entry.occurrence.pose, pose)
            for entry in records.values()):
         return None, (), 'A linked occurrence already occupies that exact position.'
     before = tuple(results[src].solids())
     names = body_names.get(src, ())
     try:
-        owned = _source_members(record, owners, names, before)
+        owned = _source_members(record, owners, names, before, records=records)
     except ValueError as exc:
         return None, (), str(exc)
     if set(owned) != set(expected):
         return None, (), 'The original component membership changed. Paste the component again.'
-    position = cad.Pos(*offset)
     copies = []
     for identity in expected:
         original_body = owned[identity]
@@ -137,14 +228,20 @@ def protected_bodies(active_links):
     external = {name for step in active_links if step.kind == EXTERNAL_KIND for name in external_member_ids(step)}
     internal = {name for feature in active_links if feature.kind == LINKED_KIND
                 for identity in feature.parameters['members'] for name in (identity, member_name(feature.id, identity))}
-    return internal | external
+    from UI.model.component_mirror import component_mirror_members
+
+    mirrored = {name for step in active_links if step.kind == COMPONENT_MIRROR_KIND
+                for name in (*step.parameters['members'], *component_mirror_members(step))}
+    return internal | external | mirrored
 
 
 def guard_linked_assignment(active_links, args):
     for step in active_links:
         if step.kind == EXTERNAL_KIND and args.get('destination') == step.id:
             raise ValueError('Edit the external source design, then update its reference.')
-        if step.kind == LINKED_KIND and args.get('destination') == step.parameters['component']:
+        if step.kind == COMPONENT_MIRROR_KIND and args.get('destination') == step.id:
+            raise ValueError(PROTECTED_MESSAGE)
+        if step.kind in (LINKED_KIND, COMPONENT_MIRROR_KIND) and args.get('destination') == step.parameters['component']:
             raise ValueError(PROTECTED_MESSAGE)
     if active_links and protected_bodies(active_links).intersection(args.get('body_ids', ())):
         raise ValueError(PROTECTED_MESSAGE)
@@ -155,7 +252,7 @@ def guard_linked_geometry(active_links, before, names, after, after_names):
     if not active_links:
         return
     protected = protected_bodies(active_links)
-    reason = (PROTECTED_MESSAGE if any(step.kind == LINKED_KIND for step in active_links) else
+    reason = (PROTECTED_MESSAGE if any(step.kind in (LINKED_KIND, COMPONENT_MIRROR_KIND) for step in active_links) else
               'Edit the external source design, then update its reference.')
     if not hasattr(before, 'solids') or not hasattr(after, 'solids'):
         raise ValueError(reason)
@@ -174,6 +271,10 @@ def edit_linked_offset(graph, step_id, offset):
     saved = graph.feature_step(step_id)
     if saved is None or saved.kind != LINKED_KIND or step_id not in graph.results:
         raise ValueError('Choose an active linked occurrence.')
+    if COMPONENT_AXIS_PATTERN in saved.parameters:
+        raise ValueError('Edit the construction axis to move this circular component pattern.')
+    if COMPONENT_PATH in saved.parameters:
+        raise ValueError('Edit the source sketch to move this linked path occurrence.')
     if list(offset) == saved.parameters['offset']:
         return graph
     candidate = graph.replacing(replace(saved, parameters={**saved.parameters, 'offset': list(offset)}))

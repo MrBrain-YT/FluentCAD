@@ -686,7 +686,8 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             command('Appearance…', 'appearance', 'appearance')
             if component_projection(graph)[0]:
                 command('Move to Component…', 'move_to_component', 'folder')
-            command('Physical Material…', 'physical_material', 'physical_material', graph is not None)
+            command('Physical Material…', 'physical_material', 'physical_material',
+                    self.manager.active_component_occurrence is None)
             command('Body Properties', 'body_properties', 'inspect_body')
             if graph is not None:
                 ids = self._current_body_ids()
@@ -863,7 +864,26 @@ class ModelBrowser(QtWidgets.QTreeWidget):
         duplicate = menu.addAction(self._translate('Duplicate as New Component…'),
                                    lambda: self.command_requested.emit('duplicate_component:' + role[0]))
         duplicate.setEnabled(editable_bodies)
+        from UI.model.component_graph import COMPONENT_MIRROR_KIND
+
+        mirror = menu.addAction(self._translate('Mirror Component'),
+                                lambda: self.command_requested.emit('mirror_component:' + role[0]))
+        mirror.setEnabled(editable_bodies and not shared and not external and
+                          step is not None and step.kind != COMPONENT_MIRROR_KIND)
+        if step is not None and step.kind == COMPONENT_MIRROR_KIND:
+            edit_mirror = menu.addAction(self._translate('Edit Component Mirror'),
+                                         lambda: self.command_requested.emit('edit_component_mirror:' + key))
+            edit_mirror.setEnabled(editable_bodies)
         menu.addSeparator()
+        from UI.model.component_material import component_material_target
+
+        material = menu.addAction(tool_icon('physical_material'), self._translate('Physical Material…'))
+        try:
+            component_material_target(graph, role[0])
+            material.setEnabled(self.visibility_editable() and active is None)
+        except ValueError:
+            material.setEnabled(False)
+        material.triggered.connect(lambda: self.command_requested.emit('component_material:' + role[0]))
         properties = menu.addAction(tool_icon('inspect_body'), self._translate('Component Properties'))
         properties.setEnabled(self.visibility_editable())
         properties.triggered.connect(lambda: self.command_requested.emit('component_properties:' + role[0]))

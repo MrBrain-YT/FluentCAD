@@ -1296,6 +1296,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_extend_opposite(edit_id=feature.id)
         if feature.kind == CYLINDER_EXTEND_KIND:
             return None if from_preview else lambda: self.open_extend_cylinder(edit_id=feature.id)
+        if feature.kind == 'local_component_mirror':
+            return None if from_preview else lambda: self.open_mirror_component(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extend_surface(edit_id=feature.id)
         if feature.kind == TRIM_SURFACE_KIND:
@@ -2247,8 +2249,7 @@ class LayoutManager:
             from UI.main.external_component_commands import external_command
             return external_command(self, feature.parameters['occurrence'], 'position')
         if feature.kind == 'local_component_instance':
-            from UI.main.linked_component_commands import edit_linked_position
-            return edit_linked_position(self, feature.parameters['occurrence'])
+            return self.edit_component_pattern_or_position(feature)
         manager = self.action_manager
         if manager.interaction_locked or manager.sketch_editing or manager.pending_sketch or manager.selecting_sketch_plane:
             raise ValueError('Finish or cancel the current tool first.')
@@ -2332,6 +2333,8 @@ class LayoutManager:
             return self.open_extend_opposite(edit_id=feature.id)
         if feature.kind == CYLINDER_EXTEND_KIND:
             return self.open_extend_cylinder(edit_id=feature.id)
+        if feature.kind == 'local_component_mirror':
+            return self.open_mirror_component(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
             return self.open_extend_surface(edit_id=feature.id)
         if feature.kind == TRIM_SURFACE_KIND:
@@ -4865,6 +4868,11 @@ class LayoutManager:
         from UI.main.motion_link_dialog import open_motion_link
         return open_motion_link(self, identity)
 
+    def open_contact_settings(self):
+        from UI.main.contact_settings_dialog import open_contact_settings
+
+        return open_contact_settings(self)
+
     def create_rigid_group(self):
         from UI.main.rigid_group_dialog import create_rigid_group
         return create_rigid_group(self)
@@ -6750,12 +6758,22 @@ class LayoutManager:
         if command.startswith('copy_component:'):
             from UI.main.linked_component_commands import copy_component
             return copy_component(self, command.removeprefix('copy_component:'))
+        if command.startswith('edit_component_mirror:'):
+            return self.open_mirror_component(edit_id=command.removeprefix('edit_component_mirror:'))
+        if command.startswith('mirror_component:'):
+            return self.open_mirror_component(command.removeprefix('mirror_component:'))
         if command in ('paste_linked_component', 'paste_new_component'):
             from UI.main.linked_component_commands import paste_component, paste_new_component
             return (paste_component if command == 'paste_linked_component' else paste_new_component)(self)
         if command.startswith('edit_linked_position:'):
-            from UI.main.linked_component_commands import edit_linked_position
-            return edit_linked_position(self, command.removeprefix('edit_linked_position:'))
+            occurrence = command.removeprefix('edit_linked_position:')
+            graph = self.action_manager.parametric_graph
+            step = next((step for step in graph.features
+                         if step.kind == 'local_component_instance' and step.parameters.get('occurrence') == occurrence),
+                        None) if graph is not None else None
+            return step is not None and self.edit_component_pattern_or_position(step)
+        if command.startswith('component_material:'):
+            return self.open_physical_material(occurrence=command.removeprefix('component_material:'))
         if command.startswith('component_properties:'):
             return self.show_component_properties(command.removeprefix('component_properties:'))
         if command.startswith('duplicate_component:'):
@@ -8578,49 +8596,149 @@ class LayoutManager:
             return {fallback}
         return bodies
 
-    def open_physical_material(self, keys=None):
+    def _material_target_name(self, occurrence):
+        if occurrence is None:
+            return None
+        browser = getattr(self, 'model_browser', None)
+        row = browser.object_rows.get(('component', occurrence)) if browser is not None else None
+        return row.text(0) if row is not None else None
+
+    def open_physical_material(self, keys=None, *, occurrence=None, preset=None):
+        from copy import deepcopy
+
+        from UI.main.panel_inputs import run_viewport_tool
+        from UI.model.component_material import component_material_target
+        from UI.model.legacy_material import prepare_legacy_material
+
         manager = self.action_manager
-        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        translate = getattr(getattr(self, 'shell_language', None), 'text', str)
         if not self._direct_model_allowed():
             return False
         graph, part = manager.parametric_graph, manager.current_part
-        if graph is None or part is None or graph.latest_solid is not part:
-            self.report_status(translate('Physical Material requires parametric bodies with unique identities.'))
+        documents = getattr(self, 'documents', None)
+        document = getattr(documents, 'current', None)
+        active = manager.active_component_occurrence
+        if part is None:
+            self.report_status(translate('Select at least one solid body.'))
+            return False
+        if graph is not None and graph.latest_solid is not part:
+            self.report_status(translate('Finish the active edit before assigning a material.'))
             return False
         try:
-            targets = self.selected_body_targets(keys)
-            # Validate unambiguous ownership before opening a modal editor.
-            graph.edit_body_material(targets, None)
-            active = [graph.body_material(index) for index in sorted(targets)]
-            current = active[0] if all(material == active[0] for material in active) else None
-            dialog = PhysicalMaterialDialog(len(targets), current, self.window, translate=translate,
-                                            settings=getattr(self, 'settings', None))
+            if active is not None:
+                raise ValueError('Activate Root to assign a physical material.')
+            if occurrence is None:
+                targets = tuple(sorted(self.selected_body_targets(keys)))
+            else:
+                targets = component_material_target(graph, occurrence).indices
+            legacy = graph is None
+            if legacy:
+                undo, redo = tuple(manager.undo_stack), tuple(manager.redo_stack)
+                timeline = deepcopy({'entries': manager.timeline.entries, 'cursor': manager.timeline.cursor})
+                material_graph, mapped = prepare_legacy_material(part, undo, redo, timeline, targets)
+            else:
+                revision = graph.to_data()
+                material_graph, mapped = graph, targets
+            # Never silently assign to unnamed or shared ambiguous solids.
+            material_graph.edit_body_material(mapped, None)
+            assigned = [material_graph.body_material(index) for index in mapped]
+            current = assigned[0] if all(material == assigned[0] for material in assigned) else None
+            dialog = PhysicalMaterialDialog(len(mapped), current, self.window, translate=translate,
+                                            settings=getattr(self, 'settings', None),
+                                            run_tool=lambda child: run_viewport_tool(self, child),
+                                            legacy_base=legacy, preset=preset,
+                                            component_name=self._material_target_name(occurrence))
             try:
-                if dialog.exec() != QtWidgets.QDialog.Accepted:
+                if run_viewport_tool(self, dialog) != QtWidgets.QDialog.Accepted:
                     return False
-                if manager.current_part is not part or manager.parametric_graph is not graph:
+                if (self.action_manager is not manager or manager.current_part is not part
+                        or manager.parametric_graph is not graph or manager.active_component_occurrence != active
+                        or getattr(self, 'documents', None) is not documents
+                        or getattr(documents, 'current', None) is not document or not self._direct_model_allowed()):
                     raise ValueError('The model changed while assigning a material.')
-                updated = graph.edit_body_material(targets, dialog.material)
+                if legacy:
+                    if (tuple(map(id, manager.undo_stack)) != tuple(map(id, undo))
+                            or tuple(map(id, manager.redo_stack)) != tuple(map(id, redo))
+                            or manager.timeline.entries != timeline['entries'] or manager.timeline.cursor != timeline['cursor']):
+                        raise ValueError('The model changed while assigning a material.')
+                    if dialog.material is None:
+                        return False
+                elif graph.to_data() != revision:
+                    raise ValueError('The model changed while assigning a material.')
+                updated = material_graph.edit_body_material(mapped, dialog.material)
             finally:
                 dialog.deleteLater()
-            if not updated.is_material_only_edit_of(graph):
+            if not updated.is_material_only_edit_of(material_graph):
                 return False
-            manager.install_parametric_graph(updated)
+
+            manager.install_parametric_graph(updated, preserve_camera=True)
             self.report_status(translate('Physical material updated. Appearance was not changed.'))
             return True
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
             return False
 
     def manage_materials(self):
+        from UI.main.material_component_drop import MaterialBrowserDrop
         from UI.main.material_library_dialog import MaterialLibraryDialog
+        from UI.main.panel_inputs import PanelInputs, run_viewport_tool
+        from UI.model.component_material import component_material_target
 
-        translate = getattr(getattr(self, 'shell_language', None), 'text', None)
-        dialog = MaterialLibraryDialog(self.settings, self.window, translate=translate)
+        translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+        dialog = MaterialLibraryDialog(self.settings, self.window, translate=translate,
+                                       run_tool=lambda child: run_viewport_tool(self, child))
+        bridge = getattr(self, 'panel_inputs', None)
+        browser = getattr(self, 'model_browser', None)
+        manager = getattr(self, 'action_manager', None)
+        graph = getattr(manager, 'parametric_graph', None)
+        part = getattr(manager, 'current_part', None)
+        revision = graph.to_data() if graph is not None else None
+        document = getattr(getattr(self, 'documents', None), 'current', None)
+        active = getattr(manager, 'active_component_occurrence', None)
+
+        def can_target(key):
+            if (self.model_browser is not browser or self.action_manager is not manager
+                    or manager.parametric_graph is not graph or part is None or manager.current_part is not part
+                    or manager.active_component_occurrence != active
+                    or getattr(getattr(self, 'documents', None), 'current', None) is not document
+                    or key not in browser.object_rows):
+                return False
+            kind, identity = key
+            if kind == 'body':
+                if type(identity) is not int or not 0 <= identity < len(part.solids()):
+                    return False
+                if graph is None:
+                    # Opening Physical Material reviews a frozen copy and
+                    # verifies the identity before applying to this snapshot.
+                    return active is None
+            if graph is None or graph.latest_solid is not part or graph.to_data() != revision:
+                return False
+            try:
+                mapped = component_material_target(graph, identity).indices if kind == 'component' else (identity,)
+                graph.edit_body_material(mapped, None)
+            except (ValueError, RuntimeError):
+                return False
+            return True
+
+        binding = None
+        if (active is None and part is not None and browser is not None and isinstance(bridge, PanelInputs)
+                and self._direct_model_allowed()
+                and any(key[0] in ('body', 'component') and can_target(key) for key in browser.object_rows)):
+            binding = MaterialBrowserDrop(browser, dialog, can_target)
+            dialog.table.setToolTip(translate('Drag a material onto a body or component in the Browser to review the assignment.'))
         try:
-            return dialog.exec() == QtWidgets.QDialog.Accepted
+            accepted = run_viewport_tool(self, dialog) == QtWidgets.QDialog.Accepted
+            dropped = dialog.material_drop
         finally:
+            if binding is not None:
+                binding.detach()
             dialog.deleteLater()
+        if binding is not None and dropped is not None and self._direct_model_allowed() and can_target(dropped[0]):
+            key, preset = dropped
+            if key[0] == 'component':
+                return self.open_physical_material(occurrence=key[1], preset=preset)
+            return self.open_physical_material({key}, preset=preset)
+        return accepted
 
     def show_body_properties(self, index=None):
         manager = self.action_manager
@@ -8655,12 +8773,54 @@ class LayoutManager:
                            f"{translate('Mass')}: {mass:.6g} kg"))
         return self._show_properties(translate('Body Properties'), fields)
 
+    def open_component_pattern(self, *, circular=False, along_path=False):
+        from UI.main.component_pattern_dialog import open_component_pattern
+
+        return open_component_pattern(self, circular=circular, along_path=along_path)
+
+    def edit_component_pattern_or_position(self, feature):
+        from UI.main.component_pattern_dialog import edit_component_pattern_axis, edit_component_pattern_path
+        from UI.main.linked_component_commands import edit_linked_position
+        from UI.model.component_axis_pattern import COMPONENT_AXIS_PATTERN
+        from UI.model.component_path_pattern import COMPONENT_PATH
+
+        if COMPONENT_AXIS_PATTERN in feature.parameters:
+            return edit_component_pattern_axis(self, feature.id)
+        if COMPONENT_PATH in feature.parameters:
+            return edit_component_pattern_path(self, feature.id)
+        return edit_linked_position(self, feature.parameters['occurrence'])
+
+    def open_mirror_component(self, occurrence=None, *, edit_id=None):
+        from UI.main.component_mirror_dialog import open_component_mirror
+
+        return open_component_mirror(self, occurrence, edit_id=edit_id)
+
     def show_component_properties(self, occurrence_id):
         from UI.main.component_properties import open_component_properties
 
         return open_component_properties(self, occurrence_id)
 
     def _show_properties(self, title, fields):
+        from UI.main.panel_inputs import run_viewport_tool
+
+        if isinstance(getattr(self, 'panel_inputs', None), PanelInputs):
+            dialog = QtWidgets.QDialog(self.window)
+            dialog.setObjectName('bodyPropertiesPanel')
+            dialog.setWindowTitle(title)
+            layout = QtWidgets.QVBoxLayout(dialog)
+            label = QtWidgets.QLabel('\n'.join(fields), dialog)
+            label.setTextFormat(QtCore.Qt.PlainText)
+            label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse | QtCore.Qt.TextSelectableByKeyboard)
+            label.setWordWrap(True)
+            layout.addWidget(label)
+            buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close, dialog)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            try:
+                run_viewport_tool(self, dialog)
+            finally:
+                dialog.deleteLater()
+            return True
         popup = QtWidgets.QMessageBox(self.window)
         popup.setWindowTitle(title)
         popup.setTextFormat(QtCore.Qt.PlainText)
@@ -8846,6 +9006,11 @@ class LayoutManager:
             ("face_pattern", "Pattern Selected Faces", self.open_face_pattern),
             ("feature_pattern", "Pattern Features", self.open_feature_pattern),
             ("construction_pattern", "Construction Pattern", self.open_construction_pattern),
+            ("rectangular_component_pattern", "Rectangular Component Pattern", self.open_component_pattern),
+            ("circular_component_pattern", "Circular Component Pattern",
+             lambda: self.open_component_pattern(circular=True)),
+            ("path_component_pattern", "Component Pattern on Path",
+             lambda: self.open_component_pattern(along_path=True)),
         ]
         pattern_keys = tuple(command[0] for command in pattern_commands)
         migrate_ribbon_command_pin(getattr(self, 'settings', None), 'emboss', 'toolbar/solid/modify',
@@ -8993,6 +9158,7 @@ class LayoutManager:
             ("appearance", "Appearance", lambda: self.open_appearance()),
             ("physical_material", "Physical Material", lambda: self.open_physical_material()),
             ("mirror", "Mirror bodies", lambda: transform_model("mirror")),
+            ("component_mirror", "Mirror Component", self.open_mirror_component),
             ("entity_mirror", "Mirror selected objects", self.open_entity_mirror),
             ("fillet_all", "Fillet all edges", lambda: solid_feature("fillet")),
             ("chamfer_all", "Chamfer all edges", lambda: solid_feature("chamfer")),
@@ -9019,6 +9185,7 @@ class LayoutManager:
             ("planar_joint_face", "Planar Joint…", self.create_planar_joint),
             ("ball_joint_center", "Ball Joint…", self.create_ball_joint),
             ("rigid_group_native", "Rigid Group…", self.create_rigid_group),
+            ("contact_settings", "Contact Settings", self.open_contact_settings),
             ("motion_link_scalar_pair", "Motion Link…", self.open_motion_link),
         ], {"rigid_joint_aligned", "rigid_joint_as_built"})
 

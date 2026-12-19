@@ -25,7 +25,7 @@ from UI.model.align_faces import align_datum_dependencies, referenced_alignment
 from UI.model.transforms import move_copy, move_copy_bodies, scale_model, mirror_model, rectangular_pattern, circular_pattern, body_index_for_face, apply_to_body
 from UI.model.body_pattern import build_body_pattern, dependencies as body_pattern_dependencies, uses_instance_slots
 from UI.model.timeline_timing import record_feature_timing
-from UI.model.component_graph import DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_KINDS, assign_result, same_component_geometry, validate_component_registry
+from UI.model.component_graph import COMPONENT_MIRROR_KIND, DETACHED_KIND, EXTERNAL_KIND, LINKED_KIND, REMOVE_KIND, REMOVE_KINDS, assign_result, same_component_geometry, validate_component_registry
 from UI.model.external_component import build_external_component, external_material, same_component_placement_geometry
 from UI.model.derive_solid import DERIVED_KINDS, build_derived_solid, derive_arguments, derived_material, same_derived_geometry
 from UI.model.derive_sketch import (DERIVE_SKETCH_KIND, build_derive_sketch, derive_sketch_arguments,
@@ -283,10 +283,26 @@ def feature_dependencies(feature):
         dependencies.update(point for point in points if isinstance(point, str))
     if feature.kind == 'component_assign' and isinstance(destination := args.get('destination'), str):
         dependencies.add(destination)
-    if feature.kind in (REMOVE_KIND, LINKED_KIND) and isinstance(component := args.get('component'), str):
+    if feature.kind == LINKED_KIND:
+        from UI.model.component_axis_pattern import COMPONENT_AXIS_PATTERN, component_axis_dependency
+        from UI.model.component_path_pattern import COMPONENT_PATH, component_path_dependency
+
+        if COMPONENT_AXIS_PATTERN in args:
+            dependencies.add(component_axis_dependency(args[COMPONENT_AXIS_PATTERN]))
+        if COMPONENT_PATH in args:
+            dependencies.add(component_path_dependency(args[COMPONENT_PATH]))
+    if feature.kind == COMPONENT_MIRROR_KIND:
+        from UI.model.entity_mirror import support_dependencies
+
+        dependencies.update(support_dependencies(args.get('support')))
+    if feature.kind in (REMOVE_KIND, LINKED_KIND, COMPONENT_MIRROR_KIND) and isinstance(component := args.get('component'), str):
         dependencies.add(component)
     if feature.kind in COMPONENT_PLACEMENT_KINDS:
         dependencies.update(placement_dependencies(args))
+    if feature.kind == 'component_contact_settings':
+        from UI.model.component_contact import contact_settings
+
+        dependencies.update(key for row in contact_settings(args).sets for key in row.components)
     if feature.kind in ASSEMBLY_JOINT_KINDS:
         dependencies.update(rigid_dependencies(args))
     if feature.kind == MOTION_LINK_KIND:
@@ -581,7 +597,7 @@ class FeatureGraph:
                                        (previous.model_dimension_values, model_dimension_values)):
                     if key in source:
                         target[key] = source[key]
-                if new.kind in (LINKED_KIND, EXTERNAL_KIND) and key in results:
+                if new.kind in (LINKED_KIND, EXTERNAL_KIND, COMPONENT_MIRROR_KIND) and key in results:
                     active_links.append(new)
                 if component_metadata and key in results:
                     results[key] = component_registry[key]
@@ -622,11 +638,16 @@ class FeatureGraph:
             if feature.input_id:
                 if feature.input_id == feature.id or feature.input_id not in seen:
                     raise RebuildError('Dependency is missing or occurs later in the timeline.', feature.id)
-                if feature.input_id not in results:
+                input_id = feature.input_id
+                if input_id not in results and feature.kind == LINKED_KIND:
+                    from UI.model.linked_occurrence import linked_input_after_suppression
+
+                    input_id = linked_input_after_suppression(feature, features[:index], results)
+                if input_id not in results:
                     blocked[feature.id] = f'Dependency {feature.input_id} is suppressed or blocked.'
                     record_feature_timing(timings, feature, started, 'blocked')
                     continue
-                source = results[feature.input_id]
+                source = results[input_id]
             failed = False
             extrusion_origins = reviewed_pattern_names = None
             try:
@@ -651,6 +672,12 @@ class FeatureGraph:
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
+                elif feature.kind == 'component_contact_settings':
+                    from UI.model.component_contact import contact_settings
+
+                    if feature.input_id is not None:
+                        raise ValueError('Contact settings must not have a solid input.')
+                    result = contact_settings(args)
                 elif feature.kind in COMPONENT_PLACEMENT_KINDS:
                     builder = build_component_translation if feature.kind == PLACEMENT_KIND else build_component_position_set
                     result, issue = builder(feature, features[:index], results, body_names, seen)
@@ -984,6 +1011,23 @@ class FeatureGraph:
                 elif feature.kind in (EXTERNAL_KIND, DETACHED_KIND):
                     result, reviewed_pattern_names, issue = build_external_component(
                         feature, features[:index], results, body_names)
+                    if issue is not None:
+                        blocked[feature.id] = issue
+                        continue
+                elif feature.kind == COMPONENT_MIRROR_KIND:
+                    from UI.model.component_mirror import build_component_mirror
+                    from UI.model.entity_mirror import support_dependencies
+
+                    support_ids = support_dependencies(args['support'])
+                    if args['support']['kind'] == 'face':
+                        if support_ids != {feature.input_id}:
+                            raise ValueError('The mirror face must belong to the component mirror input model.')
+                    elif not support_ids.issubset(item.id for item in features[:index] if item.kind == 'datum_plane'):
+                        raise ValueError('The mirror plane must be an earlier construction plane.')
+                    if args['component'] not in {item.id for item in features[:index] if item.kind == 'component_create'}:
+                        raise ValueError('The component mirror requires an earlier original component.')
+                    result, reviewed_pattern_names, issue = build_component_mirror(
+                        replace(feature, parameters=args), features[:index], results, body_names, number)
                     if issue is not None:
                         blocked[feature.id] = issue
                         continue
@@ -2224,7 +2268,7 @@ class FeatureGraph:
                     status = 'failed' if failed else 'blocked' if feature.id in blocked else 'computed'
                     record_feature_timing(timings, feature, started, status)
             results[feature.id] = result
-            if feature.kind in (LINKED_KIND, EXTERNAL_KIND):
+            if feature.kind in (LINKED_KIND, EXTERNAL_KIND, COMPONENT_MIRROR_KIND):
                 active_links.append(feature)
         return results, blocked, body_names, link_issues, measurements, reviewed_touched, model_dimension_values
 

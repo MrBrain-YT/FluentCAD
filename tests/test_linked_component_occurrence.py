@@ -252,3 +252,151 @@ class NativeLinkedPasteTest(TestCase):
         QtGui.QGuiApplication.clipboard().setText('unrelated text')
         self.assertIsNone(clipboard_occurrence(self.owner))
         self.assertFalse(self.action(self.browser.document, 'Paste Linked Component…').isEnabled())
+
+    def test_component_pattern_dialog_cancels_then_installs_all_as_one_atomic_action(self):
+        from UI.main.component_pattern_dialog import ComponentPatternDialog, open_component_pattern
+
+        row = self.browser.object_rows[('component', self.original)]
+        self.browser.setCurrentItem(row)
+        manager = self.manager
+        inspected = []
+
+        def finish(accept):
+            dialog = self.app.activeModalWidget()
+            if not isinstance(dialog, ComponentPatternDialog):
+                inspected.append(None)
+                if dialog is not None:
+                    dialog.reject()
+                return
+            dialog.second.setChecked(True)
+            for i, count, distance in ((1, 3, 12.), (2, 2, 20.)):
+                dialog.findChild(QtWidgets.QSpinBox, f'componentPatternCount{i}').setValue(count)
+                dialog.findChild(QtWidgets.QDoubleSpinBox, f'componentPatternDistance{i}').setValue(distance)
+            inspected.append(dialog.message.text())
+            if accept:
+                dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            else:
+                dialog.reject()
+
+        QtCore.QTimer.singleShot(0, lambda: finish(False))
+        self.assertFalse(open_component_pattern(self.owner))
+        self.assertIs(manager.parametric_graph, self.graph)
+        self.assertEqual(len(manager.graph_undo), 0)
+        QtCore.QTimer.singleShot(0, lambda: finish(True))
+        self.assertTrue(open_component_pattern(self.owner))
+        self.assertEqual(inspected, ['Linked copies to create: 5'] * 2)
+        patterned = manager.parametric_graph
+        self.assertEqual(assembly_parts_list(patterned).rows[0].quantity, 6)
+        self.assertEqual(len(manager.graph_undo), 1)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), self.graph.to_data())
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), patterned.to_data())
+
+
+class RectangularComponentPatternTest(TestCase):
+    def test_signed_extent_symmetric_and_spacing_are_exact(self):
+        from UI.model.component_pattern import rectangular_offsets
+
+        offsets = rectangular_offsets(('Y', 3, -20., 'extent', True), ('Z', 2, 4., 'spacing', False))
+        self.assertEqual(offsets, ((0., 10., 0.), (0., 10., 4.), (0., 0., 4.),
+                                   (0., -10., 0.), (0., -10., 4.)))
+        for spec in (('X', 4, 5., 'spacing', True), ('X', 2, float('nan'), 'spacing', False),
+                     ('X', 3, 1.e6, 'spacing', False), ('X', 2, 0., 'extent', False)):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                rectangular_offsets(spec)
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            rectangular_offsets(('X', 2, 5., 'spacing', False), ('X', 2, 7., 'spacing', False))
+        with self.assertRaisesRegex(ValueError, '24 positions'):
+            rectangular_offsets(('X', 5, 5., 'spacing', False), ('Z', 5, 7., 'spacing', False))
+
+    def test_native_partners_keep_definition_identity_after_rebuild_and_reopen(self):
+        from UI.model.component_pattern import prepare_rectangular_component_pattern
+
+        graph, _, key, _, occurrence, _ = linked_stock()
+        patterned, steps = prepare_rectangular_component_pattern(graph, occurrence,
+                                                                 ('Y', 3, 30., 'extent', True),
+                                                                 ('Z', 2, 18., 'spacing', False))
+        self.assertEqual(len(steps), 5)
+        records, _, ownership = component_occurrence_projection(patterned)
+        ids = patterned.body_names[patterned.latest_solid_id]
+        solids = patterned.latest_solid.solids()
+        for original, existing in zip(graph.latest_solid.solids(), solids[:3], strict=True):
+            self.assertTrue(original.is_same(existing))
+        self.assertEqual(len(set(ids)), len(ids))
+        self.assertEqual(assembly_parts_list(patterned).rows[0].quantity, 6)
+        for step, identity, solid in zip(steps, ids[3:], solids[3:], strict=True):
+            self.assertEqual(records[step].definition, records[key].definition)
+            self.assertEqual(ownership[identity], records[step].occurrence.identity)
+            self.assertTrue(solid.wrapped.IsPartner(solids[0].wrapped))
+            for actual, expected in zip(solid.center() - solids[0].center(),
+                                        patterned.feature_step(step).parameters['offset'], strict=True):
+                self.assertAlmostEqual(actual, expected)
+        seed = graph.features[0]
+        changed = patterned.replacing(replace(seed, parameters={**seed.parameters, 'dimensions': [7, 4, 6]}))
+        self.assertEqual(changed.body_names[changed.latest_solid_id], ids)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'pattern.fcad'
+            save_snapshot(path, changed.latest_solid, [], [], feature_graph=changed)
+            loaded = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertEqual(loaded.to_data(), changed.to_data())
+        for body in [loaded.latest_solid.solids()[0], *loaded.latest_solid.solids()[3:]]:
+            self.assertAlmostEqual(body.volume, 168.)
+
+    def test_existing_coincident_occurrence_and_non_original_fail_without_changes(self):
+        from UI.model.component_pattern import prepare_rectangular_component_pattern
+
+        _, graph, _, _, occurrence, copy = linked_stock()
+        original_data = graph.to_data()
+        self.assertRaisesRegex(ValueError, 'already occupies', prepare_rectangular_component_pattern,
+                               graph, occurrence, ('Y', 4, 10., 'spacing', False))
+        self.assertRaisesRegex(ValueError, 'original local root', prepare_rectangular_component_pattern,
+                               graph, copy, ('X', 2, 30., 'spacing', False))
+        self.assertEqual(graph.to_data(), original_data)
+
+    def test_circular_component_pattern_uses_native_rotated_linked_placements(self):
+        from UI.model.component_pattern import circular_angles, prepare_circular_component_pattern
+
+        initial = stock()
+        seed = initial.features[0]
+        initial = initial.replacing(replace(seed, parameters={**seed.parameters, 'position': [10, 2, 0]}))
+        graph, (key,) = create_components_from_bodies(initial, [(0, 'Offset faceplate')])
+        source = component_occurrence_projection(graph)[0][key].occurrence.identity
+        self.assertEqual(circular_angles('Z', 4, 0., 'full'), (('Z', 90.), ('Z', 180.), ('Z', 270.)))
+        self.assertEqual(circular_angles('Z', 3, 60., 'symmetric'), (('Z', -30.), ('Z', 30.)))
+        self.assertEqual(circular_angles('X', 3, -120., 'partial'), (('X', -60.), ('X', -120.)))
+        with self.assertRaisesRegex(ValueError, 'odd count'):
+            circular_angles('X', 4, 120., 'symmetric')
+        with self.assertRaisesRegex(ValueError, 'angular extent'):
+            circular_angles('X', 4, 360., 'partial')
+        candidate, ids = prepare_circular_component_pattern(graph, source, 'Z', 4, 0., 'full')
+        records, _, ownership = component_occurrence_projection(candidate)
+        self.assertEqual(assembly_parts_list(candidate).rows[0].quantity, 4)
+        self.assertEqual(len(ids), 3)
+        all_bodies = candidate.latest_solid.solids()
+        own = candidate.body_names[candidate.latest_solid_id]
+        center = all_bodies[0].center()
+        x, y, z = tuple(center)
+        centers = ((-y, x, z), (-x, -y, z), (y, -x, z))
+        all_new = all_bodies[3:]
+        for step, identity, solid, want in zip(ids, own[3:], all_new, centers, strict=True):
+            self.assertTrue(solid.wrapped.IsPartner(all_bodies[0].wrapped))
+            self.assertEqual(records[step].definition, records[key].definition)
+            self.assertEqual(ownership[identity], records[step].occurrence.identity)
+            for actual, expected in zip(solid.center(), want, strict=True):
+                self.assertAlmostEqual(actual, expected)
+        self.assertAlmostEqual(records[ids[0]].occurrence.pose[1], -1.)
+        with self.assertRaisesRegex(ValueError, 'already occupies'):
+            prepare_circular_component_pattern(candidate, source, 'Z', 4, 0., 'full')
+        expanded = candidate.replacing(replace(seed, parameters={**initial.features[0].parameters,
+                                                                 'dimensions': [7, 4, 6]}))
+        self.assertEqual(expanded.body_names[expanded.latest_solid_id], own)
+        self.assertTrue(all(abs(solid.volume - 168.) < 1.e-6 for solid in expanded.latest_solid.solids()[3:]))
+        with TemporaryDirectory() as loc:
+            path = Path(loc) / 'circular-pattern.fcad'
+            save_snapshot(path, expanded.latest_solid, [], [], feature_graph=expanded)
+            loaded = load_snapshot(path, include_feature_graph=True)[-1]
+            self.assertEqual(loaded.to_data(), expanded.to_data())
+            with ZipFile(path) as archive:
+                manifest = json.loads(archive.read('manifest.json'))
+            self.assertEqual(manifest['version'], 215)

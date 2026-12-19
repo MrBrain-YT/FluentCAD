@@ -51,11 +51,17 @@ def measure_component(manager, occurrence_id):
             or any(count > 1 and owners.get(name) == occurrence_id for name, count in counts.items())):
         raise ValueError('Component properties are unavailable because body ownership is ambiguous.')
     indices = sorted(manager.project_selection.component_index()[1].get(occurrence_id, ()))
-    volumes = [float(bodies[index].volume) for index in indices]
-    if any(not math.isfinite(volume) or volume <= 0 for volume in volumes):
-        raise ValueError('A component body has no valid solid volume.')
+    from UI.model.mass_properties import MassInput, combined_mass, solid_integrals
+
+    solids = [bodies[index] for index in indices]
+    geometry = [solid_integrals(body) for body in solids]
+    volume = math.fsum(item.volume_mm3 for item in geometry)
+    area = math.fsum(face.area for body in solids for face in body.faces())
+    if not math.isfinite(area):
+        raise ValueError('A component body has no valid surface area.')
     materials = [graph.body_material(index) for index in indices]
-    mass = (math.fsum(volume * 1e-9 * material['density_kg_m3']
-                      for volume, material in zip(volumes, materials))
-            if materials and all(material is not None for material in materials) else None)
-    return {'name': record.definition.name, 'count': len(indices), 'volume': math.fsum(volumes), 'mass': mass}
+    physical = (combined_mass(MassInput(item, material['density_kg_m3'])
+                              for item, material in zip(geometry, materials, strict=True))
+                if materials and all(material is not None for material in materials) else None)
+    return {'name': record.definition.name, 'count': len(indices), 'volume': volume, 'area': area,
+            'mass': physical.mass_kg if physical else None, 'center_of_mass': physical.center_mm if physical else None}

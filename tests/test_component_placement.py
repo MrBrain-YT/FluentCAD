@@ -239,6 +239,152 @@ class ComponentPlacementTest(unittest.TestCase):
         self.assertTrue(scene.actors['main_part'].GetVisibility())
         self.assertFalse(any(name.startswith('fluent_component_position_') for name in scene.actors))
 
+    def test_contact_preview_stops_without_changing_the_requested_offsets(self):
+        from UI.model.component_contact import ContactMotion
+
+        preview = Mock()
+        preview.current.return_value = True
+        preview.update.return_value = True
+        contact = Mock()
+        contact.resolve.return_value = ContactMotion((2., 0., 0.), 'fixture')
+        dialog = TranslateComponentDialog('Fixture', 'mm', (0., 0., 0.), preview=preview, contact=contact)
+        self.addCleanup(dialog.deleteLater)
+        dialog.fields[0].setValue(10.)
+        self.assertEqual(dialog.entered_offsets(), (10., 0., 0.))
+        self.assertEqual(dialog.displayed_offset, (2., 0., 0.))
+        self.assertIn('Position limited by contact XYZ: (2, 0, 0)', dialog.preview_position.text())
+        preview.update.assert_called_with((2., 0., 0.), render=True)
+        self.assertTrue(dialog.capture.isEnabled())
+        contact.resolve.return_value = ContactMotion((0., 0., 0.), 'fixture')
+        dialog.refresh()
+        self.assertFalse(dialog.capture.isEnabled())
+        self.assertTrue(dialog.revert.isEnabled())
+
+    def test_embedded_local_axes_drag_uses_prior_rotation_and_rebuilds_after_reopen(self):
+        from UI.model.component_placement import (
+            RIGID_POSITION_SET_KIND, placement_world_transform, prepare_position_set, rigid_arguments,
+        )
+        from UI.model.component_rigid_motion import RootRigidMotion
+        from test_parts_list import host_viewport_forms
+
+        graph, component, _ = fixture()
+        occurrence = graph.results[component.id].occurrence.identity
+        plan = prepare_position_set(graph, [occurrence], allow_single=True)
+        args = rigid_arguments(plan, [RootRigidMotion(rotation=(0, 0, 90))])
+        turn = Feature.create('Rotate Fixture', RIGID_POSITION_SET_KIND, args, plan.source)
+        rotated = graph.inserting(len(graph.features), [turn])
+        class View(QtWidgets.QWidget):
+            def __getattr__(self, name):
+                return getattr(self.__dict__.get('native'), name)
+
+            def render(self):
+                self.native.render()
+
+        scene = View()
+        scene.resize(640, 500)
+        ratio = scene.devicePixelRatioF()
+        scene.native = pv.Plotter(off_screen=True, window_size=(round(640 * ratio), round(500 * ratio)))
+        self.addCleanup(scene.native.close)
+        self.addCleanup(scene.close)
+        scene.show()
+        self.app.processEvents()
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        host_viewport_forms(owner)
+        owner.action_manager = manager = ActionManager(scene)
+        owner.tool_tabs = QtWidgets.QTabWidget(owner.window)
+        owner.update_tool_state = Mock()
+        owner.report_status = Mock()
+        owner.shortcuts = []
+        manager.install_parametric_graph(rotated, reset_history=True)
+        manager.move_increments = {'enabled': True, 'distance_mm': 1., 'angle_deg': 5.}
+        scene.native.camera_position = [(0., 0., 150.), (0., 0., 0.), (0., 1., 0.)]
+        scene.camera.SetParallelProjection(True)
+        scene.camera.SetParallelScale(47.)
+        scene.native.show(auto_close=False)
+        browser = owner.model_browser = ModelBrowser()
+        self.addCleanup(browser.close)
+        browser.command_requested.connect(owner.run_browser_command)
+        browser.refresh(manager)
+        row = browser.groups['Components'].child(0)
+        menu = browser._component_placement_menu(row)
+        action = next(a for a in menu.actions() if a.text() == 'Translate Component…')
+        with patch.object(QtWidgets.QMessageBox, 'warning') as warning:
+            action.trigger()
+            dialog = owner.active_operation_dialog
+            self.assertIsInstance(dialog, TranslateComponentDialog)
+            self.assertFalse(dialog.isWindow())
+            self.assertTrue(manager.interaction_locked)
+            dialog.fields[1].setValue(5.)
+            dialog.axes.setCurrentIndex(dialog.axes.findData(True))
+            self.assertIsNotNone(dialog.handles)
+            np.testing.assert_allclose(dialog.entered_offsets(), (5., 0., 0.), atol=1e-8)
+            np.testing.assert_allclose(dialog.offsets(), (0., 5., 0.), atol=1e-8)
+            hit = dialog.handles.native.hit_filter
+            np.testing.assert_allclose(dialog.handles.native.basis[0], (0., 1., 0.), atol=1e-8)
+
+            def screen(point):
+                x, y = hit.project(point)
+                return QtCore.QPoint(round(x / ratio), round(scene.height() - y / ratio))
+
+            def drag(key, start, delta):
+                QtTest.QTest.mousePress(scene, QtCore.Qt.LeftButton, pos=screen(start))
+                self.assertEqual(hit.active, key)
+                QtTest.QTest.mouseMove(scene, screen(start + delta))
+                QtTest.QTest.mouseRelease(scene, QtCore.Qt.LeftButton, pos=screen(start + delta))
+                self.assertIsNone(hit.active)
+
+            dialog.revert.click()
+            drag('X', np.mean(hit.segments['X'], axis=0), np.asarray([0., 8., 0.]))
+            np.testing.assert_allclose(dialog.entered_offsets(), (8., 0., 0.), atol=1e-8)
+            drag('XY', hit.quads['XY'].mean(axis=0), np.asarray([-3., 2., 0.]))
+            np.testing.assert_allclose(dialog.entered_offsets(), (10., 3., 0.), atol=1e-8)
+            np.testing.assert_allclose(dialog.offsets(), (-3., 10., 0.), atol=1e-8)
+            # Back in the root frame the very same staged placement is retained.
+            dialog.axes.setCurrentIndex(dialog.axes.findData(False))
+            np.testing.assert_allclose(dialog.entered_offsets(), (-3., 10., 0.), atol=1e-8)
+            dialog.axes.setCurrentIndex(dialog.axes.findData(True))
+            hit = dialog.handles.native.hit_filter
+            dialog.revert.click()
+            drag('X', np.mean(hit.segments['X'], axis=0), np.asarray([0., 8., 0.]))
+            self.assertIn(', 8, 0', dialog.preview_position.text())
+            moving = dialog.preview.display.actors['moving']
+            np.testing.assert_allclose(moving.GetMatrix().MultiplyPoint((0., 0., 0., 1.))[:3],
+                                       (0., 8., 0.), atol=1e-8)
+            self.assertIs(manager.parametric_graph, rotated)
+            dialog.capture.click()
+            warning.assert_not_called()
+        moved = manager.parametric_graph
+        self.assertEqual(moved.features[-1].parameters['space'], 'component')
+        self.assertEqual(moved.features[-1].parameters['translation'], [8., 0., 0.])
+        for i, (a, b) in enumerate(zip(rotated.latest_solid.solids(), moved.latest_solid.solids(), strict=True)):
+            if i in plan.members[0].indices:
+                np.testing.assert_allclose(tuple(b.center() - a.center()), (0., 8., 0.), atol=1e-7)
+            else:
+                self.assertTrue(a.is_same(b))
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), rotated.to_data())
+        self.assertTrue(manager.redo_solid())
+        with tempfile.TemporaryDirectory() as loc:
+            path = Path(loc) / 'Local.fcad'
+            save_snapshot(path, moved.latest_solid, [], [], feature_graph=moved)
+            with ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 215)
+            restored = load_snapshot(path, include_feature_graph=True)[-1]
+            with ZipFile(path) as archive:
+                files = {name: archive.read(name) for name in archive.namelist()}
+            manifest = json.loads(files['manifest.json'])
+            manifest['version'] = 74
+            with ZipFile(path, 'w') as archive:
+                for name, data in files.items():
+                    archive.writestr(name, json.dumps(manifest) if name == 'manifest.json' else data)
+            with self.assertRaisesRegex(ValueError, 'extended assembly archive'):
+                load_snapshot(path, include_feature_graph=True)
+        restored.edit(turn.id, parameters=rigid_arguments(plan, [RootRigidMotion(rotation=(0, 0, 180))]))
+        _, frame = placement_world_transform(restored.features, restored.results, restored.latest_solid_id, occurrence)
+        np.testing.assert_allclose(tuple(frame.position), (-8., 0., 0.), atol=1e-7)
+
     def test_embedded_component_move_uses_native_axis_and_plane_drags_in_inches(self):
         class View(QtWidgets.QWidget):
             def __getattr__(self, name):

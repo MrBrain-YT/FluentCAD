@@ -21,6 +21,54 @@ from UI.model.snapshot import load_snapshot, save_snapshot
 
 
 class MaterialValidationTest(unittest.TestCase):
+    def test_demo_cut_retains_material_targets(self):
+        path = Path(__file__).resolve().parents[1] / 'example' / 'FluentCAD-Euro-Socket-Demo.fcad'
+        graph = load_snapshot(path, include_feature_graph=True)[-1]
+        names = graph.body_names[graph.latest_solid_id]
+        self.assertTrue(names)
+        self.assertTrue(all(names))
+        self.assertEqual(len(names), len(set(names)))
+        material = {'name': 'Steel', 'density_kg_m3': 7850}
+        updated = graph.edit_body_material(range(len(names)), material)
+        self.assertTrue(updated.is_material_only_edit_of(graph))
+        self.assertTrue(all(updated.body_material(i) == material for i in range(len(names))))
+
+    def test_legacy_multibody_conversion_preserves_the_reviewed_target(self):
+        import build123d as cad
+
+        from UI.model.legacy_material import prepare_legacy_material
+        from UI.model.legacy_conversion import restore_snapshot
+
+        left = cad.Solid.make_box(4, 2, 3)
+        right = cad.Solid.make_box(4, 2, 3).moved(cad.Pos(20, 0, 0))
+        part = cad.Compound([left, right])
+        selected = max(range(2), key=lambda index: part.solids()[index].center().X)
+        saved, (index,) = prepare_legacy_material(part, (), (), {'entries': [], 'cursor': 0}, (selected,))
+        material = {'name': 'Copper', 'density_kg_m3': 8960.}
+        assigned = saved.edit_body_material((index,), material)
+        self.assertEqual(assigned.body_material(index), material)
+        self.assertIsNone(assigned.body_material(1 - index))
+        self.assertGreater(assigned.latest_solid.solids()[index].center().X, 20.)
+        restored, undo, redo, timeline = restore_snapshot(assigned)
+        self.assertEqual(sorted(s.center().X for s in restored.solids()), [2., 22.])
+        self.assertEqual((undo, redo, timeline), ([], [], {'entries': [], 'cursor': 0}))
+
+        duplicate = cad.Compound([left, cad.Solid.make_box(4, 2, 3)])
+        with self.assertRaisesRegex(ValueError, 'cannot be matched uniquely'):
+            prepare_legacy_material(duplicate, (), (), {'entries': [], 'cursor': 0}, (0,))
+
+    def test_cut_split_does_not_transfer_material_to_either_fragment(self):
+        base = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [12, 4, 4]})
+        graph = FeatureGraph([base]).edit_body_material((0,), {'name': 'Steel', 'density_kg_m3': 7850})
+        cut = Feature.create('Split stock', 'primitive', {
+            'type': 'box', 'dimensions': [2, 6, 6], 'position': [0, 0, 0], 'operation': 'cut',
+        }, base.id)
+        changed = graph.inserting(len(graph.features), [cut])
+        self.assertEqual(len(changed.latest_solid.solids()), 2)
+        self.assertEqual(changed.body_names[cut.id], (None, None))
+        self.assertEqual([changed.body_material(i) for i in range(2)], [None, None])
+        self.assertEqual(graph.body_material(0)['name'], 'Steel')
+
     def test_duplicates_and_bad_density_cannot_attach_to_a_different_body(self):
         value = {'name': 'Stone', 'density_kg_m3': 2400}
         for names in ((), (None,), ('repeated', 'repeated')):
@@ -38,6 +86,96 @@ class PhysicalMaterialWorkflowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def test_legacy_material_cancel_apply_undo_and_redo(self):
+        import build123d as cad
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.report_status = Mock()
+        owner.action_manager = manager = ActionManager(plotter)
+        manager.display_result(cad.Solid.make_box(8, 4, 2))
+        original = manager.current_part
+
+        def choose(dialog):
+            self.assertIsNone(dialog.remove)
+            dialog.name.setText('Copper')
+            dialog.density.setText('8900')
+            dialog.accept()
+            return dialog.result()
+
+        with patch.object(PhysicalMaterialDialog, 'exec', return_value=QtWidgets.QDialog.Rejected):
+            self.assertFalse(owner.open_physical_material({('body', 0)}))
+        self.assertIs(manager.current_part, original)
+        self.assertIsNone(manager.parametric_graph)
+        with patch.object(PhysicalMaterialDialog, 'exec', choose):
+            self.assertTrue(owner.open_physical_material({('body', 0)}))
+        self.assertEqual(manager.parametric_graph.body_material(0)['density_kg_m3'], 8900.)
+        self.assertTrue(manager.undo_solid())
+        self.assertIsNone(manager.parametric_graph)
+        self.assertAlmostEqual(manager.current_part.volume, original.volume)
+        self.assertTrue(manager.redo_solid())
+        self.assertEqual(manager.parametric_graph.body_material(0)['density_kg_m3'], 8900.)
+
+    def test_library_drop_on_legacy_browser_body_reviews_then_updates_only_that_body(self):
+        import build123d as cad
+
+        from UI.main.material_library_dialog import MaterialLibraryDialog
+        from UI.main.panel_inputs import PanelInputs
+
+        plotter = pv.Plotter(off_screen=True)
+        self.addCleanup(plotter.close)
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.window = QtWidgets.QMainWindow()
+        self.addCleanup(owner.window.close)
+        owner.report_status = Mock()
+        owner.panel_inputs = PanelInputs(owner)
+        owner.action_manager = manager = ActionManager(plotter)
+        owner.model_browser = ModelBrowser()
+        self.addCleanup(owner.model_browser.close)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        owner.settings = QtCore.QSettings(str(Path(folder.name) / 'settings.ini'), QtCore.QSettings.IniFormat)
+        original = cad.Compound([cad.Solid.make_box(4, 2, 3),
+                                 cad.Solid.make_box(4, 2, 3).moved(cad.Pos(20, 0, 0))])
+        manager.display_result(original)
+        owner.model_browser.refresh(manager)
+        target = max(range(2), key=lambda i: original.solids()[i].center().X)
+        key = ('body', target)
+        self.assertIn(key, owner.model_browser.object_rows)
+        preset = {'name': 'Copper', 'density_kg_m3': 8960.}
+        confirm = False
+
+        def execute(dialog):
+            if isinstance(dialog, MaterialLibraryDialog):
+                self.assertTrue(dialog.table.dragEnabled())
+                dialog.material_drop = key, preset.copy()
+                return QtWidgets.QDialog.Rejected  # Drop closes the library before review.
+            self.assertIsInstance(dialog, PhysicalMaterialDialog)
+            self.assertEqual(dialog.name.text(), 'Copper')
+            self.assertIsNone(manager.parametric_graph)
+            if confirm:
+                dialog.accept()
+                return dialog.result()
+            return QtWidgets.QDialog.Rejected
+
+        with patch.object(PanelInputs, 'exec_dialog', lambda _self, dialog: execute(dialog)):
+            self.assertFalse(owner.manage_materials())
+            self.assertIsNone(manager.parametric_graph)
+            confirm = True
+            self.assertTrue(owner.manage_materials())
+        graph = manager.parametric_graph
+        right = max(range(2), key=lambda i: graph.latest_solid.solids()[i].center().X)
+        self.assertEqual(graph.body_material(right), preset)
+        self.assertIsNone(graph.body_material(1 - right))
+        file = Path(folder.name) / 'legacy-with-material.fcad'
+        save_snapshot(file, manager.current_part, [], [], feature_graph=graph)
+        loaded = load_snapshot(file, include_feature_graph=True)[-1]
+        self.assertEqual(loaded.body_material(right), preset)
+        self.assertIsNone(loaded.body_material(1 - right))
 
     def test_browser_assignment_undo_redo_and_reopen_use_density_without_geometry_changes(self):
         plotter = pv.Plotter(off_screen=True, window_size=(600, 400))

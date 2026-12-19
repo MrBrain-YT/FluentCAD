@@ -3,6 +3,7 @@ import json
 
 from PySide6 import QtCore, QtWidgets
 
+from UI.main.material_component_drop import MaterialDragTree
 from UI.model.body_material import validate_body_material
 from UI.model.material_catalog import (
     MAX_MATERIAL_NAME, REFERENCE_MATERIALS, duplicate_material_name, edit_catalog,
@@ -10,6 +11,8 @@ from UI.model.material_catalog import (
 )
 
 MATERIALS_KEY = 'materials/localLibraryV1'
+FAVORITES_KEY = 'materials/favoritesV1'
+_MAX_FAVORITES = 128
 _MAX_PAYLOAD = 32768
 
 
@@ -19,6 +22,11 @@ def material_entry(name, density_text):
     except ValueError as exc:
         raise ValueError('Enter a positive finite density in kg/m³.') from exc
     return validate_body_material({'name': name, 'density_kg_m3': density})
+
+
+def _favorite_key(material, scope):
+    return json.dumps((scope, material_name_key(material['name']), material['density_kg_m3']),
+                      ensure_ascii=False, separators=(',', ':'))
 
 
 class LocalMaterialLibrary:
@@ -47,6 +55,43 @@ class LocalMaterialLibrary:
         self.settings.sync()
         if self.settings.status() != QtCore.QSettings.Status.NoError:
             raise ValueError('Could not save the local material library.')
+
+    def favorites(self):
+        if self.settings is None:
+            return set()
+        payload = self.settings.value(FAVORITES_KEY, '')
+        if not isinstance(payload, str) or not 0 < len(payload) <= _MAX_PAYLOAD:
+            return set()
+        try:
+            values = json.loads(payload)
+            if isinstance(values, list) and len(values) <= _MAX_FAVORITES and all(
+                    isinstance(key, str) and 0 < len(key) <= 512 for key in values):
+                return set(values)
+        except (ValueError, RecursionError):
+            pass
+        return set()
+
+    def set_favorite(self, key, *, enabled):
+        if self.settings is None:
+            raise ValueError('The local material library is not available.')
+        self.settings.sync()
+        available = {_favorite_key(item, 'local') for item in self.load()}
+        available.update(_favorite_key(preset.assignment(), 'reference') for preset in REFERENCE_MATERIALS)
+        if key not in available:
+            raise ValueError('This material changed. Reopen the library before updating favorites.')
+        favorites = self.favorites() & available
+        if enabled:
+            favorites.add(key)
+        else:
+            favorites.discard(key)
+        payload = json.dumps(sorted(favorites), ensure_ascii=False)
+        if len(favorites) > _MAX_FAVORITES or len(payload) > _MAX_PAYLOAD:
+            raise ValueError('Remove a favorite before adding another.')
+        self.settings.setValue(FAVORITES_KEY, payload)
+        self.settings.sync()
+        if self.settings.status() != QtCore.QSettings.Status.NoError:
+            raise ValueError('Could not save material favorites.')
+        return favorites
 
 
 class MaterialEntryDialog(QtWidgets.QDialog):
@@ -84,22 +129,25 @@ class MaterialEntryDialog(QtWidgets.QDialog):
 
 class MaterialLibraryDialog(QtWidgets.QDialog):
     _MATERIAL_ROLE = QtCore.Qt.UserRole + 1
+    _FAVORITE_ROLE = QtCore.Qt.UserRole + 2
 
-    def __init__(self, settings, parent=None, *, choose=False, translate=None):
+    def __init__(self, settings, parent=None, *, choose=False, translate=None, run_tool=None):
         super().__init__(parent)
         self.text = translate or (lambda text: text)
         self.choose = choose
+        self.run_tool = run_tool or (lambda dialog: dialog.exec())
         self.book = LocalMaterialLibrary(settings)
         self.original = self.book.load()
+        self.favorites = self.book.favorites()
         self.draft = [item.copy() for item in self.original]
-        self.material = None
+        self.material = self.material_drop = None
         self.setWindowTitle(self.text('Choose Material' if choose else 'Manage Materials'))
         self.resize(560, 400)
 
         layout = QtWidgets.QVBoxLayout(self)
         header = QtWidgets.QHBoxLayout()
         self.scope = QtWidgets.QComboBox()
-        self.scope.addItems(tuple(map(self.text, ('Reference Materials', 'My Materials'))))
+        self.scope.addItems(tuple(map(self.text, ('Reference Materials', 'My Materials', 'Favorites'))))
         self.scope.setAccessibleName(self.text('Material library source'))
         self.search = QtWidgets.QLineEdit()
         self.search.setPlaceholderText(self.text('Search materials'))
@@ -107,7 +155,7 @@ class MaterialLibraryDialog(QtWidgets.QDialog):
         header.addWidget(self.scope)
         header.addWidget(self.search, 1)
         layout.addLayout(header)
-        self.table = QtWidgets.QTreeWidget()
+        self.table = MaterialDragTree(self._drag_material)
         self.table.setHeaderLabels(tuple(map(self.text, ('Material name', 'Family', 'Density (kg/m³)'))))
         self.table.setRootIsDecorated(False)
         self.table.setAlternatingRowColors(True)
@@ -130,6 +178,10 @@ class MaterialLibraryDialog(QtWidgets.QDialog):
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
         self.action = buttons.addButton(self.text('Use Selected Material' if choose else 'Save Library'),
                                         QtWidgets.QDialogButtonBox.AcceptRole)
+        self.favorite_button = buttons.addButton(self.text('Add to Favorites'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.favorite_button.setObjectName('materialFavoriteToggle')
+        self.favorite_button.setAutoDefault(False)
+        self.favorite_button.clicked.connect(self._toggle_favorite)
         self.action.clicked.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -163,35 +215,74 @@ class MaterialLibraryDialog(QtWidgets.QDialog):
         items = self.table.selectedItems()
         return dict(items[0].data(0, self._MATERIAL_ROLE)) if items else None
 
+    def _drag_material(self):
+        if self.choose or self.draft != self.original or (material := self._selected()) is None:
+            return None
+        return validate_body_material(material)
+
+    def _selected_favorite(self):
+        items = self.table.selectedItems()
+        return items[0].data(0, self._FAVORITE_ROLE) if items else None
+
     def _rows(self):
-        if self.local:
-            return [(item, self.text('Local'), '', item['name']) for item in self.draft]
-        return [(preset.assignment(), self.text(preset.family), preset.source, self.text(preset.name))
-                for preset in REFERENCE_MATERIALS]
+        local = [(item, self.text('Local'), '', item['name'], _favorite_key(item, 'local'))
+                 for item in self.draft]
+        reference = [(preset.assignment(), self.text(preset.family), preset.source, self.text(preset.name),
+                      _favorite_key(preset.assignment(), 'reference')) for preset in REFERENCE_MATERIALS]
+        if self.scope.currentIndex() == 2:
+            durable_local = {_favorite_key(item, 'local') for item in self.original}
+            return [row for row in reference if row[4] in self.favorites] + [
+                row for row in local if row[4] in self.favorites and row[4] in durable_local]
+        return local if self.local else reference
+
+    def _toggle_favorite(self):
+        key = self._selected_favorite()
+        if not self.favorite_button.isEnabled() or key is None:
+            return
+        try:
+            self.favorites = self.book.set_favorite(key, enabled=key not in self.favorites)
+        except ValueError as exc:
+            self.error.setText(self.text(str(exc)))
+            self.error.show()
+            return
+        self.error.hide()
+        if self.scope.currentIndex() == 2:
+            self._refresh()
+        else:
+            self._selection_changed()
 
     def _refresh(self, *_args, select=None):
-        current = self._selected()
-        wanted = select or (current['name'] if current else None)
+        wanted = self._selected_favorite()
         terms = material_name_key(self.search.text()).split()
         with QtCore.QSignalBlocker(self.table):
             self.table.clear()
-            for material, family, source, name in sorted(self._rows(), key=lambda row: material_name_key(row[3])):
+            for material, family, source, name, key in sorted(self._rows(), key=lambda row: material_name_key(row[3])):
                 density = format(material['density_kg_m3'], '.8g')
                 candidate = material_name_key(' '.join((name, material['name'], family, density)))
                 if not all(term in candidate for term in terms):
                     continue
                 row = QtWidgets.QTreeWidgetItem((name, family, density))
                 row.setData(0, self._MATERIAL_ROLE, material)
+                row.setData(0, self._FAVORITE_ROLE, key)
                 if source:
                     row.setToolTip(0, source)
                 self.table.addTopLevelItem(row)
-                if material['name'] == wanted:
+                matches = key == wanted if select is None else self.local and material['name'] == select
+                if matches:
                     self.table.setCurrentItem(row)
         self._selection_changed()
 
     def _selection_changed(self):
         active = self._selected()
+        key = self._selected_favorite()
+        local_keys = {_favorite_key(item, 'local') for item in self.original}
+        reference_keys = {_favorite_key(preset.assignment(), 'reference') for preset in REFERENCE_MATERIALS}
+        durable = key in (local_keys | reference_keys)
+        self.favorite_button.setEnabled(durable and self.book.settings is not None)
+        self.favorite_button.setText(self.text('Remove from Favorites' if key in self.favorites else 'Add to Favorites'))
         self.note.setText(self.text(
+            'Favorite changes are saved immediately on this computer and do not assign a material.'
+            if self.scope.currentIndex() == 2 else
             'Local presets are copied into the model. Editing the library does not change existing assignments.'
             if self.local else
             'Reference densities are nominal estimates. Use your material data sheet for a specific grade.'))
@@ -210,7 +301,7 @@ class MaterialLibraryDialog(QtWidgets.QDialog):
 
         dialog = MaterialEntryDialog(self, initial=initial, translate=self.text, validate=validate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.edited is None:
+            if self.run_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.edited is None:
                 return False
             material, self.draft = dialog.edited
         finally:

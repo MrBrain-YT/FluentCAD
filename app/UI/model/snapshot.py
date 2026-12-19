@@ -590,6 +590,22 @@ def _form_archive_version(manifest):
     return version
 
 
+_ASSEMBLY_ARCHIVE_VERSION = 215
+
+
+def _uses_extended_assembly(manifest):
+    from UI.model.component_axis_pattern import COMPONENT_AXIS_PATTERN
+    from UI.model.component_graph import COMPONENT_MIRROR_KIND
+    from UI.model.component_path_pattern import COMPONENT_PATH
+
+    from UI.model.component_placement import PLACEMENT_KIND
+
+    return (has_component_manifest(manifest, (COMPONENT_MIRROR_KIND, 'component_contact_settings'))
+            or any({'space', 'contact'} & args.keys() for args in _feature_records(manifest, PLACEMENT_KIND))
+            or any({'rotation', COMPONENT_AXIS_PATTERN, COMPONENT_PATH} & args.keys()
+                   for args in _feature_records(manifest, LINKED_KIND)))
+
+
 def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature_graph=None, graph_history=None,
                   visibility=None, *, units='mm', sketch_draft=None, view=None, meshes=(), canvas_image=None):
     meshes = mesh_document(meshes)
@@ -794,7 +810,8 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 79
     manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
                               _advanced_projection_archive_version(manifest),
-                              _sketch_construction_archive_version(manifest))
+                              _sketch_construction_archive_version(manifest),
+                              _ASSEMBLY_ARCHIVE_VERSION if _uses_extended_assembly(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -995,9 +1012,11 @@ def _snapshot_archive(path):
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
                     or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
-                                                                         *_CONSTRUCTION_ARCHIVE_VERSIONS)):
+                                                                         *_CONSTRUCTION_ARCHIVE_VERSIONS, _ASSEMBLY_ARCHIVE_VERSION)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            if (version == _ASSEMBLY_ARCHIVE_VERSION) != _uses_extended_assembly(manifest):
+                raise ValueError('Unsupported extended assembly archive data.')
             projection_version = _advanced_projection_archive_version(manifest)
             if (version < projection_version or
                     (version in _PROJECTION_ARCHIVE_VERSIONS and version != projection_version)):
@@ -1011,7 +1030,7 @@ def _snapshot_archive(path):
                     or form_version > version):
                 raise ValueError('Unsupported Form archive data.')
             view = manifest.get('view')
-            if (version == 79) != _has_face_pattern_manifest(manifest):
+            if version <= 79 and (version == 79) != _has_face_pattern_manifest(manifest):
                 raise ValueError('Invalid face pattern data version in snapshot.')
             if version < 79 and (version == 78) != has_appearance_finish_manifest(manifest):
                 raise ValueError('Invalid appearance finish data version in snapshot.')

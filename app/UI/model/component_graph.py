@@ -22,6 +22,7 @@ REMOVE_KIND = 'remove_objects'
 REMOVE_MEMBER_KIND = 'remove_selected_root_body'
 REMOVE_KINDS = frozenset({REMOVE_KIND, REMOVE_MEMBER_KIND})
 LINKED_KIND = 'local_component_instance'
+COMPONENT_MIRROR_KIND = 'local_component_mirror'
 EXTERNAL_KIND = 'external_component_reference'
 DETACHED_KIND = 'local_component_from_external'
 COMPONENT_KINDS = frozenset({'component_create', 'component_assign'})
@@ -136,8 +137,20 @@ def validate_component_registry(features):
                 raise ValueError('Duplicate component identity.')
             used.update(pair)
             occurrences += 1
+        elif feature.kind == COMPONENT_MIRROR_KIND:
+            from UI.model.component_mirror import mirror_arguments, mirrored_occurrence
+
+            args = mirror_arguments(feature)
+            pair = {args['definition'], args['occurrence']}
+            if pair & used:
+                raise ValueError('Duplicate component identity.')
+            used.update(pair)
+            occurrences += 1
+            creations[feature.id] = mirrored_occurrence(feature)
+            if len(creations) > _MAX_COMPONENTS:
+                raise ValueError('A document can contain at most 128 components.')
         elif feature.kind == LINKED_KIND:
-            _, _, occurrence, _, _ = instance_arguments(feature)
+            _, _, occurrence, _, _, _ = instance_arguments(feature)
             if occurrence in used:
                 raise ValueError('Duplicate component identity.')
             used.add(occurrence)
@@ -147,6 +160,18 @@ def validate_component_registry(features):
         if occurrences > _MAX_OCCURRENCES:
             raise ValueError('A document can contain at most 256 component occurrences.')
     return creations
+
+
+def descendant_components(records, definition):
+    """Return every live descendant keyed by its original creation step."""
+    children = {}
+    known = {definition}
+    # A validated parent always precedes its children in the Timeline.
+    for key, record in records.items():
+        if record.occurrence.owner_definition_id in known:
+            children[key] = record
+            known.add(record.definition.identity)
+    return children
 
 
 def assignment_ids(feature):
@@ -192,7 +217,7 @@ def assign_result(feature, body_names, results, seen, prefix=()):
 def component_occurrence_projection(graph, end=None):
     """Boundary projection: active records plus ownership by definition and by occurrence."""
     from UI.model.external_component import external_member_ids, external_pose
-    from UI.model.linked_occurrence import linked_record_offset, member_name
+    from UI.model.linked_occurrence import linked_pose_record, member_name
 
     creations, owner_by_body, occurrence_by_body = {}, {}, {}
     canonical_by_definition = {}
@@ -216,11 +241,20 @@ def component_occurrence_projection(graph, end=None):
             for name in external_member_ids(feature):
                 owner_by_body[name] = definition.identity
                 occurrence_by_body[name] = occurrence.identity
+        elif feature.kind == COMPONENT_MIRROR_KIND and feature.id in graph.results:
+            from UI.model.component_mirror import component_mirror_members, mirrored_occurrence
+
+            record = mirrored_occurrence(feature)
+            creations[feature.id] = record
+            canonical_by_definition[record.definition.identity] = record.occurrence.identity
+            for name in component_mirror_members(feature):
+                owner_by_body[name] = record.definition.identity
+                occurrence_by_body[name] = record.occurrence.identity
         elif feature.kind == LINKED_KIND and feature.id in graph.results:
             params = feature.parameters
             definition = creations[params['component']].definition
             occurrence = ComponentOccurrence(params['occurrence'], definition.identity,
-                                             pose=linked_record_offset(params['offset']))
+                                             pose=linked_pose_record(params, graph.results))
             creations[feature.id] = ComponentCreation(definition, occurrence)
             for identity in params['members']:
                 name = member_name(feature.id, identity)

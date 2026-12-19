@@ -351,12 +351,17 @@ class ComponentPriorityTest(unittest.TestCase):
         self.assertEqual(data['count'], 2)
         self.assertAlmostEqual(data['volume'], 160.)
         self.assertIsNone(data['mass'])
+        self.assertIsNone(data['center_of_mass'])
+        self.assertAlmostEqual(data['area'], sum(f.area for solid in (solid_a, solid_b) for f in solid.faces()))
         graph = graph.edit_body_material([0], {'name': 'Light', 'density_kg_m3': 1000})
         manager.install_parametric_graph(graph)
         self.assertIsNone(measure_component(manager, self.a)['mass'])
         graph = graph.edit_body_material([1], {'name': 'Dense', 'density_kg_m3': 2500})
         manager.install_parametric_graph(graph)
-        self.assertAlmostEqual(measure_component(manager, self.a)['mass'], 0.00028)
+        physical = measure_component(manager, self.a)
+        self.assertAlmostEqual(physical['mass'], 0.00028)
+        a_center, b_center = solid_a.center(), solid_b.center()
+        self.assertAlmostEqual(physical['center_of_mass'][0], (a_center.X + 2.5 * b_center.X) / 3.5)
         self.assertAlmostEqual(measure_component(manager, self.b)['volume'], 80.)
 
     def test_component_properties_reject_ambiguous_ownership_and_label_empty(self):
@@ -371,7 +376,8 @@ class ComponentPriorityTest(unittest.TestCase):
         graph = FeatureGraph([*self.graph.features, empty])
         manager.install_parametric_graph(graph)
         self.assertEqual(measure_component(manager, empty.parameters['occurrence_id']),
-                         {'name': 'Empty component', 'count': 0, 'volume': 0., 'mass': None})
+                         {'name': 'Empty component', 'count': 0, 'volume': 0., 'area': 0.,
+                          'mass': None, 'center_of_mass': None})
 
     def test_component_properties_browser_hidden_and_viewport_native_menus(self):
         owner = LayoutManager.__new__(LayoutManager)

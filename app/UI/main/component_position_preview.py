@@ -158,7 +158,7 @@ class _WorldOffsetField:
 
 
 class ComponentPositionHandles:
-    """Use the native world-axis/plane manipulator with this narrower command."""
+    """Use the native axis/plane manipulator in the selected component frame."""
 
     def __init__(self, dialog, *, rotate=False):
         from UI.main.extrude_handle import MoveAxisHandles, ParameterHandles
@@ -172,12 +172,21 @@ class ComponentPositionHandles:
             self._pivot = position_pivot(dialog.preview.part, dialog.preview.indices)
         if rotate:
             self.controls.update(zip(("rX", "rY", "rZ"), dialog.angle_fields, strict=True))
-        self.native = ParameterHandles(self, "rotate") if rotate else MoveAxisHandles(self)
+        self.native = ParameterHandles(self, "rotate") if rotate else MoveAxisHandles(self, basis=self.translation_basis())
+
+    def translation_basis(self):
+        if not getattr(self.dialog, 'local_axes', False):
+            return None
+        from UI.model.component_placement import rotate_component_offset
+        return np.asarray([rotate_component_offset(self.dialog.frame, axis) for axis in np.eye(3)])
+
+    def update_translation_basis(self):
+        self.native.set_basis(self.translation_basis())
 
     def move_handle_center(self):
         if self._dynamic_center is not None:
             return self._dynamic_center()
-        return self._pivot + np.asarray(self.dialog.offsets())
+        return self._pivot + np.asarray(self.dialog.displayed_offset)
 
     def finish_move_drag(self):
         self.dialog.finish_move_drag()

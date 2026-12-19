@@ -100,6 +100,27 @@ def body_names_for_feature(feature, result, results, names, parameters, *, extru
             raise ValueError('The new body operation did not preserve the existing solid bodies.')
         originals = tuple(input_names) if len(input_names) == len(inputs) else (None,) * len(inputs)
         return (*originals, f'body:{feature.id}')
+    if (feature.kind == 'primitive' and feature.parameters.get('operation') in ('cut', 'intersect')
+            and len(input_names) == len(inputs)):
+        # A cut can rebuild even untouched solids. Preserve a name only when
+        # one source contains the output and has exactly one continuation.
+        origins = []
+        for body in output:
+            matches = []
+            for index, source in enumerate(inputs):
+                if body.is_same(source):
+                    matches.append(index)
+                    continue
+                if body.volume > source.volume + 1e-7:
+                    continue
+                overlap = body.intersect(source)
+                volume = sum(solid.volume for solid in overlap.solids()) if overlap is not None else 0.
+                if abs(volume - body.volume) <= max(1e-7, body.volume * 1e-8):
+                    matches.append(index)
+            origins.append(matches[0] if len(matches) == 1 else None)
+        counts = Counter(origins)
+        return tuple(input_names[index] if index is not None and counts[index] == 1 else None
+                     for index in origins)
     if feature.kind == 'sheet_edge_flange':
         if (not inputs or len(output) != len(inputs) or len(input_names) != len(inputs)
                 or any(not before.is_same(after) for before, after in zip(inputs[:-1], output[:-1]))):

@@ -4,15 +4,16 @@ import os
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6 import QtCore, QtWidgets
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
+from UI.main.material_component_drop import MATERIAL_MIME, MaterialBrowserDrop
 from UI.main.material_library_dialog import (
-    MATERIALS_KEY, LocalMaterialLibrary, MaterialEntryDialog, MaterialLibraryDialog, material_entry,
+    FAVORITES_KEY, MATERIALS_KEY, LocalMaterialLibrary, MaterialEntryDialog, MaterialLibraryDialog, material_entry,
 )
 from UI.main.physical_material_dialog import PhysicalMaterialDialog
 from UI.model.material_catalog import (
@@ -59,6 +60,65 @@ class MaterialLibraryWorkflowTest(unittest.TestCase):
         dialog = cls(self.settings, **kwargs)
         self.addCleanup(dialog.close)
         return dialog
+
+    def test_browser_drop_uses_only_its_own_material_drag_and_current_target(self):
+        dialog = self.dialog()
+        dialog.table.setCurrentItem(dialog.table.topLevelItem(0))
+        material = dialog._drag_material()
+        self.assertIsNotNone(material)
+        dialog.table.drag_material = material
+        browser = QtWidgets.QTreeWidget()
+        self.addCleanup(browser.close)
+        browser.OBJECT_ROLE = QtCore.Qt.UserRole + 2
+        component = QtWidgets.QTreeWidgetItem(browser, ('Support',))
+        component.setData(0, browser.OBJECT_ROLE, ('component', 'support-id'))
+        body = QtWidgets.QTreeWidgetItem(browser, ('Solid',))
+        body.setData(0, browser.OBJECT_ROLE, ('body', 0))
+        current = Mock(return_value=False)
+        before = browser.viewport().acceptDrops()
+        binding = MaterialBrowserDrop(browser, dialog, current)
+        mime = QtCore.QMimeData()
+        mime.setData(MATERIAL_MIME, b'not a material record')
+        event = Mock()
+        event.type.return_value = QtCore.QEvent.Type.Drop
+        event.mimeData.return_value = mime
+        event.source.return_value = dialog.table
+        try:
+            with patch.object(dialog, 'isVisible', return_value=True), patch.object(browser, 'itemAt') as target:
+                target.return_value = body
+                self.assertTrue(binding.eventFilter(browser.viewport(), event))
+                self.assertIsNone(dialog.material_drop)
+                current.assert_called_once_with(('body', 0))
+                target.return_value = component
+                self.assertTrue(binding.eventFilter(browser.viewport(), event))
+                self.assertIsNone(dialog.material_drop)
+                current.assert_called_with(('component', 'support-id'))
+                current.return_value = True
+                dialog.draft.append({'name': 'Unsaved', 'density_kg_m3': 1000.})
+                self.assertIsNone(dialog._drag_material())
+                self.assertTrue(binding.eventFilter(browser.viewport(), event))
+                self.assertIsNone(dialog.material_drop)
+                dialog.draft.pop()
+                with patch.object(dialog, 'reject') as close_library:
+                    self.assertTrue(binding.eventFilter(browser.viewport(), event))
+                    close_library.assert_called_once_with()
+                self.assertEqual(dialog.material_drop, (('component', 'support-id'), material))
+                event.setDropAction.assert_called_once_with(QtCore.Qt.CopyAction)
+                event.accept.assert_called_once_with()
+                event.reset_mock()
+                dialog.material_drop = None
+                target.return_value = body
+                event.source.return_value = browser
+                self.assertFalse(binding.eventFilter(browser.viewport(), event))
+                self.assertIsNone(dialog.material_drop)
+                event.source.return_value = dialog.table
+                with patch.object(dialog, 'reject') as close_library:
+                    self.assertTrue(binding.eventFilter(browser.viewport(), event))
+                    close_library.assert_called_once_with()
+                self.assertEqual(dialog.material_drop, (('body', 0), material))
+        finally:
+            binding.detach()
+        self.assertEqual(browser.viewport().acceptDrops(), before)
 
     def test_reference_search_and_explicit_choose_only_fills_assignment_editor(self):
         editor = PhysicalMaterialDialog(1, settings=self.settings)
@@ -155,3 +215,79 @@ class MaterialLibraryWorkflowTest(unittest.TestCase):
         self.assertFalse(old.error.isHidden())
         self.assertIn('changed', old.error.text())
         self.assertEqual(self.db.load(), [{'name': 'Newer', 'density_kg_m3': 2000.}])
+
+    def test_reference_and_local_favorites_reopen_and_fill_editor_without_applying(self):
+        local = {'name': 'Copper (element)', 'density_kg_m3': 1080.}
+        self.db.save([local], previous=[])
+        dialog = self.dialog(choose=True)
+        for scope in (0, 1):
+            dialog.scope.setCurrentIndex(scope)
+            dialog.search.setText('copper')
+            self.assertEqual(dialog.table.topLevelItemCount(), 1)
+            dialog.table.setCurrentItem(dialog.table.topLevelItem(0))
+            dialog.favorite_button.click()
+            self.assertEqual(dialog.favorite_button.text(), 'Remove from Favorites')
+        self.assertIsNone(dialog.material)
+        dialog.reject()
+        self.assertEqual(self.db.load(), [local])
+
+        editor = PhysicalMaterialDialog(1, settings=self.settings)
+        self.addCleanup(editor.close)
+
+        def choose(browser):
+            browser.scope.setCurrentIndex(2)
+            self.assertEqual(browser.table.topLevelItemCount(), 2)
+            browser.search.setText('1080')
+            self.assertEqual(browser.table.topLevelItemCount(), 1)
+            browser.table.setCurrentItem(browser.table.topLevelItem(0))
+            browser.action.click()
+            return browser.result()
+
+        with patch.object(MaterialLibraryDialog, 'exec', choose):
+            self.assertTrue(editor.choose_from_library())
+        self.assertIsNone(editor.material)
+        self.assertEqual(editor.density.text(), '1080')
+
+        reopened = self.dialog(choose=True)
+        reopened.scope.setCurrentIndex(2)
+        reopened.search.setText('1080')
+        reopened.table.setCurrentItem(reopened.table.topLevelItem(0))
+        reopened.favorite_button.click()
+        self.assertEqual(reopened.table.topLevelItemCount(), 0)
+        final = self.dialog(choose=True)
+        final.scope.setCurrentIndex(2)
+        self.assertEqual(final.table.topLevelItemCount(), 1)
+        self.assertEqual(final.table.topLevelItem(0).text(2), '8960')
+        self.assertEqual(self.db.load(), [local])
+
+    def test_draft_local_material_requires_library_save_before_favoriting(self):
+        dialog = self.dialog()
+        dialog.draft = [{'name': 'Unsaved material', 'density_kg_m3': 123.}]
+        dialog.scope.setCurrentIndex(1)
+        dialog.table.setCurrentItem(dialog.table.topLevelItem(0))
+        self.assertFalse(dialog.favorite_button.isEnabled())
+        self.assertEqual(self.db.favorites(), set())
+
+    def test_stale_local_favorite_cannot_pin_changed_density(self):
+        old = {'name': 'My polymer', 'density_kg_m3': 1300.}
+        self.db.save([old], previous=[])
+        dialog = self.dialog(choose=True)
+        dialog.scope.setCurrentIndex(1)
+        dialog.table.setCurrentItem(dialog.table.topLevelItem(0))
+        self.db.save([{**old, 'density_kg_m3': 1350.}], previous=[old])
+        dialog.favorite_button.click()
+        self.assertIn('material changed', dialog.error.text())
+        self.assertEqual(self.db.favorites(), set())
+
+
+    def test_invalid_favorites_do_not_hide_the_reference_library(self):
+        self.settings.setValue(FAVORITES_KEY, '{"favorite": "invalid"}')
+        dialog = self.dialog(choose=True)
+        self.assertGreater(dialog.table.topLevelItemCount(), 0)
+        dialog.scope.setCurrentIndex(2)
+        self.assertEqual(dialog.table.topLevelItemCount(), 0)
+        dialog.scope.setCurrentIndex(0)
+        dialog.table.setCurrentItem(dialog.table.topLevelItem(0))
+        dialog.favorite_button.click()
+        self.assertEqual(len(self.db.favorites()), 1)
+        self.assertIsNone(dialog.material)

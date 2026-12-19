@@ -28,6 +28,25 @@ def results(targets, *, coincident=False):
 
 
 class InterferenceGeometryTest(unittest.TestCase):
+    def test_one_pair_can_have_both_overlap_and_coincident_surfaces(self):
+        pair = box(1, (0., 0., 0.)), box(2, (1.5, 0., 0.))
+        overlap, = results(pair, coincident=True)
+        self.assertAlmostEqual(overlap.volume_mm3, 2.)
+        self.assertAlmostEqual(overlap.contact_area_mm2, 4.)
+        self.assertEqual(len(overlap.faces), 4)
+        self.assertEqual(results(pair)[0].contact_area_mm2, 0.)
+
+    def test_optional_contact_failure_does_not_discard_exact_overlap(self):
+        probe = InterferenceProbe((box(0, (0., 0., 0.)), box(1, (1.5, 0., 0.))), include_coincident=True)
+
+        def fail(*_):
+            raise RuntimeError('test face kernel failure')
+
+        probe._intersect_faces = fail
+        check, = probe.checks()
+        self.assertAlmostEqual(check.result.volume_mm3, 2.)
+        self.assertIn('test face kernel failure', check.issue.message)
+
     def test_exact_overlap_and_containment_return_actual_solid_geometry(self):
         pair = box(8, (0., 0., 0.)), box(4, (1.5, 0., 0.))
         overlap, = results(pair)

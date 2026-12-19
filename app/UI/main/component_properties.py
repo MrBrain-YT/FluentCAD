@@ -36,9 +36,12 @@ class ComponentPropertiesDialog(QtWidgets.QDialog):
             if count:
                 scale = LENGTH_UNITS[units]
                 summary.extend((f'{tr("Total solid volume")}: {measurements["volume"] / scale**3:.4f} {units}³',
+                                f'{tr("Surface Area")}: {measurements["area"] / scale**2:.4f} {units}²',
                                 tr('Separate solid volumes are added; overlaps are counted for each body.')))
                 if measurements['mass'] is not None:
                     summary.append(f'{tr("Mass")}: {measurements["mass"]:.6g} kg')
+                    point = ', '.join(f'{value / scale:.4f}' for value in measurements['center_of_mass'])
+                    summary.append(f'{tr("Center of Mass")}: ({point}) {units}')
                 else:
                     summary.append(tr('Mass is unavailable until every body has a physical material.'))
             else:
@@ -92,6 +95,9 @@ def open_component_properties(owner, occurrence_id):
     manager = owner.action_manager
     graph = manager.parametric_graph
     translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda value: value)
+    documents = getattr(owner, 'documents', None)
+    document = getattr(documents, 'current', None)
+    revision = graph.to_data() if graph is not None else None
     records, _ = component_projection(graph)
     record = next((entry for entry in records.values() if entry.occurrence.identity == occurrence_id), None)
     if record is None:
@@ -107,9 +113,14 @@ def open_component_properties(owner, occurrence_id):
     dialog = ComponentPropertiesDialog(record.definition, measurements, manager.document_units, owner.window,
                                        editable=editable, translate=translate)
     try:
-        if dialog.exec() != QtWidgets.QDialog.Accepted or not editable:
+        from UI.main.panel_inputs import run_viewport_tool
+
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted or not editable:
             return False
-        if (not owner._direct_model_allowed() or manager.parametric_graph is not graph
+        if (owner.action_manager is not manager or not owner._direct_model_allowed()
+                or getattr(owner, 'documents', None) is not documents
+                or getattr(documents, 'current', None) is not document
+                or manager.parametric_graph is not graph or graph.to_data() != revision
                 or manager.current_part is not graph.latest_solid or manager.active_component_occurrence is not None):
             raise ValueError('The component context changed. Open Properties again.')
         candidate = edit_component_properties(graph, occurrence_id, *dialog.values)
