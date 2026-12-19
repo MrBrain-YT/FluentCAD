@@ -189,7 +189,7 @@ class SketchDimensionsTest(unittest.TestCase):
         self.assertEqual(session.first, ('point', ('b',)))
         self.assertEqual(len(session.preview), 1)
 
-    def test_angle_placement_on_a_rotated_plane_uses_the_click_not_the_bisector(self):
+    def test_rotated_plane_click_selects_quadrant_and_radius_but_label_stays_centered(self):
         plane = Feature.create('Plane', 'datum_plane', {'origin': [7, 9, 2], 'normal': [0, 1, 0]})
         sketch = Feature.create('Sketch', 'planar_sketch', {
             'points': {'a': [-5, 0], 'b': [0, 0], 'c': [0, -4]},
@@ -219,12 +219,15 @@ class SketchDimensionsTest(unittest.TestCase):
             x, y, _ = renderer.GetDisplayPoint()
             plotter.iren.interactor.SetEventPosition(round(x), round(y))
             session.hover()
-            np.testing.assert_allclose(session.dimension_actors.label[0], world, atol=.09)
+            bisector = np.sign(expected) * np.linalg.norm(expected) / np.sqrt(2.)
+            np.testing.assert_allclose(session.dimension_actors.label[0],
+                                       manager.get_global_pos_in_sketch(bisector), atol=.09)
 
         self.assertTrue(session.apply())
         np.testing.assert_allclose(placed[0], [-4, -1], atol=.09)
         rendered, _ = manager.history_dimension_labels[0]
-        np.testing.assert_allclose(rendered, manager.get_global_pos_in_sketch(placed[0]), atol=1e-9)
+        centered = np.sign(placed[0]) * np.linalg.norm(placed[0]) / np.sqrt(2.)
+        np.testing.assert_allclose(rendered, manager.get_global_pos_in_sketch(centered), atol=1e-9)
 
     def test_linear_and_angular_labels_follow_their_placed_sketch_coordinates(self):
         plane = Feature.create('Plane', 'datum_plane', {})

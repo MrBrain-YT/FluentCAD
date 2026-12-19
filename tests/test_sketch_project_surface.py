@@ -544,10 +544,12 @@ class ProjectToSurfaceTest(unittest.TestCase):
             restored = load_snapshot(path, include_feature_graph=True)[-1]
             downgraded = path.with_name('Mislabeled.fcad')
             with zipfile.ZipFile(path) as old, zipfile.ZipFile(downgraded, 'w') as new:
-                manifest['version'] = 93
+                # Use a supported older archive version, so this tests the
+                # feature capability gate instead of the format whitelist.
+                manifest['version'] = 79
                 for item in old.namelist():
                     new.writestr(item, json.dumps(manifest) if item == 'manifest.json' else old.read(item))
-            with self.assertRaisesRegex(ValueError, 'Closest Point data version'):
+            with self.assertRaisesRegex(ValueError, 'Unsupported surface projection archive data'):
                 load_snapshot(downgraded, include_feature_graph=True)
         restored.set_parameters({'r': 3.5})
         rebound_name, rebound = restored.results[sketch.id].linked_edges[0]
