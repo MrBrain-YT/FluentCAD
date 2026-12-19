@@ -1353,6 +1353,19 @@ class LayoutManager:
             return None if from_preview else lambda: open_screw_boss(self, editing=feature)
         if feature.kind in ('sheet_unfold', 'sheet_unfold_hole'):
             return None if from_preview else lambda: self.edit_sheet_development(feature)
+        if feature.kind == 'drawing_base_view':
+            from UI.main.drawing_from_design import edit_base_drawing_view
+
+            return None if from_preview else lambda: edit_base_drawing_view(self, feature.id)
+        if feature.kind == 'drawing_projected_view':
+            from UI.main.drawing_from_design import add_projected_drawing_view
+
+            return None if from_preview else lambda: add_projected_drawing_view(self, edit_id=feature.id)
+        if feature.kind in ('drawing_section_view', 'drawing_detail_view'):
+            from UI.main.drawing_child_dialog import open_drawing_child
+
+            return None if from_preview else lambda: open_drawing_child(
+                self, section=feature.kind == 'drawing_section_view', edit_id=feature.id)
         if feature.kind == 'sheet_flat_pattern':
             from UI.main.sheet_flat_pattern_dialog import open_flat_pattern
             return None if from_preview else lambda: open_flat_pattern(self, edit_id=feature.id)
@@ -9730,6 +9743,12 @@ class LayoutManager:
             QtWidgets.QMessageBox.information(self.window, 'Convert model',
                 'The existing solid is now a frozen base feature. Earlier operations cannot be reconstructed; Undo restores the previous snapshot history.')
 
+        from UI.main.drawing_child_dialog import open_drawing_child
+        from UI.main.drawing_dimension_dialog import open_drawing_dimensions
+        from UI.main.drawing_flat_pattern import new_flat_pattern_drawing, update_flat_pattern_drawing
+        from UI.main.drawing_sheet_dialog import open_drawing_sheet
+        from UI.main.drawing_from_design import (add_projected_drawing_view, drawing_from_design,
+                                                  export_drawing_svg, update_drawing_source, update_drawing_views)
         self.add_menu_commands(self.file_menu, [
             ("parametric_new", "New parametric model", self.new_parametric_model),
             ("parametric_add", "Add parametric feature", self.add_graph_feature),
@@ -9739,6 +9758,17 @@ class LayoutManager:
             ("save", "Save model", save_model_snapshot),
             ("save_as", "Save model as…", lambda: self.documents.save(save_as=True)),
             ("derive_to_new", "Derive to New Design…", lambda: self.run_browser_command('derive_to_new')),
+            ("drawing_from_design", "Drawing From Design…", lambda: drawing_from_design(self)),
+            ("drawing_from_flat_pattern", "Drawing From Flat Pattern…", lambda: new_flat_pattern_drawing(self)),
+            ("drawing_update_flat_source", "Update Flat Drawing Source…", lambda: update_flat_pattern_drawing(self)),
+            ("drawing_projected_view", "Projected Drawing View…", lambda: add_projected_drawing_view(self)),
+            ("drawing_section_view", "Section Drawing View…", lambda: open_drawing_child(self, section=True)),
+            ("drawing_detail_view", "Detail Drawing View…", lambda: open_drawing_child(self, section=False)),
+            ("drawing_overall_dimensions", "Drawing Dimensions…", lambda: open_drawing_dimensions(self)),
+            ("drawing_update", "Update Drawing", lambda: update_drawing_views(self)),
+            ("drawing_update_source", "Update Drawing Source…", lambda: update_drawing_source(self)),
+            ("drawing_review_sheet", "View Drawing Sheet…", lambda: open_drawing_sheet(self)),
+            ("drawing_export_svg", "Export Drawing SVG…", lambda: export_drawing_svg(self)),
             ("open", "Open model", open_model_snapshot),
             ("recovery_save", "Save Recovery Snapshot", lambda: self.recovery.save_now()),
             ("recover", "Recover model", lambda: open_model_snapshot(recover=True)),

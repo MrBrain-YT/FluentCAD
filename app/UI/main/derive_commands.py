@@ -207,7 +207,7 @@ def _confirm_detach(owner, tr):
         box.deleteLater()
 
 
-def derive_command(owner, feature_id, operation):
+def derive_command(owner, feature_id, operation, *, viewport_review=False):
     tr = _translate(owner)
     manager = owner.action_manager
     _, graph, _ = context = _document_context(owner)
@@ -226,15 +226,25 @@ def derive_command(owner, feature_id, operation):
             if candidate is graph:
                 owner.report_status(tr('The selected revision is already pinned.'))
                 return True
+            if viewport_review:
+                from UI.main.drawing_dimension_dialog import validate_drawing_sheet
+                from UI.model.drawing_base_view import DRAWING_BASE_VIEW_KIND
+
+                for base in candidate.features:
+                    if base.kind == DRAWING_BASE_VIEW_KIND and base.input_id == step.id and base.id in candidate.results:
+                        validate_drawing_sheet(candidate, base.id)
             args = step.parameters
             old_solids = graph.results[step.id].solids()[-len(selected):]
             rows = tuple((body, old.volume) for body, old in zip(selected, old_solids, strict=True))
             dialog = DeriveUpdateDialog(source, args['revision'], rows, manager.document_units, owner.window, translate=tr)
             try:
-                if dialog.exec() != QtWidgets.QDialog.Accepted:
+                result = owner.exec_viewport_tool(dialog) if viewport_review else dialog.exec()
+                if result != QtWidgets.QDialog.Accepted:
                     return False
             finally:
                 dialog.deleteLater()
+            if viewport_review and read_derive_source(path, _current_path(owner)).revision != source.revision:
+                raise ValueError('The saved design changed after preview. Review the revision again.')
         elif operation == 'detach':
             if not _confirm_detach(owner, tr):
                 return False

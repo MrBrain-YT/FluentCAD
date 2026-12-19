@@ -590,6 +590,43 @@ def _form_archive_version(manifest):
     return version
 
 
+_DRAWING_VIEWS = ('drawing_base_view', 'drawing_projected_view', 'drawing_section_view', 'drawing_detail_view')
+_LEGACY_DRAWING_ARCHIVE_VERSIONS = (82, 98)
+
+
+def _legacy_drawing_archive_version(manifest):
+    """Recognize the two former versions of unchanged native drawing records."""
+    if not has_component_manifest(manifest, _DRAWING_VIEWS):
+        return 0
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(steps := graph.get('features'), list):
+            continue
+        parents = set()
+        for step in steps:
+            if (isinstance(step, dict) and step.get('kind') == 'drawing_projected_view'
+                    and isinstance(parent := step.get('input_id'), str)):
+                # The original writer counted suppressed records too.
+                if parent in parents:
+                    return 98
+                parents.add(parent)
+    return 82
+
+_DRAWING_ARCHIVE_VERSIONS = (144, 157, 159, 164, 166, 216)
+
+
+def _drawing_archive_version(manifest):
+    if has_component_manifest(manifest, ('drawing_flat_pattern',)):
+        return 216
+    for key, version in (('center_marks', 166), ('arc', 164), ('circular', 159)):
+        if any(key in args for args in _feature_records(manifest, 'drawing_overall_dimensions')):
+            return version
+    if has_component_manifest(manifest, ('drawing_overall_dimensions',)):
+        return 157
+    if has_component_manifest(manifest, _DRAWING_VIEWS):
+        return 144
+    return 0
+
+
 _ASSEMBLY_ARCHIVE_VERSION = 215
 
 _LEGACY_RELIEF_ARCHIVE_VERSIONS = (99, 106, 112, 113)
@@ -934,6 +971,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
                               _advanced_projection_archive_version(manifest),
                               _sketch_construction_archive_version(manifest),
                               _sheet_archive_version(manifest),
+                              _drawing_archive_version(manifest),
                               _surface_archive_version(manifest),
                               _ASSEMBLY_ARCHIVE_VERSION if _uses_extended_assembly(manifest) else 0)
     payload = json.dumps(manifest)
@@ -1138,11 +1176,21 @@ def _snapshot_archive(path):
                     or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
                                                                          *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS,
                                                                          *_SHEET_ARCHIVE_VERSIONS, *_LEGACY_RELIEF_ARCHIVE_VERSIONS,
+                                                                         *_DRAWING_ARCHIVE_VERSIONS, *_LEGACY_DRAWING_ARCHIVE_VERSIONS,
                                                                          _ASSEMBLY_ARCHIVE_VERSION)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
-            if (version == _ASSEMBLY_ARCHIVE_VERSION) != _uses_extended_assembly(manifest):
+            extended_assembly = _uses_extended_assembly(manifest)
+            if ((version == _ASSEMBLY_ARCHIVE_VERSION and not extended_assembly)
+                    or (version < _ASSEMBLY_ARCHIVE_VERSION and extended_assembly)):
                 raise ValueError('Unsupported extended assembly archive data.')
+            drawing_version = _drawing_archive_version(manifest)
+            if version in _LEGACY_DRAWING_ARCHIVE_VERSIONS:
+                if drawing_version != 144 or _legacy_drawing_archive_version(manifest) != version:
+                    raise ValueError('Invalid legacy orthographic drawing data version in snapshot.')
+            elif (version < drawing_version
+                    or (version in _DRAWING_ARCHIVE_VERSIONS and version != drawing_version)):
+                raise ValueError('Unsupported native drawing archive data.')
             sheet_version = _sheet_archive_version(manifest)
             if version in _LEGACY_RELIEF_ARCHIVE_VERSIONS:
                 if not 146 <= sheet_version <= 147 or _legacy_relief_archive_version(manifest) != version:

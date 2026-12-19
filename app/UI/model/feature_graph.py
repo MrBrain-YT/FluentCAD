@@ -1113,6 +1113,51 @@ class FeatureGraph:
                     spec = pattern_input_from_history(features[:index], results, feature.input_id,
                                                       values_before_sheet_feature)
                     result = spec.develop(options['k'])
+                elif feature.kind == 'drawing_flat_pattern':
+                    from UI.model.drawing_flat_pattern import rebuild_flat_drawing
+
+                    if feature.input_id is not None:
+                        raise ValueError('A pinned flat drawing cannot have a local solid input.')
+                    if any(step.kind == feature.kind and step.id in results for step in features[:index]):
+                        raise ValueError('The drawing already contains a saved flat pattern.')
+                    result = rebuild_flat_drawing(args)
+                elif feature.kind == 'drawing_base_view':
+                    from UI.model.drawing_base_view import rebuild_drawing_base_view
+
+                    result = rebuild_drawing_base_view(source, body_names.get(feature.input_id, ()), args)
+                elif feature.kind == 'drawing_overall_dimensions':
+                    from UI.model.drawing_dimensions import rebuild_overall_dimensions
+
+                    if any(step.kind == feature.kind and step.input_id == feature.input_id
+                           and not step.suppressed and step.id in results for step in features[:index]):
+                        raise ValueError('This view already has overall dimensions. Edit the existing dimensions.')
+                    result = rebuild_overall_dimensions(source, args)
+                elif feature.kind == 'drawing_projected_view':
+                    from UI.model.drawing_projected_view import DUPLICATE_PLACEMENT, rebuild_projected_view
+
+                    parent = next((step for step in features[:index]
+                                   if step.id == feature.input_id and step.kind == 'drawing_base_view'), None)
+                    if parent is None:
+                        raise ValueError('Choose an earlier drawing base view.')
+                    if any(step.kind == feature.kind and not step.suppressed and step.id in results
+                           and step.input_id == parent.id and step.parameters.get('placement') == args.get('placement')
+                           for step in features[:index]):
+                        raise ValueError(DUPLICATE_PLACEMENT)
+                    result = rebuild_projected_view(source, results.get(parent.input_id),
+                                                    body_names.get(parent.input_id, ()), args)
+                elif feature.kind in ('drawing_section_view', 'drawing_detail_view'):
+                    from UI.model.drawing_detail_view import rebuild_detail_view
+                    from UI.model.drawing_section_view import rebuild_section_view
+
+                    parent = next((step for step in features[:index]
+                                   if step.id == feature.input_id and step.kind == 'drawing_base_view'), None)
+                    if parent is None:
+                        raise ValueError('Choose an earlier drawing base view.')
+                    if any(step.kind == feature.kind and not step.suppressed and step.id in results
+                           and step.input_id == parent.id for step in features[:index]):
+                        raise ValueError('The drawing already has this type of view.')
+                    build = rebuild_section_view if feature.kind == 'drawing_section_view' else rebuild_detail_view
+                    result = build(source, results.get(parent.input_id), body_names.get(parent.input_id, ()), args)
                 elif feature.kind == 'stitch_closed_solid':
                     from UI.model.closed_surface_stitch import closed_stitch_surface_ids, stitch_closed_rectangular_solid
                     from UI.model.solid_operations import combine_solid
