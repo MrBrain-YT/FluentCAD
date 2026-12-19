@@ -14,7 +14,6 @@ from test_planar_patch_surface import _brep
 from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
 from UI.main.surface_body_scene import SurfaceBodyScene
-from UI.main.trim_surface_dialog import TrimSurfaceDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.snapshot import load_snapshot, save_snapshot
@@ -187,19 +186,42 @@ class SurfaceTrimRenderedTest(unittest.TestCase):
         self.assertEqual(owner._selected_saved_planar_profile(graph), (cutter.id, graph.results[cutter.id].profile_keys[0]))
         original = scene.actors[surface.id]
 
+        preview_name = 'planar-trim-result-preview'
+
         def accept(mode):
             def interact(dialog):
                 dialog.operation.setCurrentIndex(dialog.operation.findData(mode))
+                actor = plotter.actors[preview_name]
+                self.assertFalse(actor.GetPickable())
+                low, high, *_ = actor.GetMapper().GetInput().GetBounds()
+                self.assertAlmostEqual(high - low, 1. if mode == 'keep' else 10., places=1)
                 dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
                 self.assertIsNotNone(dialog.candidate, dialog.message.text())
                 return dialog.result()
             return interact
 
-        with patch.object(TrimSurfaceDialog, 'exec', return_value=QtWidgets.QDialog.Rejected):
+        with patch.object(owner, 'exec_viewport_tool', return_value=QtWidgets.QDialog.Rejected):
             command.trigger()
         self.assertIs(manager.parametric_graph, graph)
-        with patch.object(TrimSurfaceDialog, 'exec', accept('remove')):
+        self.assertNotIn(preview_name, plotter.actors)
+
+        def change_document(dialog):
+            accepted = accept('remove')(dialog)
+            from types import SimpleNamespace
+            owner.documents = SimpleNamespace(current=object())
+            return accepted
+
+        try:
+            with patch.object(owner, 'exec_viewport_tool', side_effect=change_document):
+                command.trigger()
+            self.assertIs(manager.parametric_graph, graph)
+            self.assertIn('The model changed', owner.report_status.call_args.args[0])
+            self.assertNotIn(preview_name, plotter.actors)
+        finally:
+            del owner.documents
+        with patch.object(owner, 'exec_viewport_tool', side_effect=accept('remove')):
             command.trigger()
+        self.assertNotIn(preview_name, plotter.actors)
         built = manager.parametric_graph
         feature = built.features[-1]
         self.assertEqual(feature.kind, TRIM_SURFACE_KIND)
@@ -214,10 +236,10 @@ class SurfaceTrimRenderedTest(unittest.TestCase):
         output_menu = browser._object_menu(browser.groups['Surface Bodies'].child(1))
         self.addCleanup(output_menu.deleteLater)
         edit = next(action for action in output_menu.actions() if action.text() == 'Edit Planar Trim…')
-        with patch.object(TrimSurfaceDialog, 'exec', accept('keep')):
+        with patch.object(owner, 'exec_viewport_tool', side_effect=accept('keep')):
             edit.trigger()
         self.assertAlmostEqual(manager.parametric_graph.results[feature.id].face.area, .25 * math.pi)
-        with patch.object(TrimSurfaceDialog, 'exec', accept('remove')):
+        with patch.object(owner, 'exec_viewport_tool', side_effect=accept('remove')):
             self.assertTrue(owner.timeline_feature_editor(feature, manager.parametric_graph)())
         self.assertAlmostEqual(manager.parametric_graph.results[feature.id].face.area, 23.75 * math.pi)
         self.assertTrue(manager.undo_solid())

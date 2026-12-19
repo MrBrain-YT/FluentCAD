@@ -170,8 +170,11 @@ class ExtendOppositeRenderedTest(unittest.TestCase):
                 return dialog.result()
             return interact
 
-        with patch.object(ExtendOppositeDialog, 'exec', accept(2., 4., initial=True, reject=True)):
+        with (patch.object(owner, 'exec_viewport_tool', wraps=owner.exec_viewport_tool) as open_panel,
+              patch.object(ExtendOppositeDialog, 'exec', accept(2., 4., initial=True, reject=True))):
             action.trigger()
+            open_panel.assert_called_once()
+            self.assertIsInstance(open_panel.call_args.args[0], ExtendOppositeDialog)
         self.assertFalse(any(name in plotter.actors for name in names))
         self.assertIs(manager.parametric_graph, graph)
         with patch.object(ExtendOppositeDialog, 'exec', accept(2., 4., initial=True)):

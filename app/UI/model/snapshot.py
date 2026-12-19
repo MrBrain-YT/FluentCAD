@@ -592,6 +592,61 @@ def _form_archive_version(manifest):
 
 _ASSEMBLY_ARCHIVE_VERSION = 215
 
+_SURFACE_ARCHIVE_VERSIONS = (141, 142, 161, 187, 188, 189, 190, 191, 195, 196, 197, 198, 199, 200, 202, 203, 208, 209, 210, 212, 213)
+
+
+def _surface_archive_version(manifest):
+    from UI.model.cylindrical_surface_extend import CYLINDER_SECTOR_EXTEND
+    from UI.model.cylindrical_surface_thicken import CYLINDRICAL_SECTOR_THICKEN, CYLINDRICAL_THICKEN_KINDS
+    from UI.model.native_untrim import NATIVE_UNTRIM
+    from UI.model.selective_untrim import SELECTIVE_UNTRIM
+    from UI.model.surface_body import (ANALYTIC_PATCH_BOUNDARY, BOUNDARY_PATCH_KIND, CONE_EXTEND_KIND,
+                                       CYLINDER_EXTEND_KIND, EXTRACT_SOLID_FACE_KIND, SOLID_TRIM_SURFACE_KIND,
+                                       SPATIAL_PATCH_BOUNDARY, SPHERE_EXTEND_KIND, UNSTITCH_SURFACE_KIND, UNTRIM_KIND)
+
+    introduced = (
+        (141, ('stitch_closed_solid',), lambda args: args.get('mode') == 'convex_planar'),
+        (142, ('stitch_closed_solid',), lambda args: args.get('mode') == 'capped_rotational'),
+        (161, ('offset_conical_surface',), None),
+        (187, (BOUNDARY_PATCH_KIND,), lambda args: ANALYTIC_PATCH_BOUNDARY in args),
+        (188, (BOUNDARY_PATCH_KIND,), lambda args: SPATIAL_PATCH_BOUNDARY in args),
+        (189, CYLINDRICAL_THICKEN_KINDS, lambda args: CYLINDRICAL_SECTOR_THICKEN in args),
+        (190, (CYLINDER_EXTEND_KIND,), lambda args: CYLINDER_SECTOR_EXTEND in args),
+        (191, (UNTRIM_KIND,), lambda args: args.get('remove') == SELECTIVE_UNTRIM),
+        (195, ('surface_body_pattern',), None),
+        (196, ('surface_body_pattern',), lambda args: 'axis' in args),
+        (197, ('surface_body_pattern',), lambda args: 'path' in args),
+        (198, ('surface_body_pattern',), lambda args: 'closed' in args),
+        (199, ('surface_body_pattern',), lambda args: 'model_path' in args),
+        (200, ('surface_body_mirror',), None),
+        (202, ('surface_body_pattern',), lambda args: 'shell_copy' in args),
+        (203, (CONE_EXTEND_KIND,), None),
+        (208, (UNSTITCH_SURFACE_KIND,), lambda args: 'shell_mode' in args),
+        (209, (EXTRACT_SOLID_FACE_KIND,), None),
+        (210, (SPHERE_EXTEND_KIND,), None),
+        (212, (SOLID_TRIM_SURFACE_KIND,), None),
+        (213, (UNTRIM_KIND,), lambda args: args.get('remove') == NATIVE_UNTRIM),
+    )
+    by_kind = {}
+    for version, kinds, accepts in reversed(introduced):
+        for kind in kinds:
+            by_kind.setdefault(kind, []).append((version, accepts))
+    required = 0
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(features := graph.get('features'), list):
+            continue
+        for step in features:
+            if (not isinstance(step, dict) or not isinstance(kind := step.get('kind'), str)
+                    or not isinstance(args := step.get('parameters'), dict)):
+                continue
+            for version, accepts in by_kind.get(kind, ()):
+                if version <= required:
+                    break
+                if accepts is None or accepts(args):
+                    required = version
+                    break
+    return required
+
 
 def _uses_extended_assembly(manifest):
     from UI.model.component_axis_pattern import COMPONENT_AXIS_PATTERN
@@ -811,6 +866,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
     manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
                               _advanced_projection_archive_version(manifest),
                               _sketch_construction_archive_version(manifest),
+                              _surface_archive_version(manifest),
                               _ASSEMBLY_ARCHIVE_VERSION if _uses_extended_assembly(manifest) else 0)
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
@@ -1012,11 +1068,16 @@ def _snapshot_archive(path):
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
                     or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
-                                                                         *_CONSTRUCTION_ARCHIVE_VERSIONS, _ASSEMBLY_ARCHIVE_VERSION)):
+                                                                         *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS,
+                                                                         _ASSEMBLY_ARCHIVE_VERSION)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if (version == _ASSEMBLY_ARCHIVE_VERSION) != _uses_extended_assembly(manifest):
                 raise ValueError('Unsupported extended assembly archive data.')
+            surface_version = _surface_archive_version(manifest)
+            if (version < surface_version
+                    or (version in _SURFACE_ARCHIVE_VERSIONS and version != surface_version)):
+                raise ValueError('Unsupported native surface archive data.')
             projection_version = _advanced_projection_archive_version(manifest)
             if (version < projection_version or
                     (version in _PROJECTION_ARCHIVE_VERSIONS and version != projection_version)):

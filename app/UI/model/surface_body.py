@@ -8,7 +8,9 @@ from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse, BRepAlgoAPI_Section
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace, BRepBuilderAPI_Sewing
 from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling, BRepOffsetAPI_ThruSections
+from OCP.Geom import Geom_BezierSurface
 from OCP.GeomAbs import GeomAbs_C0
+from OCP.TColgp import TColgp_Array2OfPnt
 from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_VERTEX
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Iterator
@@ -22,13 +24,20 @@ from UI.model.bezier_surface import BEZIER_SURFACE_KIND
 from UI.model.rail_patch import RAIL_PATCH_KIND
 
 
+from UI.model.surface_body_mirror import SURFACE_MIRROR_KIND
+from UI.model.surface_body_pattern import SURFACE_PATTERN_KIND
+
+
 SURFACE_KIND = 'offset_surface'
 CYLINDER_OFFSET_KIND = 'offset_cylindrical_surface'
 CONE_OFFSET_KIND = 'offset_conical_surface'
 CYLINDER_EXTEND_KIND = 'extend_cylindrical_surface'
+CONE_EXTEND_KIND = 'extend_conical_surface'
+SPHERE_EXTEND_KIND = 'extend_spherical_surface'
 UNTRIM_KIND = 'untrim_surface'
 RESTORE_OUTER_TRIM_KIND = 'restore_outer_trim_surface'
 TRIM_SURFACE_KIND = 'trim_planar_surface'
+SOLID_TRIM_SURFACE_KIND = 'trim_surface_with_solid'
 SPLIT_TRIM_SURFACE_KIND = 'trim_split_rectangular_surface'
 EXTEND_SURFACE_KIND = 'extend_planar_surface'
 EXTEND_OPPOSITE_SURFACE_KIND = 'extend_opposite_planar_surface'
@@ -36,6 +45,7 @@ PLANAR_STITCH_KIND = 'stitch_planar_surfaces'
 OPEN_SHELL_STITCH_KIND = 'stitch_open_shell'
 TOLERANT_OPEN_SHELL_KIND = 'stitch_open_shell_with_tolerance'
 UNSTITCH_SURFACE_KIND = 'unstitch_surface_face'
+EXTRACT_SOLID_FACE_KIND = 'extract_solid_face'
 PATCH_KIND = 'patch_surface'
 POINT_PATCH_KIND = 'patch_interior_point'
 TWO_POINT_PATCH_KIND = 'patch_two_interior_points'
@@ -45,10 +55,10 @@ REVOLVE_SURFACE_KIND = 'revolve_surface'
 SWEEP_SURFACE_KIND = 'sweep_surface'
 SWEEP_ARC_SURFACE_KIND = 'sweep_arc_surface'
 LOFT_SURFACE_KIND = 'loft_surface'
-SURFACE_KINDS = frozenset((SURFACE_KIND, CYLINDER_OFFSET_KIND, CYLINDER_EXTEND_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTEND_OPPOSITE_SURFACE_KIND,
-                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, PATCH_KIND, POINT_PATCH_KIND, TWO_POINT_PATCH_KIND,
+SURFACE_KINDS = frozenset((SURFACE_KIND, CYLINDER_OFFSET_KIND, CONE_OFFSET_KIND, CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, UNTRIM_KIND, RESTORE_OUTER_TRIM_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTEND_OPPOSITE_SURFACE_KIND,
+                          PLANAR_STITCH_KIND, OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, UNSTITCH_SURFACE_KIND, EXTRACT_SOLID_FACE_KIND, PATCH_KIND, POINT_PATCH_KIND, TWO_POINT_PATCH_KIND,
                           BOUNDARY_PATCH_KIND, EXTRUDE_SURFACE_KIND, REVOLVE_SURFACE_KIND,
-                          SWEEP_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, LOFT_SURFACE_KIND, FORM_PLANE_KIND, FORM_BRIDGE_KIND, BEZIER_SURFACE_KIND, RAIL_PATCH_KIND))
+                          SWEEP_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, LOFT_SURFACE_KIND, FORM_PLANE_KIND, FORM_BRIDGE_KIND, BEZIER_SURFACE_KIND, RAIL_PATCH_KIND, SURFACE_PATTERN_KIND, SURFACE_MIRROR_KIND))
 THICKEN_KIND = 'thicken_surface'
 _MAX_OFFSET_MM = 1.e8
 
@@ -344,13 +354,23 @@ def loft_sketch_segments(sketch, second, selection):
 
 
 _MAX_BOUNDARY_EDGES = 64
+ANALYTIC_PATCH_BOUNDARY = 'analytic_planar_boundary'
+SPATIAL_PATCH_BOUNDARY = 'bilinear_spatial_boundary'
+PATCH_CONIC_EDGES = frozenset((cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE))
 
 
-def _ordered_patch_boundary(edges):
-    if not 3 <= len(edges) <= _MAX_BOUNDARY_EDGES or any(
-            not isinstance(edge, cad.Edge) or edge.geom_type != cad.GeomType.LINE
-            or not edge.is_valid or edge.is_closed or edge.length <= 1.e-7 for edge in edges):
-        raise ValueError('Select 3–64 straight solid edges for one closed planar Patch boundary.')
+def _ordered_patch_boundary(edges, *, curved=False):
+    minimum = 1 if curved else 3
+    kinds = PATCH_CONIC_EDGES | {cad.GeomType.LINE} if curved else {cad.GeomType.LINE}
+    if not minimum <= len(edges) <= _MAX_BOUNDARY_EDGES or any(
+            not isinstance(edge, cad.Edge) or edge.geom_type not in kinds or not edge.is_valid
+            or not math.isfinite(edge.length) or edge.length <= 1.e-7 for edge in edges):
+        raise ValueError('Select straight, circular or elliptical solid edges for one closed planar Patch boundary.'
+                         if curved else 'Select 3–64 straight solid edges for one closed planar Patch boundary.')
+    if curved and len(edges) == 1 and edges[0].is_closed and edges[0].geom_type in PATCH_CONIC_EDGES:
+        return list(edges)
+    if any(edge.is_closed for edge in edges):
+        raise ValueError('The Patch boundary must be one connected loop, not multiple loops.')
     vertices, adjacent, pairs = [], [], []
 
     def vertex_index(vertex):
@@ -388,29 +408,48 @@ def _ordered_patch_boundary(edges):
     return ordered
 
 
-def patch_boundary_edges(edges, *, body_location=None):
-    """Close one existing topological loop; never infer a missing connector."""
-    ordered = _ordered_patch_boundary(edges)
-    points = [edge.position_at(0) for edge in ordered]
-    origin = points[0]
-    direction = (points[1] - origin).normalized()
-    normals = [direction.cross(point - origin) for point in points[2:]]
-    maximum = max(normals, key=lambda normal: normal.length)
-    if maximum.length <= 1.e-7:
-        raise ValueError('The Patch boundary is degenerate.')
-    normal = maximum.normalized()
-    if any(abs((point - origin).dot(normal)) > 1.e-7 for point in points[1:]):
-        raise ValueError('The selected Patch boundary edges must be coplanar.')
-    # A consistent normal keeps following signed offsets on the same
-    # side across edge enumeration changes and rigid body placement edits.
-    local_normal = normal
+def _patch_display_normal(normal, body_location):
+    # Choose the sign in the owning solid's local frame, not from click order.
+    local = normal
     if body_location is not None:
         inverse = body_location.inverse()
-        local_normal = (cad.Vertex(*normal).moved(inverse).center()
-                        - cad.Vertex(0., 0., 0.).moved(inverse).center())
-    components = tuple(local_normal)
-    if components[max(range(3), key=lambda i: (round(abs(components[i]), 9), -i))] < 0.:
-        normal = -normal
+        local = (cad.Vertex(*normal).moved(inverse).center()
+                 - cad.Vertex(0., 0., 0.).moved(inverse).center())
+    components = tuple(local)
+    dominant = max(range(3), key=lambda i: (round(abs(components[i]), 9), -i))
+    return -normal if components[dominant] < 0. else normal
+
+
+def _patch_kept_exact_edges(ordered, result):
+    if len(ordered) != len(result):
+        return False
+
+    def same(source, target):
+        if (target.geom_type != source.geom_type or target.is_closed != source.is_closed
+                or not math.isclose(target.length, source.length, rel_tol=1.e-10, abs_tol=1.e-7)):
+            return False
+        return all(target.distance_to(cad.Vertex(*source.position_at(t))) <= 1.e-7
+                   for t in (0., .14, .33, .57, .81, 1.))
+
+    matches = [{i for i, target in enumerate(result) if same(source, target)} for source in ordered]
+    return all(len(group) == 1 for group in matches) and len(set.union(*matches)) == len(ordered)
+
+
+def patch_boundary_edges(edges, *, body_location=None, curved=False):
+    """Close one existing topological loop; never infer a missing connector."""
+    ordered = _ordered_patch_boundary(edges, curved=curved)
+    normal = None
+    if not curved:
+        points = [edge.position_at(0) for edge in ordered]
+        origin = points[0]
+        direction = (points[1] - origin).normalized()
+        normals = [direction.cross(point - origin) for point in points[2:]]
+        maximum = max(normals, key=lambda normal: normal.length)
+        if maximum.length <= 1.e-7:
+            raise ValueError('The Patch boundary is degenerate.')
+        normal = maximum.normalized()
+        if any(abs((point - origin).dot(normal)) > 1.e-7 for point in points[1:]):
+            raise ValueError('The selected Patch boundary edges must be coplanar.')
     copies = []
     for edge in ordered:
         copied = BRepBuilderAPI_Copy(edge.wrapped, True, False)
@@ -427,16 +466,67 @@ def patch_boundary_edges(edges, *, body_location=None):
     if (not face.is_valid or face.geom_type != cad.GeomType.PLANE or face.inner_wires()
             or len(face.edges()) != len(edges) or not math.isfinite(face.area) or face.area <= 1.e-9):
         raise ValueError('The Patch boundary is invalid, degenerate, or self-intersecting.')
+    if curved and not _patch_kept_exact_edges(ordered, list(face.outer_wire().edges())):
+        raise ValueError('The planar Patch changed a selected boundary curve.')
+    normal = _patch_display_normal(face.normal_at() if normal is None else normal, body_location)
     if face.normal_at().dot(normal) < 0.:
         face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
     return SurfaceBody(face, BOUNDARY_PATCH_KIND)
 
 
-def boundary_patch_references(graph, indices):
+def spatial_patch_boundary(edges, *, body_location=None):
+    """Fill one skew four-edge loop with the exact bilinear interpolant."""
+    if len(edges) != 4:
+        raise ValueError('Spatial Patch needs exactly four connected straight solid edges.')
+    ordered = _ordered_patch_boundary(edges)
+    corners = tuple(edge.position_at(0.) for edge in ordered)
+    sides = tuple(corners[(i + 1) % 4] - point for i, point in enumerate(corners))
+    span = max(side.length for side in sides)
+    turns = tuple(sides[i - 1].cross(side) for i, side in enumerate(sides))
+    accumulator = sum(turns, cad.Vector(0., 0., 0.))
+    if accumulator.length <= 1.e-9 * span**2:
+        raise ValueError('The Spatial Patch boundary must project to a strictly convex quadrilateral.')
+    normal = accumulator.normalized()
+    # The Jacobian of the projected bilinear map is affine in (u,v).
+    # All four corner signs positive plus a simple convex boundary gives
+    # a one-to-one projection and excludes a fold in the spatial patch.
+    if any(turn.dot(normal) <= 1.e-9 * span**2 for turn in turns):
+        raise ValueError('The Spatial Patch boundary must project to a strictly convex quadrilateral.')
+    first_plane = turns[1].normalized()
+    if abs((corners[3] - corners[0]).dot(first_plane)) <= max(1.e-7, 1.e-10 * span):
+        raise ValueError('The selected boundary is planar. Use Patch Boundary Edges.')
+    poles = TColgp_Array2OfPnt(1, 2, 1, 2)
+    for (u, v), point in zip(((1, 1), (2, 1), (2, 2), (1, 2)), corners, strict=True):
+        poles.SetValue(u, v, point.to_pnt())
+    maker = BRepBuilderAPI_MakeFace(Geom_BezierSurface(poles), 0., 1., 0., 1., 1.e-7)
+    if not maker.IsDone():
+        raise ValueError('Could not build the exact bilinear Spatial Patch.')
+    face = cad.Face(maker.Face())
+    if (not face.is_valid or face.inner_wires() or not face.outer_wire().is_closed
+            or not math.isfinite(face.area) or face.area <= 1.e-9):
+        raise ValueError('Could not build the exact bilinear Spatial Patch.')
+    result_edges = tuple(face.outer_wire().edges())
+    # Some OCC versions keep these degree-one Bézier sides as parametric
+    # edges rather than typed Lines. Check the finite locus, not that label.
+    matches = [{i for i, candidate in enumerate(result_edges)
+                if math.isclose(candidate.length, edge.length, rel_tol=1.e-10, abs_tol=1.e-7)
+                and all(candidate.distance_to(cad.Vertex(*edge.position_at(t))) <= 1.e-7
+                        for t in (0., .25, .5, .75, 1.))}
+               for edge in ordered]
+    if len(result_edges) != 4 or any(len(group) != 1 for group in matches) or len(set.union(*matches)) != 4:
+        raise ValueError('The Spatial Patch changed a selected boundary edge.')
+    sign = _patch_display_normal(normal, body_location)
+    if face.normal_at(.5, .5).dot(sign) < 0.:
+        face = cad.Face(TopoDS.Face_s(face.wrapped.Reversed()))
+    return SurfaceBody(face, BOUNDARY_PATCH_KIND)
+
+
+def boundary_patch_references(graph, indices, *, curved=False):
     source_id, solid = graph.latest_solid_id, graph.latest_solid
     indices = sorted(indices)
-    if solid is None or not 3 <= len(indices) <= _MAX_BOUNDARY_EDGES:
-        raise ValueError('Select 3–64 straight solid edges for one closed planar Patch boundary.')
+    if solid is None or not (1 if curved else 3) <= len(indices) <= _MAX_BOUNDARY_EDGES:
+        raise ValueError('Select straight, circular or elliptical solid edges for one closed planar Patch boundary.'
+                         if curved else 'Select 3–64 straight solid edges for one closed planar Patch boundary.')
     refs = [make_reference(source_id, solid, 'edge', index, graph.body_names.get(source_id), body_frame=True)
             for index in indices]
     if not all(ref.get('version') == 3 for ref in refs) or len({ref['body_id'] for ref in refs}) != 1:
@@ -450,18 +540,28 @@ def boundary_patch_references(graph, indices):
 
 def rebuild_boundary_patch(solid, source_id, selection, names):
     refs = selection.get('edges')
-    if (set(selection) != {'edges'} or not isinstance(refs, list) or not 3 <= len(refs) <= _MAX_BOUNDARY_EDGES
+    curved = selection.get(ANALYTIC_PATCH_BOUNDARY) is True
+    spatial = selection.get(SPATIAL_PATCH_BOUNDARY) is True
+    allowed = ({'edges', SPATIAL_PATCH_BOUNDARY} if spatial else
+               {'edges', ANALYTIC_PATCH_BOUNDARY} if curved else {'edges'})
+    if (set(selection) != allowed or not isinstance(refs, list)
+            or not (1 if curved else 3) <= len(refs) <= _MAX_BOUNDARY_EDGES
             or not all(isinstance(ref, dict) and ref.get('version') == 3 and ref.get('kind') == 'edge'
                        and ref.get('body_frame') is True and ref.get('track_survivors') is False
                        and isinstance(ref.get('body_id'), str) and ref['body_id'] for ref in refs)
             or len({ref['body_id'] for ref in refs}) != 1 or not hasattr(solid, 'solids') or not solid.solids()):
-        raise ValueError('Patch needs a closed boundary of persistent body-local straight edges from one solid.')
+        raise ValueError('Patch needs a closed boundary of persistent body-local edges from one solid.'
+                         if curved else
+                         'Patch needs a closed boundary of persistent body-local straight edges from one solid.')
     indices = [resolve_reference(ref, solid, source_id, body_names=names) for ref in refs]
     if len(indices) != len(set(indices)):
         raise ValueError('The Patch boundary cannot contain the same edge twice.')
     edges = list(solid.edges())
     body = solid.solids()[list(names).index(refs[0]['body_id'])]
-    return patch_boundary_edges([edges[index] for index in indices], body_location=body.location)
+    selected = [edges[index] for index in indices]
+    if spatial:
+        return spatial_patch_boundary(selected, body_location=body.location)
+    return patch_boundary_edges(selected, body_location=body.location, curved=curved)
 
 
 def trim_surface_profile(selection):
@@ -617,6 +717,23 @@ def planar_extend_surface(surface, source_id, selection, number):
         raise ValueError('Choose one straight outer edge and an outward extension distance.')
     ordered, index = resolve_planar_extend_edge(surface, source_id, selection['edge'])
     return _extend_rectangle(surface, ordered, [(index, number(selection['distance']))], EXTEND_SURFACE_KIND)
+
+
+def rectangular_extension_band(source, extended, source_id, reference):
+    """Native preview of only the new strip on an already validated extension."""
+    edges, index = resolve_planar_extend_edge(source, source_id, reference)
+    edge = edges[index]
+    a, b = edge.position_at(0.), edge.position_at(1.)
+    midpoint = (a + b) * .5
+    outward = (midpoint - source.face.center()).normalized()
+    distance = max((vertex.center() - midpoint).dot(outward) for vertex in extended.face.vertices())
+    if not math.isfinite(distance) or distance <= 0.:
+        raise ValueError('Could not preview the extended surface strip.')
+    offset = outward * distance
+    strip = cad.Face(cad.Wire.make_polygon([a, b, b + offset, a + offset], close=True))
+    if not strip.is_valid:
+        raise ValueError('Could not preview the extended surface strip.')
+    return -strip if strip.normal_at().dot(source.face.normal_at()) < 0. else strip
 
 
 def extend_opposite_surface_edges(surface, source_id, selection, number):
@@ -795,22 +912,39 @@ def sew_open_shell(first, second, *, source_ids=()):
     return SewnSurfaceBody(shell, tuple(free), by_source, tuple(source_ids))
 
 
+def unstitch_selection(body, identity):
+    """Bind the chosen source face to the actual exact or tolerant shell occurrence."""
+    if (not isinstance(body, SewnSurfaceBody) or not isinstance(identity, str) or not identity
+            or len(body.source_faces) != 2 or len(body.source_ids) != 2 or body.source_ids.count(identity) != 1):
+        raise ValueError('The selected face does not belong to this exact sewn two-face shell anymore.')
+    data = {'source_face_id': identity}
+    if body.operation == TOLERANT_OPEN_SHELL_KIND:
+        data['shell_mode'] = 'tolerant'
+    elif body.operation == SURFACE_PATTERN_KIND:
+        data['shell_mode'] = 'pattern'
+    elif body.operation != OPEN_SHELL_STITCH_KIND:
+        raise ValueError('The selected face does not belong to this exact sewn two-face shell anymore.')
+    return data
+
+
 def unstitch_surface_face(body, selection):
-    """Copy the actual sewn occurrence identified by its persistent input ID."""
+    """Copy the selected occurrence; a tolerant seam uses the face's own UV trim."""
     identity = selection.get('source_face_id')
-    if (set(selection) != {'source_face_id'} or not isinstance(identity, str) or not identity
-            or not isinstance(body, SewnSurfaceBody) or body.operation != OPEN_SHELL_STITCH_KIND
-            or len(body.source_faces) != 2
-            or len(body.source_ids) != 2 or body.source_ids.count(identity) != 1):
+    if selection != unstitch_selection(body, identity):
         raise ValueError('The selected face does not belong to this exact sewn two-face shell anymore.')
     original = body.source_faces[body.source_ids.index(identity)]
     if sum(face.is_same(original) for face in body.shell.faces()) != 1:
         raise ValueError('Could not identify the exact sewn face to extract.')
-    copied = BRepBuilderAPI_Copy(original.wrapped, True, False)
-    if not copied.IsDone():
-        raise ValueError('Could not copy the exact sewn face.')
-    face = cad.Face(TopoDS.Face_s(copied.Shape()))
-    if (face.is_same(original) or face.geom_type != original.geom_type or not face.is_valid
+    if body.seam_gap_mm is not None:
+        from UI.model.tolerant_surface_stitch import exact_face_after_tolerant_unstitch
+
+        face = exact_face_after_tolerant_unstitch(original)
+    else:
+        copied = BRepBuilderAPI_Copy(original.wrapped, True, False)
+        if not copied.IsDone():
+            raise ValueError('Could not copy the exact sewn face.')
+        face = cad.Face(TopoDS.Face_s(copied.Shape()))
+    if (face.wrapped.IsPartner(original.wrapped) or face.geom_type != original.geom_type or not face.is_valid
             or not face.outer_wire().is_closed or len(face.edges()) != len(original.edges())
             or len(face.inner_wires()) != len(original.inner_wires())
             or any(not wire.is_closed for wire in face.inner_wires())

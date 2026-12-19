@@ -17,26 +17,30 @@ from UI.model.surface_body import SurfaceBody
 CYLINDRICAL_THICKEN_KIND = 'thicken_cylindrical_surface'
 SYMMETRIC_CYLINDRICAL_THICKEN_KIND = 'thicken_cylindrical_surface_symmetric'
 CYLINDRICAL_THICKEN_CUT_KIND = 'thicken_cylindrical_surface_cut'
+CYLINDRICAL_SECTOR_THICKEN = 'sector_thicken'
 CYLINDRICAL_THICKEN_KINDS = (
     CYLINDRICAL_THICKEN_KIND, SYMMETRIC_CYLINDRICAL_THICKEN_KIND, CYLINDRICAL_THICKEN_CUT_KIND,
 )
 
 
-def cylindrical_thicken_cut_target(parameters):
+def cylindrical_thicken_cut_target(parameters, *, sector=False):
     target = parameters.get('target_body')
-    if (set(parameters) != {'base_id', 'thickness', 'target_body'}
+    if (set(parameters) != ({'base_id', 'thickness', 'target_body', CYLINDRICAL_SECTOR_THICKEN} if sector
+                            else {'base_id', 'thickness', 'target_body'})
             or not isinstance(target, str) or not 1 <= len(target) <= 4096
             or not target.strip() or not target.isprintable()):
         raise ValueError('Cylindrical Thicken Cut requires exactly one identified solid target.')
     return target
 
 
-def cylindrical_thicken_source(surface):
+def cylindrical_thicken_source(surface, *, sector=False):
     if not isinstance(surface, SurfaceBody):
         raise ValueError('Cylindrical Thicken requires one exact cylindrical surface body.')
     data = cylindrical_rectangle(surface.face)
-    if not data[2]:
+    if not sector and not data[2]:
         raise ValueError('Cylindrical Thicken requires a complete 360° side, not a sector.')
+    if sector and data[2]:
+        raise ValueError('Cylindrical Sector Thicken requires two distinct angular ends.')
     return data
 
 
@@ -47,8 +51,8 @@ def _copy_face(face):
     return cad.Face(TopoDS.Face_s(copy.Shape()))
 
 
-def cylindrical_thicken(surface, thickness, *, symmetric=False):
-    original, _, _, source_area, _ = cylindrical_thicken_source(surface)
+def cylindrical_thicken(surface, thickness, *, symmetric=False, sector=False):
+    original, _, _, source_area, _ = cylindrical_thicken_source(surface, sector=sector)
     if symmetric:
         if type(thickness) not in (int, float) or not math.isfinite(thickness) or thickness <= 10 * _TOLERANCE:
             raise ValueError('Symmetric Cylindrical Thicken needs a positive total thickness greater than 0.000001 mm.')
@@ -81,6 +85,12 @@ def cylindrical_thicken(surface, thickness, *, symmetric=False):
     def rims(face):
         return sorted((edge for edge in face.edges() if edge.geom_type == cad.GeomType.CIRCLE),
                       key=lambda edge: (edge.arc_center - center).dot(axis))
+
+    if sector:
+        low_inner, high_inner = rims(inner)
+        low_outer, _ = rims(outer)
+        height = (high_inner.arc_center - low_inner.arc_center).dot(axis)
+        return _thicken_sector(low_outer, low_inner, axis, height, reference_walls, radius, source_area)
 
     # Build end annuli from the genuine, unchanged native trim curves, not
     # from a cylinder primitive or a synthesized bounding box.
@@ -149,4 +159,33 @@ def cylindrical_thicken(surface, thickness, *, symmetric=False):
             or not math.isfinite(volume) or volume <= 0.
             or not math.isclose(volume, expected_volume, rel_tol=1.e-9, abs_tol=1.e-9)):
         raise ValueError('The closed tube did not enclose the expected positive analytic volume.')
+    return solid
+
+def _thicken_sector(outer, inner, axis, height, reference_walls, radius, source_area):
+    """Extrude the exact annular sector between both native rim trims."""
+    if not math.isfinite(height) or height <= _TOLERANCE:
+        raise ValueError('Cylindrical Sector Thicken needs distinct axial rims.')
+    a, b = [outer.position_at(t) for t in (0., 1.)]
+    u, v = [inner.position_at(t) for t in (0., 1.)]
+    if (a - v).length + (b - u).length < (a - u).length + (b - v).length:
+        inner = inner.reversed()
+        u, v = v, u
+    face = cad.Face(cad.Wire([outer, cad.Edge.make_line(b, v), inner.reversed(), cad.Edge.make_line(u, a)]))
+    if (not face.is_valid or face.geom_type != cad.GeomType.PLANE or face.inner_wires()
+            or len(face.edges()) != 4):
+        raise ValueError('Could not close the exact annular sector boundary.')
+    solid = cad.Solid.extrude(face, axis * height)
+    walls = [wall for wall in solid.faces() if wall.geom_type == cad.GeomType.CYLINDER]
+    if (not solid.is_valid or len(solid.solids()) != 1 or len(solid.shells()) != 1
+            or len(solid.faces()) != 6 or len(walls) != 2 or len(solid.edges()) != 12):
+        raise ValueError('Cylindrical Sector Thicken did not enclose one valid sector solid.')
+    geometry = sorted(((cylindrical_rectangle(wall), wall) for wall in walls), key=lambda item: item[0][0].Radius())
+    for (actual, wall), expected in zip(geometry, reference_walls, strict=True):
+        if (actual[2] or not _exact_edge_set(wall, expected[1], False)
+                or not math.isclose(actual[3], expected[3], rel_tol=1.e-9, abs_tol=1.e-9)):
+            raise ValueError('The sector solid changed an original cylindrical trim.')
+    inner_radius, outer_radius = (record[0].Radius() for record in reference_walls)
+    expected_volume = source_area * (outer_radius - inner_radius) * (outer_radius + inner_radius) / (2 * radius)
+    if not math.isclose(solid.volume, expected_volume, rel_tol=1.e-9, abs_tol=1.e-9):
+        raise ValueError('The sector solid did not enclose the expected analytic volume.')
     return solid

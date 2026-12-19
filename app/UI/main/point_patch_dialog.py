@@ -15,6 +15,7 @@ class PointPatchDialog(QtWidgets.QDialog):
         self.build_candidate = candidate
         self.preview = preview
         self.candidate = None
+        self.setObjectName("pointPatchOperationPanel")
         self.setWindowTitle(text(self.title))
         form = QtWidgets.QFormLayout(self)
         name = QtWidgets.QLabel(boundary)
@@ -87,3 +88,18 @@ class RailPatchDialog(PointPatchDialog):
     placeholder = 'Select a compatible cubic rail'
     description = ('Creates a separate surface through the exact selected cubic rail. The selected rail '
                    'must span two opposite sides of the rectangular boundary.')
+
+class UntrimCircularHoleDialog(PointPatchDialog):
+    title = 'Untrim Selected Circular Hole'
+    labels = ('Internal hole',)
+    placeholder = 'Select one circular hole'
+    description = ('The preview shows the circular region to restore. The original surface, '
+                   'its outer boundary and every other hole are kept.')
+
+
+class UntrimInternalLoopDialog(PointPatchDialog):
+    title = 'Untrim Selected Inner Boundary'
+    labels = ('Internal trim loop',)
+    placeholder = 'Select one internal trim loop'
+    description = ('The preview shows only the region to restore on the actual surface. '
+                   'The original face, its outer boundary and all other holes are kept.')

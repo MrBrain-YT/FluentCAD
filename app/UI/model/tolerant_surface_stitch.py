@@ -75,6 +75,41 @@ def _surface_curve_endpoints(edge, face, surface):
     return tuple(cad.Vector(surface.Value(uv.X(), uv.Y()).Coord()) for uv in ends)
 
 
+def exact_face_after_tolerant_unstitch(source):
+    """Recover its own planar trim, not the shared approximate 3D seam."""
+    from UI.model.surface_body import SurfaceBody, rectangular_surface_edges
+
+    error = 'Could not extract the independent rectangle from its tolerant seam.'
+    if source.geom_type != cad.GeomType.PLANE or len(source.edges()) != 4 or source.inner_wires():
+        raise ValueError(error)
+    adaptor = BRepAdaptor_Surface(source.wrapped, True)
+    boundary = [_surface_curve_endpoints(edge, source, adaptor) for edge in source.edges()]
+    remaining = list(boundary)
+    start, end = remaining.pop(0)
+    corners = [start, end]
+    while remaining:
+        matches = [(index, order) for index, edge in enumerate(remaining) for order in (edge, edge[::-1])
+                   if (order[0] - corners[-1]).length <= _SEAM_EPSILON]
+        if len(matches) != 1:
+            raise ValueError(error)
+        index, pair = matches[0]
+        remaining.pop(index)
+        corners.append(pair[1])
+    if (corners.pop() - corners[0]).length > _SEAM_EPSILON:
+        raise ValueError(error)
+    polygon = cad.Face(cad.Wire.make_polygon(corners, close=True))
+    segments = rectangular_surface_edges(SurfaceBody(polygon))
+    trim = [_endpoints(edge) for edge in segments]
+    matches = [{i for i, current in enumerate(trim) if _paired_deviation(reference, current) <= _SEAM_EPSILON}
+               for reference in boundary]
+    normal = source.normal_at()
+    if (not polygon.is_valid or any(len(indices) != 1 for indices in matches) or len(set.union(*matches)) != 4
+            or not math.isclose(polygon.area, source.area, rel_tol=1.e-9, abs_tol=1.e-9)
+            or abs(polygon.normal_at().dot(normal)) < 1. - 1.e-9):
+        raise ValueError(error)
+    return -polygon if polygon.normal_at().dot(normal) < 0. else polygon
+
+
 def sew_open_shell_with_tolerance(first, second, first_id, parameters, number):
     second_id = tolerant_stitch_source(parameters)
     first_edges, ai = resolve_planar_extend_edge(first, first_id, parameters['first_edge'])

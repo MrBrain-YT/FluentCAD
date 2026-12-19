@@ -80,30 +80,6 @@ class RevolveSurfaceDialog(_SurfaceScalarDialog):
     angular = True
 
 
-class ExtendSurfaceDialog(_SurfaceScalarDialog):
-    title = 'Extend Rectangular Surface'
-    description = ('Extends the highlighted outer edge outward in the surface plane. '
-                   'The result is a separate rectangular surface; hide the original to see it alone.')
-
-    def __init__(self, candidate, unit, source_name, choices, selected, highlight, initial, parent, *, translate=None):
-        self.build_extend = candidate
-        super().__init__(self._candidate_for_distance, unit, source_name, initial, parent, translate=translate)
-        self.edge = QtWidgets.QComboBox()
-        self.edge.addItem(self.translate('Select an outer edge'), None)
-        for label, reference in choices:
-            self.edge.addItem(label, reference)
-        self.layout().insertRow(1, self.translate('Outer edge'), self.edge)
-        # Highlight the real boundary, not the order of tessellated segments.
-        self.edge.currentIndexChanged.connect(lambda index: highlight(index - 1))
-        self.edge.setCurrentIndex(selected + 1 if selected is not None else 0)
-
-    def _candidate_for_distance(self, distance):
-        selection = self.edge.currentData()
-        if selection is None:
-            raise ValueError('Select an outer edge.')
-        return self.build_extend(selection, distance)
-
-
 class CylindricalOffsetDialog(_SurfaceScalarDialog):
     title = 'Offset Cylindrical Surface'
     description = ('A positive distance follows the selected face normal, even on an inward-facing side. '
@@ -130,10 +106,10 @@ class CylindricalOffsetDialog(_SurfaceScalarDialog):
             raw = raw.replace(',', '.')
         except ValueError:
             pass
-        distance = length_expression(raw, self.unit)
-        if self.last_distance == distance and self.candidate is not None:
-            return
         try:
+            distance = length_expression(raw, self.unit)
+            if self.last_distance == distance and self.candidate is not None:
+                return
             self.candidate, visual = self.build_candidate(distance)
         except (ValueError, RuntimeError) as exc:
             self.candidate = None
@@ -151,6 +127,42 @@ class CylindricalOffsetDialog(_SurfaceScalarDialog):
         self.update_preview()
         if self.candidate is not None:
             QtWidgets.QDialog.accept(self)
+
+
+class ExtendSurfaceDialog(CylindricalOffsetDialog):
+    title = 'Extend Rectangular Surface'
+    description = ('Extends the highlighted outer edge outward in the surface plane. '
+                   'The result is a separate rectangular surface; hide the original to see it alone.')
+
+    def __init__(self, candidate, unit, source_name, choices, selected, highlight, initial, parent, *,
+                 preview, translate=None):
+        self.build_extend = candidate
+        super().__init__(self._candidate_for_distance, unit, source_name, initial, parent,
+                         preview=preview, translate=translate)
+        self.edge = QtWidgets.QComboBox()
+        self.edge.addItem(self.translate('Select an outer edge'), None)
+        for label, reference in choices:
+            self.edge.addItem(label, reference)
+        self.layout().insertRow(1, self.translate('Outer edge'), self.edge)
+
+        def choose(index):
+            self.invalidate_preview()
+            highlight(index - 1)
+
+        self.edge.currentIndexChanged.connect(choose)
+        self.edge.setCurrentIndex(selected + 1 if selected is not None else 0)
+
+    def _candidate_for_distance(self, distance):
+        selection = self.edge.currentData()
+        if selection is None:
+            raise ValueError('Select an outer edge.')
+        return self.build_extend(selection, distance)
+
+
+class ConicalOffsetDialog(CylindricalOffsetDialog):
+    title = 'Offset Conical Surface'
+    description = ('Offset the conical side along its normal. The two circular rims and any straight generator '
+                   'boundaries stay exact. The source surface or solid is kept.')
 
 
 class CylindricalThickenDialog(CylindricalOffsetDialog):
@@ -205,6 +217,9 @@ class CylindricalThickenDialog(CylindricalOffsetDialog):
         return self.build_thicken(thickness, self.direction.currentData(), target)
 
 class CylindricalExtendDialog(CylindricalOffsetDialog):
+    edge_placeholder = 'Select a circular rim'
+    edge_label = 'Circular rim'
+    edge_error = 'Choose one of the two actual circular rims.'
     title = 'Extend Cylindrical Surface'
     description = ('Choose a circular rim and extend it outward along the cylinder axis. '
                    'The radius and opposite rim stay fixed. The original surface stays unchanged.')
@@ -215,11 +230,11 @@ class CylindricalExtendDialog(CylindricalOffsetDialog):
         super().__init__(self._build_cylindrical_candidate, unit, source_name, initial, parent,
                          preview=preview, translate=translate)
         self.rim = QtWidgets.QComboBox()
-        self.rim.addItem(self.translate('Select a circular rim'), None)
+        self.rim.addItem(self.translate(self.edge_placeholder), None)
         for label, value in choices:
             self.rim.addItem(label, value)
         self.rim.setCurrentIndex(max(0, self.rim.findData(selected)))
-        self.layout().insertRow(1, self.translate('Circular rim'), self.rim)
+        self.layout().insertRow(1, self.translate(self.edge_label), self.rim)
 
         def choose(_index):
             self.invalidate_preview()
@@ -231,5 +246,20 @@ class CylindricalExtendDialog(CylindricalOffsetDialog):
     def _build_cylindrical_candidate(self, distance):
         rim = self.rim.currentData()
         if rim is None:
-            raise ValueError('Choose one of the two actual circular rims.')
+            raise ValueError(self.edge_error)
         return self.build_extension(rim, distance)
+
+
+class ConicalExtendDialog(CylindricalExtendDialog):
+    title = 'Extend Conical Surface'
+    description = ('Choose a circular rim and extend along the cone generator. '
+                   'The opposite rim and the original surface stay unchanged.')
+
+
+class SphericalExtendDialog(CylindricalExtendDialog):
+    title = 'Extend Spherical Surface'
+    edge_placeholder = 'Select an open edge'
+    edge_label = 'Open edge'
+    edge_error = 'Choose an actual open edge of the spherical patch.'
+    description = ('Extend a meridian or latitude by the arc length measured at its midpoint. '
+                   'The sphere radius and opposite edge stay fixed.')

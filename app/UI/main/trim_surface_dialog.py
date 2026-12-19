@@ -3,12 +3,19 @@ from PySide6 import QtCore, QtWidgets
 
 
 class TrimSurfaceDialog(QtWidgets.QDialog):
-    def __init__(self, candidate, name, profiles, operation, parent, *, translate=None):
+    title = 'Trim Planar Surface as Copy'
+    selector = 'Trim profile'
+    note = ('Creates one separate planar face. Hide the original surface in the Browser '
+            'to see the result without it.')
+    selection_error = 'Choose a trim profile and an operation.'
+
+    def __init__(self, candidate, name, profiles, operation, parent, *, preview, translate=None):
         super().__init__(parent)
         text = self.translate = translate or (lambda value: value)
         self.build_candidate = candidate
+        self.preview = preview
         self.candidate = None
-        self.setWindowTitle(text('Trim Planar Surface as Copy'))
+        self.setWindowTitle(text(self.title))
         layout = QtWidgets.QFormLayout(self)
         source = QtWidgets.QLabel(name)
         source.setTextFormat(QtCore.Qt.PlainText)
@@ -16,14 +23,13 @@ class TrimSurfaceDialog(QtWidgets.QDialog):
         self.profile = QtWidgets.QComboBox()
         for label, ref in profiles:
             self.profile.addItem(label, ref)
-        layout.addRow(text('Trim profile'), self.profile)
+        layout.addRow(text(self.selector), self.profile)
         self.operation = QtWidgets.QComboBox()
         self.operation.addItem(text('Remove selected region'), 'remove')
         self.operation.addItem(text('Keep only the overlap'), 'keep')
         self.operation.setCurrentIndex(self.operation.findData(operation))
         layout.addRow(text('Operation'), self.operation)
-        note = QtWidgets.QLabel(text('Creates one separate planar face. Hide the original surface in the Browser '
-                                    'to see the result without it.'))
+        note = QtWidgets.QLabel(text(self.note))
         note.setWordWrap(True)
         layout.addRow(note)
         self.message = QtWidgets.QLabel()
@@ -35,21 +41,39 @@ class TrimSurfaceDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addRow(self.buttons)
         self.resize(440, self.sizeHint().height())
+        self.profile.currentIndexChanged.connect(self.refresh_preview)
+        self.operation.currentIndexChanged.connect(self.refresh_preview)
 
-    def accept(self):
+    def refresh_preview(self, _index=None):
+        self.candidate = None
+        self.message.clear()
+        face = None
         try:
             ref = self.profile.currentData()
             mode = self.operation.currentData()
             if ref is None or mode is None:
-                raise ValueError('Choose a trim profile and an operation.')
-            self.candidate = self.build_candidate(ref, mode)
+                raise ValueError(self.selection_error)
+            draft, face = self.build_candidate(ref, mode)
+            self.candidate = draft
         except (ValueError, RuntimeError) as exc:
             message = str(exc)
             _feature, separator, reason = message.partition(': ')
             translated = self.translate(reason) if separator else reason
             self.message.setText(translated if separator and translated != reason else self.translate(message))
-            return
-        super().accept()
+        self.preview(face)
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(self.candidate is not None)
+
+    def accept(self):
+        if self.candidate is not None:
+            super().accept()
+
+
+class SolidSurfaceTrimDialog(TrimSurfaceDialog):
+    title = 'Trim Surface with Solid'
+    selector = 'Trim solid'
+    note = ('Keep only the region inside the solid, or remove that region. '
+            'Creates one separate face without changing the source or tool.')
+    selection_error = 'Choose a saved trim solid and either Keep or Remove.'
 
 
 class SplitTrimDialog(QtWidgets.QDialog):

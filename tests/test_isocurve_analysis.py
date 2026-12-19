@@ -5,7 +5,7 @@ import unittest
 import build123d as cad
 import numpy as np
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-from OCP.gp import gp_Ax3, gp_Cylinder, gp_Dir, gp_Pln, gp_Pnt
+from OCP.gp import gp_Ax3, gp_Cone, gp_Cylinder, gp_Dir, gp_Pln, gp_Pnt, gp_Sphere, gp_Torus
 from PySide6 import QtCore, QtWidgets
 
 from test_planar_patch_surface import _brep
@@ -43,6 +43,34 @@ class IsocurveModelTest(unittest.TestCase):
         self.assertEqual(_brep(face), before)
         self.assertEqual(face_isocurves(face, 0, 0).constant_u, ())
 
+    def test_planar_isocurves_clip_at_holes_on_moved_and_reversed_face(self):
+        outer = cad.Face.make_rect(10., 10.).outer_wire()
+        raw = cad.Face(outer, [cad.Wire.make_circle(3.)])
+        moved = raw.moved(cad.Location((4., -3., 1.), (12., 22., 1.)))
+        for face in (moved, -moved):
+            before = _brep(face)
+            curves = face_isocurves(face, 1, 1)
+            for family in (curves.constant_u, curves.constant_v):
+                self.assertEqual(len(family), 2)
+                for edge in family:
+                    self.assertAlmostEqual(edge.length, 2., places=6)
+                    for t in (0., .3, .7, 1.):
+                        self.assertLess(face.distance_to(cad.Vertex(*edge.position_at(t))), 1.e-7)
+            self.assertEqual(_brep(face), before)
+
+    def test_planar_isocurves_split_across_a_concave_open_notch(self):
+        wire = cad.Wire.make_polygon([(-5., -4.), (5., -4.), (5., 4.), (2., 4.),
+                                      (2., -2.), (-2., -2.), (-2., 4.), (-5., 4.)], close=True)
+        xy = gp_Pln(gp_Pnt(0., 0., 0.), gp_Dir(0., 0., 1.))
+        face = cad.Face(BRepBuilderAPI_MakeFace(xy, wire.wrapped, True).Face())
+        curves = face_isocurves(face, 1, 1)
+        self.assertEqual(len(curves.constant_u), 1)
+        self.assertAlmostEqual(curves.constant_u[0].length, 2.)
+        self.assertEqual(len(curves.constant_v), 2)
+        for edge in curves.constant_v:
+            self.assertAlmostEqual(edge.length, 3.)
+            self.assertGreater(abs(edge.position_at(.5).X), 2.)
+
     def test_full_native_cylinder_u_lines_v_circles_curvature_axis_and_finite_rims(self):
         frame = gp_Ax3(gp_Pnt(4., 2., 3.), gp_Dir(2., 1., -3.), gp_Dir(1., -2., 0.))
         support = gp_Cylinder(frame, 5.)
@@ -72,22 +100,143 @@ class IsocurveModelTest(unittest.TestCase):
                     self.assertAlmostEqual(tooth.magnitude_per_mm, .2)
                     self.assertAlmostEqual(cad.Vector(tooth.vector_per_mm).dot(radial), -1.)
             self.assertEqual(_brep(face), before)
-        sector = cad.Face(BRepBuilderAPI_MakeFace(support, 0., 1.5, -2., 8.).Face())
-        with self.assertRaisesRegex(ValueError, '360°'):
-            face_isocurves(sector, 2, 2)
-        hole = cad.Face(cad.Face.make_rect(10., 10.).outer_wire(), [cad.Wire.make_circle(3.)])
-        with self.assertRaisesRegex(ValueError, 'without holes'):
-            face_isocurves(hole, 1, 1)
+        sector = cad.Face(BRepBuilderAPI_MakeFace(support, 5.6, 6.85, -2., 8.).Face())
+        before = _brep(sector)
+        grids = face_isocurves(sector, 2, 2)
+        for edge in grids.constant_u:
+            self.assertEqual(edge.geom_type, cad.GeomType.LINE)
+            self.assertAlmostEqual(edge.length, 10.)
+        for edge in grids.constant_v:
+            self.assertFalse(edge.is_closed)
+            self.assertAlmostEqual(edge.length, 6.25)
+            self.assertTrue(all(abs(t.magnitude_per_mm - .2) < 1.e-8 for t in edge_comb(edge, 8)))
+        for edge in (*grids.constant_u, *grids.constant_v):
+            for t in (0., 1.):
+                self.assertLess(sector.outer_wire().distance_to(cad.Vertex(*edge.position_at(t))), 1.e-7)
+        self.assertEqual(_brep(sector), before)
         vertical = next(f for f in cad.Cylinder(5., 6.).faces() if f.geom_type == cad.GeomType.CYLINDER)
         pierced = vertical.cut(cad.Box(3., 2., 2.).moved(cad.Pos(0., 4.8, 0.)))
         with self.assertRaisesRegex(ValueError, 'without holes or irregular trims'):
             face_isocurves(pierced, 1, 1)
-        sphere = cad.Sphere(3.).faces()[0]
-        with self.assertRaisesRegex(ValueError, 'rectangular planar'):
-            face_isocurves(sphere, 2, 2)
         for count in (-1, True, 17):
             with self.assertRaisesRegex(ValueError, '0–16'):
                 face_isocurves(native, count, 2)
+
+
+    def test_exact_conical_circles_and_trimmed_arcs_have_variable_radius_and_comb(self):
+        frame = gp_Ax3(gp_Pnt(2., 4., 8.), gp_Dir(1., 0., 2.), gp_Dir(0., 1., 0.))
+        tilt = math.radians(25.)
+        cone = gp_Cone(frame, tilt, 4.)
+        for final in (math.tau, 1.7):
+            with self.subTest(final=final):
+                face = cad.Face(BRepBuilderAPI_MakeFace(cone, 0., final, 0., 8.).Face())
+                before = _brep(face)
+                native = face_isocurves(face, 3, 3)
+                self.assertIsNone(native.radius_mm)
+                for edge in native.constant_u:
+                    self.assertEqual(edge.geom_type, cad.GeomType.LINE)
+                    self.assertAlmostEqual(edge.length, 8.)
+                    self.assertTrue(all(tooth.magnitude_per_mm == 0. for tooth in edge_comb(edge, 8)))
+                for edge, v, radius in zip(native.constant_v, (2., 4., 6.), native.circular_radii_mm, strict=True):
+                    self.assertEqual(edge.is_closed, final == math.tau)
+                    self.assertAlmostEqual(radius, 4. + v * math.sin(tilt))
+                    self.assertAlmostEqual(edge.length, radius * final)
+                    self.assertTrue(all(abs(tooth.magnitude_per_mm - 1. / radius) < 1.e-8
+                                        for tooth in edge_comb(edge, 8)))
+                    for fraction in (0., .37, .91, 1.):
+                        self.assertLess(face.distance_to(cad.Vertex(*edge.position_at(fraction))), 1.e-7)
+                self.assertEqual(_brep(face), before)
+
+
+    def test_full_sphere_uses_native_meridians_and_latitudes_with_distinct_curvatures(self):
+        frame = gp_Ax3(gp_Pnt(2., 4., 8.), gp_Dir(1., 0., 2.), gp_Dir(0., 1., 0.))
+        radius = 6.
+        sphere = gp_Sphere(frame, radius)
+        face = cad.Face(BRepBuilderAPI_MakeFace(sphere, 0., math.tau, -math.pi / 2., math.pi / 2.).Face())
+        moved = face.moved(cad.Location((12., -5., 3.), (4., -30., 10.)))
+        before = _brep(moved)
+        native = face_isocurves(moved, 3, 3)
+        self.assertEqual((len(native.constant_u), len(native.constant_v), len(native.circular_edges)), (3, 3, 6))
+        for edge in native.constant_u:
+            self.assertFalse(edge.is_closed)
+            self.assertAlmostEqual(edge.length, math.pi * radius)
+            self.assertAlmostEqual(edge.radius, radius)
+        for edge, latitude in zip(native.constant_v, (-math.pi / 4., 0., math.pi / 4.), strict=True):
+            self.assertTrue(edge.is_closed)
+            self.assertAlmostEqual(edge.radius, radius * math.cos(latitude))
+        for edge in native.circular_edges:
+            for t in (0., .13, .55, .97, 1.):
+                self.assertLess(moved.distance_to(cad.Vertex(*edge.position_at(t))), 1.e-7)
+            for tooth in edge_comb(edge, 8):
+                self.assertAlmostEqual(tooth.magnitude_per_mm, 1. / edge.radius)
+        self.assertEqual(_brep(moved), before)
+        cap = cad.Face(BRepBuilderAPI_MakeFace(sphere, 0., math.tau, 0., math.pi / 2.).Face())
+        with self.assertRaisesRegex(ValueError, 'away from the poles'):
+            face_isocurves(cap, 3, 3)
+
+    def test_regular_sphere_patch_has_exact_open_meridians_and_latitudes(self):
+        frame = gp_Ax3(gp_Pnt(2., 4., 8.), gp_Dir(1., 0., 2.), gp_Dir(0., 1., 0.))
+        radius = 6.
+        u0, u1, v0, v1 = .25, 2.4, -.7, .5
+        sphere = gp_Sphere(frame, radius)
+        patch = cad.Face(BRepBuilderAPI_MakeFace(sphere, u0, u1, v0, v1).Face())
+        patch = patch.moved(cad.Location((3., -2., 6.), (12., -8., 9.)))
+        before = _brep(patch)
+        curves = face_isocurves(patch, 3, 2)
+        for edge in curves.constant_u:
+            self.assertAlmostEqual(edge.radius, radius)
+            self.assertAlmostEqual(edge.length, radius * (v1 - v0))
+        for edge, latitude in zip(curves.constant_v, (-.3, .1), strict=True):
+            expected_radius = radius * math.cos(latitude)
+            self.assertAlmostEqual(edge.radius, expected_radius)
+            self.assertAlmostEqual(edge.length, expected_radius * (u1 - u0))
+        for edge in curves.circular_edges:
+            self.assertFalse(edge.is_closed)
+            for t in (0., 1.):
+                self.assertLess(patch.outer_wire().distance_to(cad.Vertex(*edge.position_at(t))), 1.e-7)
+            for tooth in edge_comb(edge, 8):
+                self.assertAlmostEqual(tooth.magnitude_per_mm, 1. / edge.radius)
+        self.assertEqual(_brep(patch), before)
+
+    def test_regular_torus_patch_and_one_period_bands_respect_both_trims(self):
+        frame = gp_Ax3(gp_Pnt(2., 4., 8.), gp_Dir(1., 0., 2.), gp_Dir(0., 1., 0.))
+        torus = gp_Torus(frame, 9., 2.)
+        for u1, v1 in ((1.8, 2.4), (math.tau, 2.4), (1.8, math.tau)):
+            with self.subTest(u1=u1, v1=v1):
+                face = cad.Face(BRepBuilderAPI_MakeFace(torus, 0., u1, 0., v1).Face())
+                face = -face.moved(cad.Location((3., -2., 6.), (12., -8., 9.)))
+                before = _brep(face)
+                curves = face_isocurves(face, 2, 2)
+                for edge in curves.constant_u:
+                    self.assertEqual(edge.is_closed, v1 == math.tau)
+                    self.assertAlmostEqual(edge.length, 2. * v1, places=6)
+                for i, edge in enumerate(curves.constant_v, 1):
+                    self.assertEqual(edge.is_closed, u1 == math.tau)
+                    self.assertAlmostEqual(edge.length, (9. + 2. * math.cos(i * v1 / 3.)) * u1, places=6)
+                for edge in curves.circular_edges:
+                    for t in (0., .35, .9, 1.):
+                        self.assertLess(face.distance_to(cad.Vertex(*edge.position_at(t))), 1.e-7)
+                self.assertEqual(_brep(face), before)
+
+    def test_closed_torus_supplies_two_native_circular_families_without_changing_geometry(self):
+        frame = cad.Plane((7., -3., 11.), x_dir=(1., 0., 0.), z_dir=(0., 2., 1.))
+        torus = cad.Solid.make_torus(9., 2., frame)
+        face, = torus.faces()
+        before = _brep(face)
+        curves = face_isocurves(face, 3, 4)
+        self.assertEqual(len(curves.constant_u), 3)
+        self.assertEqual(len(curves.constant_v), 4)
+        self.assertEqual(len(curves.circular_edges), 7)
+        for edge in curves.constant_u:
+            self.assertAlmostEqual(edge.radius, 2.)
+            self.assertTrue(all(abs(tooth.magnitude_per_mm - .5) < 1.e-8 for tooth in edge_comb(edge, 8)))
+        for edge in curves.constant_v:
+            self.assertTrue(7. <= edge.radius <= 11.)
+        for edge in curves.circular_edges:
+            self.assertTrue(edge.is_closed)
+            for t in (0., .13, .55, .97):
+                self.assertLess(face.distance_to(cad.Vertex(*edge.position_at(t))), 1.e-7)
+        self.assertEqual(_brep(face), before)
 
 
 class IsocurveViewportTest(unittest.TestCase):

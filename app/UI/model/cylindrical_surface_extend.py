@@ -10,20 +10,23 @@ from UI.model.cylindrical_surface_offset import _exact_edge_set, _FRACTIONS, _TO
 from UI.model.surface_body import CYLINDER_EXTEND_KIND, SurfaceBody, _MAX_OFFSET_MM
 
 RIM_START, RIM_END = 'start', 'end'
+CYLINDER_SECTOR_EXTEND = 'sector_extend'
 
 
-def _validated_side(surface):
+def _validated_side(surface, sector):
     if not isinstance(surface, SurfaceBody) or surface.face.geom_type != cad.GeomType.CYLINDER:
         raise ValueError('Cylindrical Extend requires one exact cylindrical side surface.')
     support, trims, full, _, probes = cylindrical_rectangle(surface.face)
-    if not full:
+    if not full and not sector:
         raise ValueError('Cylindrical Extend requires a complete 360° side, not a sector.')
+    if full and sector:
+        raise ValueError('Cylindrical Sector Extend requires two distinct angular ends.')
     return support, trims, probes
 
 
-def cylindrical_extend_rims(surface):
+def cylindrical_extend_rims(surface, *, sector=False):
     """Two true circular edges keyed by ends of the unmodified native axial domain."""
-    support, _, _ = _validated_side(surface)
+    support, _, _ = _validated_side(surface, sector)
     axis = cad.Vector(support.Axis().Direction().Coord())
     origin = cad.Vector(support.Location().Coord())
     edges = sorted((edge for edge in surface.face.edges() if edge.geom_type == cad.GeomType.CIRCLE),
@@ -42,8 +45,8 @@ def _native_band(adaptor, first, last):
     return cad.Face(builder.Face())
 
 
-def extend_cylindrical_side(surface, rim, distance):
-    support, original_trims, probes = _validated_side(surface)
+def extend_cylindrical_side(surface, rim, distance, *, sector=False):
+    support, original_trims, probes = _validated_side(surface, sector)
     if rim not in (RIM_START, RIM_END):
         raise ValueError('Choose one of the two actual circular rims.')
     if (type(distance) not in (int, float) or not math.isfinite(distance)
@@ -65,14 +68,16 @@ def extend_cylindrical_side(surface, rim, distance):
     # translated only along its real axis. The opposite rim must remain exact.
     begin, end = (tuple(point + axis * travel for point in points)
                   for (_, points), travel in zip(original_trims[:2], (lo - v0, hi - v1)))
-    seam = tuple(begin[0] + (end[0] - begin[0]) * t for t in _FRACTIONS)
-    expected_trims = [(cad.GeomType.CIRCLE, begin), (cad.GeomType.CIRCLE, end), (cad.GeomType.LINE, seam)]
+    expected_trims = [(cad.GeomType.CIRCLE, begin), (cad.GeomType.CIRCLE, end)]
+    expected_trims.extend((cad.GeomType.LINE, tuple(begin[i] + (end[i] - begin[i]) * t for t in _FRACTIONS))
+                          for i in ((0, -1) if sector else (0,)))
+    angular_span = adaptor.LastUParameter() - adaptor.FirstUParameter()
     new_support, _, full, area, _ = cylindrical_rectangle(final)
-    if (not full or not _exact_edge_set(final, expected_trims, True)
+    if (full == sector or not _exact_edge_set(final, expected_trims, full)
             or (cad.Vector(new_support.Location().Coord()) - origin).length > _TOLERANCE
             or cad.Vector(new_support.Axis().Direction().Coord()).dot(axis) < 1. - 1.e-10
             or not math.isclose(new_support.Radius(), support.Radius(), rel_tol=1.e-10, abs_tol=1.e-8)
-            or not math.isclose(area, math.tau * support.Radius() * (v1 - v0 + distance),
+            or not math.isclose(area, angular_span * support.Radius() * (v1 - v0 + distance),
                                 rel_tol=1.e-9, abs_tol=1.e-9)
             or any(final.distance_to(cad.Vertex(*probe)) > _TOLERANCE
                    or final.normal_at(probe).dot(source.normal_at(probe)) < 1. - 1.e-9 for probe in probes)):
@@ -93,6 +98,7 @@ def cylindrical_extension_band(source, extended, rim):
 
 
 def rebuild_cylindrical_extend(source, parameters, number):
-    if set(parameters) != {'rim', 'distance'}:
+    sector = parameters.get(CYLINDER_SECTOR_EXTEND) is True
+    if set(parameters) != ({'rim', 'distance', CYLINDER_SECTOR_EXTEND} if sector else {'rim', 'distance'}):
         raise ValueError('Cylindrical Extend requires one saved rim and an outward distance.')
-    return extend_cylindrical_side(source, parameters['rim'], number(parameters['distance']))
+    return extend_cylindrical_side(source, parameters['rim'], number(parameters['distance']), sector=sector)

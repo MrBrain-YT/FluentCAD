@@ -194,6 +194,15 @@ def feature_dependencies(feature):
         if isinstance(refs, list):
             dependencies.update(ref[id_key] for ref in refs if isinstance(ref, dict)
                                 and isinstance(ref.get(id_key), str))
+    if feature.kind == 'trim_surface_with_solid' and isinstance(tool := args.get('tool'), dict):
+        if isinstance(signature := tool.get('feature_id'), str):
+            dependencies.add(signature)
+    if feature.kind == 'surface_body_mirror':
+        from UI.model.surface_body_mirror import surface_mirror_dependencies
+        dependencies.update(surface_mirror_dependencies(args))
+    if feature.kind == 'surface_body_pattern' and isinstance(axis := args.get('axis'), dict):
+        if isinstance(datum := axis.get('datum'), str):
+            dependencies.add(datum)
     if feature.kind == 'planar_sketch' and isinstance(args.get('links'), list):
         dependencies.update(link['pose_source'] for link in args['links'] if isinstance(link, dict)
                             and link.get('kind') == 'component_origin' and isinstance(link.get('pose_source'), str))
@@ -715,6 +724,10 @@ class FeatureGraph:
                     from UI.model.surface_body import rebuild_surface_body
                     result = rebuild_surface_body(source, feature.input_id, args,
                                                   body_names.get(feature.input_id, ()), number)
+                elif feature.kind == 'offset_conical_surface':
+                    from UI.model.conical_surface_offset import rebuild_conical_offset
+                    result = rebuild_conical_offset(source, feature.input_id, args,
+                                                     body_names.get(feature.input_id, ()), number)
                 elif feature.kind == 'offset_cylindrical_surface':
                     from UI.model.cylindrical_surface_offset import rebuild_cylindrical_offset
                     result = rebuild_cylindrical_offset(source, feature.input_id, args,
@@ -729,13 +742,27 @@ class FeatureGraph:
                         raise ValueError('The saved immediate finite trim source is missing or no longer matches.')
                     result = restore_outer_trim(source, results[ancestor_id])
                 elif feature.kind == 'untrim_surface':
+                    from UI.model.selective_untrim import SELECTIVE_UNTRIM, untrim_one_circular_hole
+                    from UI.model.native_untrim import NATIVE_UNTRIM, untrim_native_loop
                     from UI.model.surface_body import planar_untrim_internal_holes
-                    if args != {'remove': 'all_internal'}:
-                        raise ValueError('Untrim supports All Internal Holes on one planar surface only.')
-                    result = planar_untrim_internal_holes(source)
+
+                    if args == {'remove': 'all_internal'}:
+                        result = planar_untrim_internal_holes(source)
+                    elif set(args) == {'remove', 'hole'} and args['remove'] == SELECTIVE_UNTRIM:
+                        result, _ = untrim_one_circular_hole(source, args['hole'])
+                    elif set(args) == {'remove', 'hole'} and args['remove'] == NATIVE_UNTRIM:
+                        result, _ = untrim_native_loop(source, args['hole'])
+                    else:
+                        raise ValueError('Untrim requires all internal planar holes or one identifiable trim loop.')
                 elif feature.kind == 'extend_opposite_planar_surface':
                     from UI.model.surface_body import extend_opposite_surface_edges
                     result = extend_opposite_surface_edges(source, feature.input_id, args, number)
+                elif feature.kind == 'extend_spherical_surface':
+                    from UI.model.spherical_surface_extend import rebuild_spherical_extend
+                    result = rebuild_spherical_extend(source, args, number)
+                elif feature.kind == 'extend_conical_surface':
+                    from UI.model.conical_surface_extend import rebuild_conical_extend
+                    result = rebuild_conical_extend(source, args, number)
                 elif feature.kind == 'extend_cylindrical_surface':
                     from UI.model.cylindrical_surface_extend import rebuild_cylindrical_extend
                     result = rebuild_cylindrical_extend(source, args, number)
@@ -761,6 +788,9 @@ class FeatureGraph:
                         blocked[feature.id] = 'The second Stitch surface is suppressed or blocked.'
                         continue
                     result = sew_open_shell_with_tolerance(source, results[second_id], feature.input_id, args, number)
+                elif feature.kind == 'extract_solid_face':
+                    from UI.model.extract_solid_face import extract_solid_face
+                    result = extract_solid_face(source, feature.input_id, args, body_names.get(feature.input_id))
                 elif feature.kind == 'unstitch_surface_face':
                     from UI.model.surface_body import unstitch_surface_face
                     result = unstitch_surface_face(source, args)
@@ -773,6 +803,15 @@ class FeatureGraph:
                         blocked[feature.id] = 'The split trim sketch is suppressed or blocked.'
                         continue
                     result = split_remove_strip(source, feature.input_id, results[sketch_id], args)
+                elif feature.kind == 'trim_surface_with_solid':
+                    from UI.model.solid_surface_trim import solid_trim_arguments, trim_surface_with_solid
+                    tool_id, _ = solid_trim_arguments(args)
+                    if tool_id not in seen or tool_id == feature.id:
+                        raise ValueError('The trim solid must occur earlier in the Timeline.')
+                    if tool_id not in results:
+                        blocked[feature.id] = 'The saved trim solid is suppressed or blocked.'
+                        continue
+                    result = trim_surface_with_solid(source, results[tool_id], body_names.get(tool_id, ()), args)
                 elif feature.kind == 'trim_planar_surface':
                     from UI.model.surface_body import trim_planar_surface, trim_surface_profile
                     sketch_id, _ = trim_surface_profile(args)
@@ -792,6 +831,43 @@ class FeatureGraph:
                         blocked[feature.id] = 'A Two-Point Patch construction point is suppressed or blocked.'
                         continue
                     result = patch_two_interior_points(source, *(results[identity] for identity in point_ids))
+                elif feature.kind == 'surface_body_mirror':
+                    from UI.model.surface_body_mirror import surface_mirror, surface_mirror_dependencies
+                    refs = surface_mirror_dependencies(args)
+                    if feature.id in refs or not refs.issubset(seen):
+                        raise ValueError('Choose an earlier mirror plane.')
+                    if not refs.issubset(results):
+                        blocked[feature.id] = 'The selected mirror plane is suppressed or blocked.'
+                        continue
+                    try:
+                        result = surface_mirror(source, args, results, body_names)
+                    except ValueError as error:
+                        blocked[feature.id] = str(error)
+                        continue
+                elif feature.kind == 'surface_body_pattern':
+                    from UI.model.surface_body_pattern import surface_pattern_axis, surface_pattern_copy, surface_pattern_path
+                    if 'path' in args or 'model_path' in args:
+                        path_id, _ = surface_pattern_path(args)
+                        if not any(item.id == path_id and ('model_path' in args or item.kind == 'planar_sketch')
+                                   for item in features[:index]):
+                            raise ValueError('Select an earlier sketch path or solid edge.')
+                        if path_id not in results:
+                            blocked[feature.id] = 'The pattern path is suppressed or blocked.'
+                            continue
+                        try:
+                            result = surface_pattern_copy(source, args, results, body_names)
+                        except ValueError as error:
+                            blocked[feature.id] = str(error)
+                            continue
+                    else:
+                        datum = surface_pattern_axis(args) if 'axis' in args else None
+                        if datum is not None:
+                            if not any(item.id == datum and item.kind == 'datum_axis' for item in features[:index]):
+                                raise ValueError('Select an earlier construction axis.')
+                            if datum not in results:
+                                blocked[feature.id] = 'The construction axis is no longer available.'
+                                continue
+                        result = surface_pattern_copy(source, args, results)
                 elif feature.kind == 'form_bridge':
                     from UI.model.form_bridge import bridge_options, build_form_bridge
 
@@ -953,6 +1029,8 @@ class FeatureGraph:
                 elif feature.kind == 'stitch_closed_solid':
                     from UI.model.closed_surface_stitch import closed_stitch_surface_ids, stitch_closed_rectangular_solid
                     from UI.model.solid_operations import combine_solid
+                    from UI.model.convex_surface_stitch import CONVEX_PLANAR_STITCH, stitch_convex_planar_solid
+                    from UI.model.capped_surface_stitch import CAPPED_ROTATIONAL_STITCH, stitch_capped_rotational_solid
 
                     surface_ids = closed_stitch_surface_ids(feature.input_id, args)
                     base_id = args['base_id']
@@ -960,13 +1038,16 @@ class FeatureGraph:
                                                  or base_id == feature.id or base_id not in seen)):
                         raise ValueError('The Closed Stitch solid baseline is missing or comes later in the Timeline.')
                     if any(identity == feature.id or identity not in seen for identity in surface_ids):
-                        raise ValueError('All six Closed Stitch surfaces must be earlier in the Timeline.')
+                        raise ValueError('All Closed Stitch surfaces must be earlier in the Timeline.')
                     if any(identity not in results for identity in surface_ids) or (base_id is not None and base_id not in results):
                         blocked[feature.id] = 'A Closed Stitch source or its solid baseline is suppressed or blocked.'
                         continue
                     if base_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('Closed Stitch no longer matches the active solid at this Timeline position.')
-                    sewn = stitch_closed_rectangular_solid([results[identity] for identity in surface_ids])
+                    sew = {CONVEX_PLANAR_STITCH: stitch_convex_planar_solid,
+                           CAPPED_ROTATIONAL_STITCH: stitch_capped_rotational_solid}.get(
+                               args.get('mode'), stitch_closed_rectangular_solid)
+                    sewn = sew([results[identity] for identity in surface_ids])
                     result = combine_solid(sewn, 'new_body', results.get(base_id))
                 elif feature.kind in ('thicken_surface', 'thicken_cylindrical_surface', 'thicken_cylindrical_surface_symmetric',
                                       'thicken_cylindrical_surface_cut'):
@@ -974,17 +1055,20 @@ class FeatureGraph:
                     from UI.model.surface_body import cut_thickened_surface, planar_thicken, thicken_cut_target
 
                     from UI.model.cylindrical_surface_thicken import (
-                        CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KINDS, SYMMETRIC_CYLINDRICAL_THICKEN_KIND,
+                        CYLINDRICAL_SECTOR_THICKEN, CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KINDS,
+                        SYMMETRIC_CYLINDRICAL_THICKEN_KIND,
                         cylindrical_thicken, cylindrical_thicken_cut_target,
                     )
 
                     cylindrical = feature.kind in CYLINDRICAL_THICKEN_KINDS
                     symmetric_cylinder = feature.kind == SYMMETRIC_CYLINDRICAL_THICKEN_KIND
                     cylindrical_cut = feature.kind == CYLINDRICAL_THICKEN_CUT_KIND
-                    if cylindrical and not cylindrical_cut and set(args) != {'base_id', 'thickness'}:
+                    sector = cylindrical and args.get(CYLINDRICAL_SECTOR_THICKEN) is True
+                    required = {'base_id', 'thickness', CYLINDRICAL_SECTOR_THICKEN} if sector else {'base_id', 'thickness'}
+                    if cylindrical and not cylindrical_cut and set(args) != required:
                         raise ValueError('Symmetric Cylindrical Thicken supports only New Body.' if symmetric_cylinder
                                          else 'Cylindrical Thicken supports only one-sided New Body.')
-                    target = (cylindrical_thicken_cut_target(args) if cylindrical_cut
+                    target = (cylindrical_thicken_cut_target(args, sector=sector) if cylindrical_cut
                               else None if cylindrical else thicken_cut_target(args))
                     base_id = args['base_id']
                     if base_id is not None:
@@ -996,7 +1080,8 @@ class FeatureGraph:
                     if base_id != FeatureGraph._solid_id(features, results, index):
                         raise ValueError('The Thicken base no longer matches the active solid at this timeline position.')
                     if cylindrical:
-                        tool = cylindrical_thicken(source, number(args['thickness']), symmetric=symmetric_cylinder)
+                        tool = cylindrical_thicken(source, number(args['thickness']), symmetric=symmetric_cylinder,
+                                                   sector=sector)
                     else:
                         tool = planar_thicken(source, number(args['thickness']), args['symmetric'])
                     base = results.get(base_id)

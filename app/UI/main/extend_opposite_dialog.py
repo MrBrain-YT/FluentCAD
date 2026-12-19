@@ -72,17 +72,17 @@ class ExtendOppositeDialog(QtWidgets.QDialog):
     def update_preview(self):
         if self.candidate is not None:
             return
-        values = []
-        for field in self.distances:
-            raw = field.text().strip()
-            try:
-                float(raw.replace(',', '.'))
-                raw = raw.replace(',', '.')
-            except ValueError:
-                pass
-            values.append(length_expression(raw, self.unit))
-        first, second = (selector.currentData() for selector in self.edges)
         try:
+            values = []
+            for field in self.distances:
+                raw = field.text().strip()
+                try:
+                    float(raw.replace(',', '.'))
+                    raw = raw.replace(',', '.')
+                except ValueError:
+                    pass
+                values.append(length_expression(raw, self.unit))
+            first, second = (selector.currentData() for selector in self.edges)
             if first is None or second is None:
                 raise ValueError('Select two opposite outer edges.')
             self.candidate, face = self.build_candidate({

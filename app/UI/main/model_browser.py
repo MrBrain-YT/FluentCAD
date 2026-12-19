@@ -28,9 +28,9 @@ from UI.model.joint_origin import JOINT_DIRECTION, JOINT_ORIGIN_KINDS, live_join
 from UI.model.sketch_dxf import DXF_SKETCH_KINDS
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle
 from UI.model.restore_outer_trim import restorable_outer_trim_parent
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND,
-                                   SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND, SewnSurfaceBody, rectangular_surface_edges)
+                                   SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND, SewnSurfaceBody, rectangular_surface_edges)
 
 
 _KEEP_APPEARANCE = object()
@@ -42,6 +42,9 @@ _SURFACE_EDIT_COMMANDS = {
     'bezier_surface': ('Edit Bézier Surface…', 'edit_bezier'),
     'patch_rectangular_bezier_rail': ('Edit Rail Patch…', 'edit_rail_patch'),
     SURFACE_KIND: ('Edit Offset Surface…', 'edit'),
+    CONE_OFFSET_KIND: ('Edit Conical Offset…', 'edit_cone_offset'),
+    CONE_EXTEND_KIND: ('Edit Conical Extension…', 'edit_extend_cylinder'),
+    SPHERE_EXTEND_KIND: ('Edit Spherical Extension…', 'edit_extend_cylinder'),
     CYLINDER_EXTEND_KIND: ('Edit Cylindrical Extension…', 'edit_extend_cylinder'),
     CYLINDER_OFFSET_KIND: ('Edit Cylindrical Offset…', 'edit_cylinder_offset'),
     EXTRUDE_SURFACE_KIND: ('Edit Extrude Surface…', 'edit_extrude'),
@@ -50,6 +53,7 @@ _SURFACE_EDIT_COMMANDS = {
     SWEEP_ARC_SURFACE_KIND: ('Edit Circular Surface Sweep…', 'edit_arc_sweep'),
     LOFT_SURFACE_KIND: ('Edit Loft Surface…', 'edit_loft'),
     BOUNDARY_PATCH_KIND: ('Replace Patch Boundary from Selected Edges', 'edit_boundary'),
+    SOLID_TRIM_SURFACE_KIND: ('Edit Surface Trim by Solid…', 'edit_trim_by_solid'),
     TRIM_SURFACE_KIND: ('Edit Planar Trim…', 'edit_trim'),
     EXTEND_SURFACE_KIND: ('Edit Surface Extension…', 'edit_extend'),
     EXTEND_OPPOSITE_SURFACE_KIND: ('Edit Opposite Edge Extension…', 'edit_extend_opposite'),
@@ -524,20 +528,32 @@ class ModelBrowser(QtWidgets.QTreeWidget):
             face = getattr(surface, 'face', None)
             if isinstance(surface, SewnSurfaceBody):
                 entries = [('Inspect Open Shell…', 'inspect_shell')]
-                if surface.operation == OPEN_SHELL_STITCH_KIND:
+                if surface.operation in (OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, 'surface_body_pattern'):
                     entries.insert(0, ('Unstitch Faces as Copies…', 'unstitch'))
             elif face is not None and face.geom_type == GeomType.CYLINDER:
                 try:
-                    _, _, full, _, _ = cylindrical_rectangle(face)
+                    cylindrical_rectangle(face)
                 except ValueError:
                     entries = []
                 else:
-                    entries = [('Offset Cylindrical Surface…', 'offset_cylinder')]
-                    if full:
-                        entries.extend((('Extend Cylindrical Surface…', 'extend_cylinder'), ('Thicken…', 'thicken'),
-                                        ('Isocurve Analysis…', 'isocurve')))
+                    entries = [('Offset Cylindrical Surface…', 'offset_cylinder'),
+                               ('Extend Cylindrical Surface…', 'extend_cylinder'), ('Thicken…', 'thicken'),
+                               ('Isocurve Analysis…', 'isocurve')]
             elif face is not None and face.geom_type != GeomType.PLANE:
                 entries = []
+                if face.geom_type == GeomType.CONE:
+                    entries.append(('Offset Conical Surface…', 'offset_cone'))
+                if face.geom_type in (GeomType.CONE, GeomType.SPHERE):
+                    from UI.model.conical_surface_extend import conical_extend_rims
+                    from UI.model.spherical_surface_extend import spherical_extend_edges
+                    choices, label = ((conical_extend_rims, 'Extend Conical Surface…') if face.geom_type == GeomType.CONE
+                                      else (spherical_extend_edges, 'Extend Spherical Surface…'))
+                    try:
+                        choices(surface)
+                    except (ValueError, RuntimeError):
+                        pass
+                    else:
+                        entries.append((label, 'extend_cylinder'))
             elif face is not None:
                 try:
                     rectangular_surface_edges(surface)
@@ -553,6 +569,9 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                                     ('Extend Two Opposite Edges…', 'extend_opposite'),
                                     ('Isocurve Analysis…', 'isocurve')]
             if face is not None and face.geom_type == GeomType.PLANE and graph is not None:
+                if any(len(edges := wire.edges()) == 1 and edges[0].geom_type == GeomType.CIRCLE
+                       and edges[0].is_closed for wire in face.inner_wires()):
+                    entries.insert(0, ('Untrim Selected Circular Hole…', 'untrim_circular'))
                 step = next((item for item in graph.features if item.id == mesh[1]), None)
                 if step is not None:
                     try:
@@ -561,10 +580,24 @@ class ModelBrowser(QtWidgets.QTreeWidget):
                         pass
                     else:
                         entries.insert(0, ('Restore Outer Trim as Copy…', 'restore_outer_trim'))
+            if face is not None and face.geom_type in (GeomType.PLANE, GeomType.CONE, GeomType.SPHERE, GeomType.TORUS):
+                if not any(key == 'isocurve' for _, key in entries):
+                    entries.append(('Isocurve Analysis…', 'isocurve'))
+            if face is not None and graph is not None:
+                if graph.latest_solid is not None:
+                    entries.append(('Trim Surface with Solid…', 'trim_by_solid'))
+                if face.inner_wires():
+                    entries.append(('Untrim Selected Inner Boundary…', 'untrim_internal_loop'))
+            if face is not None or isinstance(surface, SewnSurfaceBody):
+                entries.append(('Surface Body Pattern…', 'rect_pattern'))
+            if face is not None:
+                entries.append(('Mirror Surface Body…', 'mirror_surface'))
+                if surface.operation == 'surface_body_mirror':
+                    entries.insert(0, ('Edit Mirrored Surface…', 'edit_mirror_surface'))
             if edit := _SURFACE_EDIT_COMMANDS.get(self.surface_operation(mesh[1])):
                 entries.insert(0, edit)
             for label, verb in entries:
-                action = menu.addAction(label)
+                action = menu.addAction(self._translate(label))
                 action.setEnabled(self.visibility_editable())
                 action.triggered.connect(lambda _checked=False, key=verb: self.command_requested.emit(
                     f'surface_body_{key}:{mesh[1]}'))

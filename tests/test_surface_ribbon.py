@@ -141,3 +141,89 @@ class SurfaceRibbonTest(unittest.TestCase):
         rows[1].setSelected(False)
         owner.command_actions['surface_unstitch_faces'].trigger()
         owner.open_unstitch_surface.assert_called_once_with('first')
+        owner.open_extend_sphere = Mock()
+        owner.command_actions['surface_extend_sphere'].trigger()
+        owner.open_extend_sphere.assert_called_once_with(surface_id='first')
+
+    def test_native_trim_and_untrim_ribbon_preview_cancel_commit_and_undo(self):
+        import build123d as cad
+        from types import SimpleNamespace
+        from UI.main.panel_inputs import PanelInputs
+        from UI.model.legacy_conversion import encode_body
+        from UI.model.surface_body import SOLID_TRIM_SURFACE_KIND, UNTRIM_KIND
+        from test_trim_surface import model
+
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+        self.addCleanup(plotter.close)
+        owner, ribbon = self.workspace(plotter)
+        manager, browser = owner.action_manager, owner.model_browser
+        owner.surface_body_scene = scene = SurfaceBodyScene(plotter)
+        owner.panel_inputs = PanelInputs(owner)
+        owner.documents = SimpleNamespace(current=object())
+        plotter.show(auto_close=False)
+        graph, surface, *_ = model()
+        cutter = cad.Solid.make_cylinder(.5, 6.).translate((3., 0., 0.))
+        tool = Feature.create('Trim solid', 'frozen_body', {'brep': encode_body(cutter)})
+        prefix = graph.inserting(len(graph.features), [tool])
+        def refresh():
+            owner.sync_surface_bodies()
+            browser.refresh(manager)
+        manager.timeline_callback = refresh
+        manager.install_parametric_graph(prefix)
+        original = scene.actors[surface.id]
+        browser.setCurrentItem(browser.groups['Surface Bodies'].child(0))
+        action = owner.command_actions['surface_trim_solid']
+        trim_preview = 'trim-surface-solid-preview'
+        pinned = owner.documents.current
+
+        def trim(dialog, *, change_document=False):
+            self.assertIsNone(dialog.profile.currentData())
+            self.assertFalse(dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).isEnabled())
+            dialog.profile.setCurrentIndex(1)
+            actor = plotter.actors[trim_preview]
+            self.assertFalse(actor.GetPickable())
+            self.assertIs(manager.parametric_graph, prefix)
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            self.assertIsNotNone(dialog.candidate, dialog.message.text())
+            if change_document:
+                owner.documents.current = object()
+            return dialog.result()
+
+        with patch.object(owner.panel_inputs, 'exec_dialog', side_effect=lambda dlg: trim(dlg, change_document=True)) as dialog_host:
+            action.trigger()
+            dialog_host.assert_called_once()
+        self.assertIs(manager.parametric_graph, prefix)
+        self.assertNotIn(trim_preview, plotter.actors)
+        owner.documents.current = pinned
+        with patch.object(owner.panel_inputs, 'exec_dialog', side_effect=trim):
+            action.trigger()
+        trimmed = manager.parametric_graph
+        step = trimmed.features[-1]
+        self.assertEqual(step.kind, SOLID_TRIM_SURFACE_KIND)
+        self.assertEqual(len(trimmed.results[step.id].face.inner_wires()), 2)
+        self.assertIs(trimmed.latest_solid, prefix.latest_solid)
+        self.assertIs(scene.actors[surface.id], original)
+        self.assertNotIn(trim_preview, plotter.actors)
+
+        browser.setCurrentItem(browser.groups['Surface Bodies'].child(1))
+        untrim_preview = 'selective-untrim-filled-region'
+        def untrim(dialog):
+            dialog.point.setCurrentIndex(1)
+            actor = plotter.actors[untrim_preview]
+            self.assertFalse(actor.GetPickable())
+            self.assertIs(manager.parametric_graph, trimmed)
+            dialog.buttons.button(QtWidgets.QDialogButtonBox.Ok).click()
+            self.assertIsNotNone(dialog.candidate, dialog.message.text())
+            return dialog.result()
+        with patch.object(owner.panel_inputs, 'exec_dialog', side_effect=untrim):
+            owner.command_actions['surface_untrim_native'].trigger()
+        repaired = manager.parametric_graph
+        latest = repaired.features[-1]
+        self.assertEqual(latest.kind, UNTRIM_KIND)
+        self.assertEqual(latest.input_id, step.id)
+        self.assertEqual(len(repaired.results[latest.id].face.inner_wires()), 1)
+        self.assertNotIn(untrim_preview, plotter.actors)
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), trimmed.to_data())
+        self.assertTrue(manager.undo_solid())
+        self.assertEqual(manager.parametric_graph.to_data(), prefix.to_data())

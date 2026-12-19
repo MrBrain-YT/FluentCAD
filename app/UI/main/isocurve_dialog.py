@@ -53,7 +53,7 @@ class IsocurveDialog(QtWidgets.QDialog):
         self.setWindowTitle(self.text('Isocurve Analysis'))
         self.setMinimumWidth(305)
         layout = QtWidgets.QVBoxLayout(self)
-        self.help = QtWidgets.QLabel(self.text('Temporary preview. Choose one rectangular face or one complete cylindrical side.'))
+        self.help = QtWidgets.QLabel(self.text('Temporary preview. Choose a bounded planar face, a simple cylinder, cone or sphere face, or a regular torus face.'))
         self.help.setWordWrap(True)
         layout.addWidget(self.help)
         form = QtWidgets.QFormLayout()
@@ -146,12 +146,13 @@ class IsocurveDialog(QtWidgets.QDialog):
                 self._cache = self.face, key, native, meshes, None
             face, key, native, meshes, teeth = self._cache
             self.rendered = native
-            self.comb.setEnabled(native.radius_mm is not None and bool(native.constant_v))
+            radii = native.circular_radii_mm
+            self.comb.setEnabled(bool(radii))
             if self.comb.isEnabled() and self.comb.isChecked() and teeth is None:
-                # OCC derivatives on the exact V-isocircles; no tooth is
-                # synthesized for the zero-curvature straight U-isocurves.
-                settings = CombSettings(32, min(1.e6, max(1.e-6, .18 * native.radius_mm ** 2)))
-                teeth = comb_geometry([edge_comb(edge, settings.count) for edge in native.constant_v], settings,
+                # Exact circular isocurves share a display scale so different
+                # radii (for example, spherical latitudes) keep their ratio.
+                settings = CombSettings(32, min(1.e6, max(1.e-6, .18 * min(radii) ** 2)))
+                teeth = comb_geometry([edge_comb(edge, settings.count) for edge in native.circular_edges], settings,
                                       include_baseline=False)
                 self._cache = face, key, native, meshes, teeth
         except (ValueError, RuntimeError, Standard_Failure) as exc:
@@ -163,12 +164,17 @@ class IsocurveDialog(QtWidgets.QDialog):
         self._set_actor(ISOCURVE_ACTORS[1], meshes[1], '#ff9e42', 2.)
         self._set_actor(ISOCURVE_ACTORS[2], teeth if self.comb.isEnabled() and self.comb.isChecked() else None,
                         '#45e6ae', 1.5)
-        if native.radius_mm is None:
+        if not radii:
             self.message.setText(self.text('Straight isocurves have zero curvature.'))
         else:
             unit = self.manager.document_units
+            values = tuple(LENGTH_UNITS[unit] / radius for radius in radii)
+            if max(values) - min(values) > 1.e-12:
+                value = f'{min(values):.6g}–{max(values):.6g}'
+            else:
+                value = f'{values[0]:.6g}'
             self.message.setText(self.text('Circular isocurve curvature: {value} {unit}⁻¹. Comb length is scaled for display.')
-                                 .format(value=f'{LENGTH_UNITS[unit] / native.radius_mm:.6g}', unit=unit))
+                                 .format(value=value, unit=unit))
         self.plotter.render()
 
     def clear_preview(self, *_):

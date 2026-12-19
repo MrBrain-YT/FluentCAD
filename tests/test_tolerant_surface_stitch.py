@@ -22,8 +22,10 @@ from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph, feature_dependencies
 from UI.model.snapshot import load_snapshot, save_snapshot
 from UI.model.surface_body import (PATCH_KIND, TOLERANT_OPEN_SHELL_KIND, SurfaceBody,
-                                   planar_extend_edge_references, planar_thicken, unstitch_surface_face)
+                                   UNSTITCH_SURFACE_KIND, planar_extend_edge_references, planar_thicken,
+                                   unstitch_selection, unstitch_surface_face)
 from UI.model.tolerant_surface_stitch import sew_open_shell_with_tolerance
+from UI.model.surface_body_pattern import SURFACE_PATTERN_KIND
 
 
 def model():
@@ -56,6 +58,34 @@ def make_feature(graph, first, second, maximum='.02'):
 
 
 class TolerantStitchModelTest(unittest.TestCase):
+    def test_extract_tolerant_face_uses_its_own_trim_after_shell_translation(self):
+        graph, (first, second) = model()
+        sewn = make_feature(graph, first, second, '.02')
+        moved = Feature.create('Shift sewn shell', SURFACE_PATTERN_KIND,
+                               {'offset': [20., 3., 1.], 'shell_copy': True}, sewn.id)
+        draft = graph.inserting(len(graph.features), [sewn, moved])
+        proofs = ((sewn, first, (0., 0., 0.)), (moved, second, (20., 3., 1.)))
+        steps = [Feature.create('Unstitch', UNSTITCH_SURFACE_KIND,
+                                unstitch_selection(draft.results[base.id], original.id), base.id)
+                 for base, original, _ in proofs]
+        result = draft.inserting(len(draft.features), steps)
+        for (_, original, offset), step in zip(proofs, steps, strict=True):
+            separated = result.results[step.id].face
+            expected = graph.results[original.id].face.moved(cad.Pos(*offset))
+            self.assertAlmostEqual(separated.area, expected.area)
+            self.assertAlmostEqual((separated.center() - expected.center()).length, 0., places=7)
+            self.assertTrue(all(BRep_Tool.Tolerance_s(edge.wrapped) <= 1.e-6 for edge in separated.edges()))
+            for edge in separated.edges():
+                self.assertLess(expected.outer_wire().distance_to(cad.Vertex(*edge.position_at(.5))), 1.e-7)
+        with tempfile.TemporaryDirectory() as loc:
+            path = Path(loc, 'unstitch-tolerance.fcad')
+            save_snapshot(path, None, [], [], feature_graph=result)
+            with ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 208)
+            reopened = load_snapshot(path, include_feature_graph=True)[-1]
+        self.assertAlmostEqual(reopened.results[steps[1].id].face.bounding_box().min.Z, 1.01)
+        self.assertEqual(len(reopened.results[moved.id].shell.faces()), 2)
+
     def test_native_edge_topology_original_trims_and_measured_bounds_after_reopen(self):
         graph, (first, second) = model()
         inputs = tuple(graph.results[item.id].face for item in (first, second))
@@ -225,7 +255,7 @@ class TolerantStitchRenderedTest(unittest.TestCase):
         output = browser._object_menu(browser.groups['Surface Bodies'].child(2))
         self.addCleanup(output.deleteLater)
         actions = {item.text(): item for item in output.actions()}
-        self.assertEqual(set(actions), {'Inspect Open Shell…', 'Edit Tolerant Stitch…'})
+        self.assertEqual(set(actions), {'Inspect Open Shell…', 'Edit Tolerant Stitch…', 'Unstitch Faces as Copies…', 'Surface Body Pattern…'})
         with patch.object(QtWidgets.QMessageBox, 'information') as report:
             actions['Inspect Open Shell…'].trigger()
         self.assertIn('6 open boundary', report.call_args.args[2])

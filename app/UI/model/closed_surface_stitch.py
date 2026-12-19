@@ -16,7 +16,27 @@ CLOSED_STITCH_KIND = 'stitch_closed_solid'
 
 
 def closed_stitch_surface_ids(first_id, parameters):
+    from UI.model.convex_surface_stitch import CONVEX_PLANAR_STITCH, MAX_CLOSED_FACES, MIN_CLOSED_FACES
+    from UI.model.capped_surface_stitch import CAPPED_ROTATIONAL_STITCH
+
     rest = parameters.get('surface_ids')
+    if 'mode' in parameters:
+        mode = parameters['mode']
+        if mode == CONVEX_PLANAR_STITCH:
+            minimum, maximum = MIN_CLOSED_FACES - 1, MAX_CLOSED_FACES - 1
+            error = 'Convex Planar Stitch requires 4 to 12 distinct surface bodies.'
+        elif mode == CAPPED_ROTATIONAL_STITCH:
+            minimum = maximum = 2
+            error = 'Select one complete rotational side and two distinct circular caps.'
+        else:
+            raise ValueError('Unknown closed Stitch mode.')
+        if (set(parameters) != {'surface_ids', 'base_id', 'mode'}
+                or not isinstance(first_id, str) or not first_id or not isinstance(rest, list)
+                or not minimum <= len(rest) <= maximum
+                or any(not isinstance(identity, str) or not identity for identity in rest)
+                or len({first_id, *rest}) != 1 + len(rest)):
+            raise ValueError(error)
+        return (first_id, *rest)
     if (set(parameters) != {'surface_ids', 'base_id'} or not isinstance(first_id, str) or not first_id
             or not isinstance(rest, list) or len(rest) != 5
             or any(not isinstance(identity, str) or not identity for identity in rest)

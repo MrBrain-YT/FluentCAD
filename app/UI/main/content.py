@@ -70,7 +70,7 @@ from UI.main.stitch_surface_dialog import OpenShellStitchDialog, StitchSurfaceDi
 from UI.main.trim_surface_dialog import RestoreOuterTrimDialog, SplitTrimDialog, TrimSurfaceDialog
 from UI.main.sweep_surface_dialog import ArcSweepSurfaceDialog, LoftSurfaceDialog, SweepSurfaceDialog
 from UI.main.extend_opposite_dialog import ExtendOppositeDialog
-from UI.main.offset_surface_dialog import (CylindricalExtendDialog, CylindricalOffsetDialog, CylindricalThickenDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
+from UI.main.offset_surface_dialog import (ConicalExtendDialog, ConicalOffsetDialog, SphericalExtendDialog, CylindricalExtendDialog, CylindricalOffsetDialog, CylindricalThickenDialog, ExtendSurfaceDialog, ExtrudeSurfaceDialog,
                                     OffsetSurfaceDialog, RevolveSurfaceDialog)
 from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.main.solid_detail_dialog import SolidDetailDialog, TITLES as SOLID_DETAIL_TITLES
@@ -124,10 +124,10 @@ from UI.model.cylindrical_surface_extend import cylindrical_extend_rims, cylindr
 from UI.model.cylindrical_surface_offset import cylindrical_rectangle, cylindrical_solid_reference
 from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_CUT_KIND, CYLINDRICAL_THICKEN_KIND, CYLINDRICAL_THICKEN_KINDS,
                                                SYMMETRIC_CYLINDRICAL_THICKEN_KIND, cylindrical_thicken_source)
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
+from UI.model.surface_body import (BOUNDARY_PATCH_KIND, CONE_OFFSET_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND, CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, EXTEND_OPPOSITE_SURFACE_KIND, EXTEND_SURFACE_KIND, EXTRUDE_SURFACE_KIND, LOFT_SURFACE_KIND,
                                    OPEN_SHELL_STITCH_KIND, PATCH_KIND, PLANAR_STITCH_KIND, POINT_PATCH_KIND,
                                    RESTORE_OUTER_TRIM_KIND, REVOLVE_SURFACE_KIND, SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, SWEEP_ARC_SURFACE_KIND, SWEEP_SURFACE_KIND,
-                                   THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND,
+                                   THICKEN_KIND, TOLERANT_OPEN_SHELL_KIND, TRIM_SURFACE_KIND, SOLID_TRIM_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    UNSTITCH_SURFACE_KIND, UNTRIM_KIND, SewnSurfaceBody, SurfaceBody,
                                    boundary_patch_references, interior_patch_point_id, interior_patch_two_ids, rectangular_surface_edges,
                                    planar_extend_edge_references, planar_face_reference, planar_internal_trims,
@@ -1294,14 +1294,19 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_planar_stitch(edit_id=feature.id)
         if feature.kind == EXTEND_OPPOSITE_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extend_opposite(edit_id=feature.id)
-        if feature.kind == CYLINDER_EXTEND_KIND:
+        if feature.kind in (CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND):
             return None if from_preview else lambda: self.open_extend_cylinder(edit_id=feature.id)
         if feature.kind == 'local_component_mirror':
             return None if from_preview else lambda: self.open_mirror_component(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extend_surface(edit_id=feature.id)
+        if feature.kind == SOLID_TRIM_SURFACE_KIND:
+            return None if from_preview else lambda: self.open_solid_surface_trim(edit_id=feature.id)
         if feature.kind == TRIM_SURFACE_KIND:
             return None if from_preview else lambda: self.open_trim_surface(edit_id=feature.id)
+        if feature.kind == 'surface_body_mirror':
+            from UI.main.surface_body_mirror_dialog import open_surface_body_mirror
+            return None if from_preview else lambda: open_surface_body_mirror(self, edit_id=feature.id)
         if feature.kind == BOUNDARY_PATCH_KIND:
             return None if from_preview else lambda: self.open_boundary_patch(edit_id=feature.id)
         if feature.kind == LOFT_SURFACE_KIND:
@@ -1314,6 +1319,8 @@ class LayoutManager:
             return None if from_preview else lambda: self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
             return None if from_preview else lambda: self.open_extrude_surface(edit_id=feature.id)
+        if feature.kind == CONE_OFFSET_KIND:
+            return None if from_preview else lambda: self.open_conical_offset(edit_id=feature.id)
         if feature.kind == CYLINDER_OFFSET_KIND:
             return None if from_preview else lambda: self.open_cylindrical_offset(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
@@ -2331,14 +2338,19 @@ class LayoutManager:
             return self.open_planar_stitch(edit_id=feature.id)
         if feature.kind == EXTEND_OPPOSITE_SURFACE_KIND:
             return self.open_extend_opposite(edit_id=feature.id)
-        if feature.kind == CYLINDER_EXTEND_KIND:
+        if feature.kind in (CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND):
             return self.open_extend_cylinder(edit_id=feature.id)
         if feature.kind == 'local_component_mirror':
             return self.open_mirror_component(edit_id=feature.id)
         if feature.kind == EXTEND_SURFACE_KIND:
             return self.open_extend_surface(edit_id=feature.id)
+        if feature.kind == SOLID_TRIM_SURFACE_KIND:
+            return self.open_solid_surface_trim(edit_id=feature.id)
         if feature.kind == TRIM_SURFACE_KIND:
             return self.open_trim_surface(edit_id=feature.id)
+        if feature.kind == 'surface_body_mirror':
+            from UI.main.surface_body_mirror_dialog import open_surface_body_mirror
+            return open_surface_body_mirror(self, edit_id=feature.id)
         if feature.kind == BOUNDARY_PATCH_KIND:
             return self.open_boundary_patch(edit_id=feature.id)
         if feature.kind == LOFT_SURFACE_KIND:
@@ -2351,6 +2363,8 @@ class LayoutManager:
             return self.open_revolve_surface(edit_id=feature.id)
         if feature.kind == EXTRUDE_SURFACE_KIND:
             return self.open_extrude_surface(edit_id=feature.id)
+        if feature.kind == CONE_OFFSET_KIND:
+            return self.open_conical_offset(edit_id=feature.id)
         if feature.kind == CYLINDER_OFFSET_KIND:
             return self.open_cylindrical_offset(edit_id=feature.id)
         if feature.kind == SURFACE_KIND:
@@ -3318,13 +3332,19 @@ class LayoutManager:
         self.report_status(translate('Patch created an exact planar surface. The sketch was not changed.'))
         return True
 
-    def open_boundary_patch(self, *, edit_id=None):
+    def open_spatial_boundary_patch(self):
+        return self.open_boundary_patch(spatial=True)
+
+    def open_boundary_patch(self, *, edit_id=None, spatial=False):
         if not self._direct_model_allowed():
             return False
+        from UI.model.surface_body import ANALYTIC_PATCH_BOUNDARY, PATCH_CONIC_EDGES, SPATIAL_PATCH_BOUNDARY
+
         manager = self.action_manager
         graph = manager.parametric_graph
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        choose = 'Select the straight edges of one closed planar boundary on a solid body.'
+        choose = ('Spatial Patch needs exactly four connected straight solid edges.' if spatial else
+                  'Select the edges of one closed planar boundary on a solid body.')
         if (graph is None or graph.latest_solid is None or graph.latest_solid is not manager.current_part
                 or not manager.selected_edge_indices):
             self.report_status(translate(choose))
@@ -3336,11 +3356,24 @@ class LayoutManager:
             if editing is None or edit_id not in graph.results or editing.input_id != graph.latest_solid_id:
                 self.report_status(translate('To reselect a Patch boundary, show its original solid result.'))
                 return False
+            spatial = editing.parameters.get(SPATIAL_PATCH_BOUNDARY) is True
         try:
-            source_id, refs = boundary_patch_references(graph, manager.selected_edge_indices)
+            edges = tuple(graph.latest_solid.edges())
+            indices = manager.selected_edge_indices
+            if any(not 0 <= index < len(edges) for index in indices):
+                raise ValueError(choose)
+            curved = not spatial and any(edges[index].geom_type in PATCH_CONIC_EDGES for index in indices)
+            if spatial and len(indices) != 4:
+                raise ValueError('Spatial Patch needs exactly four connected straight solid edges.')
+            source_id, refs = boundary_patch_references(graph, indices, curved=curved)
             params = {'edges': refs}
+            if spatial:
+                params[SPATIAL_PATCH_BOUNDARY] = True
+            elif curved:
+                params[ANALYTIC_PATCH_BOUNDARY] = True
             if editing is None:
-                feature = Feature.create(translate('Patch Boundary Edges'), BOUNDARY_PATCH_KIND, params, source_id)
+                name = 'Patch Spatial Boundary' if spatial else 'Patch Boundary Edges'
+                feature = Feature.create(translate(name), BOUNDARY_PATCH_KIND, params, source_id)
                 candidate = graph.inserting(len(graph.features), [feature])
             else:
                 if editing.parameters == params:
@@ -3352,24 +3385,42 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
             return False
-        self.report_status(translate('Exact planar Patch updated. The source solid was not changed.'))
+        self.report_status(translate('Spatial Patch updated. The source solid was not changed.' if spatial else
+                                     'Exact planar Patch updated. The source solid was not changed.'))
         return True
 
     def open_cylindrical_offset(self, *, surface_id=None, edit_id=None):
+        return self._open_analytic_side_offset(surface_id, edit_id, conical=False)
+
+    def open_conical_offset(self, *, surface_id=None, edit_id=None):
+        return self._open_analytic_side_offset(surface_id, edit_id, conical=True)
+
+    def _open_analytic_side_offset(self, surface_id, edit_id, *, conical):
+        from UI.model.conical_surface_offset import conical_sector, conical_solid_reference
+
+        kind = CONE_OFFSET_KIND if conical else CYLINDER_OFFSET_KIND
+        dialog_type = ConicalOffsetDialog if conical else CylindricalOffsetDialog
+        inspect_side = conical_sector if conical else cylindrical_rectangle
+        prepare_reference = conical_solid_reference if conical else cylindrical_solid_reference
+        pick_message = 'Select one conical side of the solid.' if conical else 'Select one cylindrical side of the solid.'
         if not self._direct_model_allowed():
             return False
         from UI.model.ModelConverter import b123d_to_pro_mesh
 
         manager = self.action_manager
         graph = manager.parametric_graph
+        if manager.active_component_occurrence is not None:
+            self.report_status(self._component_context_notice())
+            return False
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         if graph is None:
-            self.report_status(translate('Select one cylindrical side of the solid.'))
+            self.report_status(translate(pick_message))
             return False
+        current = self._model_edit_baseline(manager, graph)
         editing, settings = None, {}
         try:
             if edit_id is not None:
-                editing = next((item for item in graph.features if item.id == edit_id and item.kind == CYLINDER_OFFSET_KIND), None)
+                editing = next((item for item in graph.features if item.id == edit_id and item.kind == kind), None)
                 if editing is None or editing.id not in graph.results:
                     return False
                 source_id, settings = editing.input_id, editing.parameters.copy()
@@ -3377,28 +3428,32 @@ class LayoutManager:
                 source = graph.results.get(surface_id)
                 if not isinstance(source, SurfaceBody):
                     return False
-                cylindrical_rectangle(source.face)
+                inspect_side(source.face)
                 source_id = surface_id
             else:
                 if graph.latest_solid is not manager.current_part:
-                    raise ValueError('Select one cylindrical side of the solid.')
-                source_id, reference = cylindrical_solid_reference(graph, manager.selected_face_id)
+                    raise ValueError(pick_message)
+                source_id, reference = prepare_reference(graph, manager.selected_face_id)
                 settings = {'face': reference}
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
             return False
 
         def candidate(distance):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
             parameters = {**settings, 'distance': distance}
             if editing is not None:
-                step = Feature(editing.id, editing.name, CYLINDER_OFFSET_KIND, parameters, source_id, editing.suppressed)
+                step = Feature(editing.id, editing.name, kind, parameters, source_id, editing.suppressed)
                 graph_candidate = graph.replacing(step)
             else:
-                step = Feature.create(translate('Offset Cylindrical Surface'), CYLINDER_OFFSET_KIND, parameters, source_id)
+                step = Feature.create(translate(dialog_type.title), kind, parameters, source_id)
                 graph_candidate = graph.inserting(len(graph.features), [step])
-            return graph_candidate, graph_candidate.results[step.id].face
+            if not isinstance(result := graph_candidate.results.get(step.id), SurfaceBody):
+                raise ValueError(graph_candidate.blocked.get(step.id, 'The offset surface could not be rebuilt.'))
+            return graph_candidate, result.face
 
-        preview_name = 'cylindrical-offset-preview'
+        preview_name = 'conical-offset-preview' if conical else 'cylindrical-offset-preview'
         def preview(face):
             self.plotter.remove_actor(preview_name, render=False)
             if face is not None:
@@ -3406,22 +3461,24 @@ class LayoutManager:
                                       pickable=False, reset_camera=False, render=False)
             self.plotter.render()
 
-        dialog = CylindricalOffsetDialog(candidate, manager.document_units, graph.feature_name(source_id),
+        dialog = dialog_type(candidate, manager.document_units, graph.feature_name(source_id),
                                          settings.get('distance', 0.), self.window,
                                          preview=preview, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current() or not self._direct_model_allowed():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
                 return False
-            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
         finally:
             dialog.deleteLater()
             preview(None)
-        self.report_status(translate('Exact cylindrical offset updated. The source was kept.'))
+        self.report_status(translate('Exact conical offset updated. The source was kept.' if conical else
+                                     'Exact cylindrical offset updated. The source was kept.'))
         return True
 
     def open_offset_surface(self, *, surface_id=None, edit_id=None):
@@ -3520,6 +3577,15 @@ class LayoutManager:
         graph = manager.parametric_graph
         if graph is None:
             return False
+        if manager.active_component_occurrence is not None:
+            self.report_status(self._component_context_notice())
+            return False
+        baseline = self._model_edit_baseline(manager, graph)
+        plotter = self.plotter
+
+        def current():
+            return (baseline() and self.plotter is plotter and manager.active_component_occurrence is None)
+
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         features = graph.features
         kind = TWO_POINT_PATCH_KIND if two else POINT_PATCH_KIND
@@ -3548,6 +3614,8 @@ class LayoutManager:
             return False
 
         def candidate(point_id):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
             params = {'point_ids': list(point_id)} if two else {'point_id': point_id}
             if editing is not None:
                 step = Feature(editing.id, editing.name, kind, params, surface_id, editing.suppressed)
@@ -3555,29 +3623,37 @@ class LayoutManager:
             else:
                 step = Feature.create(translate(dialog_type.title), kind, params, surface_id)
                 draft = graph.inserting(len(features), [step])
-            return draft, draft.results[step.id].face
+            result = draft.results.get(step.id)
+            if result is None:
+                raise ValueError('Could not rebuild the point patch.')
+            if editing is None and draft.latest_solid is not graph.latest_solid:
+                raise ValueError('The point patch could not be created without changing the solid.')
+            return draft, result.face
 
         face_preview, point_preview = 'interior-point-patch-preview', 'interior-point-patch-target'
         def preview(face, point_id):
             for name in (face_preview, point_preview):
-                self.plotter.remove_actor(name, render=False)
+                plotter.remove_actor(name, render=False)
+            if (face is not None or point_id is not None) and not current():
+                plotter.render()
+                return
             if face is not None:
-                self.plotter.add_mesh(b123d_to_pro_mesh(face), name=face_preview, color='#f4a62a', opacity=.7,
+                plotter.add_mesh(b123d_to_pro_mesh(face), name=face_preview, color='#f4a62a', opacity=.7,
                                       pickable=False, reset_camera=False, render=False)
             ids = (point_id if two else (point_id,)) if point_id is not None else ()
             points = [tuple(graph.results[identity]) for identity in ids if identity is not None]
             if points:
-                self.plotter.add_mesh(pv.PolyData(np.asarray(points)), name=point_preview,
+                plotter.add_mesh(pv.PolyData(np.asarray(points)), name=point_preview,
                                       color='#f4a62a', point_size=12, lighting=False, pickable=False,
                                       reset_camera=False, render=False)
-            self.plotter.render()
+            plotter.render()
 
         dialog = dialog_type(candidate, graph.feature_name(surface_id), available, current_point, preview,
                                   self.window, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
@@ -3596,7 +3672,16 @@ class LayoutManager:
             self.report_status(translate('Point Patch updated. The rectangular boundary and the construction point were kept.'))
         return True
 
-    def open_closed_stitch(self, *, surface_id=None, edit_id=None):
+    def open_convex_stitch(self, *, surface_id=None):
+        return self.open_closed_stitch(surface_id=surface_id, mode='convex_planar')
+
+    def open_capped_stitch(self, *, surface_id=None):
+        return self.open_closed_stitch(surface_id=surface_id, mode='capped_rotational')
+
+    def open_closed_stitch(self, *, surface_id=None, edit_id=None, mode=None):
+        from UI.model.convex_surface_stitch import CONVEX_PLANAR_STITCH, MIN_CLOSED_FACES, convex_planar_boundary
+        from UI.model.capped_surface_stitch import (CAPPED_ROTATIONAL_STITCH, rotational_side_boundary,
+                                                   rotational_disk_boundary)
         if not self._direct_model_allowed():
             return False
         manager = self.action_manager
@@ -3614,39 +3699,47 @@ class LayoutManager:
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
+            mode = editing.parameters.get('mode')
             selected = closed_stitch_surface_ids(surface_id, editing.parameters)[1:]
             base_id = editing.parameters['base_id']
             limit = next(i for i, item in enumerate(features) if item.id == edit_id)
+        convex, rotational = mode == CONVEX_PLANAR_STITCH, mode == CAPPED_ROTATIONAL_STITCH
+        first = rotational_side_boundary if rotational else convex_planar_boundary if convex else rectangular_surface_edges
+        rest = rotational_disk_boundary if rotational else first
+        title = ('Stitch Capped Rotational Solid' if rotational else
+                 'Stitch Convex Planar Solid' if convex else 'Stitch Six Rectangles into a Solid')
         try:
-            rectangular_surface_edges(graph.results.get(surface_id))
-        except ValueError:
-            self.report_status(translate('Choose the first rectangular surface in the Browser.'))
+            first(graph.results.get(surface_id))
+        except ValueError as exc:
+            self.report_status(translate(str(exc) if convex or rotational else 'Choose the first rectangular surface in the Browser.'))
             return False
         available = []
         for index, identity, name, result in graph.surface_body_steps():
             if identity == surface_id or index > limit:
                 continue
             try:
-                rectangular_surface_edges(result)
+                rest(result)
             except ValueError:
                 continue
             available.append((f'{name} · {translate("Timeline")} {index}', identity))
-        if len(available) < 5:
-            self.report_status(translate('Closed Stitch requires exactly six distinct rectangular surface bodies.'))
+        if len(available) < (2 if rotational else MIN_CLOSED_FACES - 1 if convex else 5):
+            self.report_status(translate('Not enough earlier supported surfaces to stitch a solid.'))
             return False
 
         def candidate(ids):
             params = {'base_id': base_id, 'surface_ids': ids}
+            if mode is not None:
+                params['mode'] = mode
             if editing is not None:
                 changed = Feature(editing.id, editing.name, CLOSED_STITCH_KIND, params, surface_id, editing.suppressed)
                 return graph.replacing(changed)
-            step = Feature.create(translate('Stitch Six Rectangles into a Solid'), CLOSED_STITCH_KIND, params, surface_id)
+            step = Feature.create(translate(title), CLOSED_STITCH_KIND, params, surface_id)
             return graph.inserting(limit, [step])
 
         dialog = ClosedStitchDialog(candidate, graph.feature_name(surface_id), available, selected,
-                                    self.window, translate=translate)
+                                    self.window, translate=translate, convex=convex, rotational=rotational)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
             if manager.parametric_graph is not graph:
                 self.report_status(translate('The model changed while editing the surface.'))
@@ -3825,12 +3918,14 @@ class LayoutManager:
         manager = self.action_manager
         graph = manager.parametric_graph
         result = graph.results.get(surface_id) if graph is not None else None
-        if (not isinstance(result, SewnSurfaceBody) or result.operation != OPEN_SHELL_STITCH_KIND
+        if (not isinstance(result, SewnSurfaceBody) or result.operation not in (OPEN_SHELL_STITCH_KIND, TOLERANT_OPEN_SHELL_KIND, 'surface_body_pattern')
                 or len(result.source_ids) != 2):
             return False
         from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.surface_body import unstitch_selection
 
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        current = self._model_edit_baseline(manager, graph)
         features = graph.features
         labels = {feature.id: f'{feature.name} · {translate("Timeline")} {i}'
                   for i, feature in enumerate(features, 1)}
@@ -3838,21 +3933,26 @@ class LayoutManager:
             return False
 
         def candidate(identities):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
             if not identities or not set(identities).issubset(result.source_ids):
                 raise ValueError('Select at least one sewn face.')
             steps = [Feature.create(translate('Unstitch Face {index}').format(index=i + 1), UNSTITCH_SURFACE_KIND,
-                                    {'source_face_id': identity}, surface_id)
+                                    unstitch_selection(result, identity), surface_id)
                      for i, identity in enumerate(result.source_ids) if identity in identities]
-            return graph.inserting(len(features), steps)
+            draft = graph.inserting(len(features), steps)
+            if any(step.id not in draft.results for step in steps):
+                raise ValueError('Could not identify the exact sewn face to extract.')
+            return draft
 
         previews = ('unstitch-first-face-preview', 'unstitch-second-face-preview')
         colors = ('#f4a62a', '#eb76ad')
 
         def highlight(index, enabled):
-            if not enabled:
+            if not enabled or not current():
                 self.plotter.remove_actor(previews[index], render=False)
             else:
-                preview_face = unstitch_surface_face(result, {'source_face_id': result.source_ids[index]}).face
+                preview_face = unstitch_surface_face(result, unstitch_selection(result, result.source_ids[index])).face
                 mesh = b123d_to_pro_mesh(preview_face)
                 actor = self.plotter.add_mesh(mesh, name=previews[index], color=colors[index], opacity=.8,
                                               lighting=False, pickable=False, reset_camera=False, render=False)
@@ -3865,12 +3965,13 @@ class LayoutManager:
                    for i, identity in enumerate(result.source_ids, 1)]
         dialog = UnstitchSurfaceDialog(candidate, labels[surface_id], options, highlight, self.window, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current() or not self._direct_model_allowed():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
-            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
         finally:
             dialog.deleteLater()
             for name in previews:
@@ -3878,6 +3979,73 @@ class LayoutManager:
             self.plotter.render()
         self.report_status(translate('Selected faces were extracted as separate exact surfaces. The shell was kept.'))
         return True
+
+    def open_extract_solid_faces(self):
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.extract_solid_face import extract_solid_face, solid_face_extraction_reference
+        from UI.model.surface_body import EXTRACT_SOLID_FACE_KIND
+
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+        indices = sorted(set(getattr(manager, 'selected_face_ids', ())))
+        if (graph is None or graph.latest_solid is None or graph.latest_solid is not manager.current_part
+                or manager.active_component_occurrence is not None or not 1 <= len(indices) <= 8):
+            self.report_status(tr('Select between one and eight solid faces to extract.'))
+            return False
+        current = self._model_edit_baseline(manager, graph)
+        source, source_id = graph.latest_solid, graph.latest_solid_id
+        names = graph.body_names[source_id]
+        try:
+            references = [solid_face_extraction_reference(graph, index) for index in indices]
+        except (ValueError, RuntimeError) as error:
+            self.report_status(tr(str(error)))
+            return False
+
+        def candidate(chosen):
+            if not current() or manager.active_component_occurrence is not None:
+                raise ValueError('The model changed while editing the surface.')
+            steps = [Feature.create(tr('Extract Solid Face {index}').format(index=index + 1), EXTRACT_SOLID_FACE_KIND,
+                                    {'face': ref}, source_id)
+                     for index, ref in zip(indices, references, strict=True) if index in chosen]
+            if not steps:
+                raise ValueError('Select a solid face to extract.')
+            draft = graph.inserting(len(graph.features), steps)
+            if any(step.id not in draft.results for step in steps) or draft.latest_solid is not source:
+                raise ValueError('Could not extract an independent exact face.')
+            return draft
+
+        keys = [f'extract-solid-face-preview-{i}' for i in indices]
+        plotter = self.plotter
+
+        def highlight(index, enabled):
+            plotter.remove_actor(keys[index], render=False)
+            if enabled and current():
+                copied = extract_solid_face(source, source_id, {'face': references[index]}, names).face
+                actor = plotter.add_mesh(b123d_to_pro_mesh(copied), name=keys[index], color='#f4a62a', opacity=.7,
+                                         lighting=False, pickable=False, reset_camera=False, render=False)
+                mapper = actor.GetMapper()
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-6., -6.)
+            plotter.render()
+
+        choices = [(tr('Solid Face {number}').format(number=i + 1), i) for i in indices]
+        dialog = UnstitchSurfaceDialog(candidate, graph.feature_name(source_id), choices, highlight, self.window,
+                                       solid=True, translate=tr)
+        try:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if not current() or manager.active_component_occurrence is not None:
+                self.report_status(tr('The model changed while editing the surface.'))
+                return False
+            return manager.install_parametric_graph(dialog.candidate, preserve_camera=True) is not False
+        finally:
+            dialog.deleteLater()
+            for key in keys:
+                plotter.remove_actor(key, render=False)
+            plotter.render()
 
     def inspect_open_shell(self, surface_id):
         if not self._direct_model_allowed():
@@ -3921,6 +4089,7 @@ class LayoutManager:
         graph = manager.parametric_graph
         if graph is None:
             return False
+        current = self._model_edit_baseline(manager, graph)
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         features = graph.features
         editing = None
@@ -3948,6 +4117,8 @@ class LayoutManager:
             return False
 
         def candidate(params):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
             if editing is not None:
                 step = Feature(editing.id, editing.name, EXTEND_OPPOSITE_SURFACE_KIND, params, surface_id, editing.suppressed)
                 draft = graph.replacing(step)
@@ -3961,7 +4132,7 @@ class LayoutManager:
         def show_edges(first, second):
             for name, edge, color in zip(edge_names, (first, second), ('#f4a62a', '#eb76ad')):
                 self.plotter.remove_actor(name, render=False)
-                if edge is not None:
+                if edge is not None and current():
                     actor = self.plotter.add_mesh(manager.sketch_edge_mesh(edge), name=name, color=color,
                                                   line_width=6., reset_camera=False, pickable=False, render=False)
                     mapper = actor.GetMapper()
@@ -3971,7 +4142,7 @@ class LayoutManager:
 
         def preview(face):
             self.plotter.remove_actor(preview_name, render=False)
-            if face is not None:
+            if face is not None and current():
                 actor = self.plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_name, color='#f4a62a',
                                               opacity=.65, pickable=False, reset_camera=False, render=False)
                 mapper = actor.GetMapper()
@@ -3987,14 +4158,15 @@ class LayoutManager:
         dialog = ExtendOppositeDialog(candidate, graph.feature_name(surface_id), labels, selected, initial,
                                       unit, show_edges, preview, self.window, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
                 return False
-            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
         finally:
             dialog.deleteLater()
             for name in (*edge_names, preview_name):
@@ -4003,20 +4175,37 @@ class LayoutManager:
         self.report_status(translate('Both opposite edges extended. The original surface was kept.'))
         return True
 
+    def open_extend_sphere(self, *, surface_id):
+        from build123d import GeomType
+
+        graph = self.action_manager.parametric_graph
+        surface = graph.results.get(surface_id) if graph is not None else None
+        if not isinstance(surface, SurfaceBody) or surface.face.geom_type != GeomType.SPHERE:
+            translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+            self.report_status(translate('Choose a spherical patch bounded by four open meridian and latitude arcs.'))
+            return False
+        return self.open_extend_cylinder(surface_id=surface_id)
+
     def open_extend_cylinder(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
         from UI.model.ModelConverter import b123d_to_pro_mesh
+        from build123d import GeomType
+        from UI.model.conical_surface_extend import conical_extend_rims, conical_extension_band
+        from UI.model.spherical_surface_extend import spherical_extend_edges, spherical_extension_band
+        from UI.model.cylindrical_surface_extend import CYLINDER_SECTOR_EXTEND
 
         manager = self.action_manager
         graph = manager.parametric_graph
         if graph is None:
             return False
+        current = self._model_edit_baseline(manager, graph)
+        plotter = self.plotter
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         editing = None
         if edit_id is not None:
             editing = next((feature for feature in graph.features
-                            if feature.id == edit_id and feature.kind == CYLINDER_EXTEND_KIND), None)
+                            if feature.id == edit_id and feature.kind in (CYLINDER_EXTEND_KIND, CONE_EXTEND_KIND, SPHERE_EXTEND_KIND)), None)
             if editing is None or edit_id not in graph.results:
                 return False
             surface_id = editing.input_id
@@ -4026,54 +4215,69 @@ class LayoutManager:
             self.report_status(translate('Show the source surface in the Browser before selecting an edge.'))
             return False
         surface = graph.results.get(surface_id)
+        cone = (editing.kind == CONE_EXTEND_KIND if editing is not None
+                else isinstance(surface, SurfaceBody) and surface.face.geom_type == GeomType.CONE)
+        sphere = (editing.kind == SPHERE_EXTEND_KIND if editing is not None
+                  else isinstance(surface, SurfaceBody) and surface.face.geom_type == GeomType.SPHERE)
+        kind = SPHERE_EXTEND_KIND if sphere else CONE_EXTEND_KIND if cone else CYLINDER_EXTEND_KIND
+        dialog_type = SphericalExtendDialog if sphere else ConicalExtendDialog if cone else CylindricalExtendDialog
+        band = spherical_extension_band if sphere else conical_extension_band if cone else cylindrical_extension_band
         try:
-            rims = dict(cylindrical_extend_rims(surface))
+            sector = not (cone or sphere) and (editing.parameters.get(CYLINDER_SECTOR_EXTEND) is True if editing is not None
+                                   else isinstance(surface, SurfaceBody) and not cylindrical_rectangle(surface.face)[2])
+            rims = (spherical_extend_edges(surface) if sphere else conical_extend_rims(surface) if cone
+                    else dict(cylindrical_extend_rims(surface, sector=sector)))
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
             return False
 
         def candidate(rim, distance):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
             params = {'rim': rim, 'distance': distance}
+            if sector:
+                params[CYLINDER_SECTOR_EXTEND] = True
             if editing is not None:
-                feature = Feature(editing.id, editing.name, CYLINDER_EXTEND_KIND, params, surface_id, editing.suppressed)
+                feature = Feature(editing.id, editing.name, kind, params, surface_id, editing.suppressed)
                 result = graph.replacing(feature)
             else:
-                feature = Feature.create(translate('Extend Cylindrical Surface'), CYLINDER_EXTEND_KIND, params, surface_id)
+                feature = Feature.create(translate(dialog_type.title), kind, params, surface_id)
                 result = graph.inserting(len(graph.features), [feature])
-            return result, cylindrical_extension_band(surface, result.results[feature.id], rim)
+            return result, band(surface, result.results[feature.id], rim)
 
         rim_actor, preview_actor = 'extend-cylinder-rim-preview', 'extend-cylinder-band-preview'
 
         def highlight(rim):
-            self.plotter.remove_actor(rim_actor, render=False)
-            if (edge := rims.get(rim)) is not None:
+            plotter.remove_actor(rim_actor, render=False)
+            if (edge := rims.get(rim)) is not None and current():
                 line = pv.lines_from_points(np.asarray([tuple(edge.position_at(t)) for t in np.linspace(0., 1., 181)]))
-                highlighted = self.plotter.add_mesh(line, name=rim_actor, color='#f4a62a', line_width=5.,
+                highlighted = plotter.add_mesh(line, name=rim_actor, color='#f4a62a', line_width=5.,
                                                    lighting=False, pickable=False, reset_camera=False, render=False)
                 mapper = highlighted.GetMapper()
                 mapper.SetResolveCoincidentTopologyToPolygonOffset()
                 mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-6., -6.)
-            self.plotter.render()
+            plotter.render()
 
         def preview(face):
-            self.plotter.remove_actor(preview_actor, render=False)
-            if face is not None:
-                self.plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_actor, color='#f4a62a',
+            plotter.remove_actor(preview_actor, render=False)
+            if face is not None and current():
+                plotter.add_mesh(b123d_to_pro_mesh(face), name=preview_actor, color='#f4a62a',
                                       opacity=.72, pickable=False, reset_camera=False, render=False)
-            self.plotter.render()
+            plotter.render()
 
         scale = LENGTH_UNITS[manager.document_units]
-        choices = [(translate('Rim {index} at ({point})').format(
-            index=i + 1, point=', '.join(f'{value / scale:.5g}' for value in edge.arc_center)), key)
+        choices = [(translate('Edge {index} at ({point})' if sphere else 'Rim {index} at ({point})').format(
+            index=i + 1, point=', '.join(f'{value / scale:.5g}' for value in
+                                         (edge.position_at(.5) if sphere else edge.arc_center))), key)
             for i, (key, edge) in enumerate(rims.items())]
-        dialog = CylindricalExtendDialog(candidate, manager.document_units, graph.feature_name(surface_id),
+        dialog = dialog_type(candidate, manager.document_units, graph.feature_name(surface_id),
                                          editing.parameters['distance'] if editing else scale, self.window,
                                          choices=choices, selected=editing.parameters['rim'] if editing else None,
                                          highlight=highlight, preview=preview, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
@@ -4081,19 +4285,25 @@ class LayoutManager:
             manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
         finally:
             dialog.deleteLater()
-            self.plotter.remove_actor(preview_actor, render=False)
+            plotter.remove_actor(preview_actor, render=False)
             highlight(None)
-        self.report_status(translate('Exact cylindrical extension updated. The original surface was kept.'))
+        self.report_status(translate('Exact spherical extension updated. The original surface was kept.' if sphere else
+                                     'Exact conical extension updated. The original surface was kept.' if cone else
+                                     'Exact cylindrical extension updated. The original surface was kept.'))
         return True
 
     def open_extend_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.surface_body import rectangular_extension_band
+
         manager = self.action_manager
         graph = manager.parametric_graph
         if graph is None:
             return False
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        current = self._model_edit_baseline(manager, graph)
         features = graph.features
         editing = None
         if edit_id is not None:
@@ -4117,20 +4327,33 @@ class LayoutManager:
             return False
 
         def candidate(edge, distance):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
             params = {'edge': edge, 'distance': distance}
             if editing is not None:
-                changed = Feature(editing.id, editing.name, EXTEND_SURFACE_KIND, params, surface_id, editing.suppressed)
-                return graph.replacing(changed)
-            step = Feature.create(translate('Extend Rectangular Surface'), EXTEND_SURFACE_KIND, params, surface_id)
-            return graph.inserting(len(features), [step])
+                feature = Feature(editing.id, editing.name, EXTEND_SURFACE_KIND, params, surface_id, editing.suppressed)
+                result = graph.replacing(feature)
+            else:
+                feature = Feature.create(translate('Extend Rectangular Surface'), EXTEND_SURFACE_KIND, params, surface_id)
+                result = graph.inserting(len(features), [feature])
+            band = rectangular_extension_band(source, result.results[feature.id], surface_id, edge)
+            return result, band
 
-        preview = 'extend-surface-edge-preview'
+        edge_actor, band_actor = 'extend-surface-edge-preview', 'extend-surface-band-preview'
+
+        def preview(face):
+            self.plotter.remove_actor(band_actor, render=False)
+            if face is not None and current():
+                self.plotter.add_mesh(b123d_to_pro_mesh(face), name=band_actor, color='#f4a62a',
+                                      opacity=.72, pickable=False, reset_camera=False, render=False)
+            self.plotter.render()
+
         def highlight(index):
-            self.plotter.remove_actor(preview, render=False)
-            if 0 <= index < len(choices):
+            self.plotter.remove_actor(edge_actor, render=False)
+            if current() and 0 <= index < len(choices):
                 edge = choices[index][0]
                 line = pv.Line(tuple(edge.position_at(0)), tuple(edge.position_at(1)))
-                actor = self.plotter.add_mesh(line, name=preview, color='#f4a62a', line_width=6., lighting=False,
+                actor = self.plotter.add_mesh(line, name=edge_actor, color='#f4a62a', line_width=6., lighting=False,
                                               pickable=False, reset_camera=False, render=False)
                 mapper = actor.GetMapper()
                 mapper.SetResolveCoincidentTopologyToPolygonOffset()
@@ -4144,11 +4367,11 @@ class LayoutManager:
         try:
             dialog = ExtendSurfaceDialog(candidate, manager.document_units, graph.feature_name(surface_id), labels,
                                          selected_index, highlight, editing.parameters['distance'] if editing else 10.,
-                                         self.window, translate=translate)
+                                         self.window, preview=preview, translate=translate)
             try:
-                if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                     return False
-                if manager.parametric_graph is not graph:
+                if not current():
                     self.report_status(translate('The model changed while editing the surface.'))
                     return False
                 if dialog.candidate.to_data() == graph.to_data():
@@ -4157,6 +4380,7 @@ class LayoutManager:
             finally:
                 dialog.deleteLater()
         finally:
+            self.plotter.remove_actor(band_actor, render=False)
             highlight(-1)
         self.report_status(translate('Exact rectangular extension updated. The original surface was kept.'))
         return True
@@ -4171,6 +4395,8 @@ class LayoutManager:
         graph = manager.parametric_graph
         if graph is None:
             return False
+        plotter = self.plotter
+        current = self._model_edit_baseline(manager, graph)
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
             sketch_id, key = self._selected_saved_planar_profile(graph)
@@ -4189,34 +4415,43 @@ class LayoutManager:
                                  self.window, translate=translate)
         try:
             for name, step, color in zip(names, steps, ('#f4a62a', '#eb76ad')):
-                actor = self.plotter.add_mesh(b123d_to_pro_mesh(candidate.results[step.id].face),
+                actor = plotter.add_mesh(b123d_to_pro_mesh(candidate.results[step.id].face),
                                               name=name, color=color, opacity=.7, pickable=False,
                                               reset_camera=False, render=False)
                 mapper = actor.GetMapper()
                 mapper.SetResolveCoincidentTopologyToPolygonOffset()
                 mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-6., -6.)
-            self.plotter.render()
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
+            plotter.render()
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
-            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
         finally:
             dialog.deleteLater()
             for name in names:
-                self.plotter.remove_actor(name, render=False)
-            self.plotter.render()
+                plotter.remove_actor(name, render=False)
+            plotter.render()
         self.report_status(translate('Two exact rectangular surfaces were created. The original surface and sketch were kept.'))
         return True
+
+    def open_solid_surface_trim(self, *, surface_id=None, edit_id=None):
+        from UI.main.solid_surface_trim_dialog import open_solid_surface_trim
+
+        return open_solid_surface_trim(self, surface_id=surface_id, edit_id=edit_id)
 
     def open_trim_surface(self, *, surface_id=None, edit_id=None):
         if not self._direct_model_allowed():
             return False
+        from UI.model.ModelConverter import b123d_to_pro_mesh
         manager = self.action_manager
         graph = manager.parametric_graph
         if graph is None:
             return False
+        plotter = self.plotter
+        current = self._model_edit_baseline(manager, graph)
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         features = graph.features
         positions = {item.id: index for index, item in enumerate(features)}
@@ -4246,13 +4481,34 @@ class LayoutManager:
             return False
 
         def candidate(profile, operation):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
             sketch_id, key = profile
             params = {'profiles': [{'sketch_id': sketch_id, 'profile_key': key}], 'operation': operation}
             if editing is not None:
                 changed = Feature(editing.id, editing.name, TRIM_SURFACE_KIND, params, surface_id, editing.suppressed)
-                return graph.replacing(changed)
-            step = Feature.create(translate('Trim Planar Surface as Copy'), TRIM_SURFACE_KIND, params, surface_id)
-            return graph.inserting(len(features), [step])
+                draft = graph.replacing(changed)
+                identity = changed.id
+            else:
+                step = Feature.create(translate('Trim Planar Surface as Copy'), TRIM_SURFACE_KIND, params, surface_id)
+                draft = graph.inserting(len(features), [step])
+                identity = step.id
+            result = draft.results.get(identity)
+            if not isinstance(result, SurfaceBody):
+                raise ValueError('Choose one planar surface body from the Browser.')
+            return draft, result.face
+
+        name = 'planar-trim-result-preview'
+
+        def preview(face):
+            plotter.remove_actor(name, render=False)
+            if face is not None and current():
+                actor = plotter.add_mesh(b123d_to_pro_mesh(face), name=name, color='#f4a62a',
+                                         opacity=.72, pickable=False, reset_camera=False, render=False)
+                mapper = actor.GetMapper()
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-6., -6.)
+            plotter.render()
 
         labels = []
         for i, (identity, key) in enumerate(profiles):
@@ -4261,18 +4517,21 @@ class LayoutManager:
                 label += f" ({translate('Current region' if i == 0 else 'Replacement region')})"
             labels.append((label, [identity, key]))
         dialog = TrimSurfaceDialog(candidate, features[positions[surface_id]].name, labels, mode,
-                                   self.window, translate=translate)
+                                   self.window, preview=preview, translate=translate)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            dialog.refresh_preview()
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
                 return False
-            manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
         finally:
             dialog.deleteLater()
+            preview(None)
         self.report_status(translate('Planar trim copy updated. The original surface and sketch were kept.'))
         return True
 
@@ -4286,6 +4545,8 @@ class LayoutManager:
         graph = manager.parametric_graph
         if graph is None:
             return False
+        plotter = self.plotter
+        current = self._model_edit_baseline(manager, graph)
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         trimmed = next((step for step in graph.features if step.id == surface_id and step.id in graph.results), None)
         if trimmed is None:
@@ -4305,23 +4566,105 @@ class LayoutManager:
         dialog = RestoreOuterTrimDialog(trimmed.name, graph.feature_name(ancestor_id),
                                         self.window, translate=translate)
         try:
-            actor = self.plotter.add_mesh(b123d_to_pro_mesh(candidate.results[step.id].face), name=preview,
+            actor = plotter.add_mesh(b123d_to_pro_mesh(candidate.results[step.id].face), name=preview,
                                           color='#f4a62a', opacity=.72, pickable=False, reset_camera=False, render=False)
             mapper = actor.GetMapper()
             mapper.SetResolveCoincidentTopologyToPolygonOffset()
             mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-6., -6.)
-            self.plotter.render()
-            if dialog.exec() != QtWidgets.QDialog.Accepted:
+            plotter.render()
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
-            manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True)
+            if manager.install_parametric_graph(candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
         finally:
             dialog.deleteLater()
-            self.plotter.remove_actor(preview, render=True)
+            plotter.remove_actor(preview, render=True)
         self.report_status(translate('Original finite outer boundary restored as a separate surface.'))
         return True
+
+    def open_selective_untrim(self, surface_id, *, native=False):
+        if not self._direct_model_allowed():
+            return False
+        from UI.main.point_patch_dialog import UntrimCircularHoleDialog, UntrimInternalLoopDialog
+        from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.native_untrim import NATIVE_UNTRIM, native_untrim_choices, untrim_native_loop
+        from UI.model.selective_untrim import SELECTIVE_UNTRIM, circular_untrim_choices, untrim_one_circular_hole
+
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        tr = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        if graph is None:
+            return False
+        current = self._model_edit_baseline(manager, graph)
+        source = graph.results.get(surface_id)
+        dialog_type = UntrimInternalLoopDialog if native else UntrimCircularHoleDialog
+        operation = NATIVE_UNTRIM if native else SELECTIVE_UNTRIM
+        restore = untrim_native_loop if native else untrim_one_circular_hole
+        try:
+            choices = native_untrim_choices(source) if native else circular_untrim_choices(source)
+            if not choices:
+                raise ValueError('Select one identifiable internal trim loop.' if native else
+                                 'The selected surface has no complete circular internal holes.')
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(tr(str(exc)))
+            return False
+        plotter = self.plotter
+        scale = LENGTH_UNITS[manager.document_units]
+        options = []
+        for i, (key, wire) in enumerate(choices):
+            if native:
+                point = ', '.join(f'{v / scale:.5g}' for v in wire.bounding_box().center())
+                label = tr('Loop {index} at ({point})').format(index=i + 1, point=point)
+            else:
+                point = ', '.join(f'{v / scale:.5g}' for v in key['center'])
+                label = tr('Hole {index} at ({point}), radius {radius}').format(
+                    index=i + 1, point=point, radius=f'{key["radius"] / scale:.5g}')
+            options.append((label, i))
+
+        def candidate(index):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
+            key = choices[index][0]
+            step = Feature.create(tr(dialog_type.title), UNTRIM_KIND,
+                                  {'remove': operation, 'hole': key}, surface_id)
+            draft = graph.inserting(len(graph.features), [step])
+            _, region = restore(source, key)
+            return draft, region
+
+        name = 'selective-untrim-filled-region'
+
+        def preview(face, _selection):
+            plotter.remove_actor(name, render=False)
+            if face is not None and current():
+                actor = plotter.add_mesh(b123d_to_pro_mesh(face), name=name, color='#f4a62a',
+                                         opacity=.75, pickable=False, reset_camera=False, render=False)
+                mapper = actor.GetMapper()
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-6., -6.)
+            plotter.render()
+
+        dialog = dialog_type(candidate, graph.feature_name(surface_id), options,
+                                          None, preview, self.window, translate=tr)
+        try:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+                return False
+            if not current():
+                self.report_status(tr('The model changed while editing the surface.'))
+                return False
+            if manager.install_parametric_graph(dialog.candidate, allow_empty=True, preserve_camera=True) is False:
+                return False
+        finally:
+            dialog.deleteLater()
+            preview(None, None)
+        self.report_status(tr('Restored one internal trim loop; the original was kept.' if native else
+                              'Restored one circular hole as a separate surface; the original was kept.'))
+        return True
+
+    def open_native_untrim(self, surface_id):
+        return self.open_selective_untrim(surface_id, native=True)
 
     def untrim_surface_body(self, surface_id):
         if not self._direct_model_allowed():
@@ -4364,6 +4707,7 @@ class LayoutManager:
         if graph is None or graph.latest_solid is not manager.current_part:
             return False
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
+        current = self._model_edit_baseline(manager, graph)
         features = graph.features
         editing = None
         if edit_id is not None:
@@ -4415,9 +4759,9 @@ class LayoutManager:
                                       settings['symmetric'], self.window, translate=translate, targets=targets,
                                       operation=settings.get('operation', 'new_body'), target_body=target_body)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
@@ -4433,10 +4777,16 @@ class LayoutManager:
 
     def _open_cylindrical_thicken(self, graph, source, editing, translate):
         from UI.model.ModelConverter import b123d_to_pro_mesh
+        from UI.model.cylindrical_surface_thicken import CYLINDRICAL_SECTOR_THICKEN
 
         manager = self.action_manager
+        current = self._model_edit_baseline(manager, graph)
+        plotter = self.plotter
         try:
-            cylindrical_thicken_source(graph.results[source.id])
+            surface = graph.results[source.id]
+            sector = (editing.parameters.get(CYLINDRICAL_SECTOR_THICKEN) is True if editing is not None
+                      else not cylindrical_rectangle(surface.face)[2])
+            cylindrical_thicken_source(surface, sector=sector)
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
             return False
@@ -4455,9 +4805,13 @@ class LayoutManager:
         editing_cut = editing is not None and editing.kind == CYLINDRICAL_THICKEN_CUT_KIND
 
         def candidate(thickness, symmetric, target):
+            if not current():
+                raise ValueError('The model changed while editing the surface.')
             kind = (CYLINDRICAL_THICKEN_CUT_KIND if target is not None else
                     SYMMETRIC_CYLINDRICAL_THICKEN_KIND if symmetric else CYLINDRICAL_THICKEN_KIND)
             parameters = {'base_id': base_id, 'thickness': thickness}
+            if sector:
+                parameters[CYLINDRICAL_SECTOR_THICKEN] = True
             if target is not None:
                 parameters['target_body'] = target
             if editing is not None:
@@ -4485,15 +4839,15 @@ class LayoutManager:
 
         def preview(visual):
             nonlocal stock_view
-            self.plotter.remove_actor(preview_name, render=False)
+            plotter.remove_actor(preview_name, render=False)
             restore_stock_view()
-            if visual is not None:
+            if visual is not None and current():
                 body, target = visual
                 # Replace only the selected body's triangles temporarily so
                 # the uncut opaque stock cannot obscure the Boolean result.
                 # Preserve the exact current neighbor meshes and color arrays.
                 names = tuple(graph.body_names.get(graph.latest_solid_id, ()))
-                stock_actor = self.plotter.actors.get('main_part')
+                stock_actor = plotter.actors.get('main_part')
                 if target is not None and names.count(target) == 1 and stock_actor is not None:
                     index = names.index(target)
                     unique_faces = set(manager.solid_body_face_ids(index))
@@ -4510,10 +4864,10 @@ class LayoutManager:
                             subset = mesh.extract_cells(cells).extract_surface(algorithm='dataset_surface')
                             mapper.SetInputData(subset)
                             stock_view = mapper, original, subset
-                self.plotter.add_mesh(b123d_to_pro_mesh(body), name=preview_name, color='#f4a62a',
+                plotter.add_mesh(b123d_to_pro_mesh(body), name=preview_name, color='#f4a62a',
                                       opacity=.7 if target is None else 1.,
                                       pickable=False, reset_camera=False, render=False)
-            self.plotter.render()
+            plotter.render()
 
         initial = editing.parameters['thickness'] if editing is not None else LENGTH_UNITS[manager.document_units]
         dialog = CylindricalThickenDialog(candidate, manager.document_units, source.name, initial, self.window,
@@ -4522,9 +4876,9 @@ class LayoutManager:
                                           targets=targets, cut=editing_cut,
                                           target=editing.parameters['target_body'] if editing_cut else None)
         try:
-            if dialog.exec() != QtWidgets.QDialog.Accepted or dialog.candidate is None:
+            if self.exec_viewport_tool(dialog) != QtWidgets.QDialog.Accepted or dialog.candidate is None:
                 return False
-            if manager.parametric_graph is not graph:
+            if not current():
                 self.report_status(translate('The model changed while editing the surface.'))
                 return False
             if dialog.candidate.to_data() == graph.to_data():
@@ -4535,8 +4889,9 @@ class LayoutManager:
         finally:
             dialog.deleteLater()
             preview(None)
-        self.report_status(translate('Thicken cut only the selected solid. The source surface was not changed.' if cut else
-                                     'Thicken created a separate tubular solid. The source surface was not changed.'))
+        self.report_status(translate('Thicken cut only the selected solid. The source surface was not changed.' if cut
+                                     else 'Thicken created a separate cylindrical sector solid.' if sector
+                                     else 'Thicken created a separate tubular solid. The source surface was not changed.'))
         return True
 
     def show_mesh_properties(self, identity):
@@ -5867,6 +6222,11 @@ class LayoutManager:
         cube.faceStepRequested.connect(lambda side: self.run_cube_navigation('step_face', side))
         cube.gestureStarted.connect(self.camera_transition.stop)
 
+    def exec_viewport_tool(self, dialog):
+        """Keep surface tools on the operation panel below the ViewCube."""
+        from UI.main.panel_inputs import run_viewport_tool
+        return run_viewport_tool(self, dialog)
+
     def show_operation_panel(self, dialog):
         manager = getattr(self, 'action_manager', None)
         self.operation_panel.setProperty('verticallyCentered', not getattr(manager, 'sketch_editing', False))
@@ -6796,10 +7156,18 @@ class LayoutManager:
             return translate_component(self, command.removeprefix('translate_component:'))
         if command.startswith('surface_body_thicken:'):
             return self.open_thicken_surface(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_untrim_circular:'):
+            return self.open_selective_untrim(command.split(':', 1)[1])
+        if command.startswith('surface_body_untrim_internal_loop:'):
+            return self.open_selective_untrim(command.split(':', 1)[1], native=True)
         if command.startswith('surface_body_untrim:'):
             return self.untrim_surface_body(command.split(':', 1)[1])
+        if command.startswith('surface_body_offset_cone:'):
+            return self.open_conical_offset(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_offset_cylinder:'):
             return self.open_cylindrical_offset(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_cone_offset:'):
+            return self.open_conical_offset(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_cylinder_offset:'):
             return self.open_cylindrical_offset(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_offset:'):
@@ -6816,6 +7184,10 @@ class LayoutManager:
             return self.open_tolerant_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_sew_tolerant:'):
             return self.open_tolerant_stitch(edit_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_convex_stitch:'):
+            return self.open_convex_stitch(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_capped_stitch:'):
+            return self.open_capped_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_closed_stitch:'):
             return self.open_closed_stitch(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_sew:'):
@@ -6844,10 +7216,22 @@ class LayoutManager:
             return self.open_extend_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_extend:'):
             return self.open_extend_surface(edit_id=command.split(':', 1)[1])
+        if command.startswith(('surface_body_mirror_surface:', 'surface_body_edit_mirror_surface:')):
+            from UI.main.surface_body_mirror_dialog import open_surface_body_mirror
+            verb, identity = command.split(':', 1)
+            return open_surface_body_mirror(
+                self, **({'edit_id': identity} if verb == 'surface_body_edit_mirror_surface' else {'surface_id': identity}))
+        if command.startswith('surface_body_rect_pattern:'):
+            from UI.main.surface_body_pattern_dialog import open_surface_body_pattern
+            return open_surface_body_pattern(self, command.split(':', 1)[1])
         if command.startswith('surface_body_restore_outer_trim:'):
             return self.open_restore_outer_trim(command.split(':', 1)[1])
         if command.startswith('surface_body_split_trim:'):
             return self.open_split_trim_surface(command.split(':', 1)[1])
+        if command.startswith('surface_body_trim_by_solid:'):
+            return self.open_solid_surface_trim(surface_id=command.split(':', 1)[1])
+        if command.startswith('surface_body_edit_trim_by_solid:'):
+            return self.open_solid_surface_trim(edit_id=command.split(':', 1)[1])
         if command.startswith('surface_body_trim:'):
             return self.open_trim_surface(surface_id=command.split(':', 1)[1])
         if command.startswith('surface_body_edit_trim:'):

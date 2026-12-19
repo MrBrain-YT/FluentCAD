@@ -2,6 +2,7 @@
 from dataclasses import replace
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -12,6 +13,7 @@ from PySide6 import QtCore, QtWidgets
 from test_planar_patch_surface import _brep
 from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
+from UI.main.panel_inputs import PanelInputs
 from UI.main.point_patch_dialog import PointPatchDialog
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.model.ActionManager import ActionManager
@@ -166,6 +168,26 @@ class PointPatchRenderedTest(unittest.TestCase):
             self.assertIsNotNone(dialog.candidate)
             return dialog.result()
 
+        owner.panel_inputs = PanelInputs(owner)
+        owner.documents = SimpleNamespace(current=object())
+        pinned_document = owner.documents.current
+
+        def switch_document_after_preview(dialog):
+            outcome = choose(dialog, point)
+            self.assertEqual(dialog.objectName(), 'pointPatchOperationPanel')
+            owner.documents.current = object()
+            return outcome
+
+        with patch.object(PointPatchDialog, 'exec', side_effect=AssertionError('unexpected native dialog')):
+            with patch.object(owner.panel_inputs, 'exec_dialog', side_effect=switch_document_after_preview) as hosted:
+                create.trigger()
+                hosted.assert_called_once()
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertFalse(any(name in plotter.actors for name in previews))
+        self.assertIn('model changed', owner.report_status.call_args.args[0])
+        owner.documents.current = pinned_document
+        del owner.panel_inputs, owner.documents
+
         with patch.object(PointPatchDialog, 'exec', lambda dialog: choose(dialog, point, invalid_first=True, reject=True)):
             create.trigger()
         self.assertIs(manager.parametric_graph, graph)
@@ -183,7 +205,7 @@ class PointPatchRenderedTest(unittest.TestCase):
 
         menu_out = browser._object_menu(browser.groups['Surface Bodies'].child(1))
         self.addCleanup(menu_out.deleteLater)
-        self.assertEqual([item.text() for item in menu_out.actions()], ['Edit Point Patch…'])
+        self.assertEqual([item.text() for item in menu_out.actions()], ['Edit Point Patch…', 'Surface Body Pattern…', 'Mirror Surface Body…'])
         with patch.object(PointPatchDialog, 'exec', lambda dialog: choose(dialog, other)):
             menu_out.actions()[0].trigger()
         self.assertLess(manager.parametric_graph.results[feature.id].face.distance_to(cad.Vertex(1., 1., 1.)),

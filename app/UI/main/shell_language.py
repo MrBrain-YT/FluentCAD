@@ -6,6 +6,105 @@ from UI.main.ribbon_group import RibbonCommandMenu, RibbonGroup
 
 
 _RU = {
+    'Isocurve Analysis supports rectangular planar faces, complete cylinders, spheres and tori, and simple conical sides.':
+        'Анализ изокривых поддерживает прямоугольные плоские грани, полные цилиндры, сферы и торы, а также простые конические грани.',
+    'Spherical Isocurve Analysis needs a complete untrimmed sphere.':
+        'Для анализа изокривых нужна целая сфера без обрезки.',
+    'Temporary preview. Choose a rectangular plane, a simple cylinder, cone or sphere face, or a complete torus.':
+        'Временный предпросмотр. Выберите прямоугольную плоскую грань, простую грань цилиндра, конуса или сферы либо полный тор.',
+    'Isocurve Analysis supports rectangular planes, simple cylinder, cone or sphere trims, and complete tori.':
+        'Поддерживаются прямоугольные плоские грани, простые обрезанные грани цилиндра, конуса или сферы и полные торы.',
+    'Spherical Isocurve Analysis requires a whole sphere or a simple patch between meridians and latitudes, away from the poles.':
+        'Для анализа изокривых нужна целая сфера или участок между меридианами и параллелями без полюсов.',
+    'Temporary preview. Choose a bounded planar face, a simple cylinder, cone or sphere face, or a complete torus.':
+        'Временный предпросмотр. Выберите ограниченную плоскую грань, простую грань цилиндра, конуса или сферы либо полный тор.',
+    'Isocurve Analysis supports bounded planes, simple cylinder, cone or sphere trims, and complete tori.':
+        'Поддерживаются ограниченные плоские грани, простые обрезанные грани цилиндра, конуса или сферы и полные торы.',
+    'Planar Isocurve Analysis requires a valid face with at most 128 boundary edges.':
+        'Для плоских изокривых нужна корректная грань с не более чем 128 граничными рёбрами.',
+    'Could not clip planar isocurves to the original boundary.':
+        'Не удалось ограничить изокривые исходным контуром.',
+    'Temporary preview. Choose a bounded planar face, a simple cylinder, cone or sphere face, or a regular torus face.':
+        'Временный предпросмотр. Выберите ограниченную плоскую грань, простую грань цилиндра, конуса или сферы либо регулярную грань тора.',
+    'Isocurve Analysis supports bounded planes, simple cylinder, cone or sphere trims, and regular torus trims.':
+        'Поддерживаются ограниченные плоские грани, простые обрезанные грани цилиндра, конуса, сферы и регулярные обрезанные грани тора.',
+    'Toroidal Isocurve Analysis requires a regular torus without holes or irregular trims.':
+        'Для анализа изокривых нужна регулярная поверхность тора без отверстий и сложной обрезки.',
+    'Stitch Convex Planar Solid': 'Сшить выпуклое тело из плоских граней',
+    'Stitch Convex Planar Solid…': 'Сшить выпуклое тело из плоских граней…',
+    'Stitch Capped Rotational Solid': 'Сшить тело вращения с торцами',
+    'Stitch Capped Rotational Solid…': 'Сшить тело вращения с торцами…',
+    'Not enough earlier supported surfaces to stitch a solid.': 'Недостаточно подходящих поверхностей до этой операции.',
+    'Offset Conical Surface': 'Смещение конической поверхности',
+    'Offset Conical Surface…': 'Сместить коническую поверхность…',
+    'Edit Conical Offset…': 'Редактировать смещение конуса…',
+    'Select one conical side of the solid.': 'Выберите одну коническую сторону тела.',
+    'Choose one conical side without holes or caps.': 'Выберите коническую сторону без отверстий и торцов.',
+    'Conical Offset needs finite trims away from the apex.': 'Границы конической поверхности должны быть вдали от вершины.',
+    'This offset would collapse a rim at the apex.': 'При таком смещении одна из кромок схлопнется в вершину.',
+    'Offset the conical side along its normal. The two circular rims and any straight generator boundaries stay exact. The source surface or solid is kept.':
+        'Сместите коническую сторону по нормали. Обе круговые кромки и прямые образующие сохранятся точно. Исходная геометрия не изменится.',
+    'Exact conical offset updated. The source was kept.': 'Точное смещение конуса сохранено. Исходная геометрия не изменена.',
+    'Surface pattern copy': 'Копия поверхности в массиве',
+    'Use second direction': 'Добавить второе направление',
+    'Choose distinct world axes for the surface pattern.': 'Выберите разные мировые оси для массива поверхностей.',
+    'Could not preserve the exact surface in the pattern.': 'Не удалось сохранить точную форму поверхности в массиве.',
+    'The original surface is kept. Each copy follows its source.': 'Исходная поверхность сохранится. Копии будут повторять её изменения.',
+    'Created a rectangular surface pattern.': 'Создан прямоугольный массив поверхностей.',
+    'Surface Body Pattern…': 'Массив поверхностей…',
+    'Pattern positions': 'Позиции массива',
+    'Keep at least one pattern copy enabled.': 'Оставьте включённой хотя бы одну копию массива.',
+    'Created a surface body pattern.': 'Создан массив поверхностей.',
+    'Choose an earlier sketch with one open path.': 'Выберите более ранний эскиз с одной открытой траекторией.',
+    'Copy {index}': 'Копия {index}',
+    'The sketch path is suppressed or blocked.': 'Эскиз траектории подавлен или недоступен.',
+    'Pattern path': 'Траектория массива',
+    'Solid edge {index}': 'Ребро тела {index}',
+    'Choose a sketch path or select a solid edge before opening the pattern.':
+        'Выберите траекторию эскиза или выделите ребро тела перед открытием массива.',
+    'The pattern path is suppressed or blocked.': 'Траектория массива подавлена или недоступна.',
+    'Mirror Surface Body…': 'Отразить поверхность…',
+    'Mirror Surface Body': 'Зеркальная поверхность',
+    'Edit Mirrored Surface…': 'Изменить отражение поверхности…',
+    'Saved mirror plane': 'Сохранённая плоскость отражения',
+    'Selected planar face {index}': 'Выбранная плоская грань {index}',
+    'The original surface is kept. The mirror stays linked.':
+        'Исходная поверхность сохранится. Отражение будет повторять её изменения.',
+    'Mirrored surface updated. The original was kept.': 'Отражение обновлено. Исходная поверхность сохранена.',
+    'Trim Surface with Solid': 'Обрезать поверхность телом',
+    'Trim Surface with Solid…': 'Обрезать поверхность телом…',
+    'Edit Surface Trim by Solid…': 'Изменить обрезку поверхности телом…',
+    'Trim solid': 'Тело для обрезки',
+    'Select a trim solid': 'Выберите тело для обрезки',
+    'Choose a saved trim solid and either Keep or Remove.': 'Выберите сохранённое тело и укажите, сохранить или удалить область.',
+    'Keep only the region inside the solid, or remove that region. Creates one separate face without changing the source or tool.': 'Сохраните или удалите область внутри тела. Результат станет отдельной гранью, исходные объекты не изменятся.',
+    'Choose one valid surface face to trim.': 'Выберите одну допустимую поверхностную грань для обрезки.',
+    'Choose one valid closed trim solid.': 'Выберите одно корректное замкнутое тело для обрезки.',
+    'No stable solid body is available as a trim tool.': 'Нет тела с устойчивой ссылкой, пригодного для обрезки.',
+    'Current trim solid: {name}': 'Текущее тело для обрезки: {name}',
+    'Body {index} · {step}': 'Тело {index} · {step}',
+    'The saved trim solid is missing or ambiguous.': 'Сохранённое тело для обрезки не найдено однозначно.',
+    'The saved trim solid is suppressed or blocked.': 'Сохранённое тело для обрезки подавлено или заблокировано.',
+    'The trim solid must occur earlier in the Timeline.': 'Тело для обрезки должно находиться раньше на шкале времени.',
+    'Could not copy the surface and trim solid.': 'Не удалось скопировать поверхность и тело для обрезки.',
+    'The exact surface trim by solid failed.': 'Не удалось точно обрезать поверхность телом.',
+    'The trim would not leave valid exact face regions.': 'После обрезки не остаётся допустимых участков поверхности.',
+    'The trim left ambiguous edge or point contacts.': 'После обрезки остались неоднозначные касания по ребру или точке.',
+    'The solid must divide the surface into nonempty, complementary regions.': 'Тело должно разделить поверхность на непустые части внутри и снаружи.',
+    'The selected trim operation must leave one connected surface face.': 'Выбранная операция должна оставить одну связную поверхностную грань.',
+    'Surface trim saved. The original surface and solid were kept.': 'Обрезка сохранена. Исходная поверхность и тело не изменились.',
+    'Untrim Selected Inner Boundary': 'Восстановить поверхность внутри выбранного контура',
+    'Untrim Selected Inner Boundary…': 'Восстановить поверхность внутри выбранного контура…',
+    'Internal trim loop': 'Внутренний контур обрезки',
+    'Select one internal trim loop': 'Выберите один внутренний контур обрезки',
+    'The preview shows only the region to restore on the actual surface. The original face, its outer boundary and all other holes are kept.': 'Предпросмотр показывает только восстанавливаемый участок. Исходная грань, её внешняя граница и остальные отверстия сохраняются.',
+    'Select one identifiable internal trim loop.': 'Выберите однозначно определяемый внутренний контур обрезки.',
+    'Choose a valid surface with a closed internal boundary.': 'Выберите корректную поверхность с замкнутым внутренним контуром.',
+    'The selected internal trim loop changed or is ambiguous.': 'Выбранный внутренний контур изменился или не найден однозначно.',
+    'The selected trim cannot be removed without changing other boundaries.': 'Не удалось восстановить участок, сохранив остальные границы.',
+    'Untrim requires all internal planar holes or one identifiable trim loop.': 'Выберите все отверстия плоской грани или один однозначно определяемый контур.',
+    'Loop {index} at ({point})': 'Контур {index} около ({point})',
+    'Restored one internal trim loop; the original was kept.': 'Участок внутри контура восстановлен. Исходная поверхность сохранена.',
     'Project Component Origin…': 'Спроецировать начало координат компонента…',
     'Component origin projected onto the sketch plane.': 'Начало координат компонента спроецировано в эскиз.',
     'Project to Surface': 'Проецировать на поверхность',
@@ -1418,6 +1517,9 @@ _RU = {
     'Exact cylindrical offset updated. The source was kept.':
         'Точное цилиндрическое смещение обновлено. Исходная поверхность сохранена.',
     'Patch Rectangle to Interior Point': 'Натянуть поверхность по внутренней точке',
+    'Could not rebuild the point patch.': 'Не удалось перестроить поверхность по точкам.',
+    'The point patch could not be created without changing the solid.':
+        'Не удалось построить поверхность по точкам без изменения твёрдого тела.',
     'Patch Rectangle to Two Interior Points': 'Натянуть поверхность по двум внутренним точкам',
     'Patch Rectangle to Two Interior Points…': 'Натянуть поверхность по двум внутренним точкам…',
     'Edit Two-Point Patch…': 'Изменить поверхность по двум точкам…',
@@ -1460,6 +1562,27 @@ _RU = {
         'Поверхность по точке обновлена. Исходный прямоугольник и точка построения сохранены.',
     'Patch Boundary Edges': 'Поверхность по граничным рёбрам',
     'Replace Patch Boundary from Selected Edges': 'Заменить контур выбранными рёбрами',
+    'Select the edges of one closed planar boundary on a solid body.':
+        'Выберите рёбра одного замкнутого плоского контура на твёрдом теле.',
+    'Select straight, circular or elliptical solid edges for one closed planar Patch boundary.':
+        'Выберите прямые, круговые или эллиптические рёбра одного замкнутого плоского контура.',
+    'Patch Spatial Boundary': 'Поверхность по пространственному контуру',
+    'Spatial Patch needs exactly four connected straight solid edges.':
+        'Выберите ровно четыре соединённых прямых ребра твёрдого тела.',
+    'The Spatial Patch boundary must project to a strictly convex quadrilateral.':
+        'Проекция контура должна быть строго выпуклым четырёхугольником.',
+    'The selected boundary is planar. Use Patch Boundary Edges.':
+        'Выбранный контур плоский. Используйте построение поверхности по плоскому контуру.',
+    'Could not build the exact bilinear Spatial Patch.':
+        'Не удалось построить точную билинейную поверхность.',
+    'The Spatial Patch changed a selected boundary edge.':
+        'Пространственная поверхность изменила одно из рёбер контура.',
+    'Spatial Patch updated. The source solid was not changed.':
+        'Пространственная поверхность обновлена. Исходное твёрдое тело не изменено.',
+    'The planar Patch changed a selected boundary curve.':
+        'Построение поверхности изменило одно из выбранных рёбер.',
+    'Patch needs a closed boundary of persistent body-local edges from one solid.':
+        'Для поверхности нужен замкнутый контур из надёжно определённых рёбер одного тела.',
     'Select the straight edges of one closed planar boundary on a solid body.':
         'Выберите прямые рёбра одного замкнутого плоского контура на твёрдом теле.',
     'Select 3–64 straight solid edges for one closed planar Patch boundary.':
@@ -1572,6 +1695,16 @@ _RU = {
         'Для симметричного режима введите полную толщину больше 0,000001 мм.',
     'The total thickness would collapse the inner cylindrical radius.':
         'При такой полной толщине внутренний радиус трубы исчезнет.',
+    'Cylindrical Sector Thicken requires two distinct angular ends.':
+        'Для утолщения сектора нужны две разные боковые границы.',
+    'Cylindrical Sector Thicken needs distinct axial rims.':
+        'Для утолщения сектора нужны две разные торцевые кромки.',
+    'Could not close the exact annular sector boundary.': 'Не удалось замкнуть точный контур кольцевого сектора.',
+    'Cylindrical Sector Thicken did not enclose one valid sector solid.':
+        'Утолщение не образовало одно корректное тело в форме сектора.',
+    'The sector solid changed an original cylindrical trim.': 'Тело изменило исходную границу цилиндрической поверхности.',
+    'The sector solid did not enclose the expected analytic volume.': 'Объём тела не совпал с точным объёмом сектора.',
+    'Thicken created a separate cylindrical sector solid.': 'Создано отдельное тело в форме цилиндрического сектора.',
     'Cylindrical Thicken requires a complete 360° side, not a sector.':
         'Для придания толщины нужна полная боковая поверхность цилиндра (360°), а не сектор.',
     'Cylindrical Thicken requires a finite non-zero signed thickness greater than 0.000001 mm.':
@@ -1612,6 +1745,34 @@ _RU = {
         'Выберите прямоугольную полосу, которая пересекает две противоположные стороны и оставляет две прямоугольные части.',
     'Two exact rectangular surfaces were created. The original surface and sketch were kept.':
         'Созданы две точные прямоугольные поверхности. Исходная поверхность и эскиз сохранены.',
+    'Extend Spherical Surface': 'Удлинить сферическую поверхность',
+    'Extend Spherical Surface…': 'Удлинить сферическую поверхность…',
+    'Edit Spherical Extension…': 'Изменить удлинение сферы…',
+    'Select an open edge': 'Выберите открытое ребро',
+    'Open edge': 'Открытое ребро',
+    'Choose an actual open edge of the spherical patch.': 'Выберите открытое ребро сферического участка.',
+    'Choose a spherical patch bounded by four open meridian and latitude arcs.':
+        'Выберите сферический участок с четырьмя открытыми дугами меридианов и параллелей.',
+    'Extend a meridian or latitude by the arc length measured at its midpoint. The sphere radius and opposite edge stay fixed.':
+        'Удлинение меридиана или параллели задаётся длиной дуги через середину ребра. Радиус сферы и противоположное ребро не меняются.',
+    'Could not construct the exact spherical extension.': 'Не удалось построить точное удлинение сферы.',
+    'Spherical Extend needs a positive outward distance greater than 0.000001 mm.':
+        'Введите расстояние удлинения больше 0,000001 мм.',
+    'This extension would close the seam or reach a sphere pole.': 'Удлинение замкнёт шов или достигнет полюса сферы.',
+    'Could not preserve the exact spherical boundaries.': 'Не удалось сохранить точные границы сферического участка.',
+    'Exact spherical extension updated. The original surface was kept.':
+        'Удлинение сферы обновлено. Исходная поверхность сохранена.',
+    'Extend Conical Surface': 'Удлинить коническую поверхность',
+    'Extend Conical Surface…': 'Удлинить коническую поверхность…',
+    'Edit Conical Extension…': 'Изменить удлинение конуса…',
+    'Choose a circular rim and extend along the cone generator. The opposite rim and the original surface stay unchanged.':
+        'Выберите круговую кромку и удлините поверхность вдоль образующей. Противоположная кромка и исходная поверхность не изменятся.',
+    'This extension would reach or cross the cone apex.': 'Удлинение достигает или пересекает вершину конуса.',
+    'Could not extend the exact conical surface.': 'Не удалось удлинить точную коническую поверхность.',
+    'Could not preserve the original cone and opposite rim.': 'Не удалось сохранить исходный конус и противоположную кромку.',
+    'Exact conical extension updated. The original surface was kept.': 'Удлинение конуса обновлено. Исходная поверхность сохранена.',
+    'Conical Extend needs a positive outward distance greater than 0.000001 mm.':
+        'Введите расстояние удлинения больше 0,000001 мм.',
     'Extend Cylindrical Surface': 'Удлинить цилиндрическую поверхность',
     'Extend Cylindrical Surface…': 'Удлинить цилиндрическую поверхность…',
     'Edit Cylindrical Extension…': 'Изменить удлинение цилиндра…',
@@ -1622,6 +1783,27 @@ _RU = {
     'Rim {index} at ({point})': 'Торец {index}, центр ({point})',
     'Choose one of the two actual circular rims.': 'Выберите одно из двух круглых торцевых рёбер.',
     'Cylindrical Extend requires one exact cylindrical side surface.': 'Нужна точная боковая поверхность цилиндра.',
+    'Untrim Selected Circular Hole': 'Восстановить поверхность в круглом отверстии',
+    'Untrim Selected Circular Hole…': 'Восстановить поверхность в круглом отверстии…',
+    'Internal hole': 'Внутреннее отверстие',
+    'Select one circular hole': 'Выберите одно круглое отверстие',
+    'The preview shows the circular region to restore. The original surface, its outer boundary and every other hole are kept.':
+        'Предпросмотр показывает восстанавливаемый круг. Исходная поверхность, внешний контур и остальные отверстия сохраняются.',
+    'Select one identifiable circular internal hole.': 'Выберите однозначно определяемое круглое отверстие.',
+    'The selected circular hole changed or is ambiguous. Select the hole again.':
+        'Выбранное отверстие изменилось или определяется неоднозначно. Выберите его заново.',
+    'The selected surface has no complete circular internal holes.':
+        'У выбранной поверхности нет полностью круглых внутренних отверстий.',
+    'Could not copy the finite Untrim boundaries.': 'Не удалось скопировать границы поверхности.',
+    'Untrim did not preserve the exact remaining planar boundaries.':
+        'Не удалось точно сохранить остальные границы плоской поверхности.',
+    'Hole {index} at ({point}), radius {radius}': 'Отверстие {index} в точке ({point}), радиус {radius}',
+    'Untrim requires all internal holes or one identifiable circular hole.':
+        'Выберите все внутренние отверстия или одно однозначно определяемое круглое отверстие.',
+    'Restored one circular hole as a separate surface; the original was kept.':
+        'Одно круглое отверстие заполнено в копии поверхности. Исходная поверхность сохранена.',
+    'Cylindrical Sector Extend requires two distinct angular ends.':
+        'Для продолжения сектора нужны две разные боковые границы.',
     'Cylindrical Extend requires a complete 360° side, not a sector.': 'Нужна полная боковая поверхность цилиндра (360°), не сектор.',
     'Cylindrical Extend needs a positive outward distance greater than 0.000001 mm.':
         'Введите длину удлинения наружу больше 0,000001 мм.',
@@ -1680,6 +1862,17 @@ _RU = {
         'У каждого граничного ребра должна быть одна полностью совпадающая пара без зазора.',
     'Watertight stitched solid updated. All original surfaces were kept.':
         'Обновлено замкнутое сшитое твёрдое тело. Все исходные поверхности сохранены.',
+    'Could not extract the independent rectangle from its tolerant seam.':
+        'Не удалось отделить точную прямоугольную грань от шва с допуском.',
+    'Extract Solid Faces as Surfaces': 'Извлечь поверхности из граней тела',
+    'Extract Solid Faces as Surfaces…': 'Извлечь поверхности из граней тела…',
+    'Extract Solid Face {index}': 'Поверхность из грани тела {index}',
+    'Each selected face becomes an independent surface. The original solid is kept.':
+        'Каждая выбранная грань станет отдельной поверхностью. Исходное тело сохранится.',
+    'Select between one and eight solid faces to extract.': 'Выберите от одной до восьми граней тела.',
+    'Select a solid face to extract.': 'Выберите грань тела для извлечения.',
+    'An extracted face needs a unique stable body identity.': 'Для извлечения нужна однозначно привязанная грань тела.',
+    'Could not extract an independent exact face.': 'Не удалось извлечь точную независимую грань.',
     'Unstitch Faces as Copies': 'Разделить грани на отдельные копии',
     'Unstitch Faces as Copies…': 'Разделить грани на отдельные копии…',
     'Open shell': 'Открытая оболочка',
@@ -1724,6 +1917,7 @@ _RU = {
         'Точная копия соединённых поверхностей обновлена. Оба исходника сохранены.',
     'Extend Rectangular Surface…': 'Удлинить прямоугольную поверхность…',
     'Edit Surface Extension…': 'Изменить удлинение поверхности…',
+    'Could not preview the extended surface strip.': 'Не удалось показать удлинённый участок поверхности.',
     'Select an outer edge': 'Выберите наружное ребро',
     'Select an outer edge.': 'Выберите наружное ребро.',
     'Outer edge': 'Наружное ребро', 'Edge {index} at ({point})': 'Ребро {index} в точке ({point})',

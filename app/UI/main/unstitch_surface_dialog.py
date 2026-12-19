@@ -1,27 +1,30 @@
-"""Choose one or both real face occurrences in an exact two-face shell."""
+"""Review separate native surface copies from selected face occurrences."""
 from PySide6 import QtCore, QtWidgets
 
 
 class UnstitchSurfaceDialog(QtWidgets.QDialog):
-    def __init__(self, candidate, shell_name, faces, highlight, parent, *, translate=None):
+    def __init__(self, candidate, shell_name, faces, highlight, parent, *, solid=False, translate=None):
         super().__init__(parent)
         text = self.translate = translate or (lambda value: value)
         self.build_candidate = candidate
         self.candidate = None
         self.identities = tuple(identity for _label, identity in faces)
-        self.setWindowTitle(text('Unstitch Faces as Copies'))
+        self.solid = solid
+        self.setWindowTitle(text('Extract Solid Faces as Surfaces' if solid else 'Unstitch Faces as Copies'))
         layout = QtWidgets.QFormLayout(self)
         source = QtWidgets.QLabel(shell_name)
         source.setTextFormat(QtCore.Qt.PlainText)
-        layout.addRow(text('Open shell'), source)
+        layout.addRow(text('Solid model' if solid else 'Open shell'), source)
         self.faces = []
         for index, (label, _) in enumerate(faces):
             checkbox = QtWidgets.QCheckBox(label)
-            checkbox.toggled.connect(lambda checked, i=index: highlight(i, checked))
+            checkbox.toggled.connect(lambda checked, i=index: self._highlight(highlight, i, checked))
             self.faces.append(checkbox)
             layout.addRow(checkbox)
-        note = QtWidgets.QLabel(text('Choose one or both faces. Each selected face becomes a separate exact '
-                                    'surface. The sewn shell and its originals are kept.'))
+        message = ('Each selected face becomes an independent surface. The original solid is kept.' if solid else
+                   'Choose one or both faces. Each selected face becomes a separate exact '
+                   'surface. The sewn shell and its originals are kept.')
+        note = QtWidgets.QLabel(text(message))
         note.setWordWrap(True)
         layout.addRow(note)
         self.message = QtWidgets.QLabel()
@@ -33,11 +36,21 @@ class UnstitchSurfaceDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addRow(self.buttons)
         self.resize(430, self.sizeHint().height())
+        if solid:
+            for checkbox in self.faces:
+                checkbox.setChecked(True)
+
+    def _highlight(self, highlight, index, enabled):
+        self.message.clear()
+        try:
+            highlight(index, enabled)
+        except (ValueError, RuntimeError) as error:
+            self.message.setText(self.translate(str(error)))
 
     def accept(self):
         identities = [identity for identity, checkbox in zip(self.identities, self.faces) if checkbox.isChecked()]
         if not identities:
-            self.message.setText(self.translate('Select at least one sewn face.'))
+            self.message.setText(self.translate('Select a solid face to extract.' if self.solid else 'Select at least one sewn face.'))
             return
         try:
             self.candidate = self.build_candidate(identities)

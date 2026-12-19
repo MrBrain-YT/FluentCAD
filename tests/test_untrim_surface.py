@@ -1,6 +1,7 @@
 """Exact planar Untrim and the actual Browser, undo and archive workflow."""
 from dataclasses import replace
 import io
+import json
 import math
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 import build123d as cad
 from OCP.TopoDS import TopoDS
@@ -24,6 +26,7 @@ from UI.main.thicken_surface_dialog import ThickenSurfaceDialog
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.legacy_conversion import encode_body
+from UI.model.selective_untrim import SELECTIVE_UNTRIM, circular_untrim_choices, untrim_one_circular_hole
 from UI.model.snapshot import load_snapshot, save_snapshot
 from UI.model.surface_body import SurfaceBody, THICKEN_KIND, UNTRIM_KIND, planar_face_reference, planar_untrim_internal_holes, has_surface_manifest
 
@@ -51,6 +54,34 @@ def _brep(shape):
     if not cad.export_brep(shape, stream):
         raise ValueError('Could not inspect B-rep.')
     return stream.getvalue()
+
+
+class SelectiveUntrimTest(unittest.TestCase):
+    def test_selected_circular_hole_keeps_other_hole_and_reopens_at_v191(self):
+        graph, _stock, source = _source_graph()
+        surface = graph.results[source.id]
+        choices = circular_untrim_choices(surface)
+        remove, _wire = max(choices, key=lambda pair: pair[0]['radius'])
+        retained, _wire = min(choices, key=lambda pair: pair[0]['radius'])
+        result, region = untrim_one_circular_hole(surface, remove)
+        self.assertAlmostEqual(region.area, math.pi)
+        self.assertAlmostEqual(result.face.area - surface.face.area, math.pi)
+        self.assertEqual(len(result.face.inner_wires()), 1)
+        self.assertAlmostEqual(circular_untrim_choices(result)[0][0]['radius'], retained['radius'])
+        self.assertEqual(len(surface.face.inner_wires()), 2)
+        with self.assertRaisesRegex(ValueError, 'changed or is ambiguous'):
+            untrim_one_circular_hole(surface, {**remove, 'radius': 1.1})
+        step = Feature.create('Restore circle', UNTRIM_KIND, {'remove': SELECTIVE_UNTRIM, 'hole': remove}, source.id)
+        built = graph.inserting(len(graph.features), [step])
+        self.assertIs(built.latest_solid, graph.latest_solid)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'selected-untrim.fcad'
+            save_snapshot(path, built.latest_solid, [], [], feature_graph=built)
+            with ZipFile(path) as archive:
+                manifest = json.loads(archive.read('manifest.json'))
+            self.assertEqual(manifest['version'], 191)
+            *_, restored = load_snapshot(path, include_feature_graph=True)
+        self.assertAlmostEqual(restored.results[step.id].face.area, result.face.area)
 
 
 class SurfaceUntrimModelTest(unittest.TestCase):
@@ -108,7 +139,7 @@ class SurfaceUntrimModelTest(unittest.TestCase):
         self.assertIn(untrim.id, suppressed.blocked)
         self.assertIn(thicken.id, suppressed.blocked)
         self.assertEqual(suppressed.latest_solid_id, stock.id)
-        with self.assertRaisesRegex(ValueError, 'All Internal Holes'):
+        with self.assertRaisesRegex(ValueError, 'all internal planar holes'):
             final.replacing(replace(untrim, parameters={'remove': 'outer'}))
 
         with tempfile.TemporaryDirectory() as temporary:

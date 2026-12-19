@@ -21,9 +21,11 @@ from UI.main.model_browser import ModelBrowser
 from UI.main.offset_surface_dialog import CylindricalExtendDialog
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.model.ActionManager import ActionManager
-from UI.model.cylindrical_surface_extend import (RIM_END, RIM_START, cylindrical_extend_rims, cylindrical_extension_band,
+from UI.model.cylindrical_surface_extend import (CYLINDER_SECTOR_EXTEND, RIM_END, RIM_START,
+                                                cylindrical_extend_rims, cylindrical_extension_band,
                                                 extend_cylindrical_side)
 from UI.model.feature_graph import Feature
+from UI.model.legacy_conversion import convert_snapshot
 from UI.model.snapshot import load_snapshot, save_snapshot
 from UI.model.surface_body import CYLINDER_EXTEND_KIND, SurfaceBody
 
@@ -84,6 +86,43 @@ class CylindricalExtendModelTest(unittest.TestCase):
         pierced = vertical.cut(cad.Box(3., 2., 2.).moved(cad.Pos(0., 4.8, 0.)))
         with self.assertRaisesRegex(ValueError, 'without holes or caps'):
             extend_cylindrical_side(SurfaceBody(pierced), RIM_END, 3.)
+
+    def test_tilted_sector_extends_selected_rim_preserving_angular_ends(self):
+        frame = gp_Ax3(gp_Pnt(1., 2., 3.), gp_Dir(1., -2., 3.), gp_Dir(2., 1., 0.))
+        angle = 1.5
+        side = cad.Face(BRepBuilderAPI_MakeFace(gp_Cylinder(frame, 5.), .25, .25 + angle, -2., 7.).Face())
+        axis = cad.Vector(frame.Direction().Coord())
+        origin = cad.Vector(frame.Location().Coord())
+        for original in (side, -side):
+            surface = SurfaceBody(original)
+            before = _brep(original)
+            for rim, fixed, expected in ((RIM_START, RIM_END, -5.), (RIM_END, RIM_START, 10.)):
+                result = extend_cylindrical_side(surface, rim, 3., sector=True)
+                rims = dict(cylindrical_extend_rims(result, sector=True))
+                anchor = dict(cylindrical_extend_rims(surface, sector=True))[fixed]
+                self.assertAlmostEqual(result.face.area, 5. * angle * 12., places=6)
+                self.assertAlmostEqual((rims[rim].arc_center - origin).dot(axis), expected, places=6)
+                self.assertLess((rims[fixed].arc_center - anchor.arc_center).length, 1.e-7)
+                self.assertTrue(all(not edge.is_closed and abs(edge.length - 5. * angle) < 1.e-7
+                                    for edge in rims.values()))
+                self.assertAlmostEqual(cylindrical_extension_band(surface, result, rim).area, 5. * angle * 3.,
+                                       places=6)
+                self.assertEqual(_brep(original), before)
+
+    def test_sector_extend_v190_reopens_same_rim_and_solid(self):
+        base = convert_snapshot(cad.Solid.make_cylinder(5., 6., angle=120.), [], [], [])
+        side = step_from_stock(base, 0.)
+        extended = Feature.create('Extend sector', CYLINDER_EXTEND_KIND,
+                                  {'rim': RIM_END, 'distance': 3., CYLINDER_SECTOR_EXTEND: True}, side.id)
+        built = base.inserting(1, [side, extended])
+        self.assertIs(built.latest_solid, base.latest_solid)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'extend-sector.fcad'
+            save_snapshot(path, built.latest_solid, [], [], feature_graph=built)
+            with ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 190)
+            *_, restored = load_snapshot(path, include_feature_graph=True)
+        self.assertAlmostEqual(restored.results[extended.id].face.area, 5. * math.tau / 3. * 9., places=6)
 
     def test_archive_version_requires_extend_in_every_graph_slot(self):
         graph, _, skin = source_graph()

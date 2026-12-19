@@ -1,9 +1,12 @@
 """Exact planar Patch from an explicitly picked solid edge loop."""
 from dataclasses import replace
+import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock
+from zipfile import ZipFile
 
 import build123d as cad
 import pyvista as pv
@@ -14,10 +17,13 @@ from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.model.ActionManager import ActionManager
+from UI.model.convex_surface_stitch import stitch_convex_planar_solid
 from UI.model.feature_graph import Feature, FeatureGraph
+from UI.model.legacy_conversion import convert_snapshot
 from UI.model.snapshot import load_snapshot, save_snapshot
-from UI.model.surface_body import (BOUNDARY_PATCH_KIND, boundary_patch_references, patch_boundary_edges,
-                                   planar_thicken)
+from UI.model.surface_body import (ANALYTIC_PATCH_BOUNDARY, BOUNDARY_PATCH_KIND, SPATIAL_PATCH_BOUNDARY,
+                                   SurfaceBody, boundary_patch_references, patch_boundary_edges,
+                                   planar_thicken, spatial_patch_boundary)
 
 
 def model():
@@ -107,6 +113,89 @@ class BoundaryPatchModelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'topology changed'):
             built.replacing(replace(box, parameters={'type': 'cylinder', 'dimensions': [5., 6.]}))
 
+    def test_native_ellipse_and_line_arc_loop_keep_exact_curves(self):
+        ellipse = cad.Edge.make_ellipse(4., 2., plane=cad.Plane(origin=(5., 1., 7.)))
+        result = patch_boundary_edges([ellipse.reversed()], curved=True).face
+        self.assertAlmostEqual(result.area, 8. * math.pi, places=6)
+        self.assertAlmostEqual(result.normal_at().Z, 1.)
+        self.assertEqual([edge.geom_type for edge in result.edges()], [cad.GeomType.ELLIPSE])
+
+        arc = cad.Edge.make_circle(3., start_angle=0., end_angle=180.)
+        line = cad.Edge.make_line(arc.position_at(1), arc.position_at(0))
+        wire = cad.Wire([arc, line])
+        half = patch_boundary_edges(list(wire.edges()), curved=True).face
+        self.assertAlmostEqual(half.area, 4.5 * math.pi, places=6)
+        self.assertEqual({edge.geom_type for edge in half.edges()}, {cad.GeomType.LINE, cad.GeomType.CIRCLE})
+        with self.assertRaisesRegex(ValueError, 'open end or branch'):
+            patch_boundary_edges([arc], curved=True)
+        with self.assertRaisesRegex(ValueError, 'connected loop'):
+            patch_boundary_edges([ellipse, *wire.edges()], curved=True)
+
+    def test_round_solid_rim_round_trips_v187_and_does_not_mutate_source(self):
+        cylinder = Feature.create('Stock', 'primitive', {'type': 'cylinder', 'dimensions': ['r', 6.]})
+        base = FeatureGraph([cylinder], {'r': 3.})
+        solid = base.latest_solid
+        original = _brep(solid)
+        rim = max((i for i, edge in enumerate(solid.edges()) if edge.geom_type == cad.GeomType.CIRCLE),
+                  key=lambda i: solid.edges()[i].arc_center.Z)
+        source, refs = boundary_patch_references(base, [rim], curved=True)
+        surface = Feature.create('Rim Patch', BOUNDARY_PATCH_KIND,
+                                 {'edges': refs, ANALYTIC_PATCH_BOUNDARY: True}, source)
+        graph = base.inserting(1, [surface])
+        self.assertIs(graph.latest_solid, solid)
+        self.assertEqual(_brep(solid), original)
+        self.assertAlmostEqual(graph.results[surface.id].face.area, 9. * math.pi, places=6)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'round-boundary.fcad'
+            save_snapshot(path, solid, [], [], feature_graph=graph)
+            with ZipFile(path) as archive:
+                manifest = json.loads(archive.read('manifest.json'))
+            self.assertEqual(manifest['version'], 187)
+            *_, restored = load_snapshot(path, include_feature_graph=True)
+        self.assertAlmostEqual(restored.results[surface.id].face.area, 9. * math.pi, places=6)
+        restored.set_parameters({'r': 4.})
+        self.assertAlmostEqual(restored.results[surface.id].face.area, 16. * math.pi, places=6)
+
+    def test_spatial_boundary_exact_bilinear_and_no_fold(self):
+        points = [(0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 2.)]
+        edges = patch_wire(points)
+        expected = cad.Vector(2., 2., .5)
+        for selected in (edges, list(reversed(edges))):
+            face = spatial_patch_boundary(selected).face
+            self.assertEqual(len(face.outer_wire().edges()), 4)
+            self.assertLess((face.position_at(.5, .5) - expected).length, 1.e-7)
+            self.assertGreater(face.normal_at(.5, .5).Z, 0)
+        with self.assertRaisesRegex(ValueError, 'planar'):
+            spatial_patch_boundary(patch_wire([(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)]))
+        with self.assertRaisesRegex(ValueError, 'strictly convex'):
+            spatial_patch_boundary(patch_wire([(0, 0, 0), (4, 4, 0), (4, 0, 0), (0, 4, .1)]))
+
+    def test_skew_tetrahedron_edge_loop_reopens_at_v188_without_solid_change(self):
+        a, b, c, d = (0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 2.)
+        triangles = [SurfaceBody(cad.Face(cad.Wire.make_polygon(vertices, close=True)))
+                     for vertices in ((a, b, c), (a, b, d), (a, c, d), (b, c, d))]
+        solid = stitch_convex_planar_solid(triangles)
+        base = convert_snapshot(solid, [], [], [])
+        original = _brep(base.latest_solid)
+        wanted = {frozenset(pair) for pair in ((a, b), (b, c), (c, d), (d, a))}
+        indices = [i for i, edge in enumerate(base.latest_solid.edges())
+                   if frozenset(tuple(vertex.center()) for vertex in edge.vertices()) in wanted]
+        self.assertEqual(len(indices), 4)
+        source, refs = boundary_patch_references(base, indices)
+        step = Feature.create('Spatial Boundary', BOUNDARY_PATCH_KIND,
+                              {'edges': refs, SPATIAL_PATCH_BOUNDARY: True}, source)
+        graph = base.inserting(len(base.features), [step])
+        self.assertEqual(_brep(graph.latest_solid), original)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'spatial-patch.fcad'
+            save_snapshot(path, graph.latest_solid, [], [], feature_graph=graph)
+            with ZipFile(path) as archive:
+                manifest = json.loads(archive.read('manifest.json'))
+            self.assertEqual(manifest['version'], 188)
+            *_, restored = load_snapshot(path, include_feature_graph=True)
+        self.assertLess((restored.results[step.id].face.position_at(.5, .5)
+                         - cad.Vector(2., 2., .5)).length, 1.e-7)
+
     def test_open_disconnected_nonplanar_and_crossed_rejected_without_repair(self):
         l_shape = [(0, 0, 0), (4, 0, 0), (4, 2, 0), (2, 2, 0), (2, 4, 0), (0, 4, 0)]
         loop = patch_wire(l_shape)
@@ -189,7 +278,7 @@ class BoundaryPatchRenderedTest(unittest.TestCase):
         owner.add_menu_commands(menu, [('patch_boundary', 'Patch Boundary Edges', owner.open_boundary_patch)])
         command = owner.command_actions['patch_boundary']
         command.trigger()
-        self.assertIn('Select the straight edges', owner.report_status.call_args.args[0])
+        self.assertIn('Select the edges of one closed planar boundary', owner.report_status.call_args.args[0])
         pick_loop(3.)
         body_actor = plotter.actors['main_part']
         command.trigger()

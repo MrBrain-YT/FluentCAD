@@ -13,7 +13,6 @@ from test_offset_surface import _surface
 from test_planar_patch_surface import _brep
 from UI.main.content import LayoutManager
 from UI.main.model_browser import ModelBrowser
-from UI.main.offset_surface_dialog import ExtendSurfaceDialog
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
@@ -141,16 +140,30 @@ class SurfaceExtendRenderedTest(unittest.TestCase):
         self.addCleanup(context.deleteLater)
         action = next(item for item in context.actions() if item.text() == 'Extend Rectangular Surface…')
         preview_name = 'extend-surface-edge-preview'
+        band_name = 'extend-surface-band-preview'
 
         def reject(dialog):
             self.assertEqual(dialog.edge.currentIndex(), 0)
             dialog.edge.setCurrentIndex(index + 1)
             self.assertIn(preview_name, plotter.actors)
+            dialog.distance.setText('3')
+            dialog.preview_button.click()
+            band = plotter.actors[band_name]
+            self.assertFalse(band.GetPickable())
+            bounds = band.GetMapper().GetInput().GetBounds()
+            self.assertAlmostEqual(bounds[2], 4.)
+            self.assertAlmostEqual(bounds[3], 7.)
+            self.assertIs(manager.parametric_graph, graph)
+            dialog.distance.setText('4')
+            self.assertNotIn(band_name, plotter.actors)
+            dialog.preview_button.click()
+            self.assertIn(band_name, plotter.actors)
             return QtWidgets.QDialog.Rejected
 
-        with patch.object(ExtendSurfaceDialog, 'exec', reject):
+        with patch.object(owner, 'exec_viewport_tool', reject):
             action.trigger()
         self.assertNotIn(preview_name, plotter.actors)
+        self.assertNotIn(band_name, plotter.actors)
         self.assertIs(manager.parametric_graph, graph)
 
         def accept(distance, *, initial=False):
@@ -172,13 +185,14 @@ class SurfaceExtendRenderedTest(unittest.TestCase):
                 return dialog.result()
             return interact
 
-        with patch.object(ExtendSurfaceDialog, 'exec', accept('3', initial=True)):
+        with patch.object(owner, 'exec_viewport_tool', accept('3', initial=True)):
             action.trigger()
         feature = manager.parametric_graph.features[-1]
         self.assertEqual(feature.kind, EXTEND_SURFACE_KIND)
         self.assertIs(scene.actors[source.id], original)
         self.assertIn(feature.id, scene.actors)
         self.assertNotIn(preview_name, plotter.actors)
+        self.assertNotIn(band_name, plotter.actors)
         self.assertTrue(manager.undo_solid())
         self.assertNotIn(feature.id, scene.actors)
         self.assertTrue(manager.redo_solid())
@@ -186,12 +200,13 @@ class SurfaceExtendRenderedTest(unittest.TestCase):
         output = browser._object_menu(browser.groups['Surface Bodies'].child(1))
         self.addCleanup(output.deleteLater)
         edit = next(item for item in output.actions() if item.text() == 'Edit Surface Extension…')
-        with patch.object(ExtendSurfaceDialog, 'exec', accept('5')):
+        with patch.object(owner, 'exec_viewport_tool', accept('5')):
             edit.trigger()
         self.assertAlmostEqual(manager.parametric_graph.results[feature.id].face.area, 130.)
-        with patch.object(ExtendSurfaceDialog, 'exec', accept('4')):
+        with patch.object(owner, 'exec_viewport_tool', accept('4')):
             self.assertTrue(owner.timeline_feature_editor(feature, manager.parametric_graph)())
         self.assertAlmostEqual(manager.parametric_graph.results[feature.id].face.area, 120.)
         self.assertTrue(manager.undo_solid())
         self.assertAlmostEqual(manager.parametric_graph.results[feature.id].face.area, 130.)
         self.assertNotIn(preview_name, plotter.actors)
+        self.assertNotIn(band_name, plotter.actors)

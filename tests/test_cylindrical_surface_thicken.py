@@ -21,9 +21,11 @@ from UI.main.model_browser import ModelBrowser
 from UI.main.offset_surface_dialog import CylindricalThickenDialog
 from UI.main.surface_body_scene import SurfaceBodyScene
 from UI.model.ActionManager import ActionManager
-from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_THICKEN_KIND, SYMMETRIC_CYLINDRICAL_THICKEN_KIND,
+from UI.model.cylindrical_surface_thicken import (CYLINDRICAL_SECTOR_THICKEN, CYLINDRICAL_THICKEN_KIND,
+                                               SYMMETRIC_CYLINDRICAL_THICKEN_KIND,
                                                cylindrical_thicken)
 from UI.model.feature_graph import Feature
+from UI.model.legacy_conversion import convert_snapshot
 from UI.model.snapshot import load_snapshot, save_snapshot
 from UI.model.surface_body import SurfaceBody
 
@@ -82,6 +84,41 @@ class CylindricalThickenModelTest(unittest.TestCase):
         self.assertEqual(len(pierced.inner_wires()), 1)
         with self.assertRaisesRegex(ValueError, 'without holes or caps'):
             cylindrical_thicken(SurfaceBody(pierced), 1.)
+
+    def test_tilted_sector_symmetric_and_signed_new_bodies_are_exact(self):
+        frame = gp_Ax3(gp_Pnt(1., 2., 3.), gp_Dir(1., 1., 2.), gp_Dir(1., -1., 0.))
+        angle, height = 1.5, 6.
+        side = cad.Face(BRepBuilderAPI_MakeFace(gp_Cylinder(frame, 5.), .25, .25 + angle, -2., 4.).Face())
+        for sym, thickness, bounds in ((True, 2., (4., 6.)), (False, 1., (5., 6.)), (False, -1., (4., 5.))):
+            with self.subTest(sym=sym, thickness=thickness):
+                evidence = _brep(side)
+                solid = cylindrical_thicken(SurfaceBody(side), thickness, symmetric=sym, sector=True)
+                self.assertEqual(len(solid.faces()), 6)
+                walls = sorted(radius(face) for face in solid.faces() if face.geom_type == cad.GeomType.CYLINDER)
+                self.assertEqual([round(x, 6) for x in walls], list(bounds))
+                low, high = bounds
+                self.assertAlmostEqual(solid.volume, angle / 2. * (high**2 - low**2) * height, places=6)
+                self.assertEqual(_brep(side), evidence)
+
+    def test_symmetric_sector_archive_v189_keeps_source_and_native_lineage(self):
+        original = cad.Solid.make_cylinder(5., 6., angle=120.)
+        base = convert_snapshot(original, [], [], [])
+        skin = step_from_stock(base, 0.)
+        graph = base.inserting(1, [skin])
+        thick = Feature.create('Symmetric sector', SYMMETRIC_CYLINDRICAL_THICKEN_KIND,
+                               {'base_id': graph.latest_solid_id, 'thickness': 2., CYLINDRICAL_SECTOR_THICKEN: True},
+                               skin.id)
+        built = graph.inserting(2, [thick])
+        self.assertAlmostEqual(built.latest_solid.solids()[-1].volume, math.tau / 3. * 10. * 6., places=6)
+        self.assertIs(built.results[skin.id], graph.results[skin.id])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'thick-sector.fcad'
+            save_snapshot(path, built.latest_solid, [], [], feature_graph=built)
+            with ZipFile(path) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['version'], 189)
+            *_, restored = load_snapshot(path, include_feature_graph=True)
+        self.assertEqual(restored.body_names[thick.id], built.body_names[thick.id])
+        self.assertAlmostEqual(restored.latest_solid.solids()[-1].volume, built.latest_solid.solids()[-1].volume)
 
     def test_association_exact_independent_lineage_undo_archive_and_rebuild(self):
         graph, stock_feature, skin = source_graph()
