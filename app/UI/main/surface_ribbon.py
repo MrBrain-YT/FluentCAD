@@ -18,6 +18,12 @@ CREATE = (
     ('arc_sweep_surface', 'Sweep Surface Along Circular Arc', 'open_arc_sweep_surface', ''),
     ('loft_surface', 'Loft Surface', 'open_loft_surface', ''),
     ('boundary_fill', 'Boundary Fill', 'open_boundary_fill', ''),
+    ('create_form', 'Create Form', 'enter_form_workspace', ''),
+    ('form_plane', 'Form Plane…', 'open_form_plane', ''),
+    ('form_box', 'Form Box…', 'open_form_box', ''),
+    ('form_bridge', 'Bridge Form Planes…', 'open_form_bridge', ''),
+    ('surface_bezier', 'Bézier Surface…', 'open_bezier_surface', ''),
+    ('surface_rail_patch', 'Patch Rectangle to Interior Rail…', 'open_rail_patch', 'named'),
     ('surface_point_patch', 'Patch Rectangle to Interior Point…', 'open_point_patch', 'named'),
     ('surface_two_point_patch', 'Patch Rectangle to Two Interior Points…', 'open_two_point_patch', 'named'),
 )
@@ -81,6 +87,12 @@ _SWEEP = '<path fill="#efb181" stroke="#ffe0bd" d="M2 18q3-14 11-13l9 4q-9-1-12 
 _STITCH = '<path fill="#e9a475" d="M2 4h9v16H2zM13 4h9v16h-9z"/><path fill="none" stroke="#fef0d9" stroke-width="1.4" d="M8 7h8m-8 5h8m-8 5h8"/>'
 _ARROW = '<path fill="none" stroke="#f7f3e8" stroke-width="1.8" d="M18 19V5m-4 4 4-4 4 4"/>'
 _ICON_PATHS = {
+    'create_form': _SWEEP,
+    'form_plane': _PATCH,
+    'form_box': _PANE,
+    'form_bridge': _STITCH,
+    'surface_bezier': _SWEEP,
+    'surface_rail_patch': _PATCH,
     'patch_surface': _PATCH,
     'patch_boundary': _PATCH + '<path fill="none" stroke="#8c5941" stroke-dasharray="2 1" d="M4 7l12-3 3 3-11 3-4 7z"/>',
     'extrude_surface': _PANE + _ARROW,

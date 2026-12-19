@@ -1,0 +1,644 @@
+"""One independently refined local spline chart for the Form Plane tool.
+
+Cubic row blending uses local B-spline bases. Only one V basis row can
+use a different U knot vector. No extraordinary vertices, holes or
+proprietary T-spline exchange. The final OCC patch is exact: lift the
+untouched rows into the common basis with Boehm insertion, not point fitting.
+"""
+
+from bisect import bisect_right
+from dataclasses import dataclass
+from itertools import groupby
+import math
+
+DEGREE = 3
+MAX_SPANS = 8
+MIN_KNOT_GAP = 1.e-4
+FORM_PLANE_KIND = 'form_plane'
+MAX_FORM_CREASES = 4
+CREASE_FIELDS = frozenset(('crease', 'creases'))
+FORM_EXTENSION_SIDES = ('u+', 'u-', 'v+', 'v-')
+FORM_EXTENSION_FIELDS = frozenset(('extension', 'extension_side'))
+
+
+def _numbers(values, count, limit, label):
+    if (not isinstance(values, (tuple, list)) or len(values) != count
+            or any(type(v) not in (int, float) or not -limit <= v <= limit for v in values)):
+        raise ValueError(f'Enter {count} finite values for {label}.')
+    return tuple(float(v) for v in values)
+
+
+def _knots(spans):
+    return (0.,) * (DEGREE + 1) + tuple(i / spans for i in range(1, spans)) + (1.,) * (DEGREE + 1)
+
+
+def _greville(knots):
+    return tuple(sum(knots[i + 1:i + 1 + DEGREE]) / DEGREE for i in range(len(knots) - DEGREE - 1))
+
+
+def _offset_pairs(values, count, limit):
+    if not isinstance(values, (tuple, list)) or len(values) != count:
+        raise ValueError('Enter one U/V offset per control point.')
+    return tuple(_numbers(pair, 2, limit, 'U/V control offset') for pair in values)
+
+
+def _certify_projection(rows, u, v, origin, span):
+    # The normalized support projection equals (u,v)+d(u,v), where
+    # Greville coordinates reproduce (u,v) exactly. Derivative coefficient
+    # bounds for both coordinates prove a uniform contraction for d.
+    # This proves global injectivity, not just absence of sampled folds.
+    uu, vv = _greville(u), _greville(v)
+    for axis, (x0, length, grev) in enumerate(zip(origin, span, (uu, vv))):
+        disp = tuple(tuple((p[axis] - x0) / length - grev[(i, j)[axis]]
+                           for i, p in enumerate(row)) for j, row in enumerate(rows))
+        du = max(abs(DEGREE * (row[i + 1] - row[i]) / (u[i + DEGREE + 1] - u[i + 1]))
+                 for row in disp for i in range(len(uu) - 1))
+        dv = max(abs(DEGREE * (disp[j + 1][i] - disp[j][i]) / (v[j + DEGREE + 1] - v[j + 1]))
+                 for j in range(len(vv) - 1) for i in range(len(uu)))
+        if du + dv > .85:
+            raise ValueError('This cage movement would risk folding the surface. Reduce the transform.')
+
+
+def _insert_row(knots, poles, at):
+    k = bisect_right(knots, at) - 1
+    multiplicity = knots.count(at)
+    result = []
+    for i in range(len(poles) + 1):
+        if i <= k - DEGREE:
+            result.append(poles[i])
+        elif i > k - multiplicity:
+            result.append(poles[i - 1])
+        else:
+            alpha = (at - knots[i]) / (knots[i + DEGREE] - knots[i])
+            result.append(tuple((1. - alpha) * old + alpha * new
+                                for old, new in zip(poles[i - 1], poles[i], strict=True)))
+    return tuple(result)
+
+
+@dataclass(frozen=True)
+class FormChart:
+    # Each control row uses its own U knots; the native tensor chart is
+    # derived data and never replaces or densifies the saved edit cage.
+    control_rows: tuple
+    control_u_positions: tuple
+    u_knots: tuple
+    v_knots: tuple
+    native_rows: tuple
+    local_support_v: tuple | None
+    crease_u: float | None = None
+    extension_rows: tuple = ()
+    inserted_pole: tuple | None = None
+    crease_v: float | None = None
+    crease_stations: tuple = ()
+
+
+def form_crease_specs(args):
+    legacy = 'crease' in args
+    multiple = 'creases' in args
+    if legacy and multiple:
+        raise ValueError('Do not mix legacy and multiple Form creases.')
+    specs = args['creases'] if multiple else [args['crease']] if legacy else []
+    if (not isinstance(specs, (list, tuple))
+            or multiple and not 2 <= len(specs) <= MAX_FORM_CREASES):
+        raise ValueError('Form Plane supports up to four crease lines.')
+    return specs
+
+
+def form_chart(args):
+    required = {'origin', 'span', 'spans', 'heights'}
+    if not isinstance(args, dict) or not required <= args.keys() <= required | {'local_row', 'offsets_uv', *CREASE_FIELDS, *FORM_EXTENSION_FIELDS, 'interior_point', 'global_knots'}:
+        raise ValueError('Enter an origin, two spans and the Form Plane control heights.')
+    origin = _numbers(args['origin'], 3, 100000., 'origin')
+    width, length = _numbers(args['span'], 2, 10000., 'size')
+    if min(width, length) < .01:
+        raise ValueError('Both spans must be between 0.01 and 10000 mm.')
+    spans = args['spans']
+    if (not isinstance(spans, (tuple, list)) or len(spans) != 2 or any(
+            type(n) is not int or not 1 <= n <= MAX_SPANS for n in spans)):
+        raise ValueError('Enter 1 to 8 spans in each direction.')
+    nu, nv = (n + DEGREE for n in spans)
+    if 'global_knots' in args:
+        if {'local_row', 'extension', 'interior_point'} & args.keys():
+            raise ValueError('Global knots need a regular, unextended Form Plane.')
+        internal = args['global_knots']
+        if not isinstance(internal, dict) or set(internal) != {'u', 'v'}:
+            raise ValueError('Enter the exact U and V internal knot vectors.')
+        expanded = []
+        for axis, count in zip(('u', 'v'), spans, strict=True):
+            entered = _numbers(internal[axis], count - 1, 1., f'{axis.upper()} internal knots')
+            sequence = (0., *entered, 1.)
+            if any(b - a < MIN_KNOT_GAP for a, b in zip(sequence, sequence[1:])):
+                raise ValueError('The internal knots must be ordered and separated.')
+            expanded.append((0.,) * (DEGREE + 1) + entered + (1.,) * (DEGREE + 1))
+        u, v = expanded
+    else:
+        u, v = (_knots(n) for n in spans)
+    heights = _numbers(args['heights'], nu * nv, 10. * min(width, length), 'base control heights')
+    x, y, z = origin
+    uv = _offset_pairs(args.get('offsets_uv', ((0., 0.),) * (nu * nv)), nu * nv, 100000.)
+    rows = tuple(tuple((x + width * a + uv[k][0], y + length * b + uv[k][1], z + heights[k])
+                       for i, a in enumerate(_greville(u)) for k in (j * nu + i,))
+                 for j, b in enumerate(_greville(v)))
+    local = args.get('local_row')
+    if 'local_row' not in args:
+        native, controls, support, native_u = rows, rows, None, u
+    else:
+        required_row = {'row', 'at', 'offsets'}
+        if not isinstance(local, dict) or not required_row <= local.keys() <= required_row | {'offsets_uv'}:
+            raise ValueError('Local insertion needs a row, an internal knot and one offset for each refined control point.')
+        row, at = local['row'], local['at']
+        if type(row) is not int or not 0 <= row < nv:
+            raise ValueError('Select a valid control row.')
+        if (type(at) not in (int, float) or not MIN_KNOT_GAP < at < 1. - MIN_KNOT_GAP
+                or min(abs(at - k) for k in u) <= MIN_KNOT_GAP):
+            raise ValueError('Choose an internal U parameter apart from all existing knots.')
+        support = v[row], v[row + DEGREE + 1]
+        if support == (0., 1.):
+            raise ValueError('Choose a row with local V support instead of one spanning the whole surface.')
+        deltas = _numbers(local['offsets'], nu + 1, 10. * min(width, length), 'refined control offsets')
+        lifted = tuple(_insert_row(u, poles, at) for poles in rows)
+        row_uv = _offset_pairs(local.get('offsets_uv', ((0., 0.),) * (nu + 1)), nu + 1, 100000.)
+        edited = tuple((px + dx, py + dy, pz + dz) for (px, py, pz), dz, (dx, dy) in
+                       zip(lifted[row], deltas, row_uv, strict=True))
+        controls = (*rows[:row], edited, *rows[row + 1:])
+        native = (*lifted[:row], edited, *lifted[row + 1:])
+        k = bisect_right(u, at)
+        native_u = (*u[:k], float(at), *u[k:])
+    if any(not math.isfinite(p) or abs(p) > 100000. for row in native for pole in row for p in pole):
+        raise ValueError('All control points must lie within ±100000 mm.')
+    if 'offsets_uv' in args or (local is not None and 'offsets_uv' in local):
+        _certify_projection(native, native_u, v, origin, (width, length))
+    control_parameters = tuple(_greville(native_u if local is not None and j == local['row'] else u)
+                               for j in range(len(controls)))
+    inserted_pole = None
+    if 'interior_point' in args:
+        if {'local_row', 'offsets_uv', *CREASE_FIELDS, 'extension'} & args.keys():
+            raise ValueError('Insert Point needs a regular unextended Form Plane cage.')
+        spec = args['interior_point']
+        if not isinstance(spec, dict) or set(spec) != {'cell', 'uv', 'height'}:
+            raise ValueError('Enter an interior cage cell and U/V coordinates for Insert Point.')
+        cell = spec['cell']
+        if (not isinstance(cell, (list, tuple)) or len(cell) != 2 or any(type(i) is not int for i in cell)
+                or not 0 <= cell[0] < nv - 1 or not 0 <= cell[1] < nu - 1):
+            raise ValueError('Choose an interior control cell.')
+        at_u, at_v = _numbers(spec['uv'], 2, 1., 'Insert Point U/V')
+        dz, = _numbers([spec['height']], 1, 10. * min(width, length), 'inserted point height')
+        old_u, old_v = _greville(u), _greville(v)
+        r, c = cell
+
+        def refine(knots, at, left, right):
+            if (not left + MIN_KNOT_GAP < at < right - MIN_KNOT_GAP
+                    or any(abs(at - k) <= MIN_KNOT_GAP for k in knots)):
+                raise ValueError('Choose U/V strictly inside the selected cell and away from existing knots.')
+            index = bisect_right(knots, at)
+            expanded = (*knots[:index], at, *knots[index:])
+            greville = _greville(expanded)
+            poles = [j for j, p in enumerate(greville) if left < p < right]
+            if not poles:
+                raise ValueError('No new control pole fits inside this cell.')
+            return expanded, min(poles, key=lambda j: (abs(greville[j] - at), j))
+
+        native_u, pi = refine(u, at_u, old_u[c], old_u[c + 1])
+        native_v, pj = refine(v, at_v, old_v[r], old_v[r + 1])
+        first = tuple(_insert_row(u, row, at_u) for row in rows)
+        columns = tuple(_insert_row(v, col, at_v) for col in zip(*first, strict=True))
+        lifted = [list(row) for row in zip(*columns, strict=True)]
+        px, py, pz = lifted[pj][pi]
+        inserted_pole = (px, py, pz + dz)
+        if not -100000. <= inserted_pole[2] <= 100000.:
+            raise ValueError('The inserted point would leave the supported coordinate range.')
+        lifted[pj][pi] = inserted_pole
+        native = tuple(tuple(row) for row in lifted)
+        v = native_v
+    crease_u = crease_v = None
+    crease_stations = []
+    for spec in form_crease_specs(args):
+        if (not isinstance(spec, dict) or not {'at', 'angle'} <= set(spec) <= {'at', 'angle', 'axis'}
+                or ('axis' in spec and spec['axis'] != 'v')):
+            raise ValueError('A Form crease needs an internal U or V parameter and an angle.')
+        at, angle = spec['at'], spec['angle']
+        transverse = spec.get('axis') == 'v'
+        knots = v if transverse else native_u
+        if (type(at) not in (int, float) or not MIN_KNOT_GAP < at < 1. - MIN_KNOT_GAP
+                or any(0. < abs(at - knot) <= MIN_KNOT_GAP for knot in knots)
+                or type(angle) not in (int, float) or not .001 <= abs(angle) <= 30.):
+            raise ValueError('Choose an internal U or V crease and a nonzero angle up to 30 degrees.')
+        at = float(at)
+        axis = 'v' if transverse else 'u'
+        if any(previous == axis and abs(at - station) <= MIN_KNOT_GAP
+               for previous, station in crease_stations):
+            raise ValueError('Crease lines on the same axis must be separated.')
+        crease_stations.append((axis, at))
+        # Raise the local knot multiplicity to cubic C0 and superpose an
+        # exact linear hinge. Transposition keeps the same proof in V.
+        work = tuple(zip(*native, strict=True)) if transverse else native
+        for _ in range(DEGREE - knots.count(at)):
+            work = tuple(_insert_row(knots, row, at) for row in work)
+            pos = bisect_right(knots, at)
+            knots = (*knots[:pos], at, *knots[pos:])
+        span = length if transverse else width
+        derivative = span * math.tan(math.radians(angle))
+        lift = tuple(derivative * max(0., t - at) for t in _greville(knots))
+        work = tuple(tuple((a, b, z0 + shift) for (a, b, z0), shift in zip(row, lift, strict=True))
+                     for row in work)
+        if transverse:
+            crease_v, v = at, knots
+            native = tuple(zip(*work, strict=True))
+        else:
+            crease_u, native_u = at, knots
+            native = work
+        if any(not -100000. <= pole[2] <= 100000. for row in native for pole in row):
+            raise ValueError('The crease would place a pole outside the supported coordinate range.')
+    extension_rows = ()
+    side = args.get('extension_side', 'u+')
+    if 'extension_side' in args and ('extension' not in args or side not in FORM_EXTENSION_SIDES):
+        raise ValueError('Choose a Form Plane boundary and an outward distance.')
+    if 'extension' in args:
+        distance = args['extension']
+        if (type(distance) not in (int, float) or not .01 <= distance <= 10000.
+                or 'offsets_uv' in args or (local is not None and 'offsets_uv' in local)):
+            raise ValueError('Extend a boundary by 0.01 to 10000 mm on a cage without in-plane pole shifts.')
+        across_v, positive = side[0] == 'v', side[1] == '+'
+        duration = distance / (length if across_v else width)
+        knots = v if across_v else native_u
+        work = tuple(zip(*native, strict=True)) if across_v else native
+        if positive:
+            end, inner = -1, -2
+            knot_span = knots[-1] - knots[-5]
+        else:
+            end, inner = 0, 1
+            knot_span = knots[4] - knots[0]
+        # Three extension poles plus the existing boundary create a cubic
+        # collinear continuation. The end derivative matches each tangent
+        # control vector while the original domain and poles remain fixed.
+        extension_rows = tuple(tuple(tuple(last + (last - previous) * duration * i / knot_span
+                                            for last, previous in zip(row[end], row[inner], strict=True))
+                                     for i in range(4)) for row in work)
+        if any(not -100000. <= coordinate <= 100000. for row in extension_rows for p in row for coordinate in p):
+            raise ValueError('The extended control points would leave the supported coordinate range.')
+        if positive:
+            work = tuple((*before, *extension[1:]) for before, extension in zip(work, extension_rows, strict=True))
+            knots = (*knots[:-1], *((knots[-1] + duration,) * 4))
+        else:
+            work = tuple((*extension[:0:-1], *before) for before, extension in zip(work, extension_rows, strict=True))
+            knots = (*((knots[0] - duration,) * 4), *knots[1:])
+        if across_v:
+            native, v = tuple(zip(*work, strict=True)), knots
+        else:
+            native, native_u = work, knots
+    return FormChart(controls, control_parameters, native_u, v, native, support, crease_u, extension_rows,
+                     inserted_pole, crease_v, tuple(crease_stations))
+
+
+def insert_local_knot(args, row, at, *, mode='exact'):
+    from copy import deepcopy
+
+    if 'local_row' in args or mode not in ('exact', 'simple'):
+        raise ValueError('Only one local U knot can be inserted in this Form Plane.')
+    previous = form_chart(args)
+    count = len(previous.control_rows[0])
+    result = deepcopy(args)
+    result['local_row'] = {'row': row, 'at': at, 'offsets': [0.] * (count + 1)}
+    refined = form_chart(result)
+    if mode == 'simple':
+        # Keep the original normal coordinates alongside one interpolated
+        # height, instead of keeping all the exact Boehm combinations.
+        # XY still uses the certified locally refined frame.
+        index = bisect_right(previous.control_u_positions[row], at)
+        old = [p[2] for p in previous.control_rows[row]]
+        approx = (*old[:index], (old[index - 1] + old[index]) / 2., *old[index:])
+        result['local_row']['offsets'] = [want - actual[2] for want, actual in
+                                         zip(approx, refined.control_rows[row], strict=True)]
+        form_chart(result)
+    return result
+
+
+def slide_local_knot(args, at):
+    from copy import deepcopy
+
+    if 'local_row' not in args:
+        raise ValueError('Insert a local U knot before sliding the edge.')
+    result = deepcopy(args)
+    result['local_row']['at'] = at
+    form_chart(result)
+    return result
+
+
+def insert_global_form_edge(args, axis, at):
+    """One exact Boehm insertion on every row of the chosen tensor axis."""
+    from copy import deepcopy
+
+    if (axis not in ('u', 'v') or type(at) not in (int, float) or not MIN_KNOT_GAP < at < 1. - MIN_KNOT_GAP
+            or {'local_row', *CREASE_FIELDS, 'extension', 'interior_point'} & args.keys()):
+        raise ValueError('Choose an interior U or V knot on a regular, uncreased Form Plane.')
+    chart = form_chart(args)
+    u, v = chart.u_knots, chart.v_knots
+    knots = u if axis == 'u' else v
+    index = axis == 'v'
+    if args['spans'][index] >= MAX_SPANS or min(abs(at - old) for old in knots) <= MIN_KNOT_GAP:
+        raise ValueError('Choose a new knot away from existing ones and keep at most eight spans.')
+    rows = chart.native_rows if axis == 'u' else tuple(zip(*chart.native_rows))
+    refined = tuple(_insert_row(knots, row, at) for row in rows)
+    k = bisect_right(knots, at)
+    knots = (*knots[:k], float(at), *knots[k:])
+    u, v = (knots, v) if axis == 'u' else (u, knots)
+    if axis == 'v':
+        refined = tuple(zip(*refined))
+    result = deepcopy(args)
+    spans = list(result['spans'])
+    spans[index] += 1
+    result['spans'] = spans
+    result['global_knots'] = {axis: list(values[DEGREE + 1:-(DEGREE + 1)])
+                              for axis, values in (('u', u), ('v', v))}
+    x, y, z = args['origin']
+    width, length = args['span']
+    result['heights'] = []
+    offsets = []
+    for row, vy in zip(refined, _greville(v), strict=True):
+        for (px, py, pz), ux in zip(row, _greville(u), strict=True):
+            result['heights'].append(pz - z)
+            offsets.append([px - (x + width * ux), py - (y + length * vy)])
+    if any(abs(value) > 1.e-10 for pair in offsets for value in pair):
+        result['offsets_uv'] = offsets
+    else:
+        result.pop('offsets_uv', None)
+    form_chart(result)
+    return result
+
+
+def slide_regular_form_edge(args, axis, index, fraction):
+    """Slide an interior cage row toward an adjacent row without changing knots."""
+    from copy import deepcopy
+
+    if (axis not in ('u', 'v') or type(fraction) not in (float, int) or not -.45 <= fraction <= .45
+            or {'local_row', *CREASE_FIELDS, 'extension', 'interior_point'} & args.keys()):
+        raise ValueError('Slide Edge needs a regular cage and a relative distance between −45% and 45%.')
+    chart = form_chart(args)
+    nv, nu = len(chart.native_rows), len(chart.native_rows[0])
+    if type(index) is not int or not 0 < index < (nu if axis == 'u' else nv) - 1:
+        raise ValueError('Select an interior control row, not a boundary.')
+    sign, amount = (-1 if fraction < 0. else 1), abs(fraction)
+    moved = deepcopy(args)
+    heights = list(moved['heights'])
+    uv = [list(pair) for pair in moved.get('offsets_uv', ((0., 0.),) * len(heights))]
+    coordinates = (((j, index), (j, index + sign)) for j in range(nv)) if axis == 'u' else (
+        ((index, i), (index + sign, i)) for i in range(nu))
+    for (j, i), (a, b) in coordinates:
+        point, adjacent = chart.native_rows[j][i], chart.native_rows[a][b]
+        dx, dy, dz = (amount * (n - p) for n, p in zip(adjacent, point, strict=True))
+        key = j * nu + i
+        uv[key][0] += dx
+        uv[key][1] += dy
+        heights[key] += dz
+    moved['heights'] = heights
+    if any(value for pair in uv for value in pair):
+        moved['offsets_uv'] = uv
+    form_chart(moved)
+    return moved
+
+
+def cage_selection(chart, row, point, mode):
+    if (type(row) is not int or type(point) is not int or not 0 <= row < len(chart.control_rows)
+            or not 0 <= point < len(chart.control_rows[row])):
+        raise ValueError('Choose a valid control point.')
+    if mode == 'vertex':
+        return ((row, point),)
+    if mode not in ('u_edge', 'v_edge', 'face', 'u_row', 'v_col', 'faces_u', 'faces_v'):
+        raise ValueError('Choose a vertex, edge or face.')
+    if chart.local_support_v is not None and mode not in ('u_edge', 'u_row'):
+        raise ValueError('Only a point or row edge can be transformed on a locally refined cage.')
+    if mode == 'u_row':
+        return tuple((row, i) for i in range(len(chart.control_rows[row])))
+    if mode == 'v_col':
+        return tuple((j, point) for j in range(len(chart.control_rows)))
+    if mode == 'faces_u':
+        if row + 1 >= len(chart.control_rows):
+            raise ValueError('Choose the start point of a control edge or face.')
+        return tuple((j, i) for j in (row, row + 1) for i in range(len(chart.control_rows[j])))
+    if mode == 'faces_v':
+        if point + 1 >= len(chart.control_rows[row]):
+            raise ValueError('Choose the start point of a control edge or face.')
+        return tuple((j, i) for j in range(len(chart.control_rows)) for i in (point, point + 1))
+    adjacent = []
+    if mode in ('u_edge', 'face'):
+        if point + 1 >= len(chart.control_rows[row]):
+            raise ValueError('Choose the start point of a control edge or face.')
+        adjacent.append((row, point + 1))
+    if mode in ('v_edge', 'face'):
+        if row + 1 >= len(chart.control_rows):
+            raise ValueError('Choose the start point of a control edge or face.')
+        adjacent.append((row + 1, point))
+    if mode == 'face':
+        adjacent.append((row + 1, point + 1))
+    return ((row, point), *adjacent)
+
+
+def form_pick_sites(chart, mode):
+    # Display pick markers on the exact polygonal cage: vertex, edge
+    # midpoint or control-cell center. Marker enumeration matches the
+    # selected topology even on the independently refined U row.
+    anchor = {'u_row': 'u_edge', 'v_col': 'v_edge', 'faces_u': 'face', 'faces_v': 'face'}.get(mode, mode)
+    result = []
+    for row, points in enumerate(chart.control_rows):
+        for point in range(len(points)):
+            try:
+                indices = cage_selection(chart, row, point, anchor)
+            except ValueError:
+                continue
+            values = [chart.control_rows[j][i] for j, i in indices]
+            center = tuple(sum(axis) / len(values) for axis in zip(*values, strict=True))
+            result.append(((row, point), center))
+    return tuple(result)
+
+
+
+def form_extension_side(chart, anchor, mode, preferred='u+'):
+    """Resolve the actual boundary under a cage pick, without guessing at corners."""
+    row, col = anchor
+    if not 0 <= row < len(chart.control_rows) or not 0 <= col < len(chart.control_rows[row]):
+        return None
+    sides = []
+    if mode in ('vertex', 'u_edge', 'u_row'):
+        if row == 0:
+            sides.append('v-')
+        if row == len(chart.control_rows) - 1:
+            sides.append('v+')
+    if mode in ('vertex', 'v_edge', 'v_col'):
+        if col == 0:
+            sides.append('u-')
+        if col == len(chart.control_rows[row]) - 1:
+            sides.append('u+')
+    return sides[0] if len(sides) == 1 else preferred if preferred in sides else None
+
+
+def adjacent_face_strip(first, second):
+    if first is None or second is None:
+        return None
+    row, col = first
+    other_row, other_col = second
+    if row == other_row and abs(other_col - col) == 1:
+        return 'faces_u'
+    if col == other_col and abs(other_row - row) == 1:
+        return 'faces_v'
+    return None
+
+
+def can_symmetrize_cage(args, axis):
+    """The reflected parameter must have the same cubic knot basis."""
+    if axis not in ('u', 'v') or {'local_row', *CREASE_FIELDS, 'extension', 'interior_point'} & args.keys():
+        return False
+    if 'global_knots' not in args:
+        return True
+    knots = args['global_knots'][axis]
+    return all(abs(left + right - 1.) <= 1.e-12 for left, right in zip(knots, reversed(knots), strict=True))
+
+
+def symmetrize_cage(args, axis, source):
+    """Bake a symmetric regular cage around the midpoint of the chosen support span."""
+    from copy import deepcopy
+
+    form_chart(args)
+    if not can_symmetrize_cage(args, axis):
+        raise ValueError('Symmetry needs an uncreased regular cage with symmetric knots in the selected direction.')
+    if source not in ('lower', 'upper', 'average'):
+        raise ValueError('Choose which side of the Form cage to keep.')
+    nu, nv = (n + DEGREE for n in args['spans'])
+    heights = args['heights']
+    offsets = args.get('offsets_uv', ((0., 0.),) * len(heights))
+    axis_index = 0 if axis == 'u' else 1
+    result = deepcopy(args)
+    new_heights = list(heights)
+    new_offsets = [list(pair) for pair in offsets]
+
+    for j in range(nv):
+        for i in range(nu):
+            other_i, other_j = (nu - i - 1, j) if axis == 'u' else (i, nv - j - 1)
+            index, mirror = j * nu + i, other_j * nu + other_i
+            if index > mirror:
+                continue
+            if index == mirror:
+                new_offsets[index][axis_index] = 0.
+                continue
+            if source == 'average':
+                z = (heights[index] + heights[mirror]) * .5
+                dx, dy = ((offsets[index][k] + (-1. if k == axis_index else 1.) * offsets[mirror][k]) * .5
+                          for k in range(2))
+            else:
+                chosen = index if source == 'lower' else mirror
+                z = heights[chosen]
+                delta = list(offsets[chosen])
+                if chosen == mirror:
+                    delta[axis_index] *= -1.
+                dx, dy = delta
+            new_heights[index] = new_heights[mirror] = z
+            new_offsets[index] = [dx, dy]
+            new_offsets[mirror] = [-dx, dy] if axis_index == 0 else [dx, -dy]
+    result['heights'] = new_heights
+    if any(n for pair in new_offsets for n in pair):
+        result['offsets_uv'] = new_offsets
+    else:
+        result.pop('offsets_uv', None)
+    form_chart(result)
+    return result
+
+
+def transform_cage(args, row, point, mode, *, translation, rotation_axis, degrees, factor):
+    chart = form_chart(args)
+    selection = cage_selection(chart, row, point, mode)
+    return _transform_cage_poles(args, chart, selection, translation=translation,
+                                 rotation_axis=rotation_axis, degrees=degrees, factor=factor)
+
+
+def _transform_cage_poles(args, chart, selection, *, translation, rotation_axis, degrees, factor):
+    from copy import deepcopy
+
+    translations = _numbers(translation, 3, 100000., 'translation')
+    if (rotation_axis not in ('x', 'y', 'z') or type(degrees) not in (int, float)
+            or type(factor) not in (int, float) or not -360. <= degrees <= 360.
+            or not .1 <= factor <= 4.):
+        raise ValueError('Enter a valid rotation and a scale between 0.1 and 4.')
+    poles = [chart.control_rows[j][i] for j, i in selection]
+    center = tuple(sum(axis) / len(poles) for axis in zip(*poles, strict=True))
+    angle = math.radians(degrees)
+    sine, cosine = math.sin(angle), math.cos(angle)
+    orthogonal = {'x': (1, 2), 'y': (2, 0), 'z': (0, 1)}[rotation_axis]
+    result = deepcopy(args)
+    result['heights'] = list(result['heights'])
+    nu = result['spans'][0] + DEGREE
+    base_uv = [list(pair) for pair in result.get('offsets_uv', ((0., 0.),) * len(result['heights']))]
+    local = result.get('local_row')
+    if local is not None:
+        row_uv = [list(pair) for pair in local.get('offsets_uv', ((0., 0.),) * (nu + 1))]
+        local['offsets'] = list(local['offsets'])
+    for (j, i), pole in zip(selection, poles, strict=True):
+        delta = [v - c for v, c in zip(pole, center, strict=True)]
+        a, b = orthogonal
+        delta[a], delta[b] = cosine * delta[a] - sine * delta[b], sine * delta[a] + cosine * delta[b]
+        shifts = [c + factor * d + translate - old
+                  for c, d, translate, old in zip(center, delta, translations, pole, strict=True)]
+        # Keep the no-XY representation when the edit does not affect XY.
+        shifts = [value if abs(value) > 1.e-12 else 0. for value in shifts]
+        if local is not None and local['row'] == j:
+            local['offsets'][i] += shifts[2]
+            for axis in range(2):
+                row_uv[i][axis] += shifts[axis]
+        else:
+            k = j * nu + i
+            result['heights'][k] += shifts[2]
+            for axis in range(2):
+                base_uv[k][axis] += shifts[axis]
+    for values, params in [(base_uv, result)] + ([(row_uv, local)] if local is not None else []):
+        if any(value for pair in values for value in pair):
+            params['offsets_uv'] = values
+        else:
+            params.pop('offsets_uv', None)
+    form_chart(result)
+    return result
+
+
+def build_form_plane(args, plane=None):
+    import build123d as cad
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.Geom import Geom_BSplineSurface
+    from OCP.Standard import Standard_Failure
+    from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
+    from OCP.TColgp import TColgp_Array2OfPnt
+    from OCP.gp import gp_Pnt
+
+    from UI.model.surface_body import SurfaceBody
+
+    chart = form_chart(args)
+    if plane is not None and not isinstance(plane, cad.Plane):
+        raise ValueError('Select a valid earlier construction plane for the form.')
+
+    def knot_arrays(expanded):
+        unique = tuple((knot, sum(1 for _ in seq)) for knot, seq in groupby(expanded))
+        values = TColStd_Array1OfReal(1, len(unique))
+        multiples = TColStd_Array1OfInteger(1, len(unique))
+        for i, (knot, count) in enumerate(unique, 1):
+            values.SetValue(i, knot)
+            multiples.SetValue(i, count)
+        return values, multiples
+
+    try:
+        u_values, u_multiples = knot_arrays(chart.u_knots)
+        v_values, v_multiples = knot_arrays(chart.v_knots)
+        poles = TColgp_Array2OfPnt(1, len(chart.native_rows[0]), 1, len(chart.native_rows))
+        for j, row in enumerate(chart.native_rows, 1):
+            for i, pole in enumerate(row, 1):
+                world = pole if plane is None else tuple(plane.from_local_coords(pole))
+                if any(not -100000. <= p <= 100000. for p in world):
+                    raise ValueError('World control points must lie within ±100000 mm.')
+                poles.SetValue(i, j, gp_Pnt(*world))
+        geom = Geom_BSplineSurface(poles, u_values, v_values, u_multiples, v_multiples,
+                                  DEGREE, DEGREE, False, False)
+        maker = BRepBuilderAPI_MakeFace(geom, chart.u_knots[0], chart.u_knots[-1],
+                                      chart.v_knots[0], chart.v_knots[-1], 1.e-7)
+        if not maker.IsDone():
+            raise ValueError('The Form Plane cage did not produce an exact surface.')
+        face = cad.Face(maker.Face())
+    except Standard_Failure as error:
+        raise ValueError('The Form Plane cage did not produce an exact surface.') from error
+    if not face.is_valid or len(face.edges()) != 4 or not math.isfinite(face.area) or face.area <= 0.:
+        raise ValueError('The Form Plane cage did not produce a valid surface.')
+    return SurfaceBody(face, FORM_PLANE_KIND)

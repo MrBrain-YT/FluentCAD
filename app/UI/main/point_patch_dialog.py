@@ -79,3 +79,11 @@ class TwoPointPatchDialog(PointPatchDialog):
                    'Both point distances are checked independently to 0.0001 mm. '
                    'Their projections must be separated by at least 15% of the shorter side. '
                    'The boundary stays unchanged; rails are not supported.')
+
+
+class RailPatchDialog(PointPatchDialog):
+    title = 'Patch Rectangle to Interior Rail'
+    labels = ('Bézier boundary rail',)
+    placeholder = 'Select a compatible cubic rail'
+    description = ('Creates a separate surface through the exact selected cubic rail. The selected rail '
+                   'must span two opposite sides of the rectangular boundary.')

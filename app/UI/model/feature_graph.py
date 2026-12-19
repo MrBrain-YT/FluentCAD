@@ -194,6 +194,10 @@ def feature_dependencies(feature):
         if isinstance(refs, list):
             dependencies.update(ref[id_key] for ref in refs if isinstance(ref, dict)
                                 and isinstance(ref.get(id_key), str))
+    if feature.kind == 'form_bridge' and isinstance(end := args.get('end'), str):
+        dependencies.add(end)
+    if feature.kind == 'patch_rectangular_bezier_rail' and isinstance(rail := args.get('rail_source'), str):
+        dependencies.add(rail)
     for field in ('guides', 'path', 'guide', 'curves'):
         refs = args.get(field)
         if isinstance(refs, list):
@@ -758,6 +762,50 @@ class FeatureGraph:
                         blocked[feature.id] = 'A Two-Point Patch construction point is suppressed or blocked.'
                         continue
                     result = patch_two_interior_points(source, *(results[identity] for identity in point_ids))
+                elif feature.kind == 'form_bridge':
+                    from UI.model.form_bridge import bridge_options, build_form_bridge
+
+                    end_id, _axis, _refine, _union = bridge_options(args)
+                    prefix = features[:index]
+                    if feature.input_id is None or end_id == feature.input_id or not {
+                            feature.input_id, end_id}.issubset(
+                                item.id for item in prefix if item.kind == 'form_plane'):
+                        raise ValueError('Choose two different earlier Form Planes for the bridge.')
+                    if end_id not in results:
+                        blocked[feature.id] = 'The end Form Plane is suppressed or blocked.'
+                        continue
+                    try:
+                        result = build_form_bridge(replace(feature, parameters=args), prefix, results)
+                    except ValueError as error:
+                        # Keep the saved step when a valid upstream edit makes
+                        # the seam incompatible, but never publish stale geometry.
+                        blocked[feature.id] = str(error)
+                        continue
+                elif feature.kind == 'form_plane':
+                    from UI.model.form_plane import build_form_plane
+
+                    if feature.input_id is not None and (
+                            not isinstance(source, cad.Plane) or not any(
+                                item.id == feature.input_id and item.kind == 'datum_plane'
+                                for item in features[:index])):
+                        raise ValueError('Select a valid earlier construction plane for the form.')
+                    result = build_form_plane(args, source)
+                elif feature.kind == 'bezier_surface':
+                    from UI.model.bezier_surface import bezier_surface
+
+                    if feature.input_id is not None:
+                        raise ValueError('This Bézier surface must have no input feature.')
+                    result = bezier_surface(args)
+                elif feature.kind == 'patch_rectangular_bezier_rail':
+                    from UI.model.rail_patch import rail_arguments, rectangular_rail_patch
+
+                    rail_id, side = rail_arguments(args)
+                    if rail_id == feature.id or rail_id == feature.input_id or rail_id not in seen:
+                        raise ValueError('The Bézier rail must come from a distinct earlier surface.')
+                    if rail_id not in results:
+                        blocked[feature.id] = 'The source Bézier rail is suppressed or blocked.'
+                        continue
+                    result = rectangular_rail_patch(source, results[rail_id], side)
                 elif feature.kind == 'patch_interior_point':
                     from UI.model.surface_body import interior_patch_point_id, patch_interior_point
                     point_id = interior_patch_point_id(args)
@@ -1553,6 +1601,22 @@ class FeatureGraph:
                             target=limit, reverse=bool(args.get('reverse', False)),
                             affected=affected_bodies(args.get('affected'), base, base_id, body_names.get(base_id)),
                             project_axis=bool(args.get('project_axis', False)))
+                elif feature.kind == 'form_box':
+                    from UI.model.form_box import build_form_box
+
+                    if feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Form Box must follow the active solid model at this Timeline position.')
+                    stock = tuple(source.solids()) if source is not None else ()
+                    previous_names = body_names.get(feature.input_id, ())
+                    if len(previous_names) != len(stock):
+                        raise ValueError('The prior bodies could not be preserved by Form Box.')
+                    solid = build_form_box(args)
+                    result = cad.Part([*stock, solid])
+                    output = tuple(result.solids())
+                    if len(output) != len(stock) + 1 or any(
+                            not a.is_same(b) for a, b in zip(output, (*stock, solid), strict=True)):
+                        raise ValueError('Form Box could not preserve the exact previous bodies.')
+                    reviewed_pattern_names = (*previous_names, f'body:{feature.id}')
                 elif feature.kind == 'primitive':
                     result = build_primitive(args['type'], [number(x, 'length') for x in args['dimensions']],
                         [number(x, 'length') for x in args.get('position', (0, 0, 0))],

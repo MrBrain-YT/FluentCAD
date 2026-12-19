@@ -1254,6 +1254,11 @@ class LayoutManager:
                 QtWidgets.QMessageBox.warning(self.window, 'Rename operation', str(exc))
 
     def timeline_feature_editor(self, feature, graph, *, from_preview=False):
+        editor = {'form_plane': self.open_form_plane, 'form_box': self.open_form_box,
+                  'form_bridge': self.open_form_bridge, 'bezier_surface': self.open_bezier_surface,
+                  'patch_rectangular_bezier_rail': self.open_rail_patch}.get(feature.kind)
+        if editor is not None:
+            return None if from_preview else lambda: editor(edit_id=feature.id)
         if feature.id not in graph.results:
             return None
         if (feature.kind in ('construction_mirror', 'material_mirror')
@@ -2216,6 +2221,11 @@ class LayoutManager:
                                          UNTRIM_KIND, PATCH_KIND))
 
     def edit_feature_settings(self, feature):
+        editor = {'form_plane': self.open_form_plane, 'form_box': self.open_form_box,
+                  'form_bridge': self.open_form_bridge, 'bezier_surface': self.open_bezier_surface,
+                  'patch_rectangular_bezier_rail': self.open_rail_patch}.get(feature.kind)
+        if editor is not None:
+            return editor(edit_id=feature.id)
         if feature.kind in ('component_position_set', 'component_rigid_position_set'):
             from UI.main.component_position_set import position_components
             return position_components(self, editing=feature)
@@ -3458,6 +3468,31 @@ class LayoutManager:
             dialog.deleteLater()
         self.report_status(translate('Exact planar surface updated. The solid was not changed.'))
         return True
+
+    def open_form_plane(self, *, edit_id=None):
+        from UI.main.form_plane_dialog import open_form_plane
+
+        return open_form_plane(self, edit_id=edit_id)
+
+    def open_form_bridge(self, *, edit_id=None):
+        from UI.main.form_bridge_dialog import open_form_bridge
+
+        return open_form_bridge(self, edit_id=edit_id)
+
+    def open_form_box(self, *, edit_id=None):
+        from UI.main.form_box_dialog import open_form_box
+
+        return open_form_box(self, edit_id=edit_id)
+
+    def open_bezier_surface(self, *, edit_id=None):
+        from UI.main.bezier_surface_dialog import open_bezier_surface
+
+        return open_bezier_surface(self, edit_id=edit_id)
+
+    def open_rail_patch(self, *, surface_id=None, edit_id=None):
+        from UI.main.bezier_surface_dialog import open_rail_patch
+
+        return open_rail_patch(self, surface_id=surface_id, edit_id=edit_id)
 
     def open_point_patch(self, *, surface_id=None, edit_id=None):
         return self._open_datum_patch(surface_id, edit_id, two=False)
@@ -5805,6 +5840,19 @@ class LayoutManager:
         main_layout.setSpacing(0)
         return main_layout
         
+    def _model_edit_baseline(self, manager, graph):
+        part = manager.current_part
+        tabs = getattr(self, 'documents', None)
+        document = getattr(tabs, 'current', None)
+        revision = graph.to_data()
+
+        def current():
+            return (self.action_manager is manager and manager.parametric_graph is graph
+                    and manager.current_part is part and getattr(self, 'documents', None) is tabs
+                    and getattr(tabs, 'current', None) is document and graph.to_data() == revision)
+
+        return current
+
     def add_workspace(self):
         self.add_application_bar()
         workspace_area = QtWidgets.QWidget()
@@ -5850,7 +5898,8 @@ class LayoutManager:
         self.workspace_ribbon_row = ribbon_row
         self.finish_sketch_button = self.create_finish_sketch_button()
         self.tool_tabs.setCornerWidget(self.finish_sketch_button, QtCore.Qt.TopRightCorner)
-        for key, title, builder in (*self.design_ribbon_tabs(), ('sketch', 'Sketch', self.create_scetch_tab)):
+        contextual = (('sketch', 'Sketch', self.create_scetch_tab), ('form', 'Form', self.create_form_tab))
+        for key, title, builder in (*self.design_ribbon_tabs(), *contextual):
             ribbon = builder()
             scroll = QtWidgets.QScrollArea()
             scroll.setObjectName('ribbonScroll')
@@ -5865,6 +5914,7 @@ class LayoutManager:
             self._design_tab_titles[key] = title
             index = self.tool_tabs.addTab(scroll, title.upper())
             self.tool_tabs.tabBar().setTabData(index, key)
+        self.tool_tabs.setTabVisible(self.tool_tabs.indexOf(self.tool_tabs_widgets['form']), False)
         self.tool_tabs.currentChanged.connect(self._design_tab_changed)
         self.leave_sketch_workspace()
         self.modeling_layout.addWidget(self.workspace_ribbon)
@@ -5943,13 +5993,99 @@ class LayoutManager:
         layout.addStretch(1)
         return ribbon
 
+    def create_form_tab(self):
+        from UI.main.surface_ribbon import _surface_icon
+
+        ribbon, layout = self.ribbon_layout()
+        ribbon.setProperty('designRibbonKey', 'form')
+        self.ribbon_group(layout, 'create', 'Create', [
+            ('form_plane', 'Form Plane…', self.open_form_plane),
+            ('form_box', 'Form Box…', self.open_form_box),
+        ], {'form_plane', 'form_box'})
+        self.ribbon_group(layout, 'modify', 'Modify', [
+            ('form_edit', 'Edit Form Feature…', self.open_form_feature_picker),
+            ('form_bridge', 'Bridge Form Planes…', self.open_form_bridge),
+        ], {'form_edit', 'form_bridge'})
+        self.ribbon_group(layout, 'workspace', 'Workspace', [
+            ('form_return', 'Return to Design', self.leave_form_workspace),
+        ], {'form_return'})
+        icon_keys = {'form_plane': 'form_plane', 'form_box': 'form_box',
+                     'form_edit': 'surface_bezier', 'form_bridge': 'form_bridge',
+                     'form_return': 'patch_surface'}
+        for group in ribbon.findChildren(RibbonGroup):
+            for key, action in group.commands.items():
+                action.setIcon(_surface_icon(icon_keys[key]))
+                if key in group.buttons:
+                    group.buttons[key].setIcon(action.icon())
+        layout.addStretch(1)
+        return ribbon
+
+    def enter_form_workspace(self):
+        if not self._direct_model_allowed() or self.action_manager.active_component_occurrence is not None:
+            return False
+        form = self.tool_tabs_widgets['form']
+        self.tool_tabs.setTabVisible(self.tool_tabs.indexOf(form), True)
+        self.tool_tabs.setCurrentWidget(form)
+        return True
+
+    def leave_form_workspace(self):
+        if not self._direct_model_allowed():
+            return False
+        form = self.tool_tabs_widgets['form']
+        if self.tool_tabs.currentWidget() is form:
+            self.tool_tabs.setCurrentWidget(self.tool_tabs_widgets.get(
+                self._last_design_tab, self.tool_tabs_widgets['solid']))
+        self.tool_tabs.setTabVisible(self.tool_tabs.indexOf(form), False)
+        return True
+
+    def open_form_feature_picker(self):
+        if not self._direct_model_allowed():
+            return False
+        manager = self.action_manager
+        graph = manager.parametric_graph
+        if manager.active_component_occurrence is not None:
+            return False
+        tr = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
+        editors = {'form_plane': self.open_form_plane, 'form_box': self.open_form_box,
+                   'form_bridge': self.open_form_bridge}
+        choices = {f'{index}. {step.name}': step for index, step in enumerate(
+            graph.features if graph is not None else (), 1)
+            if step.kind in editors and step.id in graph.results and not step.suppressed}
+        if not choices:
+            self.report_status(tr('Create a Form feature before editing it.'))
+            return False
+        current = self._model_edit_baseline(manager, graph)
+        picked, accepted = self.panel_inputs.getItem(self.window, 'Edit Form Feature…',
+                                                      'Form feature', list(choices), 0, False)
+        if not accepted or picked not in choices or not current() or not self._direct_model_allowed():
+            return False
+        step = choices[picked]
+        return editors[step.kind](edit_id=step.id)
+
     def _design_tab_changed(self, index):
         key = self.tool_tabs.tabBar().tabData(index) if index >= 0 else None
         if key == 'mesh' and (mesh_commands := getattr(self, 'mesh_commands', None)) is not None:
             mesh_commands.refresh_availability()
-        if key and key != 'sketch' and not self.action_manager.sketch_editing:
+        if key and key not in ('sketch', 'form') and not self.action_manager.sketch_editing:
             self._last_design_tab = key
+        if key != 'form' and (form := self.tool_tabs_widgets.get('form')) is not None:
+            form_index = self.tool_tabs.indexOf(form)
+            if form_index >= 0 and self.tool_tabs.isTabVisible(form_index):
+                self.tool_tabs.setTabVisible(form_index, False)
+        self._label_design_workspace(key == 'form')
         self.update_ribbon_height()
+
+    def _label_design_workspace(self, in_form):
+        printing = getattr(self, 'printing_workspace', None)
+        if printing is not None and not printing.isHidden():
+            return
+        switcher = self.workspace_switcher
+        language = getattr(self, 'shell_language', None)
+        name = 'Form workspace' if in_form else 'Design workspace'
+        switcher.setText('FORM' if in_form else 'DESIGN')
+        switcher.setAccessibleName(language.text(name) if language is not None else name)
+        if language is not None:
+            language.translate(switcher)
 
     def refresh_workspace_menu(self):
         menu = self.workspace_switcher.menu()
@@ -5962,7 +6098,7 @@ class LayoutManager:
             titles = getattr(self, '_design_tab_titles', {'solid': 'Solid', 'sketch': 'Sketch'})
             translate = getattr(getattr(self, 'shell_language', None), 'text', lambda text: text)
             # Specialized command tabs belong on the Design ribbon, not in this picker.
-            for key in ('solid', 'sketch'):
+            for key in ('solid', 'sketch', 'form'):
                 widget = self.tool_tabs_widgets.get(key)
                 if widget is None or not self.tool_tabs.isTabVisible(self.tool_tabs.indexOf(widget)):
                     continue
@@ -6521,6 +6657,16 @@ class LayoutManager:
             self.operation_panel.visibility_changed.connect(self.sketch_palette.reposition)
 
     def run_browser_command(self, command):
+        form_route = {'surface_body_edit_form_plane': self.open_form_plane,
+                      'surface_body_edit_form_bridge': self.open_form_bridge,
+                      'surface_body_edit_bezier': self.open_bezier_surface,
+                      'surface_body_edit_rail_patch': self.open_rail_patch}
+        verb, separator, identity = command.partition(':')
+        if separator and verb in form_route:
+            return form_route[verb](edit_id=identity)
+        if separator and verb == 'surface_body_rail_patch':
+            return self.open_rail_patch(surface_id=identity)
+
         if command == 'activate_root':
             return self.activate_component_context(None)
         if command.startswith('activate_component:'):
@@ -8654,6 +8800,7 @@ class LayoutManager:
             ("sketch", "Create sketch", self.open_sketch_command),
             ("new_component", "New Component…", self.new_component),
             ("base_feature", "Create Base Feature", self.open_base_feature),
+            ("create_form", "Create Form", self.enter_form_workspace),
             ("extrude", "Extrude", extrude),
             ("revolve", "Revolve", revolve),
             ("sweep", "Sweep", lambda: sketch_solid(SweepDialog, 'Sweep')),

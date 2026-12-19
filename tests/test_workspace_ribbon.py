@@ -610,13 +610,13 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner = self.workspace(width=620)
         tabs = owner.tool_tabs
         mapping = owner.tool_tabs_widgets
-        expected = ['solid', 'surface', 'mesh', 'sheet_metal', 'plastic', 'manage', 'utilities', 'sketch']
+        expected = ['solid', 'surface', 'mesh', 'sheet_metal', 'plastic', 'manage', 'utilities', 'sketch', 'form']
         self.assertEqual(list(mapping), expected)
         self.assertTrue(tabs.tabBar().usesScrollButtons())
         self.assertTrue(all(mapping[key].findChildren(RibbonGroup) for key in expected))
         owner.shell_language = language = ShellLanguage(owner)
         language.configure('Russian', True)
-        labels = ['ТЕЛА', 'ПОВЕРХНОСТЬ', 'СЕТКА', 'ЛИСТОВОЙ МЕТАЛЛ', 'ПЛАСТИК', 'УПРАВЛЕНИЕ', 'ИНСТРУМЕНТЫ', 'ЭСКИЗ']
+        labels = ['ТЕЛА', 'ПОВЕРХНОСТЬ', 'СЕТКА', 'ЛИСТОВОЙ МЕТАЛЛ', 'ПЛАСТИК', 'УПРАВЛЕНИЕ', 'ИНСТРУМЕНТЫ', 'ЭСКИЗ', 'ФОРМА']
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], labels)
         surface = mapping['surface']
         tabs.setCurrentWidget(surface)
@@ -633,6 +633,23 @@ class WorkspaceRibbonTest(unittest.TestCase):
         owner.leave_sketch_workspace()
         self.assertIs(tabs.currentWidget(), surface)
         self.assertFalse(tabs.isTabVisible(tabs.indexOf(mapping['sketch'])))
+
+    def test_form_workspace_uses_contextual_ribbon_and_returns_to_design_tab(self):
+        owner = self.workspace(width=620)
+        tabs = owner.tool_tabs
+        form = owner.tool_tabs_widgets['form']
+        surface = owner.tool_tabs_widgets['surface']
+        tabs.setCurrentWidget(surface)
+        self.assertFalse(tabs.isTabVisible(tabs.indexOf(form)))
+        self.assertTrue(owner.enter_form_workspace())
+        self.assertIs(tabs.currentWidget(), form)
+        self.assertEqual(owner.workspace_switcher.text(), 'FORM')
+        commands = {key for group in form.findChildren(RibbonGroup) for key in group.commands}
+        self.assertTrue({'form_plane', 'form_box', 'form_edit', 'form_bridge', 'form_return'} <= commands)
+        self.assertTrue(owner.leave_form_workspace())
+        self.assertIs(tabs.currentWidget(), surface)
+        self.assertEqual(owner.workspace_switcher.text(), 'DESIGN')
+        self.assertFalse(tabs.isTabVisible(tabs.indexOf(form)))
 
     def test_mesh_context_is_shared_by_s_panel_and_more_in_russian(self):
         from types import SimpleNamespace

@@ -37,6 +37,10 @@ _KEEP_APPEARANCE = object()
 
 
 _SURFACE_EDIT_COMMANDS = {
+    'form_plane': ('Edit Form Plane…', 'edit_form_plane'),
+    'form_bridge': ('Edit Form Bridge…', 'edit_form_bridge'),
+    'bezier_surface': ('Edit Bézier Surface…', 'edit_bezier'),
+    'patch_rectangular_bezier_rail': ('Edit Rail Patch…', 'edit_rail_patch'),
     SURFACE_KIND: ('Edit Offset Surface…', 'edit'),
     CYLINDER_EXTEND_KIND: ('Edit Cylindrical Extension…', 'edit_extend_cylinder'),
     CYLINDER_OFFSET_KIND: ('Edit Cylindrical Offset…', 'edit_cylinder_offset'),

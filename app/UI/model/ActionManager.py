@@ -4575,9 +4575,12 @@ class ActionManager():
         self.install_parametric_graph(candidate, preserve_camera=self.current_part is not None, component_new_body=True)
 
     def install_parametric_graph(self, graph, record=True, reset_history=False, allow_empty=False,
-                                 *, preserve_camera=False, component_new_body=False):
+                                 *, preserve_camera=False, component_new_body=False, initial_undo=None):
         from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED, active_component_creation
 
+        if initial_undo is not None and (self.parametric_graph is not None or not record or reset_history):
+            raise ValueError('An initial Undo baseline requires a new recorded parametric history.')
+        baseline = initial_undo.to_data() if initial_undo is not None else None
         active = self.active_component_occurrence
         if active is not None and record and not reset_history and not component_new_body:
             raise ValueError(COMPONENT_CONTEXT_UNSUPPORTED)
@@ -4662,6 +4665,8 @@ class ActionManager():
         if reset_history or previous is None:
             self.graph_undo.clear()
             self.graph_redo.clear()
+            if baseline is not None:
+                self.graph_undo.append(baseline)
         elif record and previous != graph.to_data():
             self.graph_undo.append(previous)
             self.graph_redo.clear()

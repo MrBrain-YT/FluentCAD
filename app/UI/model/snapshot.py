@@ -491,6 +491,33 @@ def _joint_frame_capabilities(manifest):
     return adjustments, direction, body_lock, multiple_rigid, target_adjustment
 
 
+_FORM_ARCHIVE_VERSIONS = (150, 151, 154, 193, 194, 211)
+
+
+def _form_archive_version(manifest):
+    from UI.model.form_bridge import UNION_TRANSVERSE
+
+    version = 0
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(graph.get('features'), list):
+            continue
+        for step in graph['features']:
+            if not isinstance(step, dict) or not isinstance(args := step.get('parameters'), dict):
+                continue
+            kind = step.get('kind')
+            required = 0
+            if kind in ('bezier_surface', 'patch_rectangular_bezier_rail'):
+                required = 150
+            elif kind == 'form_box':
+                required = 151
+            elif kind == 'form_plane':
+                required = 211 if 'extension_side' in args else 193 if 'creases' in args else 151
+            elif kind == 'form_bridge':
+                required = 194 if UNION_TRANSVERSE in args else 154
+            version = max(version, required)
+    return version
+
+
 def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature_graph=None, graph_history=None,
                   visibility=None, *, units='mm', sketch_draft=None, view=None, meshes=(), canvas_image=None):
     meshes = mesh_document(meshes)
@@ -693,6 +720,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 78
     if _has_face_pattern_manifest(manifest):
         manifest['version'] = 79
+    manifest['version'] = max(manifest['version'], _form_archive_version(manifest))
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -892,9 +920,13 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in range(1, 80)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_FORM_ARCHIVE_VERSIONS)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            form_version = _form_archive_version(manifest)
+            if ((version in _FORM_ARCHIVE_VERSIONS and version != form_version)
+                    or form_version > version):
+                raise ValueError('Unsupported Form archive data.')
             view = manifest.get('view')
             if (version == 79) != _has_face_pattern_manifest(manifest):
                 raise ValueError('Invalid face pattern data version in snapshot.')
