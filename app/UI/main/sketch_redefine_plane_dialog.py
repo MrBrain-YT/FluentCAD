@@ -70,8 +70,10 @@ class SketchRedefinePlaneDialog(QtWidgets.QDialog):
                                 else 'No dependent extrusions.')
                 rotation = (f' Frame rotation: {self.plan.rotation:.6g}°; plane tilt: {self.plan.tilt:.6g}°.'
                             if self.plan.rotation else '')
+                stationary = ('\nDetached 3D curves stay at their current world positions.'
+                              if self.plan.fixed_curves else '')
                 self.result.setText(f'Origin shift X, Y, Z: {shift} {self.units}.{rotation}'
-                                    f'\nLocal geometry and constraints are retained. {dependencies}')
+                                    f'\nLocal geometry and constraints are retained. {dependencies}{stationary}')
             except (ValueError, RuntimeError) as exc:
                 self.result.setText(str(exc))
         else:

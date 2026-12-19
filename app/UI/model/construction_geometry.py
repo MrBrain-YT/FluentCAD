@@ -165,12 +165,218 @@ def axis_through_planes(first, second):
     return cad.Axis(position, direction.normalized())
 
 
+POINT_CONIC_PLANE = 'point_conic_plane'
+POINT_LINE_CONIC = 'point_line_conic'
+POINT_TWO_CIRCLES = 'point_two_circles'
+POINT_TWO_CONICS = 'point_two_conics'
+CONIC_POINT_EDGES = frozenset((cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE))
+
+
+def _conic_curve_and_frame(edge):
+    curve = BRepAdaptor_Curve(edge.wrapped)
+    if edge.geom_type == cad.GeomType.CIRCLE:
+        conic = curve.Circle()
+        major = minor = conic.Radius()
+    else:
+        conic = curve.Ellipse()
+        major, minor = conic.MajorRadius(), conic.MinorRadius()
+    return curve, conic.Position(), major, minor
+
+
+def _conic_plane_intersections(curve, frame, major, minor, plane):
+    center = cad.Vector(frame.Location().Coord())
+    normal = plane.z_dir.normalized()
+    lo, hi = curve.FirstParameter(), curve.LastParameter()
+    a = major * cad.Vector(frame.XDirection().Coord()).dot(normal)
+    b = minor * cad.Vector(frame.YDirection().Coord()).dot(normal)
+    offset = (plane.origin - center).dot(normal)
+    if (not all(math.isfinite(value) for value in (lo, hi, a, b, offset, major, minor))
+            or minor <= 1e-8 or not 0. < hi - lo <= math.tau + 1e-8):
+        raise ValueError('The selected conic edge has no stable parameter range.')
+
+    amplitude = math.hypot(a, b)
+    roundoff = 64. * math.ulp(max(major, abs(offset)))
+    if amplitude <= roundoff:
+        if abs(offset) <= roundoff:
+            raise ValueError('The edge lies in the plane and has no unique intersection point.')
+        raise ValueError('The edge is parallel to the plane.')
+    if abs(offset) > amplitude + roundoff:
+        return ()
+    phase = math.atan2(b, a)
+    if abs(abs(offset) - amplitude) <= roundoff:
+        phases = (phase if offset >= 0. else phase + math.pi,)
+    else:
+        delta = math.acos(offset / amplitude)
+        phases = phase - delta, phase + delta
+
+    points = []
+    param_tol = max(1e-12, 32. * math.ulp(max(abs(lo), abs(hi))))
+    for root in phases:
+        # Keep the actual trimmed interval, including reversed-edge and
+        # seam-crossing arcs. Only equivalent copies shifted by 2π can enter.
+        first = math.ceil((lo - root - param_tol) / math.tau)
+        last = math.floor((hi - root + param_tol) / math.tau)
+        for turn in range(first, last + 1):
+            t = min(hi, max(lo, root + turn * math.tau))
+            point = cad.Vector(curve.Value(t).Coord())
+            error = abs((point - plane.origin).dot(normal))
+            if error <= max(1e-7, 8. * roundoff) and all(
+                    (point - prior).length > max(1e-9, 8. * roundoff) for prior in points):
+                points.append(point)
+    return tuple(points)
+
+
+def point_through_line_and_conic(first, second):
+    """Cut the conic by a plane containing the line, then clip to both edges."""
+    message = 'Select one straight edge and one circular or elliptical edge.'
+    if not all(isinstance(edge, cad.Edge) for edge in (first, second)):
+        raise ValueError(message)
+    if second.geom_type == cad.GeomType.LINE:
+        first, second = second, first
+    if first.geom_type != cad.GeomType.LINE or second.geom_type not in CONIC_POINT_EDGES:
+        raise ValueError(message)
+    start, end = first.position_at(0.), first.position_at(1.)
+    length = (end - start).length
+    tolerance = 1e-7
+    if not math.isfinite(length) or length <= tolerance:
+        raise ValueError('Choose two nondegenerate finite edges.')
+    direction = (end - start).normalized()
+    curve, frame, major, minor = _conic_curve_and_frame(second)
+    # Choose a well-conditioned normal to a plane through the line.
+    # Near the conic axis use the frame X axis rather than an unstable cross product.
+    normal = direction.cross(cad.Vector(frame.Direction().Coord()))
+    if normal.length < .5:
+        normal = direction.cross(cad.Vector(frame.XDirection().Coord()))
+    cut = cad.Plane(start, z_dir=normal.normalized())
+    matches = []
+    for point in _conic_plane_intersections(curve, frame, major, minor, cut):
+        offset = point - start
+        t = offset.dot(direction)
+        if (-tolerance <= t <= length + tolerance
+                and (offset - direction * min(length, max(0., t))).length <= tolerance):
+            matches.append(point)
+    if not matches:
+        raise ValueError('The selected straight and conic edges do not meet on their finite lengths.')
+    if len(matches) != 1:
+        raise ValueError('The selected edges meet at two points; choose edges with one intersection.')
+    return matches[0]
+
+
+def point_through_circular_edges(first, second):
+    """Intersect two native circles, then require exactly one point on both trims."""
+    if not all(isinstance(edge, cad.Edge) and edge.geom_type == cad.GeomType.CIRCLE
+               for edge in (first, second)):
+        raise ValueError('Select two circular edges.')
+    curve, frame, radius, _ = _conic_curve_and_frame(first)
+    _, other_frame, other_radius, _ = _conic_curve_and_frame(second)
+    a, b = (cad.Vector(item.Location().Coord()) for item in (frame, other_frame))
+    normal, other_normal = (cad.Vector(item.Direction().Coord()) for item in (frame, other_frame))
+    relative = b - a
+    tolerance = 1.e-7
+    miss = 'The selected circular edges do not meet on their finite lengths.'
+    if not all(math.isfinite(value) for value in (*a, *b, radius, other_radius)):
+        raise ValueError(miss)
+    if normal.cross(other_normal).length > 1.e-12:
+        cut = cad.Plane(b, z_dir=other_normal)
+    else:
+        height = relative.dot(normal)
+        if abs(height) > tolerance:
+            raise ValueError(miss)
+        lateral = relative - normal * height
+        distance = lateral.length
+        roundoff = 64. * math.ulp(max(radius, other_radius))
+        if distance <= roundoff:
+            if abs(radius - other_radius) <= roundoff:
+                raise ValueError('Coincident circular supports do not define a unique construction point.')
+            raise ValueError(miss)
+        direction = lateral * (1. / distance)
+        # Subtract the squared-radius equations in local coordinates.
+        station = .5 * (distance + (radius - other_radius) * (radius + other_radius) / distance)
+        if not math.isfinite(station) or abs(station) > radius + roundoff:
+            raise ValueError(miss)
+        cut = cad.Plane(a + direction * station, z_dir=direction)
+    matches = tuple(point for point in _conic_plane_intersections(curve, frame, radius, radius, cut)
+                    if second.distance_to(cad.Vertex(*point)) <= tolerance)
+    if not matches:
+        raise ValueError(miss)
+    if len(matches) != 1:
+        raise ValueError('The selected edges meet at two points; choose edges with one intersection.')
+    return matches[0]
+
+
+def point_through_conic_edges(first, second):
+    """Unique trimmed crossing with at least one ellipse; refuse near-overlap."""
+    if not all(isinstance(edge, cad.Edge) and edge.geom_type in CONIC_POINT_EDGES for edge in (first, second)):
+        raise ValueError('Select two circular or elliptical edges.')
+    if first.geom_type == second.geom_type == cad.GeomType.CIRCLE:
+        return point_through_circular_edges(first, second)
+    frames = [_conic_curve_and_frame(edge) for edge in (first, second)]
+    for curve, _, major, minor in frames:
+        lo, hi = curve.FirstParameter(), curve.LastParameter()
+        if (not all(math.isfinite(x) for x in (major, minor, lo, hi))
+                or minor <= 1.e-8 or not 1.e-10 < hi - lo <= math.tau + 1.e-8):
+            raise ValueError('The selected conic edge has no stable parameter range.')
+
+    tolerance = 1.e-7
+    miss = 'The selected conic edges do not meet on their finite lengths.'
+    a, b = [cad.Vector(frame.Location().Coord()) for _, frame, _, _ in frames]
+    normal, other_normal = [cad.Vector(frame.Direction().Coord()) for _, frame, _, _ in frames]
+    tilting = normal.cross(other_normal).length
+    if tilting > 1.e-10:
+        # Nonparallel conic planes have only one meeting line. Intersect each
+        # exact plane with the other curve rather than projecting the curves.
+        cut = cad.Plane(b, z_dir=other_normal)
+        candidates = _conic_plane_intersections(*frames[0], cut)
+    else:
+        if abs((b - a).dot(normal)) > tolerance:
+            raise ValueError(miss)
+        if tilting > 1.e-13:
+            raise ValueError('The selected conic planes are too close to parallel to isolate a stable intersection.')
+
+        from OCP.BRep import BRep_Tool
+        from OCP.Geom2dAPI import Geom2dAPI_InterCurveCurve
+        from OCP.GeomAPI import GeomAPI
+        from OCP.gp import gp_Pln
+
+        plane = gp_Pln(a.to_pnt(), frames[0][1].Direction())
+        # gp_Pln chooses its own in-plane axes; use that same frame when
+        # converting the exact 2D results back to the model.
+        position = plane.Position()
+        x, y = (cad.Vector(direction.Coord()) for direction in (position.XDirection(), position.YDirection()))
+        native = [GeomAPI.To2d_s(BRep_Tool.Curve_s(edge.wrapped, 0., 0.), plane)
+                  for edge in (first, second)]
+        intersection = Geom2dAPI_InterCurveCurve(*native, 1.e-8)
+        if intersection.NbSegments():
+            raise ValueError('Overlapping or near-tangent conics do not define a stable construction point.')
+        candidates = [a + x * uv.X() + y * uv.Y()
+                      for uv in (intersection.Point(i) for i in range(1, intersection.NbPoints() + 1))]
+
+    matches = []
+    for point in candidates:
+        vertex = cad.Vertex(*point)
+        if (all(edge.distance_to(vertex) <= tolerance for edge in (first, second))
+                and all((point - previous).length > tolerance for previous in matches)):
+            matches.append(point)
+    if not matches:
+        raise ValueError(miss)
+    if len(matches) != 1:
+        raise ValueError('The selected conic edges have more than one intersection.')
+    return matches[0]
+
+
 def point_at_edge_and_plane(edge, plane):
-    """Intersection of a finite straight B-rep edge and an analytic plane."""
-    if not isinstance(edge, cad.Edge) or edge.geom_type != cad.GeomType.LINE:
-        raise ValueError('Select one straight model edge.')
+    """Unique intersection of an analytic plane with a finite line or conic."""
+    if not isinstance(edge, cad.Edge) or edge.geom_type not in (*CONIC_POINT_EDGES, cad.GeomType.LINE):
+        raise ValueError('Select one straight, circular or elliptical model edge.')
     if not isinstance(plane, cad.Plane):
         raise ValueError('Select one reference plane or planar model face.')
+    if edge.geom_type in CONIC_POINT_EDGES:
+        points = _conic_plane_intersections(*_conic_curve_and_frame(edge), plane)
+        if not points:
+            raise ValueError('The plane does not intersect the selected conic edge.')
+        if len(points) != 1:
+            raise ValueError('The plane intersects the selected conic edge at two points.')
+        return points[0]
     start, end = edge.position_at(0), edge.position_at(1)
     direction = end - start
     length = direction.length
@@ -229,6 +435,63 @@ def axis_perpendicular_to_plane(plane, point):
     return cad.Axis(point, plane.z_dir.normalized())
 
 
+AXIS_NORMAL_CURVED = 'axis_normal_curved_through_point'
+AXIS_NORMAL_CONE_TORUS = 'axis_normal_cone_torus_through_point'
+LEGACY_CURVED_NORMAL_FACES = frozenset((cad.GeomType.CYLINDER, cad.GeomType.SPHERE))
+CONE_TORUS_NORMAL_FACES = frozenset((cad.GeomType.CONE, cad.GeomType.TORUS))
+CURVED_NORMAL_FACES = LEGACY_CURVED_NORMAL_FACES | CONE_TORUS_NORMAL_FACES
+
+
+def axis_normal_on_curved_face(face, point):
+    if not isinstance(face, cad.Face) or face.geom_type not in CURVED_NORMAL_FACES:
+        raise ValueError('Select a cylindrical, spherical, conical or toroidal face for the normal axis.')
+    message = 'The selected point must lie on the trimmed curved face.'
+    if not isinstance(point, cad.Vector) or not all(math.isfinite(value) for value in point):
+        raise ValueError(message)
+    surface = BRepAdaptor_Surface(face.wrapped, True)
+    kind = face.geom_type
+    analytic = {cad.GeomType.CYLINDER: surface.Cylinder, cad.GeomType.SPHERE: surface.Sphere,
+                cad.GeomType.CONE: surface.Cone, cad.GeomType.TORUS: surface.Torus}[kind]()
+    offset = point - cad.Vector(analytic.Location().Coord())
+    normal = offset
+    if kind == cad.GeomType.SPHERE:
+        expected = analytic.Radius()
+        actual = offset.length
+    else:
+        axial = cad.Vector(analytic.Axis().Direction().Coord())
+        height = offset.dot(axial)
+        radial = offset - axial * height
+        actual = radial.length
+        normal = radial
+        if kind == cad.GeomType.CYLINDER:
+            expected = analytic.Radius()
+        elif kind == cad.GeomType.CONE:
+            angle = analytic.SemiAngle()
+            expected = analytic.RefRadius() + height * math.tan(angle)
+            if actual <= 1e-7:
+                if abs(expected) <= 1e-7:
+                    raise ValueError('The selected cone point is at or too near the apex; the normal is undefined.')
+                raise ValueError(message)
+            # The positive-radius chart has normal proportional to the
+            # radial direction minus the axial radius slope.
+            normal = radial.normalized() * math.cos(angle) - axial * math.sin(angle)
+        else:
+            major, expected = analytic.MajorRadius(), analytic.MinorRadius()
+            if not math.isfinite(major) or major - expected <= 1e-7:
+                raise ValueError('Choose a regular ring torus with a nondegenerate tube.')
+            if actual <= 1e-7:
+                raise ValueError(message)
+            # The minor-circle center is on the major circle in the same
+            # meridional plane; its radial vector is the exact normal.
+            normal = radial.normalized() * (actual - major) + axial * height
+            actual = normal.length
+    if not math.isfinite(expected) or expected <= 1.e-7 or not math.isfinite(actual):
+        raise ValueError(message)
+    tol = max(1.e-7, 64. * math.ulp(expected))
+    if abs(actual - expected) > tol or face.distance_to(cad.Vertex(*point)) > tol:
+        raise ValueError(message)
+    return cad.Axis(point, normal.normalized())
+
 def point_through_three_planes(first, second, third):
     """The unique intersection of three analytic planes in a local solve frame."""
     planes = (first, second, third)
@@ -284,6 +547,30 @@ def perpendicular_plane_through_edge(support, edge):
     return cad.Plane(start + line * .5, x_dir=n, z_dir=transverse.normalized())
 
 
+PERPENDICULAR_PLANE_AXIS = 'perpendicular_plane_axis'
+
+
+def perpendicular_plane_through_axis(support, axis):
+    """Use the full analytic axis only if it is contained in the support."""
+    if not isinstance(support, cad.Plane) or not isinstance(axis, cad.Axis):
+        raise ValueError('Select a planar support and a straight construction axis or sketch curve.')
+    origin, direction, normal = axis.position, axis.direction, support.z_dir
+    if not all(math.isfinite(value) for value in (*origin, *direction, *support.origin)):
+        raise ValueError('The support plane or selected axis is unavailable.')
+    relative = origin - support.origin
+    threshold = max(1.e-7, 16 * np.finfo(float).eps * max(map(abs, (*origin, *support.origin))))
+    if abs(direction.dot(normal)) > 1.e-10 or abs(relative.dot(normal)) > threshold:
+        raise ValueError('The selected axis must lie entirely in the support plane.')
+    # Use the foot of the support origin on the axis: the plane frame is
+    # unchanged if the same infinite axis is authored in either direction.
+    station = origin - direction * relative.dot(direction)
+    dx, dy = direction.dot(support.x_dir), direction.dot(support.y_dir)
+    transverse = direction.cross(normal)
+    if (dx if abs(dx) >= abs(dy) else dy) < 0.:
+        transverse = -transverse
+    return cad.Plane(station, x_dir=normal, z_dir=transverse.normalized())
+
+
 ANGLE_PLANE = 'native_angle_plane'
 OFFSET_TO_OBJECT = 'offset_to_object'
 OFFSET_OBJECT_KINDS = frozenset(('vertex', 'sketch_point', 'spatial_point', 'datum_point'))
@@ -334,6 +621,16 @@ def build_construction(kind, args, results, names, number):
         return build_user_frame(kind, args, results, names, number)
     if method == FRAME_AXIS:
         return build_frame_axis(kind, args, results)
+    if method == PERPENDICULAR_PLANE_AXIS:
+        if (kind != 'datum_plane' or set(args) - {'method', 'references', 'display_extent'}
+                or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) for ref in refs)
+                or refs[0].get('kind') not in ('plane', 'face')
+                or refs[1].get('kind') not in ('datum_axis', 'sketch_curve')):
+            raise ValueError('Select a planar support and a straight construction axis or sketch curve.')
+        support_ref, axis_ref = refs
+        return perpendicular_plane_through_axis(plane_from_selection(support_ref, results, names),
+                                               axis_from_selection(axis_ref, results, names))
     if method == 'perpendicular_plane':
         if (kind != 'datum_plane' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) for ref in refs)
@@ -347,12 +644,15 @@ def build_construction(kind, args, results, names, number):
         index = resolve_reference(edge_ref, shape, source, body_names=names.get(source))
         return perpendicular_plane_through_edge(plane_from_selection(support_ref, results, names),
                                                 list(shape.edges())[index])
-    if method == 'point_two_edges':
+    if method in ('point_two_edges', POINT_LINE_CONIC, POINT_TWO_CIRCLES, POINT_TWO_CONICS):
         from UI.model.joint_edge_intersection import finite_edge_intersection
 
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) or ref.get('kind') != 'edge' for ref in refs)):
-            raise ValueError('Select two straight model edges that meet.')
+            raise ValueError('Select two model edges with one intersection.')
+        if method == POINT_TWO_CONICS and any(ref.get('version') != 3 or ref.get('body_frame') is not True
+                                               for ref in refs):
+            raise ValueError('Each edge needs a unique stable body identity.')
         edges = []
         for ref in refs:
             source = ref.get('feature_id')
@@ -361,7 +661,9 @@ def build_construction(kind, args, results, names, number):
                 raise ValueError('A selected edge is unavailable.')
             index = resolve_reference(ref, shape, source, body_names=names.get(source))
             edges.append(list(shape.edges())[index])
-        return finite_edge_intersection(*edges)
+        intersect = {POINT_LINE_CONIC: point_through_line_and_conic, POINT_TWO_CIRCLES: point_through_circular_edges,
+                     POINT_TWO_CONICS: point_through_conic_edges}
+        return intersect.get(method, finite_edge_intersection)(*edges)
     if method == 'point_three_planes':
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 3
                 or any(not isinstance(ref, dict) or ref.get('kind') not in ('plane', 'face') for ref in refs)):
@@ -379,30 +681,53 @@ def build_construction(kind, args, results, names, number):
         index = resolve_reference(reference, shape, source, body_names=names.get(source))
         geometry = list(shape.edges() if reference['kind'] == 'edge' else shape.faces())[index]
         return analytic_center(geometry)
-    if method == 'point_edge_plane':
+    if method in ('point_edge_plane', POINT_CONIC_PLANE):
         if (kind != 'datum_point' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) for ref in refs)):
-            raise ValueError('Select one straight edge and one planar face or reference plane.')
+            raise ValueError('Select one edge and one planar face or reference plane.')
         edge_ref, plane_ref = refs
         if edge_ref.get('kind') != 'edge' or plane_ref.get('kind') not in ('plane', 'face'):
-            raise ValueError('Select one straight edge and one planar face or reference plane.')
+            raise ValueError('Select one edge and one planar face or reference plane.')
         ref_id = edge_ref.get('feature_id')
         shape = results.get(ref_id)
         if shape is None or not hasattr(shape, 'edges'):
             raise ValueError('The selected edge is unavailable.')
         index = resolve_reference(edge_ref, shape, ref_id, body_names=names.get(ref_id))
-        return point_at_edge_and_plane(list(shape.edges())[index], plane_from_selection(plane_ref, results, names))
+        edge = list(shape.edges())[index]
+        allowed = CONIC_POINT_EDGES if method == POINT_CONIC_PLANE else (cad.GeomType.LINE,)
+        if edge.geom_type not in allowed:
+            raise ValueError('The selected edge no longer has the original intersection type.')
+        return point_at_edge_and_plane(edge, plane_from_selection(plane_ref, results, names))
     if method in ('plane_along_path', 'point_along_path'):
-        from UI.model.plane_along_path import object_station, plane_along_edge, point_along_edge, resolve_path_frame
+        from UI.model.plane_along_path import (
+            PATH_CHAIN, chain_object_station, object_station, path_chain_station, plane_along_edge, point_along_edge,
+            resolve_path_frame, resolve_path_chain,
+        )
 
         expected_kind = 'datum_plane' if method == 'plane_along_path' else 'datum_point'
         version2 = args.get('path_v2') is True
         modes = set(args) & {'relative', 'distance', 'object_offset'}
+        chain = args.get(PATH_CHAIN) is True
         if (kind != expected_kind or len(modes) != 1 or ('path_v2' in args and not version2)
-                or set(args) - {'method', 'references', 'path_v2', *modes}
+                or (PATH_CHAIN in args and not chain) or chain and version2
+                or set(args) - {'method', 'references', 'path_v2', PATH_CHAIN, *modes}
                 or not isinstance(refs, (list, tuple))):
             raise ValueError('Choose exactly one extent along the path.')
         mode, = modes
+        if chain:
+            if mode == 'object_offset':
+                if len(refs) < 4 or not isinstance(refs[-1], dict) or refs[-1].get('kind') not in OFFSET_OBJECT_KINDS:
+                    raise ValueError('Select an associative point on the path.')
+                edges, frame = resolve_path_chain(refs[:-1], results, names)
+                target = point_from_selection(refs[-1], results, names)
+                value = chain_object_station(edges, target) + number(args[mode])
+                mode = 'distance'
+                if abs(value) <= 1.e-8:
+                    value = 0.
+            else:
+                edges, frame = resolve_path_chain(refs, results, names)
+                value = number(args[mode])
+            return path_chain_station(edges, frame, mode, value, plane=expected_kind == 'datum_plane')
         if mode == 'object_offset':
             if (not version2 or len(refs) != 3 or not isinstance(refs[-1], dict)
                     or refs[-1].get('kind') not in OFFSET_OBJECT_KINDS):
@@ -422,6 +747,18 @@ def build_construction(kind, args, results, names, number):
         return plane_along_edge(edge, start, mode, value, body_frame=frame, extended=version2)
     if kind == 'datum_point':
         return point_from_selection(refs[0], results, names)
+    if method in (AXIS_NORMAL_CURVED, AXIS_NORMAL_CONE_TORUS):
+        if (kind != 'datum_axis' or not isinstance(refs, (list, tuple)) or len(refs) != 2
+                or any(not isinstance(ref, dict) for ref in refs)
+                or refs[0].get('kind') != 'face' or refs[1].get('kind') not in ('vertex', 'datum_point')):
+            raise ValueError('Select one supported curved face and a point on it.')
+        ref = refs[0]
+        source_id = ref.get('reference', {}).get('feature_id')
+        _, face = resolve_operation_geometry(ref, results.get(source_id), source_id, names.get(source_id))
+        allowed = CONE_TORUS_NORMAL_FACES if method == AXIS_NORMAL_CONE_TORUS else LEGACY_CURVED_NORMAL_FACES
+        if face.geom_type not in allowed:
+            raise ValueError('The selected face no longer has the original curved normal support.')
+        return axis_normal_on_curved_face(face, point_from_selection(refs[1], results, names))
     if method == 'axis_normal_through_point':
         if (kind != 'datum_axis' or not isinstance(refs, (list, tuple)) or len(refs) != 2
                 or any(not isinstance(ref, dict) for ref in refs)
@@ -530,7 +867,7 @@ def build_construction(kind, args, results, names, number):
 
 
 def selected_construction_references(manager, *, body_local_planes=False, body_local_vertices=False,
-                                     body_local_axes=False):
+                                     body_local_axes=False, curved_normal_faces=False):
     graph = manager.parametric_graph
     source_id = graph.latest_solid_id
     vertices = list(manager.current_part.vertices()) if manager.current_part is not None else []
@@ -566,6 +903,10 @@ def selected_construction_references(manager, *, body_local_planes=False, body_l
                 planes.append({'kind': 'face', 'reference': reference})
             else:
                 planes.append(manager.operation_geometry_selection('face', i))
+        elif curved_normal_faces and face.geom_type in CURVED_NORMAL_FACES:
+            ref = make_reference(source_id, manager.current_part, 'face', i, graph.body_names.get(source_id),
+                                 body_frame=True)
+            planes.append({'kind': 'face', 'reference': ref})
         elif body_local_axes and face.geom_type in ANALYTIC_AXIS_FACES:
             ref = make_reference(source_id, manager.current_part, 'face', i, graph.body_names.get(source_id),
                                  body_frame=True)

@@ -11,7 +11,9 @@ from UI.model.construction_display import DISPLAY_EXTENT, ExtentFrame, extend_da
 from UI.model.construction_geometry import selected_construction_references
 from UI.model.construction_size import fitted_plane_mesh
 from UI.model.feature_graph import Feature
-from UI.model.plane_along_path import native_path_length, resolve_path_frame
+from UI.model.plane_along_path import (
+    PATH_CHAIN, native_path_length, path_chain_length, resolve_path_frame, resolve_path_chain,
+)
 
 
 class PlaneAlongPathDialog(QtWidgets.QDialog):
@@ -20,17 +22,22 @@ class PlaneAlongPathDialog(QtWidgets.QDialog):
     title = 'Plane Along Path'
     edit_title = 'Edit Plane Along Path'
 
-    def __init__(self, manager, parent=None, *, references=(), extended=False, editing=None, translate=None):
+    def __init__(self, manager, parent=None, *, references=(), extended=False, chain=False, editing=None, translate=None):
         super().__init__(parent)
         self.manager, self.graph, self.editing = manager, manager.parametric_graph, editing
         self.translate = translate or (lambda value: value)
         text = self.translate
         self.feature = editing or Feature.create(self.title, self.result_kind, {
             'method': self.kind, 'references': list(references), 'relative': .5,
-            **({'path_v2': True} if extended else {}),
+            **({PATH_CHAIN: True} if chain else {'path_v2': True} if extended else {}),
         })
         params = self.feature.parameters
-        self.refs = params['references'][:2]
+        self.chain = params.get(PATH_CHAIN) is True
+        self.refs = params['references']
+        if not self.chain:
+            self.refs = self.refs[:2]
+        elif 'object_offset' in params:
+            self.refs = self.refs[:-1]
         self.extended = params.get('path_v2') is True
         self.setWindowTitle(text(self.edit_title if editing else self.title))
         self.preview = self.result_shape = self.candidate = None
@@ -65,7 +72,7 @@ class PlaneAlongPathDialog(QtWidgets.QDialog):
             if feature.kind == 'datum_point' and feature.id in self.eligible:
                 self.target.addItem(f'{index}. {feature.name}', {'kind': 'datum_point', 'feature_id': feature.id})
         selected, _, _ = selected_construction_references(manager, body_local_vertices=True)
-        if len(params['references']) == 3:
+        if 'object_offset' in params:
             choose_reference(self.target, params['references'][-1], text('Saved reference point'))
         elif len(selected) == 1 and selected[0].get('feature_id') in self.eligible:
             choose_reference(self.target, selected[0], text('Selected reference point'))
@@ -96,8 +103,12 @@ class PlaneAlongPathDialog(QtWidgets.QDialog):
         layout.addLayout(self.form)
         layout.addWidget(self.message)
         layout.addWidget(self.buttons)
-        edge, _, _ = resolve_path_frame(self.refs, self.graph.results, self.graph.body_names, extended=self.extended)
-        self.length = native_path_length(edge) if self.extended else edge.length
+        if self.chain:
+            edges, _ = resolve_path_chain(self.refs, self.graph.results, self.graph.body_names)
+            self.length = path_chain_length(edges)
+        else:
+            edge, _, _ = resolve_path_frame(self.refs, self.graph.results, self.graph.body_names, extended=self.extended)
+            self.length = native_path_length(edge) if self.extended else edge.length
         self.length_field.setText(f"{self.distance.textFromValue(self.length)} {manager.document_units}")
         for field in self.fields.values():
             field.valueChanged.connect(self.update_preview)
@@ -147,7 +158,9 @@ class PlaneAlongPathDialog(QtWidgets.QDialog):
             if self.manager.parametric_graph is not self.graph:
                 raise ValueError('The document changed. Open the construction command again.')
             params = {'method': self.kind, 'references': list(self.refs)}
-            if self.extended or on_object:
+            if self.chain:
+                params[PATH_CHAIN] = True
+            elif self.extended or on_object:
                 params['path_v2'] = True
             if on_object:
                 target = self.target.currentData()

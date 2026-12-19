@@ -49,6 +49,13 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.look_3d.clicked.connect(self.inspect_view)
         plane_controls.addWidget(self.look_3d)
         form.addRow('Drawing plane', plane_controls)
+        self.axis_lock = QtWidgets.QComboBox()
+        self.axis_lock.setAccessibleName('Scene axis lock')
+        self.axis_lock.setToolTip('Lock the next scene point to a local axis through the last point. Typed XYZ is unchanged.')
+        for label, index in (('Free in plane', -1), ('X', 0), ('Y', 1), ('Z', 2)):
+            self.axis_lock.addItem(label, index)
+        self.axis_lock.currentIndexChanged.connect(self._axis_lock_changed)
+        form.addRow('Scene axis lock', self.axis_lock)
         self.types = QtWidgets.QComboBox()
         self.types.setAccessibleName('3D curve type')
         for key, title in CURVE_TITLES.items():
@@ -84,6 +91,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self.point_index.currentIndexChanged.connect(self.load_point)
         form.addRow(self.point_index, self.update_point)
         self.controls.hide()
+        self._sync_axis_lock()
 
     @property
     def enabled(self):
@@ -173,6 +181,7 @@ class InlineSpatialSketch(QtWidgets.QWidget):
                     self.curves.setCurrentIndex(index)
             self._display_record_ids = keys
             self.sync_points()
+        self._sync_axis_lock()
         self.draw.setEnabled(not self.active and len(records) < MAX_SPATIAL_CURVES)
         self.add.setEnabled(self.active)
         self.done.setEnabled(self.active and (self.kind == 'line' or len(self.points) >= CURVE_MINIMUM[self.kind]))
@@ -224,7 +233,23 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         self._update_preview(None)
         manager.plotter.render()
 
+    def _sync_axis_lock(self):
+        axes = PLANE_AXES[self.plane.currentText()][:2]
+        available = self.kind == 'line' and bool(self.points)
+        for index in range(1, self.axis_lock.count()):
+            self.axis_lock.model().item(index).setEnabled(available and index - 1 in axes)
+        if not available or self.axis_lock.currentData() not in (-1, *axes):
+            with QtCore.QSignalBlocker(self.axis_lock):
+                self.axis_lock.setCurrentIndex(0)
+        self.axis_lock.setEnabled(available)
+
+    def _axis_lock_changed(self):
+        if self.active:
+            self._update_preview(None)
+            self._show_anchor()
+
     def change_plane(self, name):
+        self._sync_axis_lock()
         if not self.enabled or not self.manager.sketch_editing:
             return
         _, axes = self.basis()
@@ -246,23 +271,28 @@ class InlineSpatialSketch(QtWidgets.QWidget):
         world = manager._screen_to_drawing_plane(origin + anchor @ axes, axes[normal])
         point = axes @ (world - origin)
         point[normal] = anchor[normal]
+        locked = self.axis_lock.currentData()
+        varying = (locked,) if locked in PLANE_AXES[self.plane.currentText()][:2] else tuple(
+            index for index in range(3) if index != normal)
+        fixed = [index for index in range(3) if index not in varying]
+        point[fixed] = anchor[fixed]
         if manager.snap_to_points:
             sketch = manager.history_edit_graph.results[manager.history_edit_id]
             candidates = list(sketch.inline_spatial_points)
             candidates.extend(manager._history_snap_points())
             if candidates:
                 local = (np.asarray(candidates) - origin) @ axes.T
-                on_plane = local[np.abs(local[:, normal] - anchor[normal]) <= 1e-6]
-                if len(on_plane):
-                    distances = np.linalg.norm(on_plane - point, axis=1)
+                admissible = local[np.all(np.abs(local[:, fixed] - anchor[fixed]) <= 1e-6, axis=1)]
+                if len(admissible):
+                    distances = np.linalg.norm(admissible - point, axis=1)
                     nearest = int(np.argmin(distances))
                     if distances[nearest] <= max(.01, manager.plotter.camera.parallel_scale * .022):
-                        return on_plane[nearest]
+                        point[list(varying)] = admissible[nearest, list(varying)]
+                        return point
         if manager.snap_to_grid:
             step = manager.grid_step
-            for index in range(3):
-                if index != normal:
-                    point[index] = round(point[index] / step) * step
+            for index in varying:
+                point[index] = round(point[index] / step) * step
         return point
 
     def _update_preview(self, pointer):
@@ -300,9 +330,11 @@ class InlineSpatialSketch(QtWidgets.QWidget):
             center = origin + self.anchor @ axes
             size = max(.5, plotter.camera.parallel_scale * .10)
             plane_axes = PLANE_AXES[self.plane.currentText()][:2]
+            locked = self.axis_lock.currentData()
+            emphasized = (locked,) if locked in plane_axes else plane_axes
             for i, color in enumerate(('#d46460', '#53ac74', '#627ee4')):
                 mesh = pv.lines_from_points(np.asarray([center, center + size * axes[i]]))
-                self.triad_actors.append(plotter.add_mesh(mesh, color=color, line_width=3 if i in plane_axes else 1,
+                self.triad_actors.append(plotter.add_mesh(mesh, color=color, line_width=3 if i in emphasized else 1,
                                             pickable=False, reset_camera=False, render=False))
         if render:
             plotter.render()

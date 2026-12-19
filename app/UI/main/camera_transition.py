@@ -70,10 +70,7 @@ class CameraTransition(QtCore.QObject):
         self.animation.stop()
 
     def _can_rotate(self):
-        if self.manager.sketch_editing:
-            self.manager.status_callback('Finish the sketch before changing the viewing direction.')
-            return False
-        return True
+        return not (self.manager.sketch_editing and getattr(self.manager, 'interaction_locked', False))
 
     def orient(self, direction):
         if not self._can_rotate():
@@ -167,7 +164,9 @@ class CameraTransition(QtCore.QObject):
 
     def _start(self, start, target):
         self.stop()
-        if not self.animations_enabled:
+        # During sketching, use a single camera update, never a camera
+        # animation that could move the drawing plane under the next click.
+        if self.manager.sketch_editing or not self.animations_enabled:
             self._apply(target)
             return
         self.start_pose, self.target_pose = start, target
@@ -188,8 +187,9 @@ class CameraTransition(QtCore.QObject):
         position, focal, up = (np.array(record[key], dtype=float) for key in ('position', 'focal', 'up'))
         delta = position - focal
         target = _Pose(_orientation(delta, up), focal, np.linalg.norm(delta), record['scale'])
-        self.camera.SetParallelProjection(record['parallel'])
-        self.camera.SetViewAngle(record['angle'])
+        if not self.manager.sketch_editing:
+            self.camera.SetParallelProjection(record['parallel'])
+            self.camera.SetViewAngle(record['angle'])
         if animated:
             self._start(start, target)
         else:

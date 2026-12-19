@@ -1,4 +1,5 @@
-"""List and transactionally manage unresolved ordinary sketch projections."""
+"""List and transactionally manage unresolved sketch projections."""
+from copy import deepcopy
 from dataclasses import dataclass
 
 import build123d as cad
@@ -18,27 +19,30 @@ class LostProjection:
     issue: str
     can_relink: bool
     can_break: bool = False
+    surface_projection: bool = False
 
 
-_FREEZABLE_PLANAR_CURVES = {
+_FREEZABLE_EXACT_CURVES = {
     cad.GeomType.LINE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE, cad.GeomType.BEZIER, cad.GeomType.BSPLINE,
 }
 _MAX_GEOMETRY_PER_RECORD = 64
 _MAX_GROUP_GEOMETRY = 256
 
 
-def _can_freeze(fallback, linked_edges):
-    if not isinstance(fallback, dict) or fallback.get('space', 'sketch') != 'sketch':
+def _can_freeze(fallback, linked_edges, *, surface_projection):
+    expected_space = 'model' if surface_projection else 'sketch'
+    if not isinstance(fallback, dict) or fallback.get('space', 'sketch') != expected_space:
         return False
     edges, points = fallback.get('edges', []), fallback.get('points', [])
     if (not isinstance(edges, list) or not isinstance(points, list)
             or not 1 <= len(edges) + len(points) <= _MAX_GEOMETRY_PER_RECORD):
         return False
-    if any(not isinstance(point, list) or len(point) != 2 for point in points):
+    if (surface_projection and points
+            or any(not isinstance(point, list) or len(point) != 2 for point in points)):
         return False
     for name, _ in edges:
         matches = linked_edges.get(name, ())
-        if len(matches) != 1 or matches[0].geom_type not in _FREEZABLE_PLANAR_CURVES:
+        if len(matches) != 1 or matches[0].geom_type not in _FREEZABLE_EXACT_CURVES:
             return False
     return True
 
@@ -62,19 +66,25 @@ def lost_projections(graph, sketch_id):
     linked_edges = _named_curves(graph.results[sketch_id].linked_edges)
     for link in sketch.parameters.get('links', []):
         identifier = link['id']
-        if link['operation'] != 'project' or identifier not in issues:
+        if link['operation'] not in ('project', 'project_surface') or identifier not in issues:
             continue
-        source_id = link['source_id']
-        source = features.get(source_id)
-        if source is not None and (source.suppressed or source_id in graph.blocked):
+        source = features.get(link['source_id'])
+        surface_projection = link['operation'] == 'project_surface'
+        parent_ids = [link['source_id']]
+        if surface_projection:
+            parent_ids.append(link['target_face']['feature_id'])
+        if any(parent_id in features and (features[parent_id].suppressed or parent_id in graph.blocked)
+               for parent_id in parent_ids):
             continue
         fallback = link.get('fallback', {})
         single = len(fallback.get('edges', ())) + len(fallback.get('points', ())) == 1
         relink = (single and link['kind'] in ('edge', 'vertex', 'sketch_curve')
-                  or link['kind'] == 'face' and rectangular_face_relink_available(link, graph.results[sketch_id].plane))
+                  or not surface_projection and link['kind'] == 'face'
+                  and rectangular_face_relink_available(link, graph.results[sketch_id].plane))
         rows.append(LostProjection(identifier, link['kind'], source.name if source else 'Missing source',
                                    issues[identifier], relink,
-                                   _can_freeze(fallback, linked_edges)))
+                                   _can_freeze(fallback, linked_edges, surface_projection=surface_projection),
+                                   surface_projection))
     return tuple(rows)
 
 
@@ -88,7 +98,7 @@ def _current_lost_projections(graph, sketch_id, identifiers):
     rows = {item.identifier: item for item in lost_projections(graph, sketch_id)}
     if wanted - rows.keys():
         raise ValueError('One of these projections is no longer an unresolved reference in this sketch.')
-    params = next(step.parameters for step in graph.features if step.id == sketch_id)
+    params = deepcopy(next(step.parameters for step in graph.features if step.id == sketch_id))
     matches = [(rows[link['id']], i) for i, link in enumerate(params['links']) if link['id'] in wanted]
     return matches, params
 
@@ -143,10 +153,14 @@ def relink_lost_projection(graph, sketch_id, identifier, replacement, geometry):
         raise ValueError('The replacement must match the original projection type and identity.')
     last = restore_sketch_geometry(original['fallback'], graph.results[sketch_id].plane, identifier)
     if (len(last.points) != len(geometry.points) or last.spatial != geometry.spatial
-            or sorted((name, edge.geom_type.name) for name, edge in last.edges) !=
-               sorted((name, edge.geom_type.name) for name, edge in geometry.edges)):
+            or sorted((name, edge.geom_type.name, edge.is_closed) for name, edge in last.edges) !=
+               sorted((name, edge.geom_type.name, edge.is_closed) for name, edge in geometry.edges)):
         raise ValueError('Choose a replacement with the same curve type and projection topology.')
     fields = ('kind', 'operation', 'source_id', 'body_id', 'reference', 'curve', 'curve_reference')
+    if row.surface_projection:
+        if any(replacement.get(key) != original.get(key) for key in ('direction_mode', 'vector')):
+            raise ValueError('Relink must keep the original surface projection direction and mode.')
+        fields += ('direction_mode', 'vector', 'target_face')
     if any(item['id'] != identifier and all(item.get(key) == replacement.get(key) for key in fields)
            for item in params['links']):
         raise ValueError('That replacement is already projected into the sketch.')
@@ -197,19 +211,21 @@ def _prove_frozen_curves(before, after, plane, edges):
 
     old, new = (_named_curves(projectable_sketch_curves(result)) for result in (before, after))
     detached = _named_curves(after.detached_edges)
-    for name, frozen in edges:
+    for name, frozen, spatial in edges:
+        # Compare model-space curves in the world frame, not the sketch frame.
+        frame = cad.Plane.XY if spatial else plane
         identity = f'derived:{name}'
         previous, current = old.get(identity, ()), new.get(identity, ())
         if (len(previous) != 1 or len(current) != 1 or len(detached.get(name, ())) != 1
-                or any(not same_native_planar_curve(edge, frozen, plane) for edge in (*previous, *current))):
+                or any(not same_native_planar_curve(edge, frozen, frame) for edge in (*previous, *current))):
             raise ValueError('Breaking this link cannot preserve the exact projected curve identity.')
 
 
 def break_lost_projections(graph, sketch_id, identifiers):
-    """Freeze a group of cached planar links together with one dependency check."""
+    """Freeze a group of cached links together with one dependency check."""
     matches, params = _current_lost_projections(graph, sketch_id, identifiers)
     if any(not row.can_break for row, _ in matches):
-        raise ValueError('Break Link requires saved planar curves or points for every selected projection.')
+        raise ValueError('Break Link requires supported saved curves or points for every selected projection.')
     records = [params['links'][i] for _, i in matches]
     size = sum(len(link['fallback']['edges']) + len(link['fallback']['points']) for link in records)
     if size > _MAX_GROUP_GEOMETRY:
@@ -246,7 +262,10 @@ def _freeze_projection_records(graph, sketch_id, params, records):
     for link in records:
         identifier, saved = link['id'], link['fallback']
         geometry = restore_sketch_geometry(saved, before.plane, identifier)
-        edges.extend(geometry.edges)
+        if link['operation'] == 'project_surface' and not _can_freeze(
+                saved, _named_curves(before.linked_edges), surface_projection=True):
+            raise ValueError('This surface projection has no supported exact cached model-space curve.')
+        edges.extend((name, edge, geometry.spatial) for name, edge in geometry.edges)
         points.extend(geometry.points)
         detached.append({'id': identifier, 'geometry': saved})
 

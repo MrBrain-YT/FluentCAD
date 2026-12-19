@@ -2,14 +2,20 @@
 from dataclasses import replace
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 import build123d as cad
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
-from UI.model.construction_geometry import perpendicular_plane_through_edge
+from UI.model.construction_geometry import (
+    PERPENDICULAR_PLANE_AXIS, perpendicular_plane_through_axis, perpendicular_plane_through_edge,
+)
 from UI.model.feature_graph import Feature, FeatureGraph
 from UI.model.geometry_references import make_reference
+from UI.model.sketch_projection_curves import projectable_sketch_curves
+from UI.model.snapshot import load_snapshot, save_snapshot
+from test_sheet_base_flange import archive_version
 
 
 class PerpendicularPlaneTest(unittest.TestCase):
@@ -32,6 +38,70 @@ class PerpendicularPlaneTest(unittest.TestCase):
                 perpendicular_plane_through_edge(support, edge)
         with self.assertRaisesRegex(ValueError, 'straight'):
             perpendicular_plane_through_edge(support, cad.Edge.make_circle(4.))
+
+    def test_contained_datum_axis_and_named_sketch_line_replay_and_reopen(self):
+        stock = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [10, 8, 6]})
+        support = Feature.create('Support', 'datum_plane', {})
+        offset = Feature.create('Offset YZ', 'datum_plane', {'origin': ['station', 0., 0.], 'normal': [1., 0., 0.]})
+        support_ref = {'kind': 'plane', 'feature_id': support.id}
+        axis = Feature.create('Intersection', 'datum_axis', {'method': 'axis_two_planes',
+                              'references': [support_ref, {'kind': 'plane', 'feature_id': offset.id}]})
+        sketch = Feature.create('Construction sketch', 'planar_sketch', {
+            'entities': [{'type': 'line', 'points': ['a', 'b']}],
+            'points': {'a': [2., 4.], 'b': [8., 4.]},
+        }, support.id)
+        graph = FeatureGraph([stock, support, offset, axis, sketch], {'station': 5.})
+        (key, _), = projectable_sketch_curves(graph.results[sketch.id])
+        from_axis = Feature.create('Through axis', 'datum_plane', {'method': PERPENDICULAR_PLANE_AXIS,
+                                   'references': [support_ref, {'kind': 'datum_axis', 'feature_id': axis.id}]})
+        from_curve = Feature.create('Through curve', 'datum_plane', {'method': PERPENDICULAR_PLANE_AXIS,
+                                    'references': [support_ref, {'kind': 'sketch_curve', 'feature_id': sketch.id,
+                                                                  'curve': key}]})
+        graph = graph.inserting(len(graph.features), [from_axis, from_curve])
+        self.assertAlmostEqual(graph.results[from_axis.id].origin.X, 5.)
+        self.assertAlmostEqual(graph.results[from_curve.id].origin.Y, 4.)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'axis-perpendicular.fcad'
+            save_snapshot(path, graph.latest_solid, [], [], feature_graph=graph)
+            self.assertEqual(archive_version(path), 115)
+            restored = load_snapshot(path, include_feature_graph=True)[-1]
+        restored.set_parameters({'station': 3.})
+        self.assertAlmostEqual(restored.results[from_axis.id].origin.X, 3.)
+        self.assertAlmostEqual(restored.results[from_curve.id].origin.Y, 4.)
+        self.assertIn(from_axis.id, restored.replacing(replace(axis, suppressed=True)).blocked)
+        for tilted in (cad.Axis((1, 2, 3), (1, 0, 0)), cad.Axis((0, 0, 0), (1, 0, 1))):
+            with self.assertRaisesRegex(ValueError, 'entirely in the support'):
+                perpendicular_plane_through_axis(cad.Plane.XY, tilted)
+
+    def test_construction_command_accepts_contained_datum_axis_and_rejects_ambiguous_selection(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        from UI.main.content import LayoutManager
+
+        support = Feature.create('XY', 'datum_plane', {})
+        zx = Feature.create('YZ', 'datum_plane', {'normal': [1, 0, 0]})
+        axis = Feature.create('Intersection', 'datum_axis', {'method': 'axis_two_planes',
+                              'references': [{'kind': 'plane', 'feature_id': step.id} for step in (support, zx)]})
+        graph = FeatureGraph([support, zx, axis])
+        owner = LayoutManager.__new__(LayoutManager)
+        owner.action_manager = SimpleNamespace(parametric_graph=graph)
+        owner.report_status = Mock()
+        owner.add_construction_feature = Mock()
+        source = {'kind': 'plane', 'feature_id': support.id}
+        selected_axis = {'kind': 'datum_axis', 'feature_id': axis.id}
+
+        with patch('UI.model.construction_geometry.selected_construction_references',
+                   return_value=([], [source], [selected_axis])):
+            self.assertTrue(owner.create_perpendicular_plane(graph))
+        prepared, = owner.add_construction_feature.call_args.args
+        self.assertEqual(prepared.parameters['method'], PERPENDICULAR_PLANE_AXIS)
+        self.assertEqual(prepared.parameters['references'], [source, selected_axis])
+
+        with patch('UI.model.construction_geometry.selected_construction_references',
+                   return_value=([], [source], [selected_axis, selected_axis])):
+            self.assertFalse(owner.create_perpendicular_plane(graph))
+        owner.add_construction_feature.assert_called_once()
 
     def test_reference_plane_tilt_rebuilds_and_off_support_move_is_rejected(self):
         stock = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [10, 8, 6]})

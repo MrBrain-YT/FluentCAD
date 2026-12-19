@@ -28,6 +28,7 @@ class SketchRedefinition:
     extrusions: tuple
     rotation: float = 0.
     tilt: float = 0.
+    fixed_curves: tuple = ()
 
 
 class SketchFrameChange:
@@ -49,6 +50,29 @@ class SketchFrameChange:
         return shape.translate(self.shift) if self.parallel else shape.moved(self.location)
 
 
+def _fixed_spatial_curves(params, sketch):
+    """Only exact, detached curves wholly excluded from the planar profiles."""
+    names = {name for name, _ in sketch.spatial_edges}
+    expected = set()
+    for item in params.get('detached_links', ()):
+        saved = item['geometry']
+        if saved.get('space', 'sketch') == 'sketch':
+            continue
+        for name, _ in saved['edges']:
+            if name in expected:
+                raise ValueError('A detached spatial curve does not have a unique identity.')
+            expected.add(name)
+        if saved['points'] or not saved['edges']:
+            raise ValueError('Redefine does not move spatial, included, or intersection reference points.')
+    supported = {cad.GeomType.LINE, cad.GeomType.CIRCLE, cad.GeomType.ELLIPSE,
+                 cad.GeomType.BEZIER, cad.GeomType.BSPLINE}
+    curves = {name: edge for name, edge in sketch.detached_edges if name in expected}
+    if (names != expected or not expected <= sketch.off_plane_edge_names or curves.keys() != expected
+            or any(curve.geom_type not in supported for curve in curves.values())):
+        raise ValueError('Redefine does not move spatial, included, or intersection geometry with live links or planar profiles.')
+    return curves
+
+
 def _named_sketch(graph, sketch_id):
     steps = graph.features
     index = next((i for i, step in enumerate(steps) if step.id == sketch_id), None)
@@ -59,10 +83,9 @@ def _named_sketch(graph, sketch_id):
     result = graph.results[sketch_id]
     linked = params.get('links', ())
     detached = params.get('detached_links', ())
-    if (params.get('inline_spatial_curves') or result.off_plane_edge_names
-            or any(item['geometry'].get('space', 'sketch') != 'sketch' for item in detached)
-            or any(link.get('operation') != 'project' for link in linked)):
+    if params.get('inline_spatial_curves') or any(link.get('operation') != 'project' for link in linked):
         raise ValueError('Redefine does not move spatial, included, or intersection sketch geometry.')
+    _fixed_spatial_curves(params, result)
     if linked and graph.link_issues.get(sketch_id):
         raise ValueError('Resolve the lost projections before redefining the sketch plane.')
 
@@ -180,7 +203,13 @@ def _match_profiles(before, after):
     return ((face, profiles[key]) for key, face in zip(old_keys, before.profiles))
 
 
-def _same_local_sketch(old, new, transform):
+def _same_local_sketch(old, new, transform, fixed):
+    from UI.model.sketch_curve_identity import same_native_planar_curve
+
+    stationary = {name: edge for name, edge in new.spatial_edges}
+    if stationary.keys() != fixed.keys() or any(
+            not same_native_planar_curve(edge, stationary[name], cad.Plane.XY) for name, edge in fixed.items()):
+        return False
     a, b = old.constraint_status, new.constraint_status
     profiles = _match_profiles(old, new)
     if ((a is None) != (b is None) or len(old.profiles) != len(new.profiles) or profiles is None):
@@ -193,7 +222,9 @@ def _same_local_sketch(old, new, transform):
             return False
     for group in ('projectable_curves', 'linked_edges', 'detached_edges', 'offset_edges', 'corner_edges',
                   'mirror_edges', 'pattern_edges'):
-        if not _same_curves(getattr(old, group), getattr(new, group), transform):
+        original, moved = (tuple((name, edge) for name, edge in getattr(sketch, group)
+                                 if group != 'detached_edges' or name not in fixed) for sketch in (old, new))
+        if not _same_curves(original, moved, transform):
             return False
     for group in ('linked_points', 'detached_points'):
         before, after = getattr(old, group), getattr(new, group)
@@ -213,22 +244,29 @@ def _same_local_sketch(old, new, transform):
 
 
 def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False):
-    steps, _, _, source = _named_sketch(graph, sketch_id)
+    steps, _, sketch, source = _named_sketch(graph, sketch_id)
     choices = compatible_redefine_planes(graph, sketch_id, allow_reorient=allow_reorient)
     choice = next((item for item in choices if item.identifier == plane_id), None)
     if choice is None:
         if allow_reorient:
             raise ValueError('Choose an earlier datum with a different origin or orientation.')
         raise ValueError('Choose an earlier, different parallel datum plane with the same local axes.')
+    original = graph.results[sketch_id]
+    fixed = _fixed_spatial_curves(sketch.parameters, original)
+    target = graph.results[plane_id]
+    for edge in fixed.values():
+        bounds = target.to_local_coords(edge).bounding_box()
+        if max(abs(bounds.min.Z), abs(bounds.max.Z)) <= 1.e-6:
+            raise ValueError('The new plane would turn a fixed 3D curve into a planar profile boundary.')
     extrusions = _isolated_extrusions(steps, graph, sketch_id)
     candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
     candidate.edit(sketch_id, input_id=plane_id)
     if (graph.latest_solid_id != candidate.latest_solid_id or candidate.blocked.keys() - graph.blocked.keys()
             or candidate.link_issues != graph.link_issues):
         raise ValueError('Changing the sketch plane would break another model dependency.')
-    original, changed = graph.results[sketch_id], candidate.results[sketch_id]
+    changed = candidate.results[sketch_id]
     transform = SketchFrameChange(source, changed.plane)
-    if not _same_local_sketch(original, changed, transform) or graph.measurements.get(sketch_id) != candidate.measurements.get(sketch_id):
+    if not _same_local_sketch(original, changed, transform, fixed) or graph.measurements.get(sketch_id) != candidate.measurements.get(sketch_id):
         if original.linked_edges or original.linked_points:
             raise ValueError('The selected plane changes the local projected geometry. Keep this plane or break the link first.')
         raise ValueError('Cannot preserve local coordinates, constraints, or exact profile identities on this plane.')
@@ -244,4 +282,5 @@ def redefine_sketch_plane(graph, sketch_id, plane_id, *, allow_reorient=False):
         if (not old or len(old) != len(new) or graph.body_names[step.id] != candidate.body_names[step.id]
                 or any(not _same_moved_geometry(a, b, transform, 'volume') for a, b in zip(old, new))):
             raise ValueError(f'“{step.name}” did not rebuild as the same exact body on the new plane.')
-    return SketchRedefinition(candidate, choice.shift, tuple(step.name for step in extrusions), transform.rotation, transform.tilt)
+    return SketchRedefinition(candidate, choice.shift, tuple(step.name for step in extrusions),
+                              transform.rotation, transform.tilt, tuple(fixed))

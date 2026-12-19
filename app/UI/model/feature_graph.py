@@ -194,6 +194,9 @@ def feature_dependencies(feature):
         if isinstance(refs, list):
             dependencies.update(ref[id_key] for ref in refs if isinstance(ref, dict)
                                 and isinstance(ref.get(id_key), str))
+    if feature.kind == 'planar_sketch' and isinstance(args.get('links'), list):
+        dependencies.update(link['pose_source'] for link in args['links'] if isinstance(link, dict)
+                            and link.get('kind') == 'component_origin' and isinstance(link.get('pose_source'), str))
     if feature.kind == 'form_bridge' and isinstance(end := args.get('end'), str):
         dependencies.add(end)
     if feature.kind == 'patch_rectangular_bezier_rail' and isinstance(rail := args.get('rail_source'), str):
@@ -1119,6 +1122,7 @@ class FeatureGraph:
                     dependencies = {link['source_id'] for link in links}
                     dependencies.update(link['target_face']['feature_id'] for link in links
                                         if link['operation'] == 'project_surface')
+                    dependencies.update(link['pose_source'] for link in links if link['kind'] == 'component_origin')
                     if feature.id in dependencies or (dependencies & all_ids) - seen:
                         raise ValueError('A sketch link points to a later feature or creates a cycle.')
                     inactive = {link['source_id'] for link in links
@@ -1134,12 +1138,29 @@ class FeatureGraph:
                     for link in links:
                         source_id = link['source_id']
                         if link['operation'] == 'project_surface':
-                            from UI.model.project_to_surface import rebuild_surface_projection
+                            from UI.model.project_to_surface import (
+                                SurfaceProjectionReferenceLost, rebuild_surface_projection,
+                            )
                             target_id = link['target_face']['feature_id']
-                            geometry = rebuild_surface_projection(
-                                link, results.get(source_id), results.get(target_id), body_names.get(target_id))
-                            # Cache only for an explicit future Break Link. A failed rebuild must
-                            # never substitute stale geometry that is no longer on the face.
+                            try:
+                                geometry = rebuild_surface_projection(
+                                    link, results.get(source_id), results.get(target_id), body_names.get(target_id))
+                            except SurfaceProjectionReferenceLost as exc:
+                                if 'fallback' not in link:
+                                    raise
+                                geometry = restore_sketch_geometry(link['fallback'], source, link['id'])
+                                if not geometry.spatial or geometry.points or not geometry.edges:
+                                    raise ValueError('Invalid saved surface projection geometry.') from exc
+                                # Keep the last model-space curves visibly unresolved. Do not
+                                # hide invalid new geometry (e.g. projection outside a trim).
+                                link_issues.setdefault(feature.id, {})[link['id']] = str(exc)
+                            else:
+                                link['fallback'] = freeze_sketch_geometry(geometry, source)
+                            linked.append(geometry)
+                            continue
+                        if link['kind'] == 'component_origin':
+                            from UI.model.sketch_component_origin import rebuild_origin_link
+                            geometry = rebuild_origin_link(link, features[:index], results, source)
                             link['fallback'] = freeze_sketch_geometry(geometry, source)
                             linked.append(geometry)
                             continue

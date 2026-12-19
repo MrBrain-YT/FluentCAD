@@ -1,5 +1,6 @@
-"""Review safe horizontal/vertical constraints on selected straight sketch segments."""
+"""Review safe angular constraints on selected straight sketch segments."""
 from dataclasses import dataclass
+from itertools import combinations
 import math
 
 import build123d as cad
@@ -11,6 +12,7 @@ from UI.model.sketch_constraints import segment_reference
 
 ANGLE_TOLERANCE = 3.
 MAX_SUGGESTIONS = 12
+MAX_PAIR_SEGMENTS = 48
 COLOR = '#1a9d83'
 
 
@@ -19,10 +21,16 @@ class AxisSuggestion:
     kind: str
     names: tuple
     error: float
+    other: tuple = ()
+
+    @property
+    def groups(self):
+        return (self.names, self.other) if self.other else (self.names,)
 
     @property
     def label(self):
-        return f'{self.kind.title()} · {"–".join(self.names)} ({self.error:.2f}° off)'
+        pairs = ' / '.join('–'.join(pair) for pair in self.groups)
+        return f'{self.kind.title()} · {pairs} ({self.error:.2f}° off)'
 
 
 def axis_suggestions(state, segments):
@@ -45,6 +53,31 @@ def axis_suggestions(state, segments):
     return sorted(suggestions.values(), key=lambda item: (item.error, item.kind, item.names))[:MAX_SUGGESTIONS]
 
 
+def angular_suggestions(state, segments):
+    axes = axis_suggestions(state, segments)
+    # Near-axis lines already have the more direct axis suggestion. Only pair
+    # oblique lines, so proposing another relation cannot replace that intent.
+    limit = math.sin(math.radians(ANGLE_TOLERANCE))
+    oblique = []
+    for names in sorted(set(tuple(sorted(segment)) for segment in segments)):
+        if len(names) != 2 or any(name not in state.points for name in names):
+            continue
+        vector = state.points[names[1]] - state.points[names[0]]
+        length = float(np.linalg.norm(vector))
+        if length > 1.e-7 and np.min(np.abs(vector)) / length > limit:
+            oblique.append((names, vector / length))
+        if len(oblique) >= MAX_PAIR_SEGMENTS:
+            break
+    pairs = []
+    for (first, a), (second, b) in combinations(oblique, 2):
+        sine = abs(a[0] * b[1] - a[1] * b[0])
+        cosine = abs(float(np.dot(a, b)))
+        kind, error = ('parallel', sine) if sine <= cosine else ('perpendicular', cosine)
+        if error <= limit:
+            pairs.append(AxisSuggestion(kind, first, math.degrees(math.asin(error)), second))
+    return (axes + sorted(pairs, key=lambda proposal: (proposal.error, proposal.kind, proposal.groups)))[:MAX_SUGGESTIONS]
+
+
 def solve_suggestions(graph, sketch_id, suggestions):
     """Accept only rank-reducing candidates, without changing unrelated geometry."""
     current = graph
@@ -52,17 +85,18 @@ def solve_suggestions(graph, sketch_id, suggestions):
     original = graph.results[sketch_id].constraint_status
     displacement = {}
     for suggestion in suggestions:
-        a, b = suggestion.names
-        line_budget = 2 * np.linalg.norm(original.points[b] - original.points[a]) * math.sin(math.radians(ANGLE_TOLERANCE))
-        for name in suggestion.names:
-            displacement[name] = max(displacement.get(name, 0.), line_budget)
+        for a, b in suggestion.groups:
+            budget = 2 * np.linalg.norm(original.points[b] - original.points[a]) * math.sin(math.radians(ANGLE_TOLERANCE))
+            for name in (a, b):
+                displacement[name] = max(displacement.get(name, 0.), budget)
     for suggestion in suggestions:
         params = next(item.parameters for item in current.features if item.id == sketch_id)
         constraints = params.setdefault('constraints', [])
-        if any(item['kind'] == suggestion.kind and set(item['entities'][0]) == set(suggestion.names)
+        key = {frozenset(group) for group in suggestion.groups}
+        if any(item['kind'] == suggestion.kind and {frozenset(group) for group in item['entities']} == key
                for item in constraints):
             continue
-        constraints.append({'kind': suggestion.kind, 'entities': [list(suggestion.names)]})
+        constraints.append({'kind': suggestion.kind, 'entities': [list(group) for group in suggestion.groups]})
         try:
             candidate = FeatureGraph.from_data(current.to_data(), previous=current)
             candidate.edit(sketch_id, parameters=params)
@@ -71,7 +105,7 @@ def solve_suggestions(graph, sketch_id, suggestions):
         before, after = (item.results[sketch_id].constraint_status for item in (current, candidate))
         if after.degrees_of_freedom >= before.degrees_of_freedom:
             continue
-        allowed = {name for item in (*accepted, suggestion) for name in item.names}
+        allowed = {name for item in (*accepted, suggestion) for group in item.groups for name in group}
         if (candidate.blocked.keys() - graph.blocked.keys()
                 or any(issues.keys() - graph.link_issues.get(key, {}).keys()
                        for key, issues in candidate.link_issues.items())
@@ -104,10 +138,10 @@ class SketchAutoConstrainSession:
                 segments.append(reference[1])
         if not segments:
             raise ValueError('Select one or more native straight sketch segments first.')
-        proposals = axis_suggestions(sketch.constraint_status, segments)
+        proposals = angular_suggestions(sketch.constraint_status, segments)
         self.candidate, self.suggestions = solve_suggestions(self.graph, self.sketch_id, proposals)
         if not self.suggestions:
-            raise ValueError(f'No safe new horizontal or vertical constraints within {ANGLE_TOLERANCE:g}°.')
+            raise ValueError(f'No safe new angular constraints within {ANGLE_TOLERANCE:g}°.')
         self.accepted = self.suggestions
         self.preview = []
 
@@ -116,8 +150,9 @@ class SketchAutoConstrainSession:
         if self.preview or not self.accepted:
             return
         state = self.candidate.results[self.sketch_id].constraint_status
-        for proposal in self.accepted:
-            a, b = (manager.get_global_pos_in_sketch(state.points[name]) for name in proposal.names)
+        groups = dict.fromkeys(group for proposal in self.accepted for group in proposal.groups)
+        for group in groups:
+            a, b = (manager.get_global_pos_in_sketch(state.points[name]) for name in group)
             if np.linalg.norm(b - a) > 1e-7:
                 self.preview.append(manager.draw_sketch_edge(cad.Edge.make_line(tuple(a), tuple(b)), COLOR, 5,
                                                             pickable=False))

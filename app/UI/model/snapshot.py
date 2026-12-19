@@ -25,6 +25,7 @@ from UI.model.sketch_corners import has_v40_sketch_corner_manifest
 from UI.model.document_units import validate_units
 from UI.model.surface_body import (CYLINDER_EXTEND_KIND, CYLINDER_OFFSET_KIND, POINT_PATCH_KIND, SWEEP_ARC_SURFACE_KIND, SPLIT_TRIM_SURFACE_KIND, TOLERANT_OPEN_SHELL_KIND, RESTORE_OUTER_TRIM_KIND, EXTEND_OPPOSITE_SURFACE_KIND, TWO_POINT_PATCH_KIND,
                                    has_surface_manifest)
+from UI.model.project_to_surface import CIRCULAR_CLOSEST_MODES, PARALLEL_CURVE_MODES
 from UI.model.project_to_surface import has_sketch_surface_projection_manifest
 from UI.model.sketch_links import has_sketch_vertex_projection_manifest
 from UI.model.sketch_text_layout import has_advanced_sketch_text_manifest
@@ -491,6 +492,77 @@ def _joint_frame_capabilities(manifest):
     return adjustments, direction, body_lock, multiple_rigid, target_adjustment
 
 
+def _feature_records(manifest, kind):
+    for graph in _snapshot_graph_records(manifest):
+        if isinstance(graph, dict) and isinstance(graph.get('features'), list):
+            for step in graph['features']:
+                if (isinstance(step, dict) and step.get('kind') == kind
+                        and isinstance(args := step.get('parameters'), dict)):
+                    yield args
+
+
+_PROJECTION_ARCHIVE_MODES = (
+    (94, ('closest',)),
+    (95, ('intersection',)),
+    (107, ('closest_sphere',)),
+    (108, ('intersection_cylinder',)),
+    (109, PARALLEL_CURVE_MODES),
+    (135, ('intersection_sphere',)),
+    (143, tuple(mode for mode in CIRCULAR_CLOSEST_MODES if mode != 'closest_circle_cone')),
+    (170, ('intersection_cone',)),
+    (174, ('closest_circle_cone',)),
+    (175, ('closest_cone',)),
+    (186, ('closest_trim_cylinder',)),
+    (192, ('closest_sector_arc_cylinder',)),
+)
+_PROJECTION_ARCHIVE_VERSIONS = frozenset({96, *(version for version, _ in _PROJECTION_ARCHIVE_MODES)})
+
+
+def _advanced_projection_archive_version(manifest):
+    version = next((version for version, modes in reversed(_PROJECTION_ARCHIVE_MODES)
+                    if any(has_sketch_surface_projection_manifest(manifest, mode) for mode in modes)), 0)
+    if version < 96 and any(isinstance(links := args.get('links'), list)
+                             and any(isinstance(link, dict) and link.get('kind') == 'component_origin'
+                                     for link in links)
+                             for args in _feature_records(manifest, 'planar_sketch')):
+        return 96
+    return version
+
+
+_CONSTRUCTION_ARCHIVE_VERSIONS = (115, 116, 117, 118, 173, 177, 178, 179, 185, 204)
+
+
+def _sketch_construction_archive_version(manifest):
+    from UI.model.construction_geometry import (
+        AXIS_NORMAL_CONE_TORUS, AXIS_NORMAL_CURVED, PERPENDICULAR_PLANE_AXIS,
+        POINT_CONIC_PLANE, POINT_LINE_CONIC, POINT_TWO_CIRCLES, POINT_TWO_CONICS,
+    )
+    from UI.model.plane_along_path import PATH_CHAIN
+
+    versions = {
+        ('datum_plane', PERPENDICULAR_PLANE_AXIS): 115,
+        ('datum_axis', AXIS_NORMAL_CURVED): 173,
+        ('datum_axis', AXIS_NORMAL_CONE_TORUS): 179,
+        ('datum_point', POINT_CONIC_PLANE): 177,
+        ('datum_point', POINT_LINE_CONIC): 178,
+        ('datum_point', POINT_TWO_CIRCLES): 185,
+        ('datum_point', POINT_TWO_CONICS): 204,
+    }
+    version = 0
+    for kind in ('datum_plane', 'datum_axis', 'datum_point'):
+        for args in _feature_records(manifest, kind):
+            method = args.get('method')
+            if not isinstance(method, str):
+                continue
+            required = versions.get((kind, method), 0)
+            if args.get(PATH_CHAIN) is True and method in ('plane_along_path', 'point_along_path'):
+                refs = args.get('references')
+                required = (118 if isinstance(refs, list) and refs and isinstance(refs[0], dict)
+                            and refs[0].get('kind') == 'edge' else 117 if 'object_offset' in args else 116)
+            version = max(version, required)
+    return version
+
+
 _FORM_ARCHIVE_VERSIONS = (150, 151, 154, 193, 194, 211)
 
 
@@ -720,7 +792,9 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
         manifest['version'] = 78
     if _has_face_pattern_manifest(manifest):
         manifest['version'] = 79
-    manifest['version'] = max(manifest['version'], _form_archive_version(manifest))
+    manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
+                              _advanced_projection_archive_version(manifest),
+                              _sketch_construction_archive_version(manifest))
     payload = json.dumps(manifest)
     if len(payload.encode('utf-8')) > MAX_ENTRY_BYTES:
         raise ValueError('The model and its parametric history exceed the snapshot size limit.')
@@ -920,9 +994,18 @@ def _snapshot_archive(path):
 
             manifest = json.loads(read('manifest.json'))
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
-                    or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_FORM_ARCHIVE_VERSIONS)):
+                    or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
+                                                                         *_CONSTRUCTION_ARCHIVE_VERSIONS)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
+            projection_version = _advanced_projection_archive_version(manifest)
+            if (version < projection_version or
+                    (version in _PROJECTION_ARCHIVE_VERSIONS and version != projection_version)):
+                raise ValueError('Unsupported surface projection archive data.')
+            construction_version = _sketch_construction_archive_version(manifest)
+            if (version < construction_version or
+                    (version in _CONSTRUCTION_ARCHIVE_VERSIONS and version != construction_version)):
+                raise ValueError('Unsupported construction archive data.')
             form_version = _form_archive_version(manifest)
             if ((version in _FORM_ARCHIVE_VERSIONS and version != form_version)
                     or form_version > version):

@@ -67,6 +67,8 @@ class ActionManager():
         self.document_units = 'mm'
         self.dimension_precision = (3, 3)
         self.auto_look_at_sketch = True
+        self.auto_project_reference_edges = False
+        self.auto_project_coplanar_geometry = False
         self.scene_filters = {'profile', 'plane', 'curve', 'point', 'vertex', 'edge', 'face', 'constraint', 'text'}
         self.selection_through = True
         self.selection_shape = 'window'
@@ -508,6 +510,11 @@ class ActionManager():
                                        self.parametric_graph.body_names.get(source_id), anchor=point)
             self.sketch_plane_support = (source_id, reference)
         self._start_sketch(np.asarray(tuple(face.normal_at())), center)
+        if self.auto_project_reference_edges and self.parametric_graph is not None:
+            draft, identifier = self.new_sketch_candidate(allow_empty=True)
+            if projected := self._auto_project_face_sketch(draft, identifier):
+                self.promote_current_sketch(allow_empty=True, draft=(projected, identifier))
+                self.status_callback('Reference face edges projected into the new sketch.')
 
     def _select_profile(self, toggle=False, picked_actor=None, *, occlude_with_solid=False):
         actors = [self.plotter.actors.get(profile["name"]) for profile in self.profiles]
@@ -1736,12 +1743,12 @@ class ActionManager():
             self.parametric_sketch_id = None
             self.create_profile_mesh()
 
-    def insert_origin_sketch(self, step, origin):
+    def insert_origin_sketch(self, step, origin, *, displayed=None):
         graph = self.parametric_graph
         if graph is None or origin not in ORIGIN_NORMALS:
             raise ValueError('Choose a model history marker and an origin plane.')
         plane = Feature.create('Sketch plane', 'datum_plane', {'normal': list(ORIGIN_NORMALS[origin])})
-        self._insert_history_sketch(step, plane)
+        self._insert_history_sketch(step, plane, displayed=displayed)
 
     def _historical_sketch_face(self, step, index):
         graph = self.parametric_graph
@@ -1769,12 +1776,24 @@ class ActionManager():
         plane = Feature.create('Sketch plane', 'datum_plane', {'face': reference}, solid_id)
         self._insert_history_sketch(step, plane)
 
-    def _insert_history_sketch(self, step, plane):
+    def _insert_history_sketch(self, step, plane, *, displayed=None):
         graph = self.parametric_graph
         sketch = Feature.create('Sketch', 'planar_sketch', {'entities': []}, plane.id)
         candidate = graph.inserting(step, (plane, sketch))
-        solid = graph.results.get(graph.solid_id_at(step))
-        self.start_history_sketch(sketch.id, draft_graph=candidate, is_new=True, reference_solid=solid)
+        projected = self._auto_project_face_sketch(candidate, sketch.id)
+        notice = 'Reference face edges projected into the new sketch.'
+        source_id = graph.solid_id_at(step)
+        if (not projected and displayed is not None and self.auto_project_coplanar_geometry
+                and 'face' not in plane.parameters and source_id is not None and displayed[0] == source_id
+                and displayed[1]):
+            from UI.model.sketch_automatic_projection import project_coplanar_face_edges
+
+            projected = project_coplanar_face_edges(candidate, sketch.id, source_id, displayed[1])
+            notice = 'Visible coplanar face edges projected into the new sketch.'
+        self.start_history_sketch(sketch.id, draft_graph=projected or candidate, is_new=True,
+                                  reference_solid=graph.results.get(source_id))
+        if projected:
+            self.status_callback(notice)
 
     def start_history_sketch(self, feature_id, *, draft_graph=None, is_new=False, reference_solid=None):
         if self.active_component_occurrence is not None:
@@ -1873,12 +1892,12 @@ class ActionManager():
         graph, sketch_id = self.new_sketch_candidate(allow_empty=True)
         return {'graph': graph.to_data(), 'sketch_id': sketch_id, 'is_new': True}
 
-    def promote_current_sketch(self, allow_empty=False):
+    def promote_current_sketch(self, allow_empty=False, *, draft=None):
         if not self.sketch_editing or self.history_edit_id is not None:
             raise ValueError('Start a new sketch first.')
         if self.parametric_graph is None and self.current_part is not None:
             raise ValueError('Convert the legacy model to parametric before using this command.')
-        candidate, feature_id = self.new_sketch_candidate(allow_empty=allow_empty)
+        candidate, feature_id = draft if draft is not None else self.new_sketch_candidate(allow_empty=allow_empty)
         sketch_data = self.get_current_sketch_data()
         self.history_edit_id, self.history_edit_graph = feature_id, candidate
         self.history_selection = None
@@ -2165,7 +2184,38 @@ class ActionManager():
     def preselected_sketch_link_source(self, kind, single=False):
         return self._preselected_sketch_link(kind, single)[0]
 
-    def start_sketch_surface_projection(self, source_id, target_id, settings):
+    def project_sketch_component_origin(self, source_id, occurrence, pose):
+        from UI.model.sketch_component_origin import KIND, make_origin_link, origin_choices
+
+        if not self.sketch_editing:
+            raise ValueError('Select a sketch plane first.')
+        if self.history_edit_id is None:
+            self.promote_current_sketch(allow_empty=True)
+        else:
+            self.flush_history_tools()
+        graph, key = self.history_edit_graph, self.history_edit_id
+        choice = origin_choices(graph, key, self.active_component_occurrence).get(source_id)
+        if choice is None or choice[1:3] != (occurrence, pose):
+            raise ValueError('The selected component origin has changed.')
+        step = next(item for item in graph.features if item.id == key)
+        params = dict(step.parameters)
+        links = list(params.get('links', []))
+        if any(link['kind'] == KIND and link['occurrence'] == occurrence for link in links):
+            raise ValueError('That component origin is already projected in this sketch.')
+        params['links'] = [*links, make_origin_link(source_id, occurrence, pose)]
+        candidate = FeatureGraph.from_data(graph.to_data(), previous=graph)
+        candidate.edit(key, parameters=params)
+        if (key not in candidate.results or candidate.blocked.keys() - graph.blocked.keys()
+                or candidate.link_issues.get(key, {}).keys() - graph.link_issues.get(key, {}).keys()):
+            raise ValueError('The selected origin would leave an unresolved sketch dependency.')
+        self.record_sketch_constraint_change(candidate)
+        self.history_edit_graph = candidate
+        self.history_selection = None
+        self.render_history_sketch()
+        self.status_callback('Component origin projected onto the sketch plane.')
+        return True
+
+    def start_sketch_surface_projection(self, source_id, target_id, settings, *, repair_id=None):
         from UI.model.sketch_surface_projection_session import SketchSurfaceProjectionSession
         if not self.sketch_editing:
             raise ValueError('Select a sketch plane first.')
@@ -2176,7 +2226,7 @@ class ActionManager():
             self.promote_current_sketch(allow_empty=True)
         else:
             self.flush_history_tools()
-        self.sketch_modifier = SketchSurfaceProjectionSession(self, source_id, target_id, settings)
+        self.sketch_modifier = SketchSurfaceProjectionSession(self, source_id, target_id, settings, repair_id=repair_id)
 
     def start_sketch_link(self, command, kind, source_id=None, replace_id=None, *, repair_lost=False):
         from UI.model.sketch_link_session import SketchLinkSession
@@ -3039,9 +3089,14 @@ class ActionManager():
             if abs(world[3]) < 1e-12: raise ValueError('Cannot project pointer to the sketch plane.')
             points.append(world[:3] / world[3])
         direction = points[1] - points[0]
-        denominator = np.dot(direction, normal)
-        if abs(denominator) < 1e-12: raise ValueError('View is parallel to the sketch plane.')
-        return points[0] + direction * (np.dot(origin-points[0], normal) / denominator)
+        denominator = float(np.dot(direction, normal))
+        magnitude = float(np.linalg.norm(direction) * np.linalg.norm(normal))
+        if not np.isfinite(magnitude) or magnitude <= 1.e-12 or abs(denominator) <= 1.e-6 * magnitude:
+            raise ValueError('View is parallel to the sketch plane.')
+        position = points[0] + direction * (np.dot(origin - points[0], normal) / denominator)
+        if not np.all(np.isfinite(position)):
+            raise ValueError('Cannot project pointer to the sketch plane.')
+        return position
 
     def _finish_history_drag(self, *args):
         if self.interaction_locked and self.operation_scene_release is not None:
@@ -3845,7 +3900,9 @@ class ActionManager():
         self.active_center = np.array(central_point)
         self.update_grid_lod()
         self.status_callback("Sketch active. Choose a drawing tool.")
-        
+        if self.auto_project_coplanar_geometry and not self.sketch_plane_support:
+            self._auto_project_displayed_coplanar_face()
+
     def update_grid_lod(self, *args, render=True):
         """Extend the grid on zoom without changing its model-space spacing."""
         if self.sketch_editing:

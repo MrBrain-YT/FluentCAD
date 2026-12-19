@@ -1,8 +1,10 @@
 """Keyboard entry for dimensions of the geometry being drawn."""
+import math
+from weakref import ref
 from PySide6 import QtCore, QtWidgets
 
 from UI.model.expressions import evaluate_expression
-from UI.model.document_units import LENGTH_UNITS, length_expression
+from UI.model.document_units import LENGTH_UNITS, canonical_sketch_input, length_expression
 from UI.main.icons import tool_icon
 from UI.model.scene_constraint_rules import SCENE_CONSTRAINTS
 
@@ -12,7 +14,7 @@ def viewport_position(view, world):
     renderer.SetWorldPoint(*map(float, world), 1.)
     renderer.WorldToDisplay()
     x, y, depth = renderer.GetDisplayPoint()
-    if not 0 <= depth <= 1:
+    if not 0 <= depth <= 1 or not math.isfinite(x) or not math.isfinite(y):
         return None
     width, height = view.ren_win.GetSize()
     return (round(x * view.width() / max(1, width)),
@@ -77,6 +79,11 @@ class SketchPrecisionEditor(QtWidgets.QFrame):
         self.view, self.finish, self.cancel = view, finish, cancel
         self.stage = None
         self.raw_position = None
+        self.angular_anchor = None
+        self._position_hook = None
+        self._position_timer = QtCore.QTimer(self)
+        self._position_timer.setSingleShot(True)
+        self._position_timer.timeout.connect(self.reposition)
         self.invalid = set()
         self.labels, self.fields = [], []
         layout = QtWidgets.QGridLayout(self)
@@ -109,7 +116,12 @@ class SketchPrecisionEditor(QtWidgets.QFrame):
             previous.precision_values.clear()
             previous.precision_expressions.clear()
             previous.precision_invalid = False
+        self._stop_position_following()
         self.stage = stage
+        self.raw_position = None
+        self.angular_anchor = tuple(map(float, frame.origin)) if frame is not None and 'Angle' in frame.fields else None
+        if self.angular_anchor is not None:
+            self._start_position_following()
         self.invalid.clear()
         if stage is None:
             had_focus = any(field.hasFocus() for field in self.fields)
@@ -161,21 +173,55 @@ class SketchPrecisionEditor(QtWidgets.QFrame):
                 field.setText(text)
                 if field.hasFocus():
                     field.selectAll()
-        if self.isHidden() or not (tool.precision_values or self.invalid):
+        if self.angular_anchor is not None or self.isHidden() or not (tool.precision_values or self.invalid):
             self.reposition()
 
-    def reposition(self):
-        if self.raw_position is None:
+    def _start_position_following(self):
+        window = getattr(self.view, 'ren_win', None)
+        if window is None or not hasattr(window, 'AddObserver'):
             return
-        position = viewport_position(self.view, self.raw_position)
+        weak_editor = ref(self)
+
+        def after_render(*_):
+            editor = weak_editor()
+            if editor is not None and editor.angular_anchor is not None and not editor._position_timer.isActive():
+                editor._position_timer.start(0)
+
+        self._position_hook = window, window.AddObserver('EndEvent', after_render)
+
+    def _stop_position_following(self):
+        self._position_timer.stop()
+        if self._position_hook is not None:
+            window, identity = self._position_hook
+            window.RemoveObserver(identity)
+            self._position_hook = None
+
+    def reposition(self):
+        if self.stage is None:
+            return
+        anchor = self.angular_anchor if self.angular_anchor is not None else self.raw_position
+        if anchor is None:
+            return
+        position = viewport_position(self.view, anchor)
         if position is None:
             return
         x, y = position
         offset_x, offset_y = x + 15, y + 14
-        self.move(max(0, min(offset_x, self.view.width() - self.width())),
-                  max(0, min(offset_y, self.view.height() - self.height())))
-        self.show()
-        self.raise_()
+        if self.angular_anchor is not None:
+            # Angular tools keep the input at the geometric pivot. Draw the
+            # actual preview to the raw cursor as before. Prefer the side
+            # with space rather than covering the pivot near an edge.
+            if offset_x + self.width() > self.view.width() and x >= self.width() + 15:
+                offset_x = x - self.width() - 15
+            if offset_y + self.height() > self.view.height() and y >= self.height() + 14:
+                offset_y = y - self.height() - 14
+        point = QtCore.QPoint(max(0, min(offset_x, self.view.width() - self.width())),
+                              max(0, min(offset_y, self.view.height() - self.height())))
+        if point != self.pos():
+            self.move(point)
+        if self.isHidden():
+            self.show()
+            self.raise_()
 
     def mark_invalid(self, index, invalid):
         field = self.fields[index]
@@ -196,7 +242,7 @@ class SketchPrecisionEditor(QtWidgets.QFrame):
             tool.precision_expressions.pop(name, None)
         else:
             try:
-                expression = text.strip().replace(',', '.')
+                expression = canonical_sketch_input(text.strip())
                 manager = tool.sketch_instance
                 graph = getattr(manager, 'history_edit_graph', None) or getattr(manager, 'parametric_graph', None)
                 if name not in ('Angle', 'Rho'):

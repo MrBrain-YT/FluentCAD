@@ -33,7 +33,8 @@ from UI.model.view_projection import project_camera
 def cube_navigation_allowed(owner):
     """Camera-only gestures may coexist with a non-modal, embedded design tool."""
     manager = owner.action_manager
-    if (getattr(manager, 'sketch_editing', False) or getattr(manager, 'pending_sketch', False)
+    sketch = getattr(manager, 'sketch_editing', False)
+    if ((getattr(manager, 'pending_sketch', False) and not sketch)
             or getattr(manager, 'selecting_sketch_plane', False)
             or getattr(owner, 'timeline_preview', None) is not None
             or QtWidgets.QApplication.activeModalWidget() is not None):
@@ -46,6 +47,10 @@ def cube_navigation_allowed(owner):
     inputs = getattr(owner, 'panel_inputs', None)
     input_dialog = getattr(inputs, 'active_dialog', None)
     operation = getattr(owner, 'active_operation_dialog', None)
+    if sketch:
+        # Navigation is allowed only for the actual sketch, never for a
+        # modal or underlying design operation competing for input.
+        return not getattr(manager, 'interaction_locked', False) and input_dialog is None and operation is None
     if not getattr(manager, 'interaction_locked', False) and input_dialog is None:
         return True
 

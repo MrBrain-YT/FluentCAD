@@ -1,0 +1,11 @@
+# Sketch navigation and associative construction geometry
+
+- Use the ViewCube or Shift + middle drag while drawing to inspect a sketch in 3D without leaving the tool. A cube click changes only the camera and applies instantly while the sketch is active. The next drawing click still intersects the original sketch plane. A nearly edge-on plane refuses a drawing click rather than placing an unstable point. Projection mode is not toggled by the cube.
+- Edit dimensions directly beside the annotation. New two-line angular dimensions use the click to choose the angle sector and radius, then center the label on the arc. Pre-existing manual label anchors are retained. The dimension input accepts decimal commas and Russian unit abbreviations.
+- **Project to Surface** projects supported named lines and curves onto bounded faces. Closest Point has proven cases on cylinders, spheres and conical frusta; it rejects ambiguous angles and collapsed results. Select multiple faces on the same solid to preview and apply the result as one operation.
+- **Intersection Curve** follows the exact intersection of an extruded straight sketch segment with a supported plane, cylinder, sphere or cone. The reserved modes distinguish these features in saved files.
+- If a supported source is lost, the sketch retains its last resolved geometry. A reviewed relink keeps the original direction and correlation; breaking it keeps an independent native curve. When a sketch plane is redefined, eligible detached 3D curves remain in their world positions unless this would turn them into new planar profile boundaries.
+- The optional Sketch preferences auto-project the reference face or visible coplanar faces. They are off by default. Root component origin projection uses the placed local frame and updates with the placement.
+- A point or normal plane along a path uses actual path length, supports a single open curve or a connected planar chain, and rejects an ambiguous normal at a sharp joint. Curved-face normal axes and unique conic intersections retain references to their source geometry.
+
+An archive written with one of these newer geometry features requires a version of FluentCAD with support for that feature. Old projects retain their previous saved capability when unaffected.

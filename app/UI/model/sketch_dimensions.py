@@ -266,16 +266,16 @@ def place_dimension(dimension, state, placement):
     first, second = list(first[::i]), list(second[::j])
     value = math.degrees(math.atan2(i * j * _cross(u, v), i * j * np.dot(u, v)))
     # Preserve selection order so edits still prefer rotating the second line.
-    placed.update(entities=[first, second], value=value, angle_sector=True)
+    placed.update(entities=[first, second], value=value, angle_sector=True, centered_angle_label=True)
     return placed
 
 
-def _angular_placement(origin, start, turn, radius, anchor, *, lines=()):
+def _angular_placement(origin, start, turn, radius, anchor, *, lines=(), centered=False):
     def direction(angle):
         return np.array([math.cos(angle), math.sin(angle)])
 
     label_angle = start + turn / 2
-    if anchor is not None and np.linalg.norm(anchor - origin) > 1e-9:
+    if not centered and anchor is not None and np.linalg.norm(anchor - origin) > 1e-9:
         ray = anchor - origin
         pointer = math.atan2(ray[1], ray[0])
         sign = 1 if turn >= 0 else -1
@@ -286,7 +286,7 @@ def _angular_placement(origin, start, turn, radius, anchor, *, lines=()):
     angles = start + np.linspace(0, turn, 33)
     arc = origin + radius * np.column_stack((np.cos(angles), np.sin(angles)))
     point = origin + radius * direction(label_angle)
-    if anchor is None:
+    if anchor is None or centered:
         anchor = point
 
     def extension(endpoint, segment):
@@ -436,7 +436,11 @@ def dimension_annotation(constraint, state, variables, unit='mm', *, precision=N
         if radius < 1e-9:
             radius, anchor = size * .65, None
         lines = [tuple(state.points[name] for name in line) for line in refs] if kind == 'angle' else ()
-        anchor, paths = _angular_placement(pivot, start, turn, radius, anchor, lines=lines)
+        # The pointer chooses the sector and radius. New angular dimensions
+        # place their text at the arc center rather than at its pointer ray.
+        # Older dimensions with manual placements retain their saved labels.
+        centered = kind == 'angle' and constraint.get('centered_angle_label') is True
+        anchor, paths = _angular_placement(pivot, start, turn, radius, anchor, lines=lines, centered=centered)
         prefix, suffix = '', '°'
     driven = constraint.get('driven', False)
     value = measure_dimension(constraint, state) if driven else constraint['value']

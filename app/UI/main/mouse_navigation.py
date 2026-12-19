@@ -136,7 +136,7 @@ class MouseNavigation(QtCore.QObject):
                 direction = -1 if self.invert_zoom else 1
                 turns = direction * (previous.y() - current.y()) / 30.
                 self._navigate(self.zoom, previous, self.zoom_base ** float(np.clip(turns, -8, 8)))
-            elif mode == 'orbit' and not self.manager.sketch_editing:
+            elif mode == 'orbit':
                 self._navigate(self.orbit, current - previous,
                                custom=self.active_button == QtCore.Qt.MiddleButton, show_pivot=True)
             else:
@@ -171,7 +171,7 @@ class MouseNavigation(QtCore.QObject):
         elif kind == QtCore.QEvent.Wheel:
             if self.touchpad_gestures and not event.pixelDelta().isNull() and not event.modifiers() & QtCore.Qt.ControlModifier:
                 pos = event.position()
-                if event.modifiers() & QtCore.Qt.ShiftModifier and not self.manager.sketch_editing:
+                if event.modifiers() & QtCore.Qt.ShiftModifier:
                     self._navigate(self.orbit, QtCore.QPointF(event.pixelDelta()))
                 else:
                     self._navigate(self.pan, pos, pos + QtCore.QPointF(event.pixelDelta()))
@@ -186,7 +186,7 @@ class MouseNavigation(QtCore.QObject):
                 self._navigate(self.zoom, event.position(), float(np.clip(1. + event.value(), .5, 2.)))
                 return True
             if event.gestureType() == QtCore.Qt.PanNativeGesture:
-                if event.modifiers() & QtCore.Qt.ShiftModifier and not self.manager.sketch_editing:
+                if event.modifiers() & QtCore.Qt.ShiftModifier:
                     self._navigate(self.orbit, event.delta())
                 else:
                     self._navigate(self.pan, event.position(), event.position() + event.delta())

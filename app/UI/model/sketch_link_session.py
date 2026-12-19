@@ -5,7 +5,7 @@ from vtkmodules.vtkRenderingCore import vtkPointPicker
 from UI.model.edge_selection import face_edge_indices
 from UI.model.feature_graph import FeatureGraph
 from UI.model.ModelConverter import b123d_to_pro_mesh
-from UI.model.sketch_links import PROJECT_ENTITY_KINDS, freeze_sketch_geometry, make_sketch_link
+from UI.model.sketch_links import PROJECT_ENTITY_KINDS, PROJECT_PICK_KINDS, freeze_sketch_geometry, make_sketch_link
 from UI.model.sketch_projection_curves import projectable_sketch_curves
 
 
@@ -18,6 +18,7 @@ class SketchLinkSession:
         self.replace_id = replace_id
         self.repair_lost = repair_lost
         self.keep_projection_link = True
+        self.projection_picker_available = command == 'project' and kind in PROJECT_PICK_KINDS and replace_id is None
         self.independent_projection_available = (command == 'project' and kind in PROJECT_ENTITY_KINDS
                                                  and replace_id is None)
         self.preselected = tuple(dict.fromkeys(preselected))
@@ -222,7 +223,7 @@ class SketchLinkSession:
             return False
         self.clear_preview(render=False)
         self.preselected = ()
-        if self.independent_projection_available:
+        if self.projection_picker_available:
             manager.record_sketch_constraint_change(candidate)
         manager.history_edit_graph = candidate
         manager.history_selection = None

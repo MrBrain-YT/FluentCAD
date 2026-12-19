@@ -272,14 +272,20 @@ class SketchDimensionsTest(unittest.TestCase):
                 placed = place_dimension(raw, state, placement)
                 self.assertAlmostEqual(placed['value'], expected)
                 anchor, paths, label = dimension_annotation(placed, state, {})
-                np.testing.assert_allclose(anchor, placement)
-                np.testing.assert_allclose(paths[3][0], placement, atol=1e-8)
+                np.testing.assert_allclose(anchor, paths[1][16], atol=1.e-8)
+                np.testing.assert_allclose(paths[3][0], anchor, atol=1.e-8)
+                self.assertAlmostEqual(np.linalg.norm(anchor), np.linalg.norm(placement))
+                old_style = {key: value for key, value in placed.items() if key != 'centered_angle_label'}
+                np.testing.assert_allclose(dimension_annotation(old_style, state, {})[0], placement)
                 self.assertEqual(label, f'{expected}°')
                 candidate = update_sketch_dimension(graph, sketch.id, placed, str(expected - 5))
                 restored = FeatureGraph.from_data(candidate.to_data())
                 saved = restored.features[1].parameters['constraints'][0]
-                self.assertEqual(dimension_annotation(saved, restored.results[sketch.id].constraint_status,
-                                                      {})[-1], f'{expected - 5}°')
+                label_anchor, guides, text = dimension_annotation(
+                    saved, restored.results[sketch.id].constraint_status, {})
+                self.assertEqual(text, f'{expected - 5}°')
+                self.assertTrue(saved['centered_angle_label'])
+                np.testing.assert_allclose(label_anchor, guides[1][16], atol=1.e-8)
 
     def test_rendered_dimension_uses_neutral_ink_and_centered_readout(self):
         from UI.model.sketch_dimension_session import DimensionActors
@@ -565,6 +571,84 @@ class SketchDimensionsTest(unittest.TestCase):
                 self.assertEqual(finish, ['12'])
                 self.assertFalse(editor.active)
 
+    def test_inline_editor_follows_rendered_anchor_without_resolving_or_resizing_on_typing(self):
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
+        self.addCleanup(plotter.close)
+        window = self._dimension_canvas(plotter)
+        editor = SketchDimensionEditor(window)
+        plotter.show(auto_close=False)
+        calls, done = [], []
+        anchor = [0., 0., 0.]
+
+        def build(value, **_):
+            calls.append(value)
+            return value
+
+        editor.begin({'kind': 'angle', 'value': 12}, build, done.append, lambda: anchor)
+        width = editor.field.width()
+        camera = plotter.camera
+        camera.Azimuth(28.)
+        anchor[0] = .2
+        plotter.render()
+        for _ in range(3):
+            self.app.processEvents()
+        from UI.main.sketch_precision_editor import viewport_position
+
+        expected = viewport_position(window, anchor)
+        self.assertIsNotNone(expected)
+        center = editor.field.mapTo(window, editor.field.rect().center())
+        self.assertAlmostEqual(center.x(), expected[0], delta=2)
+        self.assertAlmostEqual(center.y(), expected[1], delta=2)
+        self.assertEqual(calls, ['12'])
+        self.assertEqual(editor.field.selectedText(), '12')
+        editor.field.setText('7')
+        self.app.processEvents()
+        self.assertEqual(editor.field.width(), width)
+        self.assertEqual(calls, ['12'])
+        editor.cancel()
+        self.assertIsNone(editor._render_hook)
+        self.assertEqual(done, [None])
+
+    def test_angular_editor_is_placed_before_show_and_long_formula_keeps_geometry(self):
+        plotter = pv.Plotter(off_screen=True, window_size=(600, 400))
+        self.addCleanup(plotter.close)
+        window = self._dimension_canvas(plotter)
+        plotter.show(auto_close=False)
+        from UI.main.sketch_precision_editor import viewport_position
+
+        at_first_show = []
+        calls = []
+
+        class Editor(SketchDimensionEditor):
+            def showEvent(self, event):
+                at_first_show.append(self.field.mapTo(window, self.field.rect().center()))
+                super().showEvent(event)
+
+        editor = Editor(window)
+
+        def preview(value, **_):
+            calls.append(value)
+            return value
+
+        expected = viewport_position(window, (0., 0., 0.))
+        editor.begin({'kind': 'angle', 'value': 35}, preview, lambda _: None, lambda: (0., 0., 0.))
+        self.assertIsNotNone(expected)
+        self.assertEqual(len(at_first_show), 1)
+        self.assertAlmostEqual(at_first_show[0].x(), expected[0], delta=2)
+        self.assertAlmostEqual(at_first_show[0].y(), expected[1], delta=2)
+        initial_width = editor.field.width()
+        initial_position = editor.pos()
+        formula = '30 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 1'
+        editor.field.setText(formula)
+        self.assertEqual(calls, ['35'])
+        editor.timer.timeout.emit()
+        self.assertEqual(calls, ['35', formula])
+        self.assertEqual(editor.field.width(), initial_width)
+        self.assertEqual(editor.pos(), initial_position)
+        self.assertTrue(editor.active)
+        self.assertEqual(editor.field.text(), formula)
+        editor.cancel()
+
     def test_new_dimension_placement_accepts_localized_value_and_reference_name(self):
         plane = Feature.create('Plane', 'datum_plane', {})
         sketch = Feature.create('Sketch', 'planar_sketch', {
@@ -596,9 +680,10 @@ class SketchDimensionsTest(unittest.TestCase):
         self.assertTrue(editor.active)
         self.assertEqual(editor.field.text(), '0.4')
         self.assertIs(manager.history_edit_graph, draft)
-        editor.field.setText('0,6')
+        editor.field.setText('0,5 см + 1 мм')
         QtTest.QTest.keyClick(editor.field, QtCore.Qt.Key_Return)
         self.assertAlmostEqual(manager.history_edit_graph.results[sketch.id].constraint_status.radii['@circle:0'], 3.)
+        self.assertEqual(manager.history_edit_graph.features[1].parameters['constraints'][0]['value'], '0.5 cm + 1 mm')
         manager.stop_sketch_modifier()
         self.assertTrue(manager.toggle_history_dimension_mode(0))
         self.assertTrue(owner.edit_scene_dimension(index=0, name=True))

@@ -48,6 +48,8 @@ PREFERENCES = {
          MODELING_ORIENTATIONS),
         ('decimals', 'Length precision (decimal places)', 3, (0, 8)),
         ('angular_decimals', 'Angle precision (decimal places)', 3, (0, 8)),
+        ('auto_project_reference_edges', 'Automatically project reference face edges', False, None),
+        ('auto_project_coplanar_geometry', 'Automatically project geometry on the active sketch plane', False, None),
         ('auto_look_at_sketch', 'Automatically look at the active sketch plane', True, None),
         ('grid', 'Sketch grid', True, None),
         ('grid_step', 'Sketch grid step (mm)', 1., (.001, 100000.)),
@@ -112,6 +114,10 @@ class PreferencesDialog(QtWidgets.QDialog):
                     self._field_tips[key] = ('Temporarily pauses anti-aliasing only when dragging is slow; '
                                              'full quality returns on release.')
                 self.fields[key] = field
+                if key == 'auto_project_reference_edges':
+                    self._field_tips[key] = 'Adds linked boundaries when starting a sketch on a supported planar solid face.'
+                if key == 'auto_project_coplanar_geometry':
+                    self._field_tips[key] = 'Adds linked boundaries from visible coplanar faces that do not touch or overlap.'
                 if key == 'recovery_interval':
                     periodic = self.fields['recovery_periodic']
                     field.setEnabled(periodic.isChecked())

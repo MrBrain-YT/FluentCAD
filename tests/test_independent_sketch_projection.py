@@ -131,6 +131,39 @@ class IndependentSketchProjectionTest(unittest.TestCase):
         self.assertEqual(manager.history_edit_graph.to_data(), graph.to_data())
         self.assertFalse(manager.undo_solid())
 
+    def test_project_filter_switches_between_curves_and_linked_body_silhouettes(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        plane = Feature.create('Plane', 'datum_plane', {})
+        source = Feature.create('Source', 'rectangle_sketch', {'width': 5, 'height': 3}, plane.id)
+        body = Feature.create('Stock', 'primitive', {'type': 'box', 'dimensions': [7., 8., 2.]})
+        target = Feature.create('Target', 'planar_sketch', {'entities': []}, plane.id)
+        graph = FeatureGraph([plane, source, body, target])
+        manager, _ = native_fixture.SketchSceneConstraintsTest.viewport(self, target, graph)
+        owner = self.owner(manager)
+        owner.choose_sketch_link_source = lambda kind, title: {
+            'sketch_curve': source.id, 'body': body.id,
+        }[kind]
+        self.assertTrue(owner.start_sketch_link_command('project', 'sketch_curve'))
+        panel = owner.sketch_modifier_panel
+        filters = panel.findChild(QtWidgets.QComboBox, 'sketchProjectionFilter')
+        check = self.checkbox(panel)
+        check.setChecked(False)
+        filters.setCurrentIndex(filters.findData('body'))
+        self.assertIs(panel.session, manager.sketch_modifier)
+        self.assertEqual(panel.session.kind, 'body')
+        self.assertEqual(panel.session.source_id, body.id)
+        self.assertTrue(panel.session.keep_projection_link)
+        self.assertTrue(check.isChecked())
+        self.assertFalse(check.isEnabled())
+        self.assertEqual(manager.history_edit_graph.to_data(), graph.to_data())
+        filters.setCurrentIndex(filters.findData('sketch_curve'))
+        self.assertIs(panel.session, manager.sketch_modifier)
+        self.assertTrue(check.isEnabled())
+        self.assertFalse(check.isChecked())
+        self.assertFalse(panel.session.keep_projection_link)
+        self.assertEqual(manager.history_edit_graph.to_data(), graph.to_data())
+        owner.stop_sketch_modifier()
+
     def test_link_checkbox_stays_on_by_default_and_only_supported_for_new_edge_or_curve_project(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         plane = Feature.create('Plane', 'datum_plane', {})

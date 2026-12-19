@@ -1,10 +1,21 @@
 """Display a saved timeline result without editing the document."""
+import numpy as np
+from vtkmodules.util.numpy_support import vtk_to_numpy
+
 from UI.main.joint_symbols import JOINT_SYMBOL_PREFIX
 from UI.model.ModelConverter import b123d_to_pro_mesh
 from UI.model.joint_origin import JointOrigin
 
 
 class TimelinePreview:
+    def displayed_face_ids(self):
+        """Capture visible canonical face IDs before closing the rollback preview."""
+        if self.actor is None or not self.actor.GetVisibility():
+            return ()
+        data = self.actor.GetMapper().GetInput()
+        ids = data.GetCellData().GetArray('face_id') if data is not None else None
+        return () if ids is None else tuple(map(int, np.unique(vtk_to_numpy(ids))))
+
     def __init__(self, manager, *, graph=None, surfaces=None):
         manager.clear_scene_hover(render=False)
         self.plotter = manager.plotter

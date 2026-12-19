@@ -619,6 +619,8 @@ class LayoutManager:
         manager.set_grid_visible(settings['grid'])
         self.view_controls.apply_sketch_increment(self.view_controls.sketch_snap_mm)
         manager.auto_look_at_sketch = settings.get('auto_look_at_sketch', True)
+        manager.auto_project_reference_edges = settings.get('auto_project_reference_edges', False)
+        manager.auto_project_coplanar_geometry = settings.get('auto_project_coplanar_geometry', False)
         manager.snap_to_grid = settings['snap_grid']
         manager.snap_to_points = settings['snap_points']
         manager.selection_through = settings['select_through']
@@ -1431,7 +1433,13 @@ class LayoutManager:
         return self.insert_sketch_at_marker(lambda step: manager.insert_face_sketch(step, index, point))
 
     def insert_origin_sketch_at_marker(self, origin):
-        return self.insert_sketch_at_marker(lambda step: self.action_manager.insert_origin_sketch(step, origin))
+        preview, manager = self.timeline_preview, self.action_manager
+        displayed = None
+        if (manager.auto_project_coplanar_geometry and preview is not None
+                and preview.graph is manager.parametric_graph and preview.solid_id is not None):
+            displayed = preview.solid_id, preview.displayed_face_ids()
+        return self.insert_sketch_at_marker(
+            lambda step: manager.insert_origin_sketch(step, origin, displayed=displayed))
 
     def insert_sketch_at_marker(self, create_sketch):
         if self.timeline_preview is None or not self.can_move_history_marker():
@@ -4984,21 +4992,33 @@ class LayoutManager:
             return
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
-            from UI.model.construction_geometry import (axis_perpendicular_to_plane, plane_from_selection,
-                                                        point_from_selection, selected_construction_references)
+            from UI.model.construction_geometry import (
+                AXIS_NORMAL_CONE_TORUS, AXIS_NORMAL_CURVED, CONE_TORUS_NORMAL_FACES, LEGACY_CURVED_NORMAL_FACES,
+                build_construction, selected_construction_references,
+            )
+            from UI.model.operation_geometry import resolve_operation_geometry
 
             points, planes, _ = selected_construction_references(manager, body_local_planes=True,
-                                                                  body_local_vertices=True)
+                                                                  body_local_vertices=True, curved_normal_faces=True)
             points = [ref for ref in points if ref['kind'] in ('vertex', 'datum_point')]
             if len(points) != 1 or len(planes) != 1:
-                raise ValueError('Ctrl-click one planar face or reference plane and one model vertex or construction point.')
-            plane = plane_from_selection(planes[0], graph.results, graph.body_names)
-            point = point_from_selection(points[0], graph.results, graph.body_names)
-            axis_perpendicular_to_plane(plane, point)
-            refs = [planes[0], points[0]]
-            params = {'method': 'axis_normal_through_point', 'references': refs}
+                raise ValueError('Ctrl-click one face or reference plane and one model vertex or construction point.')
+            support = planes[0]
+            method = 'axis_normal_through_point'
+            if support['kind'] == 'face':
+                source_id = support['reference']['feature_id']
+                _, face = resolve_operation_geometry(support, graph.results[source_id], source_id,
+                                                     graph.body_names.get(source_id))
+                if face.geom_type in CONE_TORUS_NORMAL_FACES:
+                    method = AXIS_NORMAL_CONE_TORUS
+                elif face.geom_type in LEGACY_CURVED_NORMAL_FACES:
+                    method = AXIS_NORMAL_CURVED
+            params = {'method': method, 'references': [support, points[0]]}
+            build_construction('datum_axis', params, graph.results, graph.body_names, float)
             self.add_construction_feature(Feature.create('Axis Perpendicular To Face', 'datum_axis', params))
-            self.report_status(translate('The axis passes through the selected point along the plane normal, even off the face.'))
+            self.report_status(translate('The axis passes through the point along the curved face normal.'
+                                         if method in (AXIS_NORMAL_CURVED, AXIS_NORMAL_CONE_TORUS) else
+                                         'The axis passes through the selected point along the plane normal, even off the face.'))
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
@@ -5008,6 +5028,12 @@ class LayoutManager:
             return
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
+            from build123d import GeomType
+
+            from UI.model.construction_geometry import (
+                CONIC_POINT_EDGES, POINT_LINE_CONIC, POINT_TWO_CIRCLES, POINT_TWO_CONICS,
+                point_through_circular_edges, point_through_conic_edges, point_through_line_and_conic,
+            )
             from UI.model.geometry_references import make_reference
             from UI.model.joint_edge_intersection import finite_edge_intersection
 
@@ -5015,16 +5041,28 @@ class LayoutManager:
             shape = graph.results.get(source)
             indices = sorted(manager.selected_edge_indices)
             if shape is None or shape is not manager.current_part or len(indices) != 2:
-                raise ValueError('Ctrl-click two straight model edges that meet.')
+                raise ValueError('Ctrl-click two model edges with one intersection.')
             edges = list(shape.edges())
             if any(not 0 <= index < len(edges) for index in indices):
-                raise ValueError('Ctrl-click two straight model edges that meet.')
-            finite_edge_intersection(*(edges[index] for index in indices))
+                raise ValueError('Ctrl-click two model edges with one intersection.')
+            selected = [edges[index] for index in indices]
+            if all(edge.geom_type == GeomType.LINE for edge in selected):
+                finite_edge_intersection(*selected)
+                method = 'point_two_edges'
+            elif all(edge.geom_type == GeomType.CIRCLE for edge in selected):
+                point_through_circular_edges(*selected)
+                method = POINT_TWO_CIRCLES
+            elif all(edge.geom_type in CONIC_POINT_EDGES for edge in selected):
+                point_through_conic_edges(*selected)
+                method = POINT_TWO_CONICS
+            else:
+                point_through_line_and_conic(*selected)
+                method = POINT_LINE_CONIC
             refs = [make_reference(source, shape, 'edge', index, graph.body_names.get(source),
                                    body_frame=True) for index in indices]
             if any(not ref.get('body_frame') for ref in refs):
                 raise ValueError('Each edge needs a unique stable body identity.')
-            params = {'method': 'point_two_edges', 'references': refs}
+            params = {'method': method, 'references': refs}
             self.add_construction_feature(Feature.create('Point Through Two Edges', 'datum_point', params))
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
@@ -5081,57 +5119,55 @@ class LayoutManager:
             return
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
-            from UI.model.construction_geometry import (plane_from_selection, point_at_edge_and_plane,
-                                                        selected_construction_references)
+            from UI.model.construction_geometry import (
+                CONIC_POINT_EDGES, POINT_CONIC_PLANE, plane_from_selection, point_at_edge_and_plane,
+                selected_construction_references,
+            )
             from UI.model.geometry_references import make_reference
 
             source = graph.latest_solid_id
             shape = graph.results.get(source)
             if shape is None or shape is not manager.current_part or len(manager.selected_edge_indices) != 1:
-                raise ValueError('Ctrl-click one straight edge and one reference plane or planar face.')
+                raise ValueError('Ctrl-click one model edge and one reference plane or planar face.')
             index, = manager.selected_edge_indices
             edges = list(shape.edges())
             _, planes, _ = selected_construction_references(manager, body_local_planes=True)
             if not 0 <= index < len(edges) or len(planes) != 1:
-                raise ValueError('Ctrl-click one straight edge and one reference plane or planar face.')
+                raise ValueError('Ctrl-click one model edge and one reference plane or planar face.')
             plane_ref = planes[0]
             plane = plane_from_selection(plane_ref, graph.results, graph.body_names)
             point_at_edge_and_plane(edges[index], plane)
             edge_ref = make_reference(source, shape, 'edge', index, graph.body_names.get(source), body_frame=True)
+            method = POINT_CONIC_PLANE if edges[index].geom_type in CONIC_POINT_EDGES else 'point_edge_plane'
             self.add_construction_feature(Feature.create('Point At Edge and Plane', 'datum_point',
-                                                        {'method': 'point_edge_plane', 'references': [edge_ref, plane_ref]}))
+                                                         {'method': method, 'references': [edge_ref, plane_ref]}))
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
 
     def create_perpendicular_plane(self, graph):
-        manager = self.action_manager
-        if manager.interaction_locked or manager.pending_sketch or manager.sketch_editing or manager.selecting_sketch_plane:
-            return
-        translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
-        prompt = 'Ctrl-click a planar face or reference plane and one straight edge lying in it.'
-        try:
-            from UI.model.construction_geometry import (perpendicular_plane_through_edge, plane_from_selection,
-                                                        selected_construction_references)
-            from UI.model.geometry_references import make_reference
+        from UI.model.construction_geometry import (
+            PERPENDICULAR_PLANE_AXIS, build_construction, selected_construction_references,
+        )
 
-            source = graph.latest_solid_id
-            shape = graph.results.get(source)
-            indices = sorted(manager.selected_edge_indices)
-            if shape is None or shape is not manager.current_part or len(indices) != 1:
+        manager = self.action_manager
+        if graph is not manager.parametric_graph or not self._direct_model_allowed():
+            return False
+        translate = getattr(getattr(self, 'shell_language', None), 'text', str)
+        prompt = 'Ctrl-click a planar support and one straight edge, construction axis, or sketch curve lying in it.'
+        try:
+            _, planes, axes = selected_construction_references(manager, body_local_planes=True, body_local_axes=True)
+            if len(planes) != 1 or len(axes) != 1 or axes[0]['kind'] not in ('edge', 'datum_axis', 'sketch_curve'):
                 raise ValueError(prompt)
-            index, = indices
-            edges = list(shape.edges())
-            _, planes, _ = selected_construction_references(manager, body_local_planes=True)
-            if len(planes) != 1 or not 0 <= index < len(edges):
-                raise ValueError(prompt)
-            support_ref = planes[0]
-            support = plane_from_selection(support_ref, graph.results, graph.body_names)
-            perpendicular_plane_through_edge(support, edges[index])
-            ref = make_reference(source, shape, 'edge', index, graph.body_names.get(source), body_frame=True)
-            params = {'method': 'perpendicular_plane', 'references': [support_ref, ref]}
-            self.add_construction_feature(Feature.create('Perpendicular Plane', 'datum_plane', params))
+            axis = axes[0]
+            via_edge = axis['kind'] == 'edge'
+            params = {'method': 'perpendicular_plane' if via_edge else PERPENDICULAR_PLANE_AXIS,
+                      'references': [planes[0], axis['reference'] if via_edge else axis]}
+            build_construction('datum_plane', params, graph.results, graph.body_names, float)
+            self.add_construction_feature(Feature.create(translate('Perpendicular Plane'), 'datum_plane', params))
+            return True
         except (ValueError, RuntimeError) as exc:
             self.report_status(translate(str(exc)))
+            return False
 
     def create_plane_through_two_edges(self, graph):
         manager = self.action_manager
@@ -5281,15 +5317,31 @@ class LayoutManager:
             return
         translate = getattr(getattr(self, 'shell_language', None), 'text', lambda value: value)
         try:
-            refs, extended = (), False
+            refs, extended, chain = (), False, False
             if editing is None:
-                from UI.model.plane_along_path import OLD_PATH_TYPES, path_plane_references, sketch_path_references
+                from UI.model.plane_along_path import (
+                    OLD_PATH_TYPES, path_plane_references, sketch_chain_references, sketch_path_references, solid_chain_references,
+                )
 
                 _, sketch_curves = manager.selected_sketch_operation_inputs()
                 solid_curves = manager.selected_edge_indices
-                if len(sketch_curves) + len(solid_curves) != 1:
-                    raise ValueError('Select one finite open line, arc, ellipse or spline path.')
-                if sketch_curves:
+                if 2 <= len(sketch_curves) <= 32 and not solid_curves:
+                    source_ids = {source for source, _ in sketch_curves}
+                    if len(source_ids) != 1:
+                        raise ValueError('Select all path chain curves in one planar sketch.')
+                    source_id, = source_ids
+                    refs = sketch_chain_references(graph.results.get(source_id), source_id,
+                                                   [token for _, token in sketch_curves])
+                    chain = True
+                elif 2 <= len(solid_curves) <= 32 and not sketch_curves:
+                    source_id, shape = graph.latest_solid_id, graph.latest_solid
+                    if shape is None or shape is not manager.current_part:
+                        raise ValueError('Select a solid path chain in the current model.')
+                    refs = solid_chain_references(shape, source_id, graph.body_names.get(source_id), solid_curves)
+                    chain = True
+                elif len(sketch_curves) + len(solid_curves) != 1:
+                    raise ValueError('Select one finite open curve or a single connected planar chain.')
+                elif sketch_curves:
                     source_id, token = sketch_curves[0]
                     refs = sketch_path_references(graph.results.get(source_id), source_id, token)
                     extended = True
@@ -5300,7 +5352,7 @@ class LayoutManager:
                     index, = solid_curves
                     refs = path_plane_references(shape, source_id, graph.body_names.get(source_id), index, extended=True)
                     extended = shape.edges()[index].geom_type not in OLD_PATH_TYPES
-            dialog = dialog_class(manager, self.window, references=refs, extended=extended,
+            dialog = dialog_class(manager, self.window, references=refs, extended=extended, chain=chain,
                                   editing=editing, translate=translate)
             self.show_scene_operation(dialog, dialog.windowTitle())
         except (ValueError, RuntimeError) as exc:
@@ -9514,6 +9566,8 @@ class LayoutManager:
             ('project_silhouette', 'Project body silhouette', lambda: self.start_sketch_link_command('project', 'body')),
             ('project_curve', 'Project curves from another sketch', lambda: self.start_sketch_link_command('project', 'sketch_curve')),
             ('project_surface', 'Project to Surface', self.start_sketch_surface_projection),
+            ('project_component_origin', 'Project Component Origin…', self.project_sketch_component_origin),
+            ('intersection_curve', 'Intersection Curve', lambda: self.start_sketch_surface_projection(intersection=True)),
             ('include', 'Include 3D Geometry — Edges', lambda: self.start_sketch_link_command('include', 'edge')),
             ('include_curve', 'Include 3D Geometry — Sketch curves', lambda: self.start_sketch_link_command('include', 'sketch_curve')),
             ('intersect', 'Intersect bodies', lambda: self.start_sketch_link_command('intersect', 'body')),
@@ -9734,6 +9788,8 @@ class LayoutManager:
             if action == 'relink':
                 identifier, = identifiers
                 row = next(item for item in rows if item.identifier == identifier)
+                if row.surface_projection:
+                    return self.start_sketch_surface_projection(repair_id=identifier)
                 source_id = manager.preselected_sketch_link_source(row.kind, single=True)
                 if source_id is None:
                     source_id = self.choose_sketch_link_source(row.kind, 'Relink Lost Projection')
@@ -9800,6 +9856,8 @@ class LayoutManager:
             if not relink:
                 manager.break_sketch_link(link['id'])
                 return
+            if link['operation'] == 'project_surface':
+                return self.start_sketch_surface_projection(repair_id=link['id'])
             source_id = manager.preselected_sketch_link_source(link['kind'], single=True)
             if source_id is None:
                 source_id = self.choose_sketch_link_source(link['kind'], title)
@@ -9808,53 +9866,154 @@ class LayoutManager:
         except (ValueError, RuntimeError) as exc:
             QtWidgets.QMessageBox.warning(self.window, title, str(exc))
 
-    def start_sketch_surface_projection(self):
+    def project_sketch_component_origin(self):
+        from UI.model.sketch_component_origin import origin_choices
+
+        tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+        manager = self.action_manager
+        if not manager.sketch_editing:
+            self.report_status(tr('Select a sketch plane first.'))
+            return False
+        self.disable_active_tool()
+        key = manager.history_edit_id
+        graph = manager.history_edit_graph if key is not None else manager.parametric_graph
+        active = manager.active_component_occurrence
+        choices = origin_choices(graph, key, active)
+        if not choices:
+            self.report_status(tr('No other independently placed component is available before this sketch.'))
+            return False
+        labels = {f'{i}. {choice[0]} · ({", ".join(f"{n:.3f}" for n in choice[3])})': source
+                  for i, (source, choice) in enumerate(choices.items(), 1)}
+        choice, accepted = self.panel_inputs.getItem(self.window, tr('Project Component Origin…'),
+                                                      tr('Select a component origin (world XYZ, mm).'),
+                                                      list(labels), 0, False)
+        if not accepted or choice not in labels:
+            return False
+        if (self.action_manager is not manager or not manager.sketch_editing
+                or manager.history_edit_id != key or manager.active_component_occurrence != active
+                or (manager.history_edit_graph if key is not None else manager.parametric_graph) is not graph
+                or origin_choices(graph, key, active) != choices):
+            self.report_status(tr('The selected component origin has changed.'))
+            return False
+        source = labels[choice]
+        try:
+            return manager.project_sketch_component_origin(source, *choices[source][1:3])
+        except (ValueError, RuntimeError) as exc:
+            self.report_status(tr(str(exc)))
+            return False
+
+
+    def start_sketch_surface_projection(self, *, intersection=False, repair_id=None):
         from UI.main.sketch_tool_settings import SketchModifierPanel
-        from UI.model.project_to_surface import named_surface_projection_lines
+        from UI.model.project_to_surface import (CIRCULAR_CLOSEST_MODES, INTERSECTION_MODES, LINEAR_CLOSEST_MODES,
+                                                  named_surface_projection_curves, named_surface_projection_lines)
+
+        tr = getattr(getattr(self, 'shell_language', None), 'text', str)
+        title = tr('Intersection Curve' if intersection else 'Project to Surface')
         self.disable_active_tool()
         manager = self.action_manager
         try:
             if not manager.sketch_editing:
                 raise ValueError('Select a sketch plane first.')
-            graph = manager.history_edit_graph if manager.history_edit_id is not None else manager.parametric_graph
+            edit_id = manager.history_edit_id
+            graph = manager.history_edit_graph if edit_id is not None else manager.parametric_graph
+            original = None
+            original_mode = None
+            types = ('PLANE', 'CYLINDER', 'SPHERE', 'CONE')
+            if repair_id is not None:
+                from UI.model.sketch_lost_projections import lost_projections
+
+                if not any(row.identifier == repair_id and row.can_relink and row.surface_projection
+                           for row in lost_projections(graph, edit_id)):
+                    raise ValueError('The surface projection is no longer available to relink.')
+                feature = next(step for step in graph.features if step.id == edit_id)
+                original = next(link for link in feature.parameters['links'] if link['id'] == repair_id)
+                original_mode = original['direction_mode']
+                intersection = original_mode in INTERSECTION_MODES
+                title = tr('Relink Surface Projection')
+                kind = ('CYLINDER' if original_mode == 'closest' or original_mode.endswith('cylinder')
+                        else 'SPHERE' if original_mode.endswith('sphere')
+                        else 'CONE' if original_mode.endswith('_cone') else 'PLANE')
+                types = (kind,)
+
+            def usable_sources(sketch):
+                if intersection or original_mode in ('normal', 'vector', *LINEAR_CLOSEST_MODES):
+                    return named_surface_projection_lines(sketch)
+                curves = named_surface_projection_curves(sketch)
+                if original_mode in CIRCULAR_CLOSEST_MODES:
+                    return [(key, edge) for key, edge in curves if edge.geom_type.name == 'CIRCLE']
+                if original_mode is not None:
+                    return [(key, edge) for key, edge in curves if edge.geom_type.name != 'LINE']
+                return curves
+
+            def current():
+                return (self.action_manager is manager and manager.sketch_editing
+                        and manager.history_edit_id == edit_id
+                        and (manager.history_edit_graph if edit_id is not None else manager.parametric_graph) is graph)
+
             valid_sources = {item.id for item in manager.sketch_link_sources('sketch_curve')
-                             if named_surface_projection_lines(graph.results[item.id])}
+                             if usable_sources(graph.results[item.id])}
             if not valid_sources:
-                raise ValueError('Project to Surface needs an earlier sketch with uniquely named straight segments.')
-            source_id = self.choose_sketch_link_source('sketch_curve', 'Project to Surface', allowed=valid_sources)
-            if source_id is None:
+                raise ValueError('No earlier sketch has a compatible named source curve.')
+            source_id = self.choose_sketch_link_source('sketch_curve', title, allowed=valid_sources)
+            if source_id is None or not current():
                 return False
             valid_targets = {item.id for item in manager.sketch_link_sources('face')
-                             if any(face.geom_type.name == 'PLANE' for face in graph.results[item.id].faces())}
+                             if any(face.geom_type.name in types for face in graph.results[item.id].faces())}
             if not valid_targets:
-                raise ValueError('Project to Surface needs an earlier solid with a planar face.')
-            target_id = self.choose_sketch_link_source('face', 'Project to Surface', allowed=valid_targets)
-            if target_id is None:
+                raise ValueError('No earlier solid has a supported target face.')
+            target_id = self.choose_sketch_link_source('face', title, allowed=valid_targets)
+            if target_id is None or not current():
                 return False
-            panel = SketchModifierPanel('Project to Surface', 'Apply Projection', self.stop_sketch_modifier)
-            mode = QtWidgets.QComboBox()
-            mode.addItem('Face Normal', 'normal')
-            mode.addItem('Along Vector', 'vector')
-            panel.label_field('Direction', mode)
-            fields = tuple(panel.number(f'World {axis}', value, -1000000., 1000000.)
-                           for axis, value in zip(('X', 'Y', 'Z'), (0., 0., -1.)))
-            for field in fields:
-                field.setEnabled(False)
-            panel.action_button('Reselect Segment and Face', 'reset_selection')
 
-            def mode_changed():
-                for field in fields:
-                    field.setEnabled(mode.currentData() == 'vector')
-                panel.refresh()
+            apply = 'Relink' if original else 'Apply Intersection' if intersection else 'Apply Projection'
+            panel = SketchModifierPanel(title, tr(apply), self.stop_sketch_modifier)
+            if original:
+                fixed_mode = ('intersection' if intersection else 'closest' if original_mode.startswith('closest')
+                              else 'vector' if original_mode.startswith('vector') else 'normal')
+                direction = tuple(original['vector']) if fixed_mode == 'vector' else None
+                panel.label_field(tr('Geometry'), QtWidgets.QLabel(
+                    tr('Choose a replacement curve and face. The original projection mode is kept.')))
 
-            mode.currentIndexChanged.connect(mode_changed)
+                def settings():
+                    return fixed_mode, direction
+            elif intersection:
+                panel.label_field(tr('Geometry'), QtWidgets.QLabel(
+                    tr('Straight segment + planar, cylindrical, spherical or conical face')))
 
-            def settings():
-                return tuple(field.value() for field in fields) if mode.currentData() == 'vector' else None
+                def settings():
+                    return 'intersection', None
+            else:
+                combo = QtWidgets.QComboBox()
+                for label, mode in (('Face Normal', 'normal'), ('Along Vector', 'vector'),
+                                    ('Closest Point', 'closest')):
+                    combo.addItem(tr(label), mode)
+                panel.label_field(tr('Direction'), combo)
+                fields = tuple(panel.number(tr(f'World {axis}'), value, -1000000., 1000000.)
+                               for axis, value in zip('XYZ', (0., 0., -1.)))
 
-            manager.start_sketch_surface_projection(source_id, target_id, settings)
+                def mode_changed():
+                    for field in fields:
+                        field.setEnabled(combo.currentData() == 'vector')
+                    panel.refresh()
+
+                combo.currentIndexChanged.connect(mode_changed)
+                mode_changed()
+
+                def settings():
+                    mode = combo.currentData()
+                    return mode, tuple(field.value() for field in fields) if mode == 'vector' else None
+
+            if original is None:
+                multiple = QtWidgets.QCheckBox(tr('Select multiple target faces'))
+                multiple.setToolTip(tr('Click faces on the same target to add or remove them. Apply saves all curves together.'))
+                panel.form.addRow(multiple)
+                multiple.toggled.connect(lambda enabled: panel.session.set_multiple_faces(enabled)
+                                         if panel.session is not None else None)
+            panel.action_button(tr('Reselect Curve and Face'), 'reset_selection')
+            manager.start_sketch_surface_projection(source_id, target_id, settings, repair_id=repair_id)
         except (ValueError, RuntimeError) as exc:
-            self.report_status(str(exc))
+            self.report_status(tr(str(exc)))
             return False
         self.show_sketch_modifier_panel(panel)
         return True
@@ -9866,9 +10025,9 @@ class LayoutManager:
             if not manager.sketch_editing:
                 raise ValueError('Select a sketch plane first.')
             if command == 'project' and kind == 'entities':
-                from UI.model.sketch_links import PROJECT_ENTITY_KINDS
+                from UI.model.sketch_links import PROJECT_PICK_KINDS
 
-                available = [entity for entity in PROJECT_ENTITY_KINDS if manager.sketch_link_sources(entity)]
+                available = [entity for entity in PROJECT_PICK_KINDS if manager.sketch_link_sources(entity)]
                 if not available:
                     raise ValueError('Project needs an earlier solid or sketch with projectable entities.')
                 kind = next((entity for entity in available if manager.preselected_sketch_link_source(entity)),
@@ -9885,7 +10044,7 @@ class LayoutManager:
             QtWidgets.QMessageBox.warning(self.window, command.title(), str(exc))
             return False
         session = manager.sketch_modifier
-        if session.independent_projection_available:
+        if session.projection_picker_available:
             self.show_project_entities_panel(session)
         return True
 
@@ -9895,17 +10054,39 @@ class LayoutManager:
         manager = self.action_manager
         panel = SketchModifierPanel('Project', None, self.stop_sketch_modifier)
         panel.session = session
+        translate = getattr(getattr(self, 'shell_language', None), 'text', str)
         entities = QtWidgets.QComboBox()
-        for kind, title in (('edge', 'Edges'), ('vertex', 'Vertices'), ('sketch_curve', 'Sketch curves')):
-            entities.addItem(title, kind)
+        entities.setObjectName('sketchProjectionFilter')
+        for kind, title in (('edge', 'Edges'), ('vertex', 'Vertices'), ('sketch_curve', 'Sketch curves'),
+                            ('body', 'Bodies — silhouette')):
+            entities.addItem(translate(title), kind)
             entities.model().item(entities.count() - 1).setEnabled(bool(manager.sketch_link_sources(kind)))
         entities.setCurrentIndex(entities.findData(session.kind))
-        panel.label_field('Entities', entities)
-        keep_link = QtWidgets.QCheckBox('Projection Link')
-        keep_link.setChecked(session.keep_projection_link)
-        keep_link.setToolTip('Uncheck to keep an exact independent copy that will not update from the source.')
-        keep_link.toggled.connect(lambda checked: panel.session.set_projection_link(checked))
+        panel.label_field(translate('Selection Filter'), entities)
+        keep_link = QtWidgets.QCheckBox(translate('Projection Link'))
+        entity_link_preference = session.keep_projection_link
+        independent_tip = 'Uncheck to keep an exact independent copy that will not update from the source.'
+
+        def sync_link():
+            current = panel.session
+            supports_copy = current.independent_projection_available
+            with QtCore.QSignalBlocker(keep_link):
+                keep_link.setEnabled(supports_copy)
+                keep_link.setChecked(entity_link_preference if supports_copy else True)
+            keep_link.setToolTip(translate(independent_tip if supports_copy else
+                                           'Whole-body silhouettes remain linked to the source solid.'))
+            if supports_copy:
+                current.set_projection_link(entity_link_preference)
+
+        def change_link(checked):
+            nonlocal entity_link_preference
+            if panel.session.independent_projection_available:
+                entity_link_preference = checked
+                panel.session.set_projection_link(checked)
+
+        keep_link.toggled.connect(change_link)
         panel.form.addRow(keep_link)
+        sync_link()
 
         def switch_entities():
             old = panel.session
@@ -9918,7 +10099,7 @@ class LayoutManager:
                     entities.setCurrentIndex(entities.findData(old.kind))
                 return
             source_id = next((feature.id for feature in sources if feature.id == old.source_id), None)
-            if source_id is None and manager.preselected_sketch_link_source(kind) is None and kind in ('vertex', 'sketch_curve'):
+            if source_id is None and manager.preselected_sketch_link_source(kind) is None and kind in ('vertex', 'sketch_curve', 'body'):
                 source_id = self.choose_sketch_link_source(kind, 'Project')
                 if source_id is None:
                     with QtCore.QSignalBlocker(entities):
@@ -9933,7 +10114,7 @@ class LayoutManager:
                 return
             old.close()
             panel.session = manager.sketch_modifier
-            panel.session.set_projection_link(keep_link.isChecked())
+            sync_link()
 
         entities.currentIndexChanged.connect(switch_entities)
         self.show_sketch_modifier_panel(panel)

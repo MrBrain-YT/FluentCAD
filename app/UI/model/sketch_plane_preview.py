@@ -11,9 +11,9 @@ def _sample_limit(records, limit):
     return (records[index * len(records) // limit] for index in range(limit))
 
 
-def sketch_plane_preview_geometry(sketch):
+def sketch_plane_preview_geometry(sketch, *, omit_ids=()):
     """Sample display wires, while the actual transaction keeps exact CAD geometry."""
-    curves = projectable_sketch_curves(sketch)
+    curves = tuple((name, edge) for name, edge in projectable_sketch_curves(sketch) if name not in omit_ids)
     budget = max(4, min(96, 80_000 // max(1, len(curves))))
     vertices, connectivity = [], []
     for _, curve in _sample_limit(curves, 16_000):
@@ -88,7 +88,9 @@ class SketchPlanePreview:
         if plan is not None:
             try:
                 if self.original is None:
-                    self.original = sketch_plane_preview_geometry(self.graph.results[self.sketch_id])
+                    self.original = sketch_plane_preview_geometry(
+                        self.graph.results[self.sketch_id],
+                        omit_ids={f'derived:{name}' for name in plan.fixed_curves})
                 sketch = plan.graph.results[self.sketch_id]
                 self.pending = sketch_plane_preview_geometry(sketch)
                 self._draw(self.original, '#d6a64f')

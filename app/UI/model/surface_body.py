@@ -24,6 +24,7 @@ from UI.model.rail_patch import RAIL_PATCH_KIND
 
 SURFACE_KIND = 'offset_surface'
 CYLINDER_OFFSET_KIND = 'offset_cylindrical_surface'
+CONE_OFFSET_KIND = 'offset_conical_surface'
 CYLINDER_EXTEND_KIND = 'extend_cylindrical_surface'
 UNTRIM_KIND = 'untrim_surface'
 RESTORE_OUTER_TRIM_KIND = 'restore_outer_trim_surface'

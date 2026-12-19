@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from UI.main.content import LayoutManager
 from UI.model.ActionManager import ActionManager
 from UI.model.feature_graph import Feature, FeatureGraph
-from UI.model.sketch_autoconstrain import axis_suggestions, solve_suggestions
+from UI.model.sketch_autoconstrain import angular_suggestions, axis_suggestions, solve_suggestions
 
 
 class AutoConstrainTest(unittest.TestCase):
@@ -76,6 +76,28 @@ class AutoConstrainTest(unittest.TestCase):
         self.assertEqual(new, ())
         self.assertIs(unchanged, candidate)
         self.assertEqual(graph.to_data(), original)
+
+    def test_oblique_pairs_suggest_only_relations_that_reduce_rank(self):
+        plane = Feature.create('Plane', 'datum_plane', {})
+        segments = [('a', 'b'), ('c', 'd'), ('e', 'f'), ('g', 'h')]
+        points = {'a': [0, 0], 'b': [10, 10], 'c': [0, 3], 'd': [10, 13],
+                  'e': [20, 0], 'f': [10, 10], 'g': [22, 3], 'h': [27, 10]}
+        sketch = Feature.create('Oblique', 'planar_sketch', {
+            'points': points, 'entities': [{'type': 'line', 'points': list(pair)} for pair in segments],
+        }, plane.id)
+        graph = FeatureGraph([plane, sketch])
+        state = graph.results[sketch.id].constraint_status
+        proposed = angular_suggestions(state, [*segments, ('b', 'a')])
+        self.assertEqual(len(proposed), 3)
+        self.assertEqual({item.kind for item in proposed}, {'parallel', 'perpendicular'})
+        self.assertTrue(all(all(not {'g', 'h'}.intersection(group) for group in item.groups) for item in proposed))
+        candidate, applied = solve_suggestions(graph, sketch.id, proposed)
+        self.assertEqual(len(applied), 2)
+        after = candidate.results[sketch.id].constraint_status
+        self.assertEqual(after.degrees_of_freedom, state.degrees_of_freedom - 2)
+        for name in ('g', 'h'):
+            np.testing.assert_array_equal(after.points[name], state.points[name])
+        self.assertFalse(graph.features[-1].parameters.get('constraints'))
 
     def test_native_review_selects_subset_preview_is_not_commit_and_undo_is_single(self):
         graph, sketch = self.fixture()
