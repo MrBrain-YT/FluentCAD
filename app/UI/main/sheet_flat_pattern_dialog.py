@@ -1,13 +1,20 @@
-"""Preview and export one supported flat pattern without changing the model."""
+"""Preview and export a supported flat pattern without changing the model."""
+import math
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from UI.main.panel_inputs import run_viewport_tool
 from UI.model.document_units import LENGTH_UNITS
 from UI.model.feature_graph import Feature
 from UI.model.sheet_edge_flange import EDGE_FLANGE_KIND
+from UI.model.sheet_line_bend import LINE_BEND_KIND
+from UI.model.sheet_corner_relief import SHEET_CORNER_RELIEF_KIND
+from UI.model.sheet_unfold import REFOLD_KIND
 from UI.model.sheet_flat_pattern import (SHEET_FLAT_PATTERN_KIND, export_flat_pattern_dxf, flat_pattern_input,
-                                         flat_pattern_parameters)
+                                         flat_pattern_parameters, dxf_destination_stamp, rectangle_corners, slot_profile,
+                                         bend_table_destination_stamp, export_bend_table_csv,
+                                         export_split_flat_pattern_dxf, split_flat_pattern_dxf_paths)
 
 
 class FlatPatternView(QtWidgets.QWidget):
@@ -35,20 +42,75 @@ class FlatPatternView(QtWidgets.QWidget):
             scale = min(area.width() / result.length, area.height() / result.width)
             height, width = result.width * scale, result.length * scale
             left, top = area.center().x() - width / 2, area.center().y() - height / 2
-            outline = QtCore.QRectF(left, top, width, height)
-            # Draw at correct aspect ratio, preserve a distinct bend zone.
-            paint.fillRect(outline, QtGui.QColor('#b5cce6'))
-            paint.fillRect(QtCore.QRectF(left + result.bend_start * scale, top,
-                                         result.allowance * scale, height), QtGui.QColor('#86a8cc'))
+            def point(x, y):
+                return QtCore.QPointF(left + scale * x, top + height - scale * y)
+
+            vertices = result.outline
+            contour = QtGui.QPainterPath(point(*vertices[0]))
+            arcs = dict(result.outline_arcs)
+            for index, (x, y) in enumerate(vertices):
+                tx, ty = vertices[(index + 1) % len(vertices)]
+                if index in arcs:
+                    # The same quarter circle as in the native solid and DXF;
+                    # subdivision here is for the preview only.
+                    # For a clockwise quarter arc the center is half a
+                    # chord-length to the right of the chord midpoint.
+                    dx, dy = tx - x, ty - y
+                    cx, cy = x + (dx + dy) / 2., y + (dy - dx) / 2.
+                    radius = math.hypot(x - cx, y - cy)
+                    start = math.atan2(y - cy, x - cx)
+                    for i in range(1, 13):
+                        angle = start - (math.pi / 2.) * i / 12.
+                        contour.lineTo(point(cx + radius * math.cos(angle), cy + radius * math.sin(angle)))
+                else:
+                    contour.lineTo(point(tx, ty))
+            contour.closeSubpath()
+            paint.fillPath(contour, QtGui.QColor('#b5cce6'))
+            for guide in result.bend_guides:
+                band = QtGui.QPainterPath(point(*guide.band[0]))
+                for corner in guide.band[1:]:
+                    band.lineTo(point(*corner))
+                band.closeSubpath()
+                paint.fillPath(band, QtGui.QColor('#86a8cc'))
             paint.setPen(QtGui.QPen(QtGui.QColor('#34495f'), 1.4))
-            paint.drawRect(outline)
-            for x, visible, style in ((result.bend_center, self.centerline, QtCore.Qt.DashLine),
-                                      (result.bend_start, self.extents, QtCore.Qt.DotLine),
-                                      (result.bend_end, self.extents, QtCore.Qt.DotLine)):
-                if visible:
-                    at = left + x * scale
-                    paint.setPen(QtGui.QPen(QtGui.QColor('#314d6b'), 1.1, style))
-                    paint.drawLine(QtCore.QPointF(at, top), QtCore.QPointF(at, top + height))
+            paint.drawPath(contour)
+            for x, y, radius in result.holes:
+                hole = QtGui.QPainterPath()
+                hole.addEllipse(point(x, y), radius * scale, radius * scale)
+                paint.fillPath(hole, self.palette().base())
+                paint.drawPath(hole)
+            for rectangle in result.rectangles:
+                corners = rectangle_corners(*rectangle)
+                hole = QtGui.QPainterPath(point(*corners[0]))
+                for corner in corners[1:]:
+                    hole.lineTo(point(*corner))
+                hole.closeSubpath()
+                paint.fillPath(hole, self.palette().base())
+                paint.drawPath(hole)
+            for slot in result.slots:
+                vertices, arcs = slot_profile(*slot)
+                hole = QtGui.QPainterPath(point(*vertices[0]))
+                for i, start_vertex in enumerate(vertices):
+                    end_vertex = vertices[(i + 1) % len(vertices)]
+                    if i not in arcs:
+                        hole.lineTo(point(*end_vertex))
+                        continue
+                    cx, cy = ((a + b) * .5 for a, b in zip(start_vertex, end_vertex))
+                    radius = slot[3] * .5
+                    start_angle = math.atan2(start_vertex[1] - cy, start_vertex[0] - cx)
+                    for segment in range(1, 25):
+                        angle = start_angle + math.pi * segment / 24.
+                        hole.lineTo(point(cx + radius * math.cos(angle), cy + radius * math.sin(angle)))
+                hole.closeSubpath()
+                paint.fillPath(hole, self.palette().base())
+                paint.drawPath(hole)
+            for guide in result.bend_guides:
+                for segment, visible, style in ((guide.center, self.centerline, QtCore.Qt.DashLine),
+                                                (guide.start, self.extents, QtCore.Qt.DotLine),
+                                                (guide.end, self.extents, QtCore.Qt.DotLine)):
+                    if visible:
+                        paint.setPen(QtGui.QPen(QtGui.QColor('#314d6b'), 1.1, style))
+                        paint.drawLine(*(point(*end) for end in segment))
         finally:
             paint.end()
 
@@ -58,7 +120,7 @@ class FlatPatternDialog(QtWidgets.QDialog):
         super().__init__(owner.window)
         self.spec, self.unit, self.translate = spec, unit, translate
         self.action = 'export'
-        settings = saved or {'k': .5, 'centerline': True, 'extents': False}
+        settings = saved or {'k': spec.default_k, 'centerline': True, 'extents': False}
         self.setWindowTitle(translate('Flat Pattern Preview'))
         layout = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
@@ -81,11 +143,20 @@ class FlatPatternDialog(QtWidgets.QDialog):
         self.dimensions = QtWidgets.QLabel()
         self.dimensions.setTextFormat(QtCore.Qt.PlainText)
         layout.addWidget(self.dimensions)
-        note = QtWidgets.QLabel(translate('One supported bend. The folded model stays unchanged. DXF is written in millimeters.'))
+        two = getattr(spec, 'bend_count', 1) == 2
+        note = QtWidgets.QLabel(translate(
+            'Two corner bends. The folded model stays unchanged. DXF is written in millimeters.' if two else
+            'One supported bend. The folded model stays unchanged. DXF is written in millimeters.'))
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
         buttons.addButton(translate('Export DXF…'), QtWidgets.QDialogButtonBox.AcceptRole)
+        self.split = buttons.addButton(translate('Export Separate DXFs…'), QtWidgets.QDialogButtonBox.ActionRole)
+        self.split.setObjectName('exportSeparateFlatDxfs')
+        self.split.clicked.connect(self.export_split)
+        table = buttons.addButton(translate('Export Bend Table CSV…'), QtWidgets.QDialogButtonBox.ActionRole)
+        table.setObjectName('exportFlatBendTableCsv')
+        table.clicked.connect(self.export_bend_table)
         save = buttons.addButton(translate('Update saved pattern' if saved else 'Save pattern in project'),
                                  QtWidgets.QDialogButtonBox.ActionRole)
         save.clicked.connect(self.save_pattern)
@@ -97,6 +168,17 @@ class FlatPatternDialog(QtWidgets.QDialog):
         self.extents.toggled.connect(self.refresh)
         self.refresh()
 
+    def export_split(self):
+        self.k.interpretText()
+        if self.centerline.isChecked() or self.extents.isChecked():
+            self.action = 'split'
+            self.accept()
+
+    def export_bend_table(self):
+        self.k.interpretText()
+        self.action = 'bend_table'
+        self.accept()
+
     def save_pattern(self):
         self.action = 'save'
         self.accept()
@@ -104,13 +186,114 @@ class FlatPatternDialog(QtWidgets.QDialog):
     def refresh(self, *_):
         self.pattern = self.spec.develop(self.k.value())
         self.view.update_pattern(self.pattern, self.centerline.isChecked(), self.extents.isChecked())
+        self.split.setEnabled(self.centerline.isChecked() or self.extents.isChecked())
         scale = LENGTH_UNITS[self.unit]
-        self.dimensions.setText(self.translate('Blank: {length} × {width} {unit} · Bend allowance: {allowance} {unit}').format(
+        label = ('Blank: {length} × {width} {unit} · Allowance per bend: {allowance} {unit}'
+                 if len(self.pattern.bend_guides) > 1 else 'Blank: {length} × {width} {unit} · Bend allowance: {allowance} {unit}')
+        self.dimensions.setText(self.translate(label).format(
             length=f'{self.pattern.length / scale:.6g}', width=f'{self.pattern.width / scale:.6g}',
             allowance=f'{self.pattern.allowance / scale:.6g}', unit=self.unit))
 
 
+def confirm_dxf_replace(owner, destination, tr):
+    return confirm_flat_export_replace(owner, destination, tr, as_table=False)
+
+
+def confirm_flat_export_replace(owner, destination, tr, *, as_table):
+    dialog = QtWidgets.QDialog(owner.window)
+    dialog.setWindowTitle(tr('Export Bend Table CSV…' if as_table else 'Export Flat Pattern DXF'))
+    form = QtWidgets.QVBoxLayout(dialog)
+    label = QtWidgets.QLabel(dialog)
+    label.setTextFormat(QtCore.Qt.PlainText)
+    label.setWordWrap(True)
+    question = 'Replace the existing bend table CSV?' if as_table else 'Replace the existing DXF file?'
+    label.setText(tr(question) + '\n' + str(destination))
+    form.addWidget(label)
+    buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
+    replace_button = buttons.addButton(tr('Replace'), QtWidgets.QDialogButtonBox.AcceptRole)
+    replace_button.setAutoDefault(False)
+    cancel = buttons.button(QtWidgets.QDialogButtonBox.Cancel)
+    cancel.setDefault(True)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    form.addWidget(buttons)
+    cancel.setFocus()
+    try:
+        return run_viewport_tool(owner, dialog) == QtWidgets.QDialog.Accepted
+    finally:
+        dialog.deleteLater()
+
+
+def confirm_split_flat_export(owner, paths, tr):
+    dialog = QtWidgets.QDialog(owner.window)
+    dialog.setObjectName('reviewSeparateFlatDxfs')
+    dialog.setWindowTitle(tr('Review Separate Flat Pattern DXFs'))
+    form = QtWidgets.QFormLayout(dialog)
+    for label, path in zip(('Cutting DXF', 'Bend Guides DXF'), paths, strict=True):
+        message = QtWidgets.QLabel(str(path), dialog)
+        message.setTextFormat(QtCore.Qt.PlainText)
+        message.setWordWrap(True)
+        message.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        form.addRow(tr(label), message)
+    note = QtWidgets.QLabel(tr('Both DXFs use the same millimeter coordinates. Existing files are not overwritten.'))
+    note.setWordWrap(True)
+    form.addRow(note)
+    buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
+    export = buttons.addButton(tr('Export DXFs'), QtWidgets.QDialogButtonBox.AcceptRole)
+    export.setAutoDefault(False)
+    buttons.button(QtWidgets.QDialogButtonBox.Cancel).setDefault(True)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    form.addWidget(buttons)
+    try:
+        return run_viewport_tool(owner, dialog) == QtWidgets.QDialog.Accepted
+    finally:
+        dialog.deleteLater()
+
+
+def update_saved_flat_patterns(owner):
+    """Refresh active developments atomically, without changing folded solids or history."""
+    from UI.main.external_component_commands import _document_context, _translate
+
+    tr = _translate(owner)
+    manager = owner.action_manager
+    if not owner._direct_model_allowed():
+        owner.report_status(tr('Finish the current operation before updating flat patterns.'))
+        return False
+    pin = _document_context(owner)
+    graph = pin[1]
+    if graph is None or getattr(manager, 'active_component_occurrence', None) is not None:
+        owner.report_status(tr('Open a root design with a saved Flat Pattern.'))
+        return False
+    original = graph.to_data()
+    results = graph.results
+    pending = {}
+    try:
+        for step in graph.features:
+            if step.kind != SHEET_FLAT_PATTERN_KIND or step.suppressed:
+                continue
+            if step.id not in results:
+                raise ValueError(graph.blocked.get(step.id, 'The source sheet is unavailable.'))
+            options = flat_pattern_parameters(**step.parameters)
+            pending[step.id] = flat_pattern_input(graph, step.input_id).develop(options['k'])
+        if not pending:
+            raise ValueError('There are no active saved flat patterns to update.')
+        if (owner.action_manager is not manager or not owner._direct_model_allowed()
+                or getattr(manager, 'active_component_occurrence', None) is not None
+                or any(old is not new for old, new in zip(pin, _document_context(owner), strict=True))
+                or graph.to_data() != original or graph.results is not results):
+            raise ValueError('The sheet changed. Reopen Update Flat Pattern.')
+        graph.results = {**results, **pending}
+    except (TypeError, ValueError, RuntimeError) as exc:
+        owner.report_status(tr('Flat pattern update failed: {error}').format(error=tr(str(exc))))
+        return False
+    owner.report_status(tr('Flat patterns updated: {count}').format(count=len(pending)))
+    return True
+
+
 def open_flat_pattern(owner, *, edit_id=None):
+    from UI.main.external_component_commands import _document_context
+
     if not owner._direct_model_allowed():
         return False
     manager = owner.action_manager
@@ -118,14 +301,14 @@ def open_flat_pattern(owner, *, edit_id=None):
     translate = getattr(getattr(owner, 'shell_language', None), 'text', lambda value: value)
     feature = next((item for item in reversed(graph.features) if item.id == graph.latest_solid_id), None) if graph else None
     if (getattr(manager, 'active_component_occurrence', None) is not None
-            or feature is None or feature.kind != EDGE_FLANGE_KIND or graph.latest_solid is not manager.current_part):
-        owner.report_status(translate('Flat Pattern needs an active Edge Flange.'))
+            or feature is None or feature.kind not in (EDGE_FLANGE_KIND, LINE_BEND_KIND, SHEET_CORNER_RELIEF_KIND, REFOLD_KIND) or graph.latest_solid is not manager.current_part):
+        owner.report_status(translate('Flat Pattern needs an active Edge Flange, sketch-line bend, Corner Relief, or Refold step.'))
         return False
     existing = next((item for item in reversed(graph.features)
                      if item.input_id == feature.id and item.kind == SHEET_FLAT_PATTERN_KIND
                      and not item.suppressed), None)
     if edit_id is not None and (existing is None or existing.id != edit_id):
-        owner.report_status(translate('Flat Pattern needs an active Edge Flange.'))
+        owner.report_status(translate('Flat Pattern needs an active Edge Flange, sketch-line bend, Corner Relief, or Refold step.'))
         return False
     try:
         spec = flat_pattern_input(graph, feature.id)
@@ -133,14 +316,20 @@ def open_flat_pattern(owner, *, edit_id=None):
         owner.report_status(translate(str(exc)))
         return False
     original = graph.to_data()
+    pin = _document_context(owner)
     dialog = FlatPatternDialog(owner, spec, manager.document_units, translate,
                                saved=existing.parameters if existing else None)
     try:
-        if dialog.exec() != QtWidgets.QDialog.Accepted:
+        if run_viewport_tool(owner, dialog) != QtWidgets.QDialog.Accepted:
             return False
-        if manager.parametric_graph is not graph or graph.to_data() != original:
-            owner.report_status(translate('The sheet changed. Reopen Flat Pattern to export the updated blank.'))
-            return False
+
+        def check_sheet():
+            if (owner.action_manager is not manager or not owner._direct_model_allowed()
+                    or manager.current_part is not graph.latest_solid or graph.to_data() != original
+                    or any(old is not new for old, new in zip(pin, _document_context(owner), strict=True))):
+                raise ValueError('The sheet changed. Reopen Flat Pattern to export the updated blank.')
+
+        check_sheet()
         if dialog.action == 'save':
             params = flat_pattern_parameters(dialog.k.value(), dialog.centerline.isChecked(), dialog.extents.isChecked())
             if existing is not None and existing.parameters == params:
@@ -156,28 +345,56 @@ def open_flat_pattern(owner, *, edit_id=None):
             manager.install_parametric_graph(updated, allow_empty=True, preserve_camera=True)
             owner.report_status(translate('Flat pattern saved and linked to its bend.'))
             return True
-        answer, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, translate('Export Flat Pattern DXF'), '',
-                                                         translate('DXF files (*.dxf)'),
+        as_table, split = dialog.action == 'bend_table', dialog.action == 'split'
+        title = ('Export Bend Table CSV…' if as_table else
+                 'Choose Cutting DXF Destination' if split else 'Export Flat Pattern DXF')
+        name_filter = 'CSV files (*.csv)' if as_table else 'DXF files (*.dxf)'
+        extension = '.csv' if as_table else '.dxf'
+        stamp_for = bend_table_destination_stamp if as_table else dxf_destination_stamp
+        answer, _ = QtWidgets.QFileDialog.getSaveFileName(owner.window, translate(title), '',
+                                                         translate(name_filter),
                                                          options=QtWidgets.QFileDialog.DontConfirmOverwrite)
         if not answer:
             return False
         destination = Path(answer)
-        if destination.suffix.casefold() != '.dxf':
-            destination = destination.with_suffix('.dxf')
-        if destination.exists() and QtWidgets.QMessageBox.question(
-                owner.window, translate('Export Flat Pattern DXF'),
-                translate('Replace the existing DXF file?'), QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-                QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
-            return False
-        if manager.parametric_graph is not graph or graph.to_data() != original:
-            owner.report_status(translate('The sheet changed. Reopen Flat Pattern to export the updated blank.'))
-            return False
-        export_flat_pattern_dxf(dialog.pattern, destination, centerline=dialog.centerline.isChecked(),
-                                extents=dialog.extents.isChecked())
+        if destination.suffix.casefold() != extension:
+            destination = destination.with_suffix(extension)
+        if split:
+            paths = split_flat_pattern_dxf_paths(destination)
+            if any(dxf_destination_stamp(path) is not None for path in paths):
+                raise ValueError('A target DXF already exists. Choose a new name for the split export.')
+            if not confirm_split_flat_export(owner, paths, translate):
+                return False
+            export_split_flat_pattern_dxf(dialog.pattern, destination, centerline=dialog.centerline.isChecked(),
+                                          extents=dialog.extents.isChecked(), before_write=check_sheet)
+            owner.report_status(translate('Cut outline and bend guides exported as separate DXFs.'))
+            return True
+
+        stamp = stamp_for(destination)
+        if stamp is not None:
+            replace_ok = (confirm_flat_export_replace(owner, destination, translate, as_table=True) if as_table
+                          else confirm_dxf_replace(owner, destination, translate))
+            if not replace_ok:
+                return False
+
+        def before_write():
+            check_sheet()
+            if stamp_for(destination) != stamp:
+                error = ('The CSV destination changed. Review it and try again.' if as_table
+                         else 'The DXF destination changed. Review it and try again.')
+                raise ValueError(error)
+
+        before_write()
+        if as_table:
+            export_bend_table_csv(spec, dialog.k.value(), destination, before_write=before_write)
+        else:
+            export_flat_pattern_dxf(dialog.pattern, destination, centerline=dialog.centerline.isChecked(),
+                                    extents=dialog.extents.isChecked(), before_write=before_write)
     except (OSError, ValueError, RuntimeError) as exc:
         owner.report_status(translate(str(exc)))
         return False
     finally:
         dialog.deleteLater()
-    owner.report_status(translate('Flat pattern exported in millimeters.'))
+    owner.report_status(translate('Bend table exported in millimeters and degrees.' if as_table
+                                  else 'Flat pattern exported in millimeters.'))
     return True

@@ -24,10 +24,13 @@ SHEET_ORIENTATIONS = ('normal', 'reverse', 'center')
 class SheetRule:
     name: str
     thickness: str | float
+    bend_radius: str | float | None = None
+    k_factor: float | None = None
 
     @classmethod
     def load(cls, data):
-        if not isinstance(data, dict) or set(data) != {'name', 'thickness'}:
+        required = {'name', 'thickness'}
+        if not isinstance(data, dict) or not required <= data.keys() <= required | {'bend_radius', 'k_factor'}:
             raise ValueError('A sheet metal rule needs a name and a thickness.')
         name, thickness = data['name'], data['thickness']
         if (not isinstance(name, str) or not name.strip() or len(name) > 80
@@ -36,10 +39,23 @@ class SheetRule:
         if (type(thickness) not in (int, float, str) or
                 isinstance(thickness, str) and (not thickness.strip() or len(thickness) > 256)):
             raise ValueError('Enter a sheet thickness or a document expression.')
-        return cls(name.strip(), thickness)
+        radius, factor = data.get('bend_radius'), data.get('k_factor')
+        if 'bend_radius' in data and (
+                type(radius) not in (int, float, str)
+                or isinstance(radius, str) and (not radius.strip() or len(radius) > 256)
+                or type(radius) in (int, float) and not 1.e-5 <= radius <= 10000.):
+            raise ValueError('Enter a default bend radius between 0.00001 and 10000 mm.')
+        if 'k_factor' in data and (type(factor) not in (int, float) or not 0. <= factor <= 1.):
+            raise ValueError('K-factor must be between 0 and 1.')
+        return cls(name.strip(), thickness, radius, float(factor) if factor is not None else None)
 
     def data(self):
-        return {'name': self.name, 'thickness': self.thickness}
+        data = {'name': self.name, 'thickness': self.thickness}
+        if self.bend_radius is not None:
+            data['bend_radius'] = self.bend_radius
+        if self.k_factor is not None:
+            data['k_factor'] = self.k_factor
+        return data
 
 
 def flange_parameters(profile_key, base_id, rule, orientation):
@@ -56,7 +72,10 @@ def build_base_flange(source, args, base, number):
     if set(args) != {'profile_key', 'base_id', 'rule', 'orientation'}:
         raise ValueError('Invalid Base Flange settings.')
     settings = flange_parameters(args['profile_key'], args['base_id'], args['rule'], args['orientation'])
-    thickness = number(settings['rule']['thickness'])
+    rule = settings['rule']
+    if 'bend_radius' in rule and not 1.e-5 <= number(rule['bend_radius']) <= 10000.:
+        raise ValueError('Enter a default bend radius between 0.00001 and 10000 mm.')
+    thickness = number(rule['thickness'])
     if not 1e-5 <= thickness <= 1000.:
         raise ValueError('Sheet thickness must be between 0.00001 and 1000 mm.')
     # The independent exact planar profile copy is essential: OCC's prism

@@ -592,6 +592,73 @@ def _form_archive_version(manifest):
 
 _ASSEMBLY_ARCHIVE_VERSION = 215
 
+_LEGACY_RELIEF_ARCHIVE_VERSIONS = (99, 106, 112, 113)
+
+
+def _legacy_relief_archive_version(manifest):
+    """Recognize the four former versions of native bend-end reliefs."""
+    from UI.model.sheet_bend_relief import RELIEF_KEYS, RELIEF_MODE
+    from UI.model.sheet_unfold import UNFOLD_HOLE_KIND, UNFOLD_KIND
+
+    version = 0
+    for graph in _snapshot_graph_records(manifest):
+        if not isinstance(graph, dict) or not isinstance(steps := graph.get('features'), list):
+            continue
+        relieved, opened = set(), set()
+        for step in steps:
+            if not isinstance(step, dict) or not isinstance(identity := step.get('id'), str):
+                continue
+            args = step.get('parameters')
+            kind = step.get('kind')
+            if kind == 'sheet_edge_flange' and isinstance(args, dict) and RELIEF_KEYS <= args.keys():
+                relieved.add(identity)
+                version = max(version, 112 if args.get('base_cutouts') is True
+                              else 106 if args.get(RELIEF_MODE) == 'rounded' else 99)
+            parent = step.get('input_id')
+            if not isinstance(parent, str):
+                continue
+            if kind == UNFOLD_KIND and parent in relieved:
+                opened.add(identity)
+            elif kind == UNFOLD_HOLE_KIND and parent in opened:
+                version = 113
+    return version
+
+
+
+_SHEET_ARCHIVE_VERSIONS = (145, 146, 147, 148, 152, 153, 158, 167, 168, 169, 180, 181, 182, 183, 214)
+
+
+def _sheet_archive_version(manifest):
+    from UI.model.sheet_bend_relief import RELIEF_KEYS, RELIEF_MODE
+    from UI.model.sheet_corner_relief import CORNER_BASE_CUTOUTS, CORNER_RELIEF_PROFILE, CORNER_Y_LENGTH
+    from UI.model.sheet_edge_flange import FLANGE_HEIGHT_DATUM, FLANGE_PROJECTED_HEIGHT, FLANGE_TARGET_PLANE
+    from UI.model.sheet_unfold import FOLD_HISTORY_KINDS, UNFOLD_HOLE_KIND
+
+    required = 0
+    for kind in FOLD_HISTORY_KINDS:
+        for args in _feature_records(manifest, kind):
+            required = max(required, 158 if kind == UNFOLD_HOLE_KIND and {'slot_length', 'slot_width'} & args.keys()
+                           else 145)
+    for args in _feature_records(manifest, 'sheet_edge_flange'):
+        relieved = bool((RELIEF_KEYS | {RELIEF_MODE}) & args.keys())
+        required = max(required, 181 if FLANGE_PROJECTED_HEIGHT in args and relieved
+                       else 180 if FLANGE_PROJECTED_HEIGHT in args
+                       else 153 if FLANGE_HEIGHT_DATUM in args
+                       else 152 if FLANGE_TARGET_PLANE in args
+                       else 148 if args.get('open_hem') is True
+                       else 147 if args.get('base_cutouts') is True
+                       else 146 if relieved else 0)
+    for args in _feature_records(manifest, 'sheet_base_flange'):
+        if isinstance(rule := args.get('rule'), dict) and {'bend_radius', 'k_factor'} & rule.keys():
+            required = max(required, 167)
+    if any(_feature_records(manifest, 'sheet_line_bend')):
+        required = max(required, 168)
+    for args in _feature_records(manifest, 'sheet_corner_relief'):
+        required = max(required, 214 if CORNER_Y_LENGTH in args or args.get(CORNER_RELIEF_PROFILE) == 'triangle'
+                       else 183 if CORNER_BASE_CUTOUTS in args else 182 if CORNER_RELIEF_PROFILE in args else 169)
+    return required
+
+
 _SURFACE_ARCHIVE_VERSIONS = (141, 142, 161, 187, 188, 189, 190, 191, 195, 196, 197, 198, 199, 200, 202, 203, 208, 209, 210, 212, 213)
 
 
@@ -866,6 +933,7 @@ def save_snapshot(path, current, undo, redo, planes=None, timeline=None, feature
     manifest['version'] = max(manifest['version'], _form_archive_version(manifest),
                               _advanced_projection_archive_version(manifest),
                               _sketch_construction_archive_version(manifest),
+                              _sheet_archive_version(manifest),
                               _surface_archive_version(manifest),
                               _ASSEMBLY_ARCHIVE_VERSION if _uses_extended_assembly(manifest) else 0)
     payload = json.dumps(manifest)
@@ -1069,11 +1137,19 @@ def _snapshot_archive(path):
             if (not isinstance(manifest, dict) or manifest.get('format') != 'FluentCAD-solid-snapshot'
                     or type(manifest.get('version')) is not int or manifest['version'] not in (*range(1, 80), *_FORM_ARCHIVE_VERSIONS, *_PROJECTION_ARCHIVE_VERSIONS,
                                                                          *_CONSTRUCTION_ARCHIVE_VERSIONS, *_SURFACE_ARCHIVE_VERSIONS,
+                                                                         *_SHEET_ARCHIVE_VERSIONS, *_LEGACY_RELIEF_ARCHIVE_VERSIONS,
                                                                          _ASSEMBLY_ARCHIVE_VERSION)):
                 raise ValueError('Unsupported model snapshot format or version.')
             version = manifest['version']
             if (version == _ASSEMBLY_ARCHIVE_VERSION) != _uses_extended_assembly(manifest):
                 raise ValueError('Unsupported extended assembly archive data.')
+            sheet_version = _sheet_archive_version(manifest)
+            if version in _LEGACY_RELIEF_ARCHIVE_VERSIONS:
+                if not 146 <= sheet_version <= 147 or _legacy_relief_archive_version(manifest) != version:
+                    raise ValueError('Invalid legacy bend-end relief data version in snapshot.')
+            elif (version < sheet_version
+                    or (version in _SHEET_ARCHIVE_VERSIONS and version != sheet_version)):
+                raise ValueError('Unsupported sheet metal archive data.')
             surface_version = _surface_archive_version(manifest)
             if (version < surface_version
                     or (version in _SURFACE_ARCHIVE_VERSIONS and version != surface_version)):

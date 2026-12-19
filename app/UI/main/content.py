@@ -1351,12 +1351,20 @@ class LayoutManager:
         if feature.kind == 'plastic_screw_boss':
             from UI.main.plastic_screw_boss_dialog import open_screw_boss
             return None if from_preview else lambda: open_screw_boss(self, editing=feature)
+        if feature.kind in ('sheet_unfold', 'sheet_unfold_hole'):
+            return None if from_preview else lambda: self.edit_sheet_development(feature)
         if feature.kind == 'sheet_flat_pattern':
             from UI.main.sheet_flat_pattern_dialog import open_flat_pattern
             return None if from_preview else lambda: open_flat_pattern(self, edit_id=feature.id)
         if feature.kind == 'sheet_edge_flange':
             from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
             return None if from_preview else lambda: open_sheet_edge_flange(self, edit_id=feature.id)
+        if feature.kind == 'sheet_corner_relief':
+            from UI.main.sheet_corner_relief_dialog import open_sheet_corner_relief
+            return None if from_preview else lambda: open_sheet_corner_relief(self, edit_id=feature.id)
+        if feature.kind == 'sheet_line_bend':
+            from UI.main.sheet_line_bend_dialog import open_sheet_line_bend
+            return None if from_preview else lambda: open_sheet_line_bend(self, edit_id=feature.id)
         if feature.kind == 'sheet_base_flange':
             from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
             return None if from_preview else lambda: open_sheet_base_flange(self, edit_id=feature.id)
@@ -2290,12 +2298,20 @@ class LayoutManager:
         if feature.kind == 'plastic_screw_boss':
             from UI.main.plastic_screw_boss_dialog import open_screw_boss
             return open_screw_boss(self, editing=feature)
+        if feature.kind in ('sheet_unfold', 'sheet_unfold_hole'):
+            return self.edit_sheet_development(feature)
         if feature.kind == 'sheet_flat_pattern':
             from UI.main.sheet_flat_pattern_dialog import open_flat_pattern
             return open_flat_pattern(self, edit_id=feature.id)
         if feature.kind == 'sheet_edge_flange':
             from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
             return open_sheet_edge_flange(self, edit_id=feature.id)
+        if feature.kind == 'sheet_corner_relief':
+            from UI.main.sheet_corner_relief_dialog import open_sheet_corner_relief
+            return open_sheet_corner_relief(self, edit_id=feature.id)
+        if feature.kind == 'sheet_line_bend':
+            from UI.main.sheet_line_bend_dialog import open_sheet_line_bend
+            return open_sheet_line_bend(self, edit_id=feature.id)
         if feature.kind == 'sheet_base_flange':
             from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
             return open_sheet_base_flange(self, edit_id=feature.id)
@@ -3536,6 +3552,11 @@ class LayoutManager:
             dialog.deleteLater()
         self.report_status(translate('Exact planar surface updated. The solid was not changed.'))
         return True
+
+    def edit_sheet_development(self, feature):
+        from UI.main.sheet_unfold_dialog import open_sheet_unfold_operation
+
+        return open_sheet_unfold_operation(self, feature.kind, edit_id=feature.id)
 
     def open_form_plane(self, *, edit_id=None):
         from UI.main.form_plane_dialog import open_form_plane
@@ -6359,18 +6380,31 @@ class LayoutManager:
         )
 
     def create_sheet_metal_tab(self):
+        from UI.main.sheet_unfold_dialog import open_sheet_unfold_operation
+        from UI.model.sheet_unfold import REFOLD_KIND, UNFOLD_HOLE_KIND, UNFOLD_KIND
         from UI.main.sheet_base_flange_dialog import open_sheet_base_flange
         from UI.main.sheet_edge_flange_dialog import open_sheet_edge_flange
-        from UI.main.sheet_flat_pattern_dialog import open_flat_pattern
+        from UI.main.sheet_flat_pattern_dialog import open_flat_pattern, update_saved_flat_patterns
+        from UI.main.sheet_line_bend_dialog import open_sheet_line_bend
+        from UI.main.sheet_corner_relief_dialog import open_sheet_corner_relief
         ribbon, layout = self.ribbon_layout()
         ribbon.setProperty('designRibbonKey', 'sheet_metal')
         self.ribbon_group(layout, 'create', 'Create', [
             ('sketch', 'Create sketch', self.open_sketch_command),
             ('sheet_base_flange', 'Base Flange', lambda: open_sheet_base_flange(self)),
             ('sheet_edge_flange', 'Edge Flange', lambda: open_sheet_edge_flange(self)),
-        ], {'sketch', 'sheet_base_flange', 'sheet_edge_flange'})
+            ('sheet_hem', 'Hem', lambda: open_sheet_edge_flange(self, start_hem=True)),
+            ('sheet_line_bend', 'Bend from Sketch Line', lambda: open_sheet_line_bend(self)),
+        ], {'sketch', 'sheet_base_flange', 'sheet_edge_flange', 'sheet_hem', 'sheet_line_bend'})
+        self.ribbon_group(layout, 'modify', 'Modify', [
+            ('sheet_corner_relief', 'Corner Relief', lambda: open_sheet_corner_relief(self)),
+            ('sheet_unfold', 'Unfold', lambda: open_sheet_unfold_operation(self, UNFOLD_KIND)),
+            ('sheet_unfold_hole', 'Cut Unfolded Sheet', lambda: open_sheet_unfold_operation(self, UNFOLD_HOLE_KIND)),
+            ('sheet_refold', 'Refold', lambda: open_sheet_unfold_operation(self, REFOLD_KIND)),
+        ], {'sheet_corner_relief', 'sheet_unfold', 'sheet_unfold_hole', 'sheet_refold'})
         self.ribbon_group(layout, 'flat_pattern', 'Flat Pattern', [
             ('sheet_flat_pattern', 'Flat Pattern Preview', lambda: open_flat_pattern(self)),
+            ('sheet_flat_pattern_update', 'Update Flat Pattern', lambda: update_saved_flat_patterns(self)),
         ], {'sheet_flat_pattern'})
         layout.addStretch(1)
         return ribbon

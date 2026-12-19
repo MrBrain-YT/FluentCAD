@@ -203,6 +203,10 @@ def feature_dependencies(feature):
     if feature.kind == 'surface_body_pattern' and isinstance(axis := args.get('axis'), dict):
         if isinstance(datum := axis.get('datum'), str):
             dependencies.add(datum)
+    if feature.kind == 'sheet_edge_flange' and isinstance(plane_id := args.get('target_plane_id'), str):
+        dependencies.add(plane_id)
+    if feature.kind == 'sheet_line_bend' and isinstance(line_sketch := args.get('line_sketch'), str):
+        dependencies.add(line_sketch)
     if feature.kind == 'planar_sketch' and isinstance(args.get('links'), list):
         dependencies.update(link['pose_source'] for link in args['links'] if isinstance(link, dict)
                             and link.get('kind') == 'component_origin' and isinstance(link.get('pose_source'), str))
@@ -991,7 +995,7 @@ class FeatureGraph:
                         raise ValueError('Base Flange no longer matches the active solid at this Timeline position.')
                     result = build_base_flange(source, args, results.get(base_id), number)
                 elif feature.kind == 'sheet_edge_flange':
-                    from UI.model.sheet_edge_flange import build_edge_flange
+                    from UI.model.sheet_edge_flange import FLANGE_TARGET_PLANE, build_edge_flange
 
                     sheet = next((item for item in features[:index] if item.id == feature.input_id
                                   and item.kind == 'sheet_base_flange'), None)
@@ -1000,32 +1004,115 @@ class FeatureGraph:
                     if sheet.input_id not in results:
                         blocked[feature.id] = 'The Base Flange sketch is suppressed or blocked.'
                         continue
-                    result = build_edge_flange(results[sheet.input_id], sheet.parameters, source, args, number)
-                elif feature.kind == 'sheet_flat_pattern':
-                    from UI.model.sheet_flat_pattern import rebuild_flat_pattern
+                    target_plane = None
+                    if FLANGE_TARGET_PLANE in args:
+                        target_id = args[FLANGE_TARGET_PLANE]
+                        if not isinstance(target_id, str) or not any(
+                                item.id == target_id and item.kind == 'datum_plane' for item in features[:index]):
+                            raise ValueError('Choose an earlier construction plane for the flange end.')
+                        if target_id not in results:
+                            blocked[feature.id] = 'The flange target plane is suppressed or blocked.'
+                            continue
+                        target_plane = results[target_id]
 
-                    prior = {item.id: item for item in features[:index]}
-                    edge = prior.get(feature.input_id)
-                    base = prior.get(edge.input_id) if edge is not None else None
-                    if edge is None or edge.kind != 'sheet_edge_flange' or base is None or base.kind != 'sheet_base_flange':
-                        raise ValueError('Flat Pattern needs a prior Edge Flange and Base Flange.')
-                    if base.input_id not in results:
+                    base_scope = resolve_parameters(parameters)
+                    for item in features[:index]:
+                        if item.id == sheet.id:
+                            break
+                        base_scope.update(measurements.get(item.id, {}))
+
+                    def base_number(value):
+                        return evaluate_expression(value, base_scope) if isinstance(value, str) else float(value)
+
+                    result = build_edge_flange(results[sheet.input_id], sheet.parameters, source, args, number,
+                                               target_plane=target_plane, base_number=base_number)
+                elif feature.kind == 'sheet_corner_relief':
+                    from UI.model.sheet_corner_relief import build_sheet_corner_relief
+
+                    sheet = next((item for item in features[:index] if item.id == feature.input_id
+                                  and item.kind == 'sheet_base_flange'), None)
+                    if sheet is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Corner Relief needs the active flat Base Flange.')
+                    if sheet.input_id not in results:
                         blocked[feature.id] = 'The Base Flange sketch is suppressed or blocked.'
                         continue
-                    if any(item.kind == 'sheet_flat_pattern' and item.input_id == edge.id and item.id in results
-                           for item in features[:index]):
-                        raise ValueError('This Edge Flange already has a saved Flat Pattern.')
+                    base_scope = resolve_parameters(parameters)
+                    for item in features[:index]:
+                        if item.id == sheet.id:
+                            break
+                        base_scope.update(measurements.get(item.id, {}))
 
-                    def numbers_before(identity):
+                    def base_number(value):
+                        return evaluate_expression(value, base_scope) if isinstance(value, str) else float(value)
+
+                    result = build_sheet_corner_relief(results[sheet.input_id], sheet.parameters, source,
+                                                       args, number, base_number)
+                elif feature.kind == 'sheet_line_bend':
+                    from UI.model.sheet_line_bend import BendLineReferenceError, build_sheet_line_bend
+
+                    sheet = next((item for item in features[:index] if item.id == feature.input_id
+                                  and item.kind == 'sheet_base_flange'), None)
+                    line_id = args.get('line_sketch')
+                    line = next((item for item in features[:index] if item.id == line_id
+                                 and item.kind == 'planar_sketch'), None)
+                    if sheet is None or feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('Bend needs the active flat Base Flange as its source.')
+                    if line is None:
+                        raise ValueError('Bend needs an earlier saved line sketch.')
+                    if line.id not in results or sheet.input_id not in results:
+                        blocked[feature.id] = 'The saved bend line is unavailable or ambiguous.'
+                        continue
+                    scope = resolve_parameters(parameters)
+                    for item in features[:index]:
+                        if item.id == sheet.id:
+                            break
+                        scope.update(measurements.get(item.id, {}))
+
+                    def base_number(value):
+                        return evaluate_expression(value, scope) if isinstance(value, str) else float(value)
+
+                    try:
+                        result = build_sheet_line_bend(results[sheet.input_id], sheet.parameters, source,
+                                                       results[line.id], args, number, base_number)
+                    except BendLineReferenceError as error:
+                        blocked[feature.id] = str(error)
+                        continue
+                elif feature.kind in ('sheet_unfold', 'sheet_unfold_hole', 'sheet_refold'):
+                    from UI.model.sheet_unfold import rebuild_unfold_operation
+
+                    if feature.input_id != FeatureGraph._solid_id(features, results, index):
+                        raise ValueError('The sheet operation must follow the active sheet.')
+
+                    def sheet_values_before(identity):
                         scope = resolve_parameters(parameters)
                         for item in features[:index]:
                             if item.id == identity:
                                 break
                             scope.update(measurements.get(item.id, {}))
-                        return lambda value: evaluate_expression(value, scope) if isinstance(value, str) else float(value)
+                        return scope
 
-                    result = rebuild_flat_pattern(results[base.input_id], base.parameters, edge.parameters, args,
-                                                  numbers_before(base.id), numbers_before(edge.id))
+                    result = rebuild_unfold_operation(feature, features[:index], results, sheet_values_before)
+                elif feature.kind == 'sheet_flat_pattern':
+                    from UI.model.sheet_flat_pattern import flat_pattern_parameters, pattern_input_from_history
+
+                    if set(args) != {'k', 'centerline', 'extents'}:
+                        raise ValueError('Invalid Flat Pattern settings.')
+                    if any(item.kind == 'sheet_flat_pattern' and item.input_id == feature.input_id
+                           and item.id in results for item in features[:index]):
+                        raise ValueError('This sheet already has a saved Flat Pattern.')
+
+                    def values_before_sheet_feature(identity):
+                        scope = resolve_parameters(parameters)
+                        for item in features[:index]:
+                            if item.id == identity:
+                                break
+                            scope.update(measurements.get(item.id, {}))
+                        return scope
+
+                    options = flat_pattern_parameters(**args)
+                    spec = pattern_input_from_history(features[:index], results, feature.input_id,
+                                                      values_before_sheet_feature)
+                    result = spec.develop(options['k'])
                 elif feature.kind == 'stitch_closed_solid':
                     from UI.model.closed_surface_stitch import closed_stitch_surface_ids, stitch_closed_rectangular_solid
                     from UI.model.solid_operations import combine_solid
