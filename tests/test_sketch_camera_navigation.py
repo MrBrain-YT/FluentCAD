@@ -49,7 +49,8 @@ class SketchCameraNavigationTest(unittest.TestCase):
         owner.action_manager = manager = SimpleNamespace(
             active_tool=line, history_edit_graph=graph, sketch_editing=True, pending_sketch=True,
             selecting_sketch_plane=False, interaction_locked=False, refresh_camera_clipping=Mock())
-        owner.camera_transition = CameraTransition(frame, view, manager)
+        owner.camera_transition = CameraTransition(
+            frame, view, manager, allow_sketch_navigation=lambda: cube_navigation_allowed(owner))
         self.assertTrue(cube_navigation_allowed(owner))
         initial = owner.camera_transition.snapshot()
         owner.run_cube_navigation('orient', (1., 1., 1.))
@@ -66,6 +67,7 @@ class SketchCameraNavigationTest(unittest.TestCase):
         self.assertEqual(line.precision_expressions, {'Length': '20 mm'})
         manager.interaction_locked = True
         self.assertFalse(owner.run_cube_navigation('orient', (1., 0., 0.)))
+        self.assertFalse(owner.camera_transition.step_face('right'))
 
     def test_click_rays_stay_on_original_plane_and_edge_on_click_is_rejected(self):
         origin = np.array((0., 0., 2.))

@@ -40,9 +40,10 @@ class _Pose:
 
 
 class CameraTransition(QtCore.QObject):
-    def __init__(self, parent, plotter, manager):
+    def __init__(self, parent, plotter, manager, *, allow_sketch_navigation=None):
         super().__init__(parent)
         self.plotter, self.manager = plotter, manager
+        self.allow_sketch_navigation = allow_sketch_navigation
         self.camera = plotter.camera
         self._applying = False
         self.animations_enabled = True
@@ -70,7 +71,13 @@ class CameraTransition(QtCore.QObject):
         self.animation.stop()
 
     def _can_rotate(self):
-        return not (self.manager.sketch_editing and getattr(self.manager, 'interaction_locked', False))
+        if not self.manager.sketch_editing:
+            return True
+        # The viewport opts in only when the actual drawing tool owns the
+        # canvas; callers outside that context retain the original guard.
+        return (not getattr(self.manager, 'interaction_locked', False)
+                and self.allow_sketch_navigation is not None
+                and self.allow_sketch_navigation())
 
     def orient(self, direction):
         if not self._can_rotate():
@@ -187,7 +194,7 @@ class CameraTransition(QtCore.QObject):
         position, focal, up = (np.array(record[key], dtype=float) for key in ('position', 'focal', 'up'))
         delta = position - focal
         target = _Pose(_orientation(delta, up), focal, np.linalg.norm(delta), record['scale'])
-        if not self.manager.sketch_editing:
+        if not (animated and self.manager.sketch_editing):
             self.camera.SetParallelProjection(record['parallel'])
             self.camera.SetViewAngle(record['angle'])
         if animated:

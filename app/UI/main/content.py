@@ -7724,7 +7724,9 @@ class LayoutManager:
         self.plotter.renderer.SetUseDepthPeeling(True)
         self.plotter.renderer.SetMaximumNumberOfPeels(8)
         self.plotter.renderer.SetOcclusionRatio(0.0)
-        self.camera_transition = CameraTransition(self.viewport, self.plotter, self.action_manager)
+        self.camera_transition = CameraTransition(
+            self.viewport, self.plotter, self.action_manager,
+            allow_sketch_navigation=lambda: cube_navigation_allowed(self))
         self.navigation_cube = NavigationCube(self.viewport, self.plotter.camera,
                                               lambda: self.run_cube_navigation('home'))
         self.bind_cube_navigation()
