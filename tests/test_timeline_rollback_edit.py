@@ -273,6 +273,27 @@ class TimelineRollbackEditTest(unittest.TestCase):
         self.assertFalse(manager.sketch_editing)
         self.assertFalse(manager.graph_undo)
 
+    def test_opt_in_historical_face_projection_seeds_only_the_uncommitted_sketch(self):
+        owner, base, _ = self.layout()
+        manager = owner.action_manager
+        graph = manager.parametric_graph
+        original = graph.to_data()
+        manager.auto_project_reference_edges = True
+        source_faces = graph.results[base.id].faces()
+        face = max(range(len(source_faces)), key=lambda index: source_faces[index].center().Z)
+        manager.insert_face_sketch(1, face)
+        draft = manager.history_edit_graph
+        sketch = draft.feature_step(manager.history_edit_id)
+        links = sketch.parameters['links']
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]['source_id'], base.id)
+        self.assertEqual(len(draft.results[sketch.id].linked_edges), 4)
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertEqual(graph.to_data(), original)
+        manager.cancel_history_sketch()
+        self.assertIs(manager.parametric_graph, graph)
+        self.assertFalse(manager.graph_undo)
+
     def test_insertion_rejects_references_to_future_steps(self):
         base = Feature.create('Box', 'primitive', {'type': 'box', 'dimensions': [2, 3, 4]})
         graph = FeatureGraph([base])

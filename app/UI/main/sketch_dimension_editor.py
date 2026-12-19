@@ -31,6 +31,7 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         self._render_hook = None
         self._last_position = None
         self._field_width = 110
+        self._reference_pending_height = 0
 
         self.field = QtWidgets.QLineEdit(self)
         self.field.setObjectName('sketchDimensionValue')
@@ -69,6 +70,7 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         self.transaction = (dimension, initial, preview, finish, anchor, unit, angular, name, restore_focus)
         self._last_position = None
         self._field_width = 110
+        self._reference_pending_height = 0
         self._listen_to_render()
 
         with QtCore.QSignalBlocker(self.field):
@@ -94,9 +96,12 @@ class SketchDimensionEditor(QtWidgets.QFrame):
 
     def _queue_validation(self):
         if self.active:
-            # Keep the error card geometry in place until the new value is
-            # validated; the previous Driven offer must not be actionable.
+            # An offer belongs to the validated input, not unvalidated text.
+            # Reserve its old row until revalidation so the field stays still.
+            if not self.reference_button.isHidden():
+                self._reference_pending_height = self.reference_button.sizeHint().height() + 3
             self.reference_button.setEnabled(False)
+            self.reference_button.hide()
             self.timer.start()
 
     def _listen_to_render(self):
@@ -126,6 +131,7 @@ class SketchDimensionEditor(QtWidgets.QFrame):
         if not self.active:
             return None
         self.timer.stop()
+        self._reference_pending_height = 0
         dimension, initial, preview, _finish, _anchor, unit, angular, name, _focus = self.transaction
         text = self.field.text()
         options = {}
@@ -184,14 +190,15 @@ class SketchDimensionEditor(QtWidgets.QFrame):
             width = max(field_width, min(310, self.view.width()))
             left = max(0, min(field_left, self.view.width() - width))
             error_height = self.error.heightForWidth(width)
-            button_height = 0 if self.reference_button.isHidden() else self.reference_button.sizeHint().height() + 3
+            button_height = (self._reference_pending_height if self.reference_button.isHidden()
+                             else self.reference_button.sizeHint().height() + 3)
             extra = error_height + button_height + 3
             below = top + height + extra <= self.view.height()
             self._geometry(self, left, max(0, top if below else top - extra), width, height + extra)
             self._geometry(self.field, field_left - left, 0 if below else extra, field_width, height)
             first = height + 3 if below else 0
             self._geometry(self.error, 0, first, width, error_height)
-            if button_height:
+            if not self.reference_button.isHidden():
                 self._geometry(self.reference_button, 0, first + error_height + 3, width, button_height - 3)
 
     @staticmethod

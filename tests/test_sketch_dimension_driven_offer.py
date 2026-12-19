@@ -70,8 +70,13 @@ class DimensionDrivenOfferTest(unittest.TestCase):
         self.assertIn('0.6 cm', editor.reference_button.text())
         self.assertEqual(manager.history_edit_graph.to_data(), original)
 
+        field_rect = editor.field.geometry().translated(editor.pos())
         editor.field.setText('0.9')
         self.assertTrue(editor.reference_button.isHidden())  # stale suggestion cannot be submitted
+        self.assertFalse(editor.commit_reference())
+        editor._place()  # a camera repaint may arrive before the debounce timer
+        self.assertEqual(editor.field.geometry().translated(editor.pos()), field_rect)
+        self.assertEqual(manager.history_edit_graph.to_data(), original)
         QtTest.QTest.keyClick(editor.field, QtCore.Qt.Key_Return)
         self.assertTrue(editor.active)
         self.assertTrue(editor.reference_button.isVisible())

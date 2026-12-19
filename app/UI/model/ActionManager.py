@@ -1795,6 +1795,17 @@ class ActionManager():
         if projected:
             self.status_callback(notice)
 
+    def _auto_project_face_sketch(self, candidate, sketch_id):
+        if not self.auto_project_reference_edges:
+            return False
+        from UI.model.sketch_automatic_projection import project_reference_face_edges
+
+        sketch = candidate.feature_step(sketch_id)
+        if sketch is None:
+            return False
+        plane = candidate.feature_step(sketch.input_id)
+        return project_reference_face_edges(candidate, sketch_id, plane) if plane is not None else False
+
     def start_history_sketch(self, feature_id, *, draft_graph=None, is_new=False, reference_solid=None):
         if self.active_component_occurrence is not None:
             from UI.model.component_graph import COMPONENT_CONTEXT_UNSUPPORTED
@@ -3902,6 +3913,23 @@ class ActionManager():
         self.status_callback("Sketch active. Choose a drawing tool.")
         if self.auto_project_coplanar_geometry and not self.sketch_plane_support:
             self._auto_project_displayed_coplanar_face()
+
+    def _auto_project_displayed_coplanar_face(self):
+        graph = self.parametric_graph
+        body = self.plotter.actors.get('main_part')
+        if (graph is None or body is None or not body.GetVisibility()
+                or self.current_part is None or graph.latest_solid is not self.current_part):
+            return
+        mesh = getattr(getattr(body, 'mapper', None), 'dataset', None)
+        if not isinstance(mesh, pv.PolyData) or 'face_id' not in mesh.cell_data:
+            return
+        from UI.model.sketch_automatic_projection import project_coplanar_face_edges
+
+        draft, identifier = self.new_sketch_candidate(allow_empty=True)
+        faces = np.unique(mesh.cell_data['face_id'])
+        if projected := project_coplanar_face_edges(draft, identifier, graph.latest_solid_id, faces):
+            self.promote_current_sketch(allow_empty=True, draft=(projected, identifier))
+            self.status_callback('Visible coplanar face edges projected into the new sketch.')
 
     def update_grid_lod(self, *args, render=True):
         """Extend the grid on zoom without changing its model-space spacing."""

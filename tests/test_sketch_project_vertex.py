@@ -39,9 +39,10 @@ class ProjectVertexTest(unittest.TestCase):
         normal_filters = manager.scene_filters.copy()
         self.assertTrue(owner.start_sketch_link_command('project', 'entities'))
         panel = owner.sketch_modifier_panel
-        entities = next(control for control in panel.findChildren(QtWidgets.QComboBox)
-                        if control.accessibleName() == 'Entities')
-        self.assertEqual([entities.itemText(i) for i in range(entities.count())], ['Edges', 'Vertices', 'Sketch curves'])
+        entities = panel.findChild(QtWidgets.QComboBox, 'sketchProjectionFilter')
+        self.assertIsNotNone(entities)
+        self.assertEqual([entities.itemData(i) for i in range(entities.count())],
+                         ['edge', 'vertex', 'sketch_curve', 'body'])
         first = manager.sketch_modifier
         entities.setCurrentIndex(entities.findData('sketch_curve'))
         self.assertEqual(manager.sketch_modifier.kind, 'sketch_curve')
